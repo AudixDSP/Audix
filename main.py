@@ -85,17 +85,23 @@ class RNNoiseEngine:
             self._fn_destroy.argtypes = [ctypes.c_void_p]
             self._fn_destroy.restype = None
 
-    def process(self, in_data: np.ndarray) -> np.ndarray:
+    def process(self, in_data: np.ndarray) -> tuple[np.ndarray, float]:
         if in_data.shape[0] != RNNOISE_BLOCK_SIZE:
             raise ValueError(
                 f"RNNoiseEngine expects {RNNOISE_BLOCK_SIZE} samples, got {in_data.shape[0]}"
             )
 
         np.multiply(in_data, 32767.0, out=self._pcm_in)
-        self._fn_process(self._state, self._ptr_out, self._ptr_in)
+        speech_prob = self._fn_process(self._state, self._ptr_out, self._ptr_in)
         out_data = np.empty(RNNOISE_BLOCK_SIZE, dtype=np.float32)
         np.multiply(self._pcm_out, 1.0 / 32767.0, out=out_data)
-        return out_data
+        return out_data, float(speech_prob)
+
+    def reset(self):
+        self.destroy()
+        self._state = self._fn_create(None)
+        if not self._state:
+            raise RuntimeError("RNNoise init failed during reset.")
 
     def destroy(self):
         if hasattr(self, '_state') and self._state and hasattr(self, '_fn_destroy') and self._fn_destroy:
@@ -127,7 +133,10 @@ class AudioController:
         self.lock = threading.Lock()
 
         self.volume = 1.0
+        self.last_volume = 1.0
         self.rnnoise_enabled = True
+        self.vad_gate_enabled = False
+        self.vad_threshold = 0.3
         self.force_mono = False
 
         self.input_to_48k = TARGET_RATE / self.input_rate
@@ -156,7 +165,8 @@ class AudioController:
         try:
             self.input_queue.put_nowait(None)
         except queue.Full:
-            pass
+            self._drain_queue(self.input_queue)
+
         self.worker.join(timeout=2.0)
 
         for engine in self.engines:
@@ -165,6 +175,31 @@ class AudioController:
             except Exception:
                 pass
 
+    def _drain_queue(self, q):
+        while q.full():
+            try:
+                q.get_nowait()
+            except queue.Empty:
+                break
+
+    def reset_state(self):
+        for engine in self.engines:
+            try:
+                engine.reset()
+            except Exception:
+                pass
+
+        self._mono_48k_buffer = np.zeros((0,), dtype=np.float32)
+        self._multi_48k_buffer = np.zeros((0, self.channels), dtype=np.float32)
+        self._pending_output = None
+        self._pending_offset = 0
+
+        while True:
+            try:
+                self.output_queue.get_nowait()
+            except queue.Empty:
+                break
+
     def input_callback(self, indata, frames, time, status):
         if status:
             print("Input stream status:", status, file=sys.stderr)
@@ -172,10 +207,7 @@ class AudioController:
         try:
             self.input_queue.put_nowait(indata.copy())
         except queue.Full:
-            try:
-                self.input_queue.get_nowait()
-            except queue.Empty:
-                pass
+            self._drain_queue(self.input_queue)
             try:
                 self.input_queue.put_nowait(indata.copy())
             except queue.Full:
@@ -203,10 +235,15 @@ class AudioController:
             offset += to_copy
 
         with self.lock:
-            vol = self.volume
+            current_vol = self.volume
 
-        if vol != 1.0:
-            np.multiply(outdata, vol, out=outdata)
+        if self.last_volume != current_vol:
+            ramp = np.linspace(self.last_volume, current_vol, frames, dtype=np.float32)[:, None]
+            outdata *= ramp
+            self.last_volume = current_vol
+        elif current_vol != 1.0:
+            outdata *= current_vol
+
         np.clip(outdata, -1.0, 1.0, out=outdata)
 
     def _processing_loop(self):
@@ -252,7 +289,9 @@ class AudioController:
             self._mono_48k_buffer = self._mono_48k_buffer[RNNOISE_BLOCK_SIZE:]
 
             if enabled:
-                processed = self.engines[0].process(block)
+                processed, speech_prob = self.engines[0].process(block)
+                if self.vad_gate_enabled and speech_prob < self.vad_threshold:
+                    processed = np.zeros_like(processed)
             else:
                 processed = block
 
@@ -267,10 +306,7 @@ class AudioController:
             try:
                 self.output_queue.put_nowait(final)
             except queue.Full:
-                try:
-                    self.output_queue.get_nowait()
-                except queue.Empty:
-                    pass
+                self._drain_queue(self.output_queue)
                 try:
                     self.output_queue.put_nowait(final)
                 except queue.Full:
@@ -298,8 +334,16 @@ class AudioController:
 
             if enabled:
                 processed = np.zeros_like(block)
+                speech_probs = []
                 for ch in range(self.channels):
-                    processed[:, ch] = self.engines[ch].process(block[:, ch])
+                    channel_out, speech_prob = self.engines[ch].process(block[:, ch])
+                    processed[:, ch] = channel_out
+                    speech_probs.append(speech_prob)
+
+                avg_speech_prob = float(np.mean(speech_probs))
+                all_below = all(prob < self.vad_threshold for prob in speech_probs)
+                if self.vad_gate_enabled and (avg_speech_prob < self.vad_threshold or all_below):
+                    processed = np.zeros_like(block)
             else:
                 processed = block
 
@@ -317,10 +361,7 @@ class AudioController:
             try:
                 self.output_queue.put_nowait(final)
             except queue.Full:
-                try:
-                    self.output_queue.get_nowait()
-                except queue.Empty:
-                    pass
+                self._drain_queue(self.output_queue)
                 try:
                     self.output_queue.put_nowait(final)
                 except queue.Full:
@@ -329,6 +370,11 @@ class AudioController:
     def toggle_rnnoise(self):
         with self.lock:
             self.rnnoise_enabled = not self.rnnoise_enabled
+            self.reset_state()
+
+    def toggle_vad_gate(self):
+        with self.lock:
+            self.vad_gate_enabled = not self.vad_gate_enabled
 
     def toggle_mono(self):
         with self.lock:
@@ -383,8 +429,9 @@ def render_menu(ctrl: AudioController):
     print(f" Channels: In {ctrl.input_channels}, Out {ctrl.output_channels}")
     print(f" Input Rate: {ctrl.input_rate:.0f}Hz, Output Rate: {ctrl.output_rate:.0f}Hz")
     print(f" [1] RNNoise: {'ON' if ctrl.rnnoise_enabled else 'OFF'}")
-    print(f" [2] Force Mono Mix: {'ON' if ctrl.force_mono else 'OFF'}")
-    print(f" [+] Vol Up   [-] Vol Down")
+    print(f" [2] Noise Gate (VAD): {'ON' if ctrl.vad_gate_enabled else 'OFF'}")
+    print(f" [3] Force Mono Mix: {'ON' if ctrl.force_mono else 'OFF'}")
+    print(f" [+] Volume Up   [-] Volume Down")
     print(f"     Volume: {ctrl.volume:.1f}x")
     print(" [q] Quit")
     print("================================")
@@ -399,6 +446,8 @@ def run_cli(ctrl: AudioController):
         elif choice == '1':
             ctrl.toggle_rnnoise()
         elif choice == '2':
+            ctrl.toggle_vad_gate()
+        elif choice == '3':
             ctrl.toggle_mono()
         elif choice == '+':
             ctrl.adjust_volume(1.0)
