@@ -1,0 +1,27 @@
+# --- Python & Build Artifacts ---
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+build/
+dist/
+*.egg
+.pytest_cache/
+
+# --- Virtual Environments ---
+.venv/
+venv/
+env/
+
+# --- Media & Logs ---
+/lib/
+*.log
+
+# --- OS / System Files ---
+.DS_Store
+
+# --- IDE / Editor Settings ---
+.vscode/
+.idea/
+.project
+.settings/
