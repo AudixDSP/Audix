@@ -1,0 +1,23 @@
+{
+  "application": {"name": "Audix"},
+  "audio": {
+    "target_rate": 48000,
+    "frame_ms": 10,
+    "queue_capacity": 64,
+    "resampler_converter": "sinc_fastest",
+    "stream_dtype": "float32",
+    "stream_latency": "low",
+    "worker_poll_timeout_ms": 100,
+    "output_clip_min": -1.0,
+    "output_clip_max": 1.0
+  },
+  "device": {"host_api_name": "WASAPI"},
+  "dsp": {
+    "rnnoise_enabled": true,
+    "vad_gate_enabled": false,
+    "vad_threshold": 0.3
+  },
+  "engine": {"force_mono": false, "volume": 1.0, "volume_step": 1.0, "volume_min": 0.0},
+  "persistence": {"shutdown_timeout_ms": 2000},
+  "ui": {"clear_screen": true}
+}

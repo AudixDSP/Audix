@@ -20,8 +20,9 @@ def select_devices(device_manager: AudioDeviceManager) -> tuple[int, int]:
     return input_device, output_device
 
 
-def render_menu(engine: AudioEngine) -> None:
-    os.system("cls" if os.name == "nt" else "clear")
+def render_menu(engine: AudioEngine, config) -> None:
+    if config.get("ui", "clear_screen"):
+        os.system("cls" if os.name == "nt" else "clear")
     print("================================\n AUDIO DSP CORE\n================================")
     print(f" Channels: In {engine.input_channels}, Out {engine.output_channels}")
     print(f" Input Rate: {engine.input_rate:.0f}Hz, Output Rate: {engine.output_rate:.0f}Hz")
@@ -32,9 +33,9 @@ def render_menu(engine: AudioEngine) -> None:
     print(f"     Volume: {engine.volume:.1f}x\n [q] Quit\n================================")
 
 
-def run_cli(engine: AudioEngine) -> None:
+def run_cli(engine: AudioEngine, config) -> None:
     while True:
-        render_menu(engine)
+        render_menu(engine, config)
         choice = input("> ").strip().lower()
         if choice == "q":
             return
@@ -45,6 +46,6 @@ def run_cli(engine: AudioEngine) -> None:
         elif choice == "3":
             engine.toggle_mono()
         elif choice == "+":
-            engine.adjust_volume(1.0)
+            engine.adjust_volume(engine.volume_step)
         elif choice == "-":
-            engine.adjust_volume(-1.0)
+            engine.adjust_volume(-engine.volume_step)

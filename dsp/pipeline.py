@@ -9,11 +9,11 @@ from dsp.base_filter import BaseFilter
 class DSPPipeline:
     """Applies an ordered filter chain and evaluates the existing VAD gate."""
 
-    def __init__(self, filters: list[BaseFilter]) -> None:
+    def __init__(self, filters: list[BaseFilter], enabled: bool, vad_gate_enabled: bool, vad_threshold: float) -> None:
         self.filters = filters
-        self.enabled = True
-        self.vad_gate_enabled = False
-        self.vad_threshold = 0.3
+        self.enabled = enabled
+        self.vad_gate_enabled = vad_gate_enabled
+        self.vad_threshold = vad_threshold
 
     def process(self, frame: np.ndarray, far_end_ref=None, apply_vad_gate: bool = True) -> tuple[np.ndarray, list[float]]:
         if not self.enabled:

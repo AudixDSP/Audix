@@ -8,9 +8,13 @@ except ImportError as exc:
 
 
 class AudioDeviceManager:
+    def __init__(self, config) -> None:
+        self._config = config
+
     def get_clean_device_list(self) -> tuple[dict[int, str], dict[int, str]]:
         devices, hostapis = sd.query_devices(), sd.query_hostapis()
-        wasapi_index = next(i for i, api in enumerate(hostapis) if "WASAPI" in api["name"])
+        host_api_name = self._config.get("device", "host_api_name")
+        wasapi_index = next(i for i, api in enumerate(hostapis) if host_api_name in api["name"])
         inputs, outputs = {}, {}
         for index, device in enumerate(devices):
             if device["hostapi"] != wasapi_index:
@@ -35,6 +39,8 @@ class AudioDeviceManager:
         )
 
     def create_streams(self, input_device, output_device, config, input_callback, output_callback):
-        input_stream = sd.InputStream(device=input_device, samplerate=config["input_rate"], blocksize=config["input_block"], dtype="float32", channels=config["in_channels"], callback=input_callback, latency="low")
-        output_stream = sd.OutputStream(device=output_device, samplerate=config["output_rate"], blocksize=config["output_block"], dtype="float32", channels=config["out_channels"], callback=output_callback, latency="low")
+        dtype = self._config.get("audio", "stream_dtype")
+        latency = self._config.get("audio", "stream_latency")
+        input_stream = sd.InputStream(device=input_device, samplerate=config["input_rate"], blocksize=config["input_block"], dtype=dtype, channels=config["in_channels"], callback=input_callback, latency=latency)
+        output_stream = sd.OutputStream(device=output_device, samplerate=config["output_rate"], blocksize=config["output_block"], dtype=dtype, channels=config["out_channels"], callback=output_callback, latency=latency)
         return input_stream, output_stream

@@ -9,20 +9,20 @@ from pathlib import Path
 import numpy as np
 
 from dsp.base_filter import BaseFilter
-from utils.resampler import FRAME_SAMPLES
 
 
 class RNNoiseFilter(BaseFilter):
     """Wrapper for the native RNNoise library using a single canonical frame."""
 
-    def __init__(self) -> None:
+    def __init__(self, frame_samples: int) -> None:
+        self._frame_samples = frame_samples
         self._state = None
         self._load_library()
         self._state = self._fn_create(None)
         if not self._state:
             raise RuntimeError("RNNoise init failed.")
-        self._pcm_in = np.zeros(FRAME_SAMPLES, dtype=np.float32)
-        self._pcm_out = np.zeros(FRAME_SAMPLES, dtype=np.float32)
+        self._pcm_in = np.zeros(self._frame_samples, dtype=np.float32)
+        self._pcm_out = np.zeros(self._frame_samples, dtype=np.float32)
         self._ptr_in = self._pcm_in.ctypes.data_as(ctypes.POINTER(ctypes.c_float))
         self._ptr_out = self._pcm_out.ctypes.data_as(ctypes.POINTER(ctypes.c_float))
 
@@ -53,11 +53,11 @@ class RNNoiseFilter(BaseFilter):
             self._fn_destroy.argtypes, self._fn_destroy.restype = [ctypes.c_void_p], None
 
     def process(self, frame: np.ndarray, far_end_ref=None) -> tuple[np.ndarray, float]:
-        if frame.shape[0] != FRAME_SAMPLES:
-            raise ValueError(f"RNNoise expects {FRAME_SAMPLES} samples, got {frame.shape[0]}")
+        if frame.shape[0] != self._frame_samples:
+            raise ValueError(f"RNNoise expects {self._frame_samples} samples, got {frame.shape[0]}")
         np.multiply(frame, 32767.0, out=self._pcm_in)
         probability = self._fn_process(self._state, self._ptr_out, self._ptr_in)
-        output = np.empty(FRAME_SAMPLES, dtype=np.float32)
+        output = np.empty(self._frame_samples, dtype=np.float32)
         np.multiply(self._pcm_out, 1.0 / 32767.0, out=output)
         return output, float(probability)
 

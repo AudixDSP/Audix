@@ -6,9 +6,6 @@ from typing import Optional
 
 import numpy as np
 
-from utils.resampler import FRAME_SAMPLES
-
-
 class BaseFilter(ABC):
     """Transforms a 480-sample float32 frame, optionally using far-end audio."""
 

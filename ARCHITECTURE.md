@@ -17,6 +17,7 @@ All components within this codebase must strictly observe four non-negotiable ar
 
     project_root/
     ├── ARCHITECTURE.md          # Canonical structural specification
+    ├── config-default.json      # Immutable baseline configuration
     ├── main.py                  # Entry point (Bootstrap & Assembly only)
     ├── core/                    # Physical I/O, Buffering & Bus Routing
     │   ├── engine.py            # Audio loop lifecycle, far-end reference, aux mixing & multi-bus distribution
@@ -30,6 +31,7 @@ All components within this codebase must strictly observe four non-negotiable ar
     │   ├── cli.py               # Asynchronous Terminal User Interface
     │   └── widgets/             # Presentation visualizers and control abstractions
     └── utils/                   # Cross-cutting Infrastructure
+        ├── config.py            # Two-layer configuration and async persistence
         ├── resampler.py         # Boundary Sample Rate Conversion
         └── logger.py            # Non-blocking logging infrastructure
 
@@ -157,3 +159,20 @@ UI controls or real-time meters must never read directly from the live audio buf
 | **Pipeline Processing Dropouts** | Cumulative DSP filter execution time exceeding the 10ms budget[cite: 10]. | Measure per-filter execution time within `dsp/pipeline.py` using high-resolution performance counters[cite: 10]. |
 | **UI Stutter / System Hangs** | UI thread acquiring mutexes shared with the processing thread[cite: 10]. | Audit parameter mutators; ensure UI communicates state updates asynchronously via lock-free atomic setters[cite: 10]. |
 | **AEC Reference Desynchronization** | Loopback ring buffer overrun/underrun due to clock drift between input and output hardware. | Verify buffer alignment between primary mic buffer and loopback buffer in `core/buffer.py`. |
+
+---
+
+## 7. Two-Layer Configuration Architecture
+
+Configuration is owned by `utils/config.py` and has exactly two layers:
+
+1. `config-default.json` is the immutable baseline shipped beside the application (or unpacked by PyInstaller).
+2. The writable platform-specific `config.json` is an optional user override. Its location is `%APPDATA%/Audix/config.json` on Windows, `~/Library/Application Support/Audix/config.json` on macOS, and `$XDG_CONFIG_HOME/Audix/config.json` (defaulting to `~/.config`) on Linux.
+
+`ConfigManager.load()` resolves the bundled location, reads and deep-merges both layers, and validates the non-negotiable canonical format (48 kHz, 10 ms) **once in `main.py` before endpoint discovery or stream construction**. The resulting manager is then injected into the device manager, engine, DSP pipeline, and CLI. Components must not introduce local configuration defaults; `config-default.json` is the only default-value source.
+
+### Runtime Mutation and Persistence
+
+The UI calls engine control methods, which update `ConfigManager` using dotted setting paths. `ConfigManager` synchronously notifies its in-memory subscribers, so the engine and pipeline receive scalar/atomic parameter changes immediately. The same operation places a snapshot on the bounded configuration persistence queue. A dedicated `config-persist` worker writes the user `config.json` asynchronously using replace-on-complete file updates; slow disk I/O therefore cannot delay UI mutation or audio processing.
+
+Audio callbacks and the DSP/core worker threads never read configuration files, write configuration files, or call `ConfigManager.get()` as part of frame processing. They consume only the state copied into their pre-existing fields during startup or an immediate runtime mutation. The application flushes the persistence worker during normal shutdown after streams have stopped.

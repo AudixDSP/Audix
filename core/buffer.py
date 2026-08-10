@@ -10,7 +10,7 @@ T = TypeVar("T")
 class BoundedFrameQueue(Generic[T]):
     """A bounded queue that drops stale frames instead of blocking producers."""
 
-    def __init__(self, capacity: int = 64) -> None:
+    def __init__(self, capacity: int) -> None:
         self._queue: queue.Queue[T] = queue.Queue(maxsize=capacity)
 
     def put_latest(self, item: T) -> bool:

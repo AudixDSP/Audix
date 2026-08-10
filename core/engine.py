@@ -9,34 +9,43 @@ import numpy as np
 from core.buffer import BoundedFrameQueue
 from dsp.filters import RNNoiseFilter
 from dsp.pipeline import DSPPipeline
-from utils.resampler import FRAME_SAMPLES, TARGET_RATE, StreamingResampler
+from utils.resampler import StreamingResampler
 
 
 class AudioEngine:
     """Owns audio transport; DSP remains isolated in :class:`DSPPipeline`."""
 
-    def __init__(self, in_channels: int, out_channels: int, input_rate: float, output_rate: float,
-                 input_block: int, output_block: int) -> None:
-        self.input_channels, self.output_channels = in_channels, out_channels
-        self.channels = min(in_channels, out_channels)
-        self.input_rate, self.output_rate = float(input_rate), float(output_rate)
-        self.input_block, self.output_block = input_block, output_block
-        self._control_lock = threading.Lock()
-        self.volume = self.last_volume = 1.0
-        self.force_mono = False
+    def __init__(self, stream_config: dict, config) -> None:
+        self._config = config
+        self.input_channels, self.output_channels = stream_config["in_channels"], stream_config["out_channels"]
+        self.channels = min(self.input_channels, self.output_channels)
+        self.input_rate, self.output_rate = float(stream_config["input_rate"]), float(stream_config["output_rate"])
+        self.input_block, self.output_block = stream_config["input_block"], stream_config["output_block"]
+        self._target_rate = config.get("audio", "target_rate")
+        self._frame_samples = self._target_rate * config.get("audio", "frame_ms") // 1000
+        self._worker_poll_timeout = config.get("audio", "worker_poll_timeout_ms") / 1000
+        self._clip_min = config.get("audio", "output_clip_min")
+        self._clip_max = config.get("audio", "output_clip_max")
+        self.volume = self.last_volume = config.get("engine", "volume")
+        self.force_mono = config.get("engine", "force_mono")
         # The output stream has a fixed block size, so gain-ramp scratch space is
         # allocated once at boot rather than in the callback.
-        self._ramp_positions = np.arange(output_block, dtype=np.float32)
-        self._volume_ramp = np.empty((output_block, 1), dtype=np.float32)
+        self._ramp_positions = np.arange(self.output_block, dtype=np.float32)
+        self._volume_ramp = np.empty((self.output_block, 1), dtype=np.float32)
         # Each channel has independent RNNoise state; each pipeline remains an extensible chain.
-        self._pipelines = [DSPPipeline([RNNoiseFilter()]) for _ in range(max(1, self.channels))]
-        self._input_resampler = StreamingResampler(self.channels or 1)
-        self._output_resampler = StreamingResampler(self.channels or 1)
-        self._mono_input_resampler = StreamingResampler(1)
-        self._mono_output_resampler = StreamingResampler(1)
-        self._input_to_48k, self._48k_to_output = TARGET_RATE / self.input_rate, self.output_rate / TARGET_RATE
-        self.input_queue: BoundedFrameQueue[np.ndarray | None] = BoundedFrameQueue()
-        self.output_queue: BoundedFrameQueue[np.ndarray] = BoundedFrameQueue()
+        self._pipelines = [DSPPipeline(
+            [RNNoiseFilter(self._frame_samples)], config.get("dsp", "rnnoise_enabled"),
+            config.get("dsp", "vad_gate_enabled"), config.get("dsp", "vad_threshold")
+        ) for _ in range(max(1, self.channels))]
+        converter = config.get("audio", "resampler_converter")
+        self._input_resampler = StreamingResampler(self.channels or 1, converter)
+        self._output_resampler = StreamingResampler(self.channels or 1, converter)
+        self._mono_input_resampler = StreamingResampler(1, converter)
+        self._mono_output_resampler = StreamingResampler(1, converter)
+        self._input_to_48k, self._48k_to_output = self._target_rate / self.input_rate, self.output_rate / self._target_rate
+        capacity = config.get("audio", "queue_capacity")
+        self.input_queue: BoundedFrameQueue[np.ndarray | None] = BoundedFrameQueue(capacity)
+        self.output_queue: BoundedFrameQueue[np.ndarray] = BoundedFrameQueue(capacity)
         self._mono_buffer = np.zeros(0, dtype=np.float32)
         self._multi_buffer = np.zeros((0, self.channels), dtype=np.float32)
         self._pending_output: np.ndarray | None = None
@@ -44,7 +53,24 @@ class AudioEngine:
         self.running = threading.Event()
         self.running.set()
         self.worker = threading.Thread(target=self._processing_loop, name="audio-core", daemon=True)
+        config.subscribe(self._apply_config_change)
         self.worker.start()
+
+    def _apply_config_change(self, path: str, value) -> None:
+        """Copy UI mutations into callback/DSP-owned scalar state without I/O."""
+        if path == "engine.volume":
+            self.volume = value
+        elif path == "engine.force_mono":
+            self.force_mono = value
+        elif path == "dsp.rnnoise_enabled":
+            for pipeline in self._pipelines:
+                pipeline.enabled = value
+        elif path == "dsp.vad_gate_enabled":
+            for pipeline in self._pipelines:
+                pipeline.vad_gate_enabled = value
+        elif path == "dsp.vad_threshold":
+            for pipeline in self._pipelines:
+                pipeline.vad_threshold = value
 
     # The callbacks only transfer audio to/from bounded queues; they never run DSP.
     def input_callback(self, indata, frames, time, status) -> None:
@@ -80,20 +106,19 @@ class AudioEngine:
                 # stream. Preserve audio rather than allocating a temporary ramp.
                 outdata *= volume
             self.last_volume = volume
-        elif volume != 1.0:
+        elif volume != 1.0:  # Unity gain is an arithmetic identity, not a setting.
             outdata *= volume
-        np.clip(outdata, -1.0, 1.0, out=outdata)
+        np.clip(outdata, self._clip_min, self._clip_max, out=outdata)
 
     def _processing_loop(self) -> None:
         while self.running.is_set() or not self.input_queue.empty():
             try:
-                chunk = self.input_queue.get(timeout=0.1)
+                chunk = self.input_queue.get(timeout=self._worker_poll_timeout)
             except queue.Empty:
                 continue
             if chunk is None:
                 break
-            with self._control_lock:
-                mono = self.force_mono or self.input_channels == 1 or self.output_channels == 1
+            mono = self.force_mono or self.input_channels == 1 or self.output_channels == 1
             if mono:
                 self._process_mono(chunk)
             else:
@@ -101,20 +126,20 @@ class AudioEngine:
 
     def _process_mono(self, chunk: np.ndarray) -> None:
         mono = chunk[:, 0] if self.input_channels == 1 else np.mean(chunk, axis=1, dtype=np.float32)
-        samples = self._mono_input_resampler.process(mono[:, None], self._input_to_48k)[:, 0] if self.input_rate != TARGET_RATE else mono
+        samples = self._mono_input_resampler.process(mono[:, None], self._input_to_48k)[:, 0] if self.input_rate != self._target_rate else mono
         self._mono_buffer = np.concatenate((self._mono_buffer, samples))
-        while self._mono_buffer.shape[0] >= FRAME_SAMPLES:
-            frame, self._mono_buffer = self._mono_buffer[:FRAME_SAMPLES], self._mono_buffer[FRAME_SAMPLES:]
+        while self._mono_buffer.shape[0] >= self._frame_samples:
+            frame, self._mono_buffer = self._mono_buffer[:self._frame_samples], self._mono_buffer[self._frame_samples:]
             processed, _ = self._pipelines[0].process(frame)
-            native = self._mono_output_resampler.process(processed[:, None], self._48k_to_output)[:, 0] if self.output_rate != TARGET_RATE else processed
+            native = self._mono_output_resampler.process(processed[:, None], self._48k_to_output)[:, 0] if self.output_rate != self._target_rate else processed
             self.output_queue.put_latest(np.broadcast_to(native[:, None], (native.shape[0], self.output_channels)).astype(np.float32))
 
     def _process_multi(self, chunk: np.ndarray) -> None:
         incoming = chunk[:, :self.channels]
-        samples = self._input_resampler.process(incoming, self._input_to_48k) if self.input_rate != TARGET_RATE else incoming
+        samples = self._input_resampler.process(incoming, self._input_to_48k) if self.input_rate != self._target_rate else incoming
         self._multi_buffer = np.concatenate((self._multi_buffer, samples), axis=0)
-        while self._multi_buffer.shape[0] >= FRAME_SAMPLES:
-            frame, self._multi_buffer = self._multi_buffer[:FRAME_SAMPLES], self._multi_buffer[FRAME_SAMPLES:]
+        while self._multi_buffer.shape[0] >= self._frame_samples:
+            frame, self._multi_buffer = self._multi_buffer[:self._frame_samples], self._multi_buffer[self._frame_samples:]
             processed, probabilities = np.empty_like(frame), []
             for channel in range(self.channels):
                 processed[:, channel], channel_probabilities = self._pipelines[channel].process(
@@ -125,7 +150,7 @@ class AudioEngine:
                 average_probability = float(np.mean(probabilities))
                 if average_probability < self.vad_threshold or all(value < self.vad_threshold for value in probabilities):
                     processed.fill(0.0)
-            native = self._output_resampler.process(processed, self._48k_to_output) if self.output_rate != TARGET_RATE else processed
+            native = self._output_resampler.process(processed, self._48k_to_output) if self.output_rate != self._target_rate else processed
             final = np.zeros((native.shape[0], self.output_channels), dtype=np.float32)
             final[:, :self.channels] = native
             if self.output_channels > self.channels:
@@ -144,6 +169,10 @@ class AudioEngine:
     def vad_threshold(self) -> float:
         return self._pipelines[0].vad_threshold
 
+    @property
+    def volume_step(self) -> float:
+        return self._config.get("engine", "volume_step")
+
     def reset_state(self) -> None:
         for pipeline in self._pipelines:
             pipeline.reset()
@@ -153,25 +182,18 @@ class AudioEngine:
         self.output_queue.clear()
 
     def toggle_rnnoise(self) -> None:
-        with self._control_lock:
-            enabled = not self._pipelines[0].enabled
-            for pipeline in self._pipelines:
-                pipeline.enabled = enabled
+        enabled = not self.rnnoise_enabled
+        self._config.set("dsp.rnnoise_enabled", enabled)
         self.reset_state()
 
     def toggle_vad_gate(self) -> None:
-        with self._control_lock:
-            enabled = not self._pipelines[0].vad_gate_enabled
-            for pipeline in self._pipelines:
-                pipeline.vad_gate_enabled = enabled
+        self._config.set("dsp.vad_gate_enabled", not self.vad_gate_enabled)
 
     def toggle_mono(self) -> None:
-        with self._control_lock:
-            self.force_mono = not self.force_mono
+        self._config.set("engine.force_mono", not self.force_mono)
 
     def adjust_volume(self, delta: float) -> None:
-        with self._control_lock:
-            self.volume = max(0.0, self.volume + delta)
+        self._config.set("engine.volume", max(self._config.get("engine", "volume_min"), self.volume + delta))
 
     def stop(self) -> None:
         self.running.clear()
