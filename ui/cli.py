@@ -23,20 +23,41 @@ MENU_FEATURES = (
 
 def select_devices(device_manager: AudioDeviceManager) -> tuple[int, int]:
     inputs, outputs = device_manager.get_clean_device_list()
+    if not inputs:
+        raise RuntimeError("No suitable audio input devices found.")
+    if not outputs:
+        raise RuntimeError("No suitable audio output devices found.")
+
     print("\n--- Devices ---\nINPUTS:")
     for index, name in inputs.items():
         print(f" [{index}] {name}")
-    input_device = int(input("\nSelect Input ID: "))
+    while True:
+        try:
+            input_device = int(input("\nSelect Input ID: ").strip())
+            if input_device in inputs:
+                break
+            print(f"Invalid selection. Please choose an ID from the list: {list(inputs.keys())}")
+        except ValueError:
+            print("Please enter a valid numeric device ID.")
+
     print("\nOUTPUTS:")
     for index, name in outputs.items():
         print(f" [{index}] {name}")
-    output_device = int(input("Select Output ID: "))
+    while True:
+        try:
+            output_device = int(input("Select Output ID: ").strip())
+            if output_device in outputs:
+                break
+            print(f"Invalid selection. Please choose an ID from the list: {list(outputs.keys())}")
+        except ValueError:
+            print("Please enter a valid numeric device ID.")
+
     return input_device, output_device
 
 
 def render_menu(engine: AudioEngine, config) -> None:
     if config.get("ui", "clear_screen"):
-        os.system("cls" if os.name == "nt" else "clear")
+        print("\033[H\033[2J", end="")
     print("================================\n AUDIO DSP CORE\n================================")
     print(f" Channels: In {engine.input_channels}, Out {engine.output_channels}")
     print(f" Input Rate: {engine.input_rate:.0f}Hz, Output Rate: {engine.output_rate:.0f}Hz")

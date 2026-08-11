@@ -39,27 +39,56 @@ class DSPPipeline:
                 self.vad_gate_enabled = dsp_val.get("vad_gate_enabled", self.vad_gate_enabled)
                 self.vad_threshold = dsp_val.get("vad_threshold", self.vad_threshold)
             for audio_filter in self.filters:
-                audio_filter.on_config_changed(path, value)
+                lock = getattr(audio_filter, "_lock", None)
+                if lock:
+                    with lock:
+                        audio_filter.on_config_changed(path, value)
+                else:
+                    audio_filter.on_config_changed(path, value)
             return
         if path == "dsp.vad_gate_enabled": self.vad_gate_enabled = value
         elif path == "dsp.vad_threshold": self.vad_threshold = value
         for audio_filter in self.filters:
-            audio_filter.on_config_changed(path, value)
+            lock = getattr(audio_filter, "_lock", None)
+            if lock:
+                with lock:
+                    audio_filter.on_config_changed(path, value)
+            else:
+                audio_filter.on_config_changed(path, value)
 
     def process(self, frame: np.ndarray, far_end_ref=None, apply_vad_gate: bool = True) -> tuple[np.ndarray, float | None]:
         result, probability, has_probability = frame, 0.0, False
         for audio_filter in self.filters:
-            result, filter_probability = audio_filter.process(result, far_end_ref)
+            # Acquire per-filter lock if present to avoid concurrent mutations
+            lock = getattr(audio_filter, "_lock", None)
+            if lock:
+                with lock:
+                    result, filter_probability = audio_filter.process(result, far_end_ref)
+            else:
+                result, filter_probability = audio_filter.process(result, far_end_ref)
             if isinstance(audio_filter, RNNoiseFilter) and audio_filter.enabled:
                 probability, has_probability = filter_probability, True
         if apply_vad_gate and self.vad_gate_enabled and has_probability and probability < self.vad_threshold:
-            result.fill(0.0)
+            # Always allocate a fresh zero frame; mutating `result` would corrupt the
+            # filter's shared pre-allocated output buffer for the next frame, and
+            # mutating `frame` would corrupt the caller's input buffer.
+            result = np.zeros_like(frame)
         return result, probability if has_probability else None
 
     def reset(self) -> None:
         for audio_filter in self.filters:
-            audio_filter.reset()
+            lock = getattr(audio_filter, "_lock", None)
+            if lock:
+                with lock:
+                    audio_filter.reset()
+            else:
+                audio_filter.reset()
 
     def close(self) -> None:
         for audio_filter in self.filters:
-            audio_filter.close()
+            lock = getattr(audio_filter, "_lock", None)
+            if lock:
+                with lock:
+                    audio_filter.close()
+            else:
+                audio_filter.close()

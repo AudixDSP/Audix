@@ -16,15 +16,20 @@ class SoftLimiter(PreallocatedFrameFilter):
         self._set_release(settings["release_ms"])
 
     def _set_threshold(self, threshold: float) -> None:
-        if not 0.0 < threshold <= 1.0:
-            raise ValueError("limiter.threshold must be in (0, 1].")
-        self.threshold = threshold
+        self.threshold = max(0.01, min(float(threshold), 0.999))
 
     def _set_release(self, release_ms: float) -> None:
-        self.release_ms = release_ms
-        self._release = math.exp(-1.0 / max(1.0, release_ms * self.sample_rate / 1000.0))
+        self.release_ms = float(release_ms)
+        self._release = math.exp(-1.0 / max(1.0, self.release_ms * self.sample_rate / 1000.0))
 
-    def on_config_changed(self, path, value) -> None:
+    def on_config_changed(self, path: str, value) -> None:
+        if path == "":
+            if isinstance(value, dict) and "dsp" in value and "limiter" in value["dsp"]:
+                lim = value["dsp"]["limiter"]
+                self.enabled = lim.get("enabled", self.enabled)
+                self._set_threshold(lim.get("threshold", self.threshold))
+                self._set_release(lim.get("release_ms", self.release_ms))
+            return
         if path == "dsp.limiter.enabled":
             self.enabled = value
         elif path == "dsp.limiter.threshold":

@@ -16,15 +16,31 @@ class DeEsser(PreallocatedFrameFilter):
         self._configure(settings)
 
     def _configure(self, settings) -> None:
-        self.low_hz, self.high_hz, self.threshold_db, self.ratio, self.attack_ms, self.release_ms = (settings["low_hz"], settings["high_hz"], settings["threshold_db"], settings["ratio"], settings["attack_ms"], settings["release_ms"])
-        center = math.sqrt(self.low_hz * self.high_hz); q = center / (self.high_hz - self.low_hz)
-        omega = 2.0 * math.pi * center / self.sample_rate; alpha = math.sin(omega) / (2.0 * q); scale = 1.0 / (1.0 + alpha)
+        self.low_hz = max(100.0, float(settings["low_hz"]))
+        self.high_hz = max(self.low_hz + 10.0, float(settings["high_hz"]))
+        self.threshold_db = float(settings["threshold_db"])
+        self.ratio = max(1.01, float(settings["ratio"]))
+        self.attack_ms = float(settings["attack_ms"])
+        self.release_ms = float(settings["release_ms"])
+
+        center = math.sqrt(self.low_hz * self.high_hz)
+        q = center / (self.high_hz - self.low_hz)
+        omega = 2.0 * math.pi * center / self.sample_rate
+        alpha = math.sin(omega) / (2.0 * q)
+        scale = 1.0 / (1.0 + alpha)
         self._b0, self._b2, self._a1, self._a2 = alpha * scale, -alpha * scale, -2.0 * math.cos(omega) * scale, (1.0 - alpha) * scale
         self._threshold = 10.0 ** (self.threshold_db / 20.0)
         self._ratio_exponent = 1.0 / self.ratio - 1.0
-        self._attack = math.exp(-1.0 / max(1.0, self.attack_ms * self.sample_rate / 1000.0)); self._release = math.exp(-1.0 / max(1.0, self.release_ms * self.sample_rate / 1000.0))
+        self._attack = math.exp(-1.0 / max(1.0, self.attack_ms * self.sample_rate / 1000.0))
+        self._release = math.exp(-1.0 / max(1.0, self.release_ms * self.sample_rate / 1000.0))
 
     def on_config_changed(self, path, value) -> None:
+        if path == "":
+            if isinstance(value, dict) and "dsp" in value and "deesser" in value["dsp"]:
+                de = value["dsp"]["deesser"]
+                self.enabled = de.get("enabled", self.enabled)
+                self._configure(de)
+            return
         if path == "dsp.deesser.enabled": self.enabled = value; return
         if path.startswith("dsp.deesser."):
             settings = {key: getattr(self, key) for key in ("low_hz", "high_hz", "threshold_db", "ratio", "attack_ms", "release_ms")}
@@ -41,7 +57,7 @@ class DeEsser(PreallocatedFrameFilter):
                 power = band * band
                 envelope_coefficient = self._attack if power > self._band_power[channel] else self._release
                 self._band_power[channel] = power + envelope_coefficient * (self._band_power[channel] - power)
-                level = math.sqrt(self._band_power[channel])
+                level = math.sqrt(max(0.0, float(self._band_power[channel])))
                 desired = (level / self._threshold) ** self._ratio_exponent if level > self._threshold else 1.0
                 coefficient = self._attack if desired < self._gain[channel] else self._release
                 self._gain[channel] = desired + coefficient * (self._gain[channel] - desired)

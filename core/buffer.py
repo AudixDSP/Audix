@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import queue
+import threading
 from typing import Generic, TypeVar
 
 T = TypeVar("T")
@@ -12,16 +13,18 @@ class BoundedFrameQueue(Generic[T]):
 
     def __init__(self, capacity: int) -> None:
         self._queue: queue.Queue[T] = queue.Queue(maxsize=capacity)
+        self._lock = threading.Lock()
 
     def put_latest(self, item: T) -> bool:
-        try:
-            self._queue.put_nowait(item)
-            return True
-        except queue.Full:
-            try:
-                self._queue.get_nowait()
-            except queue.Empty:
-                return False
+        # Use lock to make put_latest atomic relative to other producers/consumers
+        # using the same queue object. The underlying Queue methods are thread-safe
+        # but we need to implement "drop oldest" semantics atomically.
+        with self._lock:
+            if self._queue.full():
+                try:
+                    self._queue.get_nowait()
+                except queue.Empty:
+                    pass
             try:
                 self._queue.put_nowait(item)
                 return True

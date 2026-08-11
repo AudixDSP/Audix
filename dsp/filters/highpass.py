@@ -15,7 +15,9 @@ class HighPassFilter(PreallocatedFrameFilter):
         self._z2 = np.zeros(channels, dtype=np.float32)
         self._set_coefficients(settings["cutoff_hz"], settings["q"])
 
-    def _set_coefficients(self, cutoff_hz, q) -> None:
+    def _set_coefficients(self, cutoff_hz: float, q: float) -> None:
+        cutoff_hz = max(10.0, min(float(cutoff_hz), self.sample_rate * 0.49))
+        q = max(0.1, min(float(q), 10.0))
         omega = 2.0 * math.pi * cutoff_hz / self.sample_rate
         alpha = math.sin(omega) / (2.0 * q)
         cosine = math.cos(omega)
@@ -24,7 +26,13 @@ class HighPassFilter(PreallocatedFrameFilter):
         self._a1, self._a2 = -2.0 * cosine * scale, (1.0 - alpha) * scale
         self.cutoff_hz, self.q = cutoff_hz, q
 
-    def on_config_changed(self, path, value) -> None:
+    def on_config_changed(self, path: str, value) -> None:
+        if path == "":
+            if isinstance(value, dict) and "dsp" in value and "highpass" in value["dsp"]:
+                hp = value["dsp"]["highpass"]
+                self.enabled = hp.get("enabled", self.enabled)
+                self._set_coefficients(hp.get("cutoff_hz", self.cutoff_hz), hp.get("q", self.q))
+            return
         if path == "dsp.highpass.enabled": self.enabled = value
         elif path == "dsp.highpass.cutoff_hz": self._set_coefficients(value, self.q)
         elif path == "dsp.highpass.q": self._set_coefficients(self.cutoff_hz, value)

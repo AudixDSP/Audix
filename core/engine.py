@@ -125,44 +125,12 @@ class AudioEngine:
             else:
                 self._process_multi(chunk)
 
-    def _process_mono(self, chunk: np.ndarray) -> None:
-        mono = chunk[:, 0] if self.input_channels == 1 else np.mean(chunk, axis=1, dtype=np.float32)
-        samples = self._mono_input_resampler.process(mono[:, None], self._input_to_48k)[:, 0] if self.input_rate != self._target_rate else mono
-        self._mono_buffer = np.concatenate((self._mono_buffer, samples))
-        while self._mono_buffer.shape[0] >= self._frame_samples:
-            frame, self._mono_buffer = self._mono_buffer[:self._frame_samples], self._mono_buffer[self._frame_samples:]
-            processed, _ = self._pipelines[0].process(frame)
-            native = self._mono_output_resampler.process(processed[:, None], self._48k_to_output)[:, 0] if self.output_rate != self._target_rate else processed
-            self.output_queue.put_latest(np.broadcast_to(native[:, None], (native.shape[0], self.output_channels)).astype(np.float32))
-
-    def _process_multi(self, chunk: np.ndarray) -> None:
-        incoming = chunk[:, :self.channels]
-        samples = self._input_resampler.process(incoming, self._input_to_48k) if self.input_rate != self._target_rate else incoming
-        self._multi_buffer = np.concatenate((self._multi_buffer, samples), axis=0)
-        while self._multi_buffer.shape[0] >= self._frame_samples:
-            frame, self._multi_buffer = self._multi_buffer[:self._frame_samples], self._multi_buffer[self._frame_samples:]
-            processed, probability_sum, probability_count = np.empty_like(frame), 0.0, 0
-            for channel in range(self.channels):
-                processed[:, channel], probability = self._pipelines[channel].process(
-                    frame[:, channel], apply_vad_gate=False
-                )
-                if probability is not None:
-                    probability_sum += probability
-                    probability_count += 1
-            if self.vad_gate_enabled and probability_count:
-                average_probability = probability_sum / probability_count
-                if average_probability < self.vad_threshold:
-                    processed.fill(0.0)
-            native = self._output_resampler.process(processed, self._48k_to_output) if self.output_rate != self._target_rate else processed
-            final = np.zeros((native.shape[0], self.output_channels), dtype=np.float32)
-            final[:, :self.channels] = native
-            if self.output_channels > self.channels:
-                final[:, self.channels:] = final[:, :1]
-            self.output_queue.put_latest(final)
-
     @property
     def rnnoise_enabled(self) -> bool:
-        return self._pipelines[0].filters[3].enabled
+        for audio_filter in self._pipelines[0].filters:
+            if isinstance(audio_filter, RNNoiseFilter):
+                return audio_filter.enabled
+        return False
 
     @property
     def vad_gate_enabled(self) -> bool:
@@ -175,6 +143,67 @@ class AudioEngine:
     @property
     def volume_step(self) -> float:
         return self._config.get("engine", "volume_step")
+
+    def _process_mono(self, chunk: np.ndarray) -> None:
+        if self.input_channels == 1:
+            mono = chunk[:, 0]
+        else:
+            mono = np.mean(chunk, axis=1, dtype=np.float32)
+
+        if self.input_rate != self._target_rate:
+            samples = self._mono_input_resampler.process(mono[:, None], self._input_to_48k)[:, 0]
+        else:
+            samples = mono
+
+        self._mono_buffer = np.concatenate((self._mono_buffer, samples)) if self._mono_buffer.size > 0 else samples
+        while self._mono_buffer.shape[0] >= self._frame_samples:
+            frame = self._mono_buffer[:self._frame_samples]
+            self._mono_buffer = self._mono_buffer[self._frame_samples:]
+            processed, _ = self._pipelines[0].process(frame)
+            if self.output_rate != self._target_rate:
+                native = self._mono_output_resampler.process(processed[:, None], self._48k_to_output)[:, 0]
+            else:
+                native = processed
+            if self.output_channels == 1:
+                self.output_queue.put_latest(native[:, None].astype(np.float32, copy=False))
+            else:
+                out_frame = np.empty((native.shape[0], self.output_channels), dtype=np.float32)
+                out_frame[:, :] = native[:, None]
+                self.output_queue.put_latest(out_frame)
+
+    def _process_multi(self, chunk: np.ndarray) -> None:
+        incoming = chunk[:, :self.channels]
+        if self.input_rate != self._target_rate:
+            samples = self._input_resampler.process(incoming, self._input_to_48k)
+        else:
+            samples = incoming
+
+        self._multi_buffer = np.concatenate((self._multi_buffer, samples), axis=0) if self._multi_buffer.size > 0 else samples
+        while self._multi_buffer.shape[0] >= self._frame_samples:
+            frame = self._multi_buffer[:self._frame_samples]
+            self._multi_buffer = self._multi_buffer[self._frame_samples:]
+            processed = np.empty_like(frame)
+            probability_sum, probability_count = 0.0, 0
+            for channel in range(self.channels):
+                processed[:, channel], probability = self._pipelines[channel].process(
+                    frame[:, channel], apply_vad_gate=False
+                )
+                if probability is not None:
+                    probability_sum += probability
+                    probability_count += 1
+            if self.vad_gate_enabled and probability_count:
+                average_probability = probability_sum / probability_count
+                if average_probability < self.vad_threshold:
+                    processed.fill(0.0)
+            if self.output_rate != self._target_rate:
+                native = self._output_resampler.process(processed, self._48k_to_output)
+            else:
+                native = processed
+            final = np.empty((native.shape[0], self.output_channels), dtype=np.float32)
+            final[:, :self.channels] = native
+            if self.output_channels > self.channels:
+                final[:, self.channels:] = final[:, :1]
+            self.output_queue.put_latest(final)
 
     def reset_state(self) -> None:
         for pipeline in self._pipelines:

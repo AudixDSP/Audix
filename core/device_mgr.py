@@ -14,10 +14,13 @@ class AudioDeviceManager:
     def get_clean_device_list(self) -> tuple[dict[int, str], dict[int, str]]:
         devices, hostapis = sd.query_devices(), sd.query_hostapis()
         host_api_name = self._config.get("device", "host_api_name")
-        wasapi_index = next(i for i, api in enumerate(hostapis) if host_api_name in api["name"])
+        target_api_index = next(
+            (i for i, api in enumerate(hostapis) if host_api_name.lower() in api["name"].lower()),
+            None
+        )
         inputs, outputs = {}, {}
         for index, device in enumerate(devices):
-            if device["hostapi"] != wasapi_index:
+            if target_api_index is not None and device["hostapi"] != target_api_index:
                 continue
             if device["max_input_channels"] > 0:
                 inputs[index] = device["name"]
@@ -26,7 +29,10 @@ class AudioDeviceManager:
         return inputs, outputs
 
     def get_stream_config(self, input_device: int, output_device: int, frame_ms: int) -> dict:
-        input_info, output_info = sd.query_devices(input_device), sd.query_devices(output_device)
+        try:
+            input_info, output_info = sd.query_devices(input_device), sd.query_devices(output_device)
+        except Exception as exc:
+            raise ValueError(f"Failed to query selected audio devices ({input_device}, {output_device}): {exc}") from exc
         input_channels, output_channels = int(input_info["max_input_channels"]), int(output_info["max_output_channels"])
         if not input_channels or not output_channels:
             raise ValueError("Selected devices must have at least one channel.")
@@ -41,6 +47,16 @@ class AudioDeviceManager:
     def create_streams(self, input_device, output_device, config, input_callback, output_callback):
         dtype = self._config.get("audio", "stream_dtype")
         latency = self._config.get("audio", "stream_latency")
-        input_stream = sd.InputStream(device=input_device, samplerate=config["input_rate"], blocksize=config["input_block"], dtype=dtype, channels=config["in_channels"], callback=input_callback, latency=latency)
-        output_stream = sd.OutputStream(device=output_device, samplerate=config["output_rate"], blocksize=config["output_block"], dtype=dtype, channels=config["out_channels"], callback=output_callback, latency=latency)
+        input_stream = sd.InputStream(
+            device=input_device, samplerate=config["input_rate"], blocksize=config["input_block"],
+            dtype=dtype, channels=config["in_channels"], callback=input_callback, latency=latency
+        )
+        try:
+            output_stream = sd.OutputStream(
+                device=output_device, samplerate=config["output_rate"], blocksize=config["output_block"],
+                dtype=dtype, channels=config["out_channels"], callback=output_callback, latency=latency
+            )
+        except Exception:
+            input_stream.close()
+            raise
         return input_stream, output_stream

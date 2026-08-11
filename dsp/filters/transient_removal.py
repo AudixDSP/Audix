@@ -22,6 +22,12 @@ class TransientRemoval(PreallocatedFrameFilter):
         self._minimum_gain = 10.0 ** (-self.max_attenuation_db / 20.0)
 
     def on_config_changed(self, path, value) -> None:
+        if path == "":
+            if isinstance(value, dict) and "dsp" in value and "transient_removal" in value["dsp"]:
+                tr = value["dsp"]["transient_removal"]
+                self.enabled = tr.get("enabled", self.enabled)
+                self._configure(tr)
+            return
         if path == "dsp.transient_removal.enabled": self.enabled = value; return
         if path.startswith("dsp.transient_removal."):
             settings = {key: getattr(self, key) for key in ("attack_ms", "release_ms", "threshold_ratio", "rms_window_ms", "max_attenuation_db")}
@@ -35,7 +41,7 @@ class TransientRemoval(PreallocatedFrameFilter):
             for channel in range(self.channels):
                 sample = matrix[index, channel]
                 self._rms_squared[channel] = self._rms_response * self._rms_squared[channel] + (1.0 - self._rms_response) * sample * sample
-                rms = math.sqrt(self._rms_squared[channel])
+                rms = math.sqrt(max(0.0, float(self._rms_squared[channel])))
                 desired = max(self._minimum_gain, min(1.0, self.threshold_ratio * rms / abs(sample))) if abs(sample) > 1e-8 else 1.0
                 coefficient = self._attack if desired < self._gain[channel] else self._release
                 self._gain[channel] = desired + coefficient * (self._gain[channel] - desired)

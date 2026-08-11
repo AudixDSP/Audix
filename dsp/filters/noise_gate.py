@@ -25,6 +25,12 @@ class SmartNoiseGate(PreallocatedFrameFilter):
         self._hold_samples = int(self.hold_ms * self.sample_rate / 1000.0)
 
     def on_config_changed(self, path, value) -> None:
+        if path == "":
+            if isinstance(value, dict) and "dsp" in value and "noise_gate" in value["dsp"]:
+                ng = value["dsp"]["noise_gate"]
+                self.enabled = ng.get("enabled", self.enabled)
+                self._configure(ng)
+            return
         if path == "dsp.noise_gate.enabled": self.enabled = value; return
         if path.startswith("dsp.noise_gate."):
             settings = {"threshold_db": self.threshold_db, "floor_db": self.floor_db, "attack_ms": self.attack_ms, "hold_ms": self.hold_ms, "release_ms": self.release_ms}
@@ -41,7 +47,7 @@ class SmartNoiseGate(PreallocatedFrameFilter):
                 power = sample * sample
                 detector_coefficient = self._attack if power > self._rms_squared[channel] else self._release
                 self._rms_squared[channel] = power + detector_coefficient * (self._rms_squared[channel] - power)
-                if math.sqrt(self._rms_squared[channel]) >= self._threshold:
+                if math.sqrt(max(0.0, float(self._rms_squared[channel]))) >= self._threshold:
                     self._hold[channel] = self._hold_samples; target = 1.0; coefficient = self._attack
                 elif self._hold[channel] > 0:
                     self._hold[channel] -= 1; target = 1.0; coefficient = self._attack

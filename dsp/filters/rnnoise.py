@@ -9,6 +9,7 @@ from pathlib import Path
 import numpy as np
 
 from dsp.base_filter import BaseFilter
+import threading
 
 
 class RNNoiseFilter(BaseFilter):
@@ -17,9 +18,14 @@ class RNNoiseFilter(BaseFilter):
     def __init__(self, frame_samples: int, enabled: bool) -> None:
         self._frame_samples = frame_samples
         self.enabled = enabled
+        super().__init__()
         self._state = None
+        self._lib_lock = threading.RLock()
         self._load_library()
-        self._state = self._fn_create(None)
+        # Create the native state while holding the lib lock so concurrent
+        # threads (reset/close/process) cannot race with creation/destruction.
+        with self._lib_lock:
+            self._state = self._fn_create(None)
         if not self._state:
             raise RuntimeError("RNNoise init failed.")
         self._pcm_in = np.zeros(self._frame_samples, dtype=np.float32)
@@ -59,26 +65,51 @@ class RNNoiseFilter(BaseFilter):
         if not self.enabled:
             return frame, 0.0
         np.multiply(frame, 32767.0, out=self._pcm_in)
-        probability = self._fn_process(self._state, self._ptr_out, self._ptr_in)
+        # Hold lib/state lock across native call to prevent access after close/reset.
+        with self._lib_lock:
+            state = self._state
+            if not state:
+                # If closed, return input unchanged and zero probability.
+                return frame, 0.0
+            try:
+                probability = self._fn_process(state, self._ptr_out, self._ptr_in)
+            except Exception:
+                # On C-level errors, avoid crashing the audio thread.
+                probability = 0.0
+        # Protect against NaN/inf from native code.
+        if not np.isfinite(probability):
+            probability = 0.0
         np.multiply(self._pcm_out, 1.0 / 32767.0, out=self._pcm_out)
         return self._pcm_out, float(probability)
 
     def on_config_changed(self, path: str, value) -> None:
+        if path == "":
+            if isinstance(value, dict) and "dsp" in value and "rnnoise_enabled" in value["dsp"]:
+                self.enabled = value["dsp"]["rnnoise_enabled"]
+            return
         if path == "dsp.rnnoise_enabled":
             self.enabled = value
 
     def reset(self) -> None:
-        self.close()
-        self._state = self._fn_create(None)
-        if not self._state:
-            raise RuntimeError("RNNoise reset failed.")
+        # Recreate the native state atomically with the lock held.
+        with self._lib_lock:
+            if self._state and self._fn_destroy:
+                try:
+                    self._fn_destroy(self._state)
+                except Exception:
+                    pass
+            self._state = self._fn_create(None)
+            if not self._state:
+                raise RuntimeError("RNNoise reset failed.")
 
     def close(self) -> None:
-        if self._state and self._fn_destroy:
-            try:
-                self._fn_destroy(self._state)
-            finally:
-                self._state = None
+        with self._lib_lock:
+            state, self._state = self._state, None
+            if state and self._fn_destroy:
+                try:
+                    self._fn_destroy(state)
+                except Exception:
+                    pass
 
     def __del__(self) -> None:
         try:

@@ -115,7 +115,10 @@ class ConfigManager:
             target[keys[-1]] = value
             snapshot = copy.deepcopy(self._settings)
         for listener in tuple(self._listeners):
-            listener(path, value)
+            try:
+                listener(path, value)
+            except Exception:
+                pass
         self._enqueue_persist(("write", snapshot))
 
     def factory_reset(self) -> None:
@@ -125,10 +128,16 @@ class ConfigManager:
             snapshot = copy.deepcopy(self._settings)
         listeners = tuple(self._listeners)
         for listener in listeners:
-            listener("", copy.deepcopy(snapshot))
+            try:
+                listener("", copy.deepcopy(snapshot))
+            except Exception:
+                pass
         for key_path, val in _flatten_dict(snapshot):
             for listener in listeners:
-                listener(key_path, val)
+                try:
+                    listener(key_path, val)
+                except Exception:
+                    pass
         self._enqueue_persist(("reset", None))
 
     def _enqueue_persist(self, command: _PersistCommand) -> None:
@@ -136,10 +145,16 @@ class ConfigManager:
             self._writes.put_nowait(command)
         except queue.Full:
             try:
-                self._writes.get_nowait()
+                dropped = self._writes.get_nowait()
+                if dropped[0] in ("close", "reset"):
+                    self._writes.put_nowait(dropped)
+                    return
             except queue.Empty:
                 pass
-            self._writes.put_nowait(command)
+            try:
+                self._writes.put_nowait(command)
+            except queue.Full:
+                pass
 
     def _persist_loop(self) -> None:
         while True:

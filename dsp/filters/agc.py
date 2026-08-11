@@ -21,6 +21,12 @@ class AutoGainControl(PreallocatedFrameFilter):
         self._response = math.exp(-1.0 / max(1.0, self.window_ms * self.sample_rate / 1000.0))
 
     def on_config_changed(self, path, value) -> None:
+        if path == "":
+            if isinstance(value, dict) and "dsp" in value and "agc" in value["dsp"]:
+                agc = value["dsp"]["agc"]
+                self.enabled = agc.get("enabled", self.enabled)
+                self._configure(agc)
+            return
         if path == "dsp.agc.enabled": self.enabled = value; return
         if path.startswith("dsp.agc."):
             settings = {key: getattr(self, key) for key in ("target_db", "max_gain_db", "window_ms")}
@@ -35,7 +41,7 @@ class AutoGainControl(PreallocatedFrameFilter):
             for channel in range(self.channels):
                 sample = matrix[index, channel]
                 self._rms_squared[channel] = self._response * self._rms_squared[channel] + (1.0 - self._response) * sample * sample
-                level = math.sqrt(self._rms_squared[channel])
+                level = math.sqrt(max(0.0, float(self._rms_squared[channel])))
                 desired = min(self._max_gain, self._target / level) if level > 1e-8 else self._max_gain
                 self._gain[channel] = desired + self._response * (self._gain[channel] - desired)
                 self._output[index, channel] = sample * self._gain[channel]
