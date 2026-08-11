@@ -10,6 +10,8 @@ import threading
 from pathlib import Path
 from typing import Any, Callable
 
+_PersistCommand = tuple[str, dict[str, Any] | None]
+
 
 def bundled_root() -> Path:
     """Return the source root, or PyInstaller's unpacked resource directory."""
@@ -39,6 +41,17 @@ def _merge(defaults: dict[str, Any], overrides: dict[str, Any]) -> dict[str, Any
     return result
 
 
+def _flatten_dict(d: dict[str, Any], prefix: str = "") -> list[tuple[str, Any]]:
+    items: list[tuple[str, Any]] = []
+    for k, v in d.items():
+        new_key = f"{prefix}.{k}" if prefix else k
+        if isinstance(v, dict):
+            items.extend(_flatten_dict(v, new_key))
+        else:
+            items.append((new_key, v))
+    return items
+
+
 class ConfigManager:
     """Owns configuration outside real-time threads.
 
@@ -47,11 +60,12 @@ class ConfigManager:
     """
 
     def __init__(self, defaults: dict[str, Any], path: Path) -> None:
-        self._settings = defaults
+        self._defaults = defaults
+        self._settings = copy.deepcopy(defaults)
         self.path = path
         self._listeners: list[Callable[[str, Any], None]] = []
         self._lock = threading.Lock()
-        self._writes: queue.Queue[dict[str, Any] | None] = queue.Queue(maxsize=1)
+        self._writes: queue.Queue[_PersistCommand] = queue.Queue(maxsize=1)
         self._worker = threading.Thread(target=self._persist_loop, name="config-persist", daemon=True)
         self._worker.start()
 
@@ -82,10 +96,11 @@ class ConfigManager:
             raise ValueError("audio.queue_capacity must be positive.")
 
     def get(self, *path: str) -> Any:
-        value: Any = self._settings
-        for key in path:
-            value = value[key]
-        return value
+        with self._lock:
+            value: Any = self._settings
+            for key in path:
+                value = value[key]
+            return copy.deepcopy(value) if isinstance(value, (dict, list)) else value
 
     def subscribe(self, listener: Callable[[str, Any], None]) -> None:
         self._listeners.append(listener)
@@ -101,28 +116,52 @@ class ConfigManager:
             snapshot = copy.deepcopy(self._settings)
         for listener in tuple(self._listeners):
             listener(path, value)
+        self._enqueue_persist(("write", snapshot))
+
+    def factory_reset(self) -> None:
+        """Restore bundled defaults in memory and remove the user override file."""
+        with self._lock:
+            self._settings = copy.deepcopy(self._defaults)
+            snapshot = copy.deepcopy(self._settings)
+        listeners = tuple(self._listeners)
+        for listener in listeners:
+            listener("", copy.deepcopy(snapshot))
+        for key_path, val in _flatten_dict(snapshot):
+            for listener in listeners:
+                listener(key_path, val)
+        self._enqueue_persist(("reset", None))
+
+    def _enqueue_persist(self, command: _PersistCommand) -> None:
         try:
-            self._writes.put_nowait(snapshot)
+            self._writes.put_nowait(command)
         except queue.Full:
             try:
                 self._writes.get_nowait()
             except queue.Empty:
                 pass
-            self._writes.put_nowait(snapshot)
+            self._writes.put_nowait(command)
 
     def _persist_loop(self) -> None:
         while True:
-            snapshot = self._writes.get()
-            if snapshot is None:
+            action, snapshot = self._writes.get()
+            if action == "close":
                 return
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            temporary = self.path.with_suffix(".tmp")
-            with temporary.open("w", encoding="utf-8") as destination:
-                json.dump(snapshot, destination, indent=2, sort_keys=True)
-                destination.write("\n")
-            temporary.replace(self.path)
+            try:
+                if action == "reset":
+                    self.path.unlink(missing_ok=True)
+                    self.path.with_suffix(".tmp").unlink(missing_ok=True)
+                elif snapshot is not None:
+                    self.path.parent.mkdir(parents=True, exist_ok=True)
+                    temporary = self.path.with_suffix(".tmp")
+                    with temporary.open("w", encoding="utf-8") as destination:
+                        json.dump(snapshot, destination, indent=2, sort_keys=True)
+                        destination.write("\n")
+                    temporary.replace(self.path)
+            except Exception:
+                pass
 
     def close(self) -> None:
         """Flush queued persistence work during normal application shutdown."""
-        self._writes.put(None)
+        self._writes.put(("close", None))
         self._worker.join(timeout=self.get("persistence", "shutdown_timeout_ms") / 1000)
+

@@ -43,7 +43,8 @@ def render_menu(engine: AudioEngine, config) -> None:
     for shortcut, label, path in MENU_FEATURES:
         print(f" [{shortcut}] {label}: {'ON' if config.get(*path.split('.')) else 'OFF'}")
     print(" [+] Volume Up   [-] Volume Down")
-    print(f"     Volume: {engine.volume:.1f}x\n [q] Quit\n================================")
+    print(f"     Volume: {engine.volume:.1f}x")
+    print(" [r] Factory Reset Config\n [q] Quit\n================================")
 
 
 def run_cli(engine: AudioEngine, config) -> None:
@@ -59,3 +60,6 @@ def run_cli(engine: AudioEngine, config) -> None:
             engine.adjust_volume(engine.volume_step)
         elif choice == "-":
             engine.adjust_volume(-engine.volume_step)
+        elif choice == "r":
+            config.factory_reset()
+            engine.reset_state()

@@ -58,6 +58,13 @@ class AudioEngine:
 
     def _apply_config_change(self, path: str, value) -> None:
         """Copy UI mutations into callback/DSP-owned scalar state without I/O."""
+        if path == "":
+            if isinstance(value, dict) and "engine" in value:
+                self.volume = value["engine"].get("volume", self.volume)
+                self.force_mono = value["engine"].get("force_mono", self.force_mono)
+            for pipeline in self._pipelines:
+                pipeline.on_config_changed(path, value)
+            return
         if path == "engine.volume":
             self.volume = value
         elif path == "engine.force_mono":

@@ -33,6 +33,14 @@ class DSPPipeline:
         return cls(filters, True, config.get("dsp", "vad_gate_enabled"), config.get("dsp", "vad_threshold"))
 
     def on_config_changed(self, path: str, value) -> None:
+        if path == "":
+            if isinstance(value, dict) and "dsp" in value:
+                dsp_val = value["dsp"]
+                self.vad_gate_enabled = dsp_val.get("vad_gate_enabled", self.vad_gate_enabled)
+                self.vad_threshold = dsp_val.get("vad_threshold", self.vad_threshold)
+            for audio_filter in self.filters:
+                audio_filter.on_config_changed(path, value)
+            return
         if path == "dsp.vad_gate_enabled": self.vad_gate_enabled = value
         elif path == "dsp.vad_threshold": self.vad_threshold = value
         for audio_filter in self.filters:

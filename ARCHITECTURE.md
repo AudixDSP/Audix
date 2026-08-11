@@ -179,8 +179,18 @@ Configuration is owned by `utils/config.py` and has exactly two layers:
 
 `ConfigManager.load()` resolves the bundled location, reads and deep-merges both layers, and validates the non-negotiable canonical format (48 kHz, 10 ms) **once in `main.py` before endpoint discovery or stream construction**. The resulting manager is then injected into the device manager, engine, DSP pipeline, and CLI. Components must not introduce local configuration defaults; `config-default.json` is the only default-value source.
 
-### Runtime Mutation and Persistence
+### Runtime Mutation, Persistence, and Factory Reset
 
-The UI calls engine control methods, which update `ConfigManager` using dotted setting paths. `ConfigManager` synchronously notifies its in-memory subscribers, so the engine and pipeline receive scalar/atomic parameter changes immediately. The same operation places a snapshot on the bounded configuration persistence queue. A dedicated `config-persist` worker writes the user `config.json` asynchronously using replace-on-complete file updates; slow disk I/O therefore cannot delay UI mutation or audio processing.
+The UI calls engine control methods, which update `ConfigManager` using dotted setting paths. `ConfigManager` synchronously notifies its in-memory subscribers under lock protection, so the engine and pipeline receive scalar/atomic parameter changes immediately. The same operation places a snapshot on the bounded configuration persistence queue (`_writes` queue with `maxsize=1`). A dedicated `config-persist` worker thread processes commands asynchronously:
+
+- **Write Command (`("write", snapshot)`):** Writes the user configuration to a `.tmp` file and atomically replaces `config.json`.
+- **Reset Command (`("reset", None)`):** Deletes (`unlink`) both `config.json` and any transient `config.json.tmp` files from the filesystem.
+
+#### Thread-Safe Factory Reset (`ConfigManager.factory_reset()`)
+
+The `factory_reset()` method restores system configuration to factory defaults across all layers without blocking audio execution:
+1. **Thread-Safe Memory Reset:** Under `self._lock`, `self._settings` is replaced with a deep copy of `self._defaults`. Concurrent reads via `ConfigManager.get()` acquire `self._lock` and return thread-safe deep copies.
+2. **Comprehensive Observer Broadcast:** `factory_reset()` iterates over subscriber callbacks, emitting both a root snapshot update (`path=""`) and individual flattened key notifications (e.g. `path="engine.volume"`, `path="dsp.compressor.threshold_db"`). Subscribers (`AudioEngine`, `DSPPipeline`, and concrete DSP filters) update their running parameters instantly.
+3. **Async Persistent File Deletion:** Enqueues `("reset", None)` to the `config-persist` queue. The persistence worker deletes user overrides on disk. File operations are wrapped in exception handling to ensure worker thread resilience against transient file locks.
 
 Audio callbacks and the DSP/core worker threads never read configuration files, write configuration files, or call `ConfigManager.get()` as part of frame processing. They consume only the state copied into their pre-existing fields during startup or an immediate runtime mutation. The application flushes the persistence worker during normal shutdown after streams have stopped.
