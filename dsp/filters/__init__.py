@@ -1,5 +1,12 @@
 """Concrete DSP filter implementations."""
 
 from .rnnoise import RNNoiseFilter
+from .agc import AutoGainControl
+from .compressor import Compressor
+from .deesser import DeEsser
+from .highpass import HighPassFilter
+from .limiter import SoftLimiter
+from .noise_gate import SmartNoiseGate
+from .transient_removal import TransientRemoval
 
-__all__ = ["RNNoiseFilter"]
+__all__ = ["RNNoiseFilter", "HighPassFilter", "TransientRemoval", "SmartNoiseGate", "DeEsser", "Compressor", "AutoGainControl", "SoftLimiter"]

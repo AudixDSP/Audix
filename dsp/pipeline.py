@@ -4,6 +4,7 @@ from __future__ import annotations
 import numpy as np
 
 from dsp.base_filter import BaseFilter
+from dsp.filters import AutoGainControl, Compressor, DeEsser, HighPassFilter, RNNoiseFilter, SmartNoiseGate, SoftLimiter, TransientRemoval
 
 
 class DSPPipeline:
@@ -15,16 +16,37 @@ class DSPPipeline:
         self.vad_gate_enabled = vad_gate_enabled
         self.vad_threshold = vad_threshold
 
-    def process(self, frame: np.ndarray, far_end_ref=None, apply_vad_gate: bool = True) -> tuple[np.ndarray, list[float]]:
-        if not self.enabled:
-            return frame, []
-        result, probabilities = frame, []
+    @classmethod
+    def create_standard(cls, channels: int, sample_rate: int, frame_samples: int, config, rnnoise: BaseFilter) -> "DSPPipeline":
+        """Create the fixed post-mixer chain; RNNoise stays in its existing slot."""
+        settings = lambda name: config.get("dsp", name)
+        filters: list[BaseFilter] = [
+            HighPassFilter(frame_samples, channels, sample_rate, settings("highpass")),
+            TransientRemoval(frame_samples, channels, sample_rate, settings("transient_removal")),
+            SmartNoiseGate(frame_samples, channels, sample_rate, settings("noise_gate")),
+            rnnoise,
+            DeEsser(frame_samples, channels, sample_rate, settings("deesser")),
+            Compressor(frame_samples, channels, sample_rate, settings("compressor")),
+            AutoGainControl(frame_samples, channels, sample_rate, settings("agc")),
+            SoftLimiter(frame_samples, channels, sample_rate, settings("limiter")),
+        ]
+        return cls(filters, True, config.get("dsp", "vad_gate_enabled"), config.get("dsp", "vad_threshold"))
+
+    def on_config_changed(self, path: str, value) -> None:
+        if path == "dsp.vad_gate_enabled": self.vad_gate_enabled = value
+        elif path == "dsp.vad_threshold": self.vad_threshold = value
         for audio_filter in self.filters:
-            result, probability = audio_filter.process(result, far_end_ref)
-            probabilities.append(probability)
-        if apply_vad_gate and self.vad_gate_enabled and probabilities and all(value < self.vad_threshold for value in probabilities):
-            result = np.zeros_like(result)
-        return result, probabilities
+            audio_filter.on_config_changed(path, value)
+
+    def process(self, frame: np.ndarray, far_end_ref=None, apply_vad_gate: bool = True) -> tuple[np.ndarray, float | None]:
+        result, probability, has_probability = frame, 0.0, False
+        for audio_filter in self.filters:
+            result, filter_probability = audio_filter.process(result, far_end_ref)
+            if isinstance(audio_filter, RNNoiseFilter) and audio_filter.enabled:
+                probability, has_probability = filter_probability, True
+        if apply_vad_gate and self.vad_gate_enabled and has_probability and probability < self.vad_threshold:
+            result.fill(0.0)
+        return result, probability if has_probability else None
 
     def reset(self) -> None:
         for audio_filter in self.filters:

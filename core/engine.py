@@ -33,9 +33,9 @@ class AudioEngine:
         self._ramp_positions = np.arange(self.output_block, dtype=np.float32)
         self._volume_ramp = np.empty((self.output_block, 1), dtype=np.float32)
         # Each channel has independent RNNoise state; each pipeline remains an extensible chain.
-        self._pipelines = [DSPPipeline(
-            [RNNoiseFilter(self._frame_samples)], config.get("dsp", "rnnoise_enabled"),
-            config.get("dsp", "vad_gate_enabled"), config.get("dsp", "vad_threshold")
+        self._pipelines = [DSPPipeline.create_standard(
+            1, self._target_rate, self._frame_samples, config,
+            RNNoiseFilter(self._frame_samples, config.get("dsp", "rnnoise_enabled"))
         ) for _ in range(max(1, self.channels))]
         converter = config.get("audio", "resampler_converter")
         self._input_resampler = StreamingResampler(self.channels or 1, converter)
@@ -62,15 +62,9 @@ class AudioEngine:
             self.volume = value
         elif path == "engine.force_mono":
             self.force_mono = value
-        elif path == "dsp.rnnoise_enabled":
+        elif path.startswith("dsp."):
             for pipeline in self._pipelines:
-                pipeline.enabled = value
-        elif path == "dsp.vad_gate_enabled":
-            for pipeline in self._pipelines:
-                pipeline.vad_gate_enabled = value
-        elif path == "dsp.vad_threshold":
-            for pipeline in self._pipelines:
-                pipeline.vad_threshold = value
+                pipeline.on_config_changed(path, value)
 
     # The callbacks only transfer audio to/from bounded queues; they never run DSP.
     def input_callback(self, indata, frames, time, status) -> None:
@@ -140,15 +134,17 @@ class AudioEngine:
         self._multi_buffer = np.concatenate((self._multi_buffer, samples), axis=0)
         while self._multi_buffer.shape[0] >= self._frame_samples:
             frame, self._multi_buffer = self._multi_buffer[:self._frame_samples], self._multi_buffer[self._frame_samples:]
-            processed, probabilities = np.empty_like(frame), []
+            processed, probability_sum, probability_count = np.empty_like(frame), 0.0, 0
             for channel in range(self.channels):
-                processed[:, channel], channel_probabilities = self._pipelines[channel].process(
+                processed[:, channel], probability = self._pipelines[channel].process(
                     frame[:, channel], apply_vad_gate=False
                 )
-                probabilities.extend(channel_probabilities)
-            if self.vad_gate_enabled and probabilities:
-                average_probability = float(np.mean(probabilities))
-                if average_probability < self.vad_threshold or all(value < self.vad_threshold for value in probabilities):
+                if probability is not None:
+                    probability_sum += probability
+                    probability_count += 1
+            if self.vad_gate_enabled and probability_count:
+                average_probability = probability_sum / probability_count
+                if average_probability < self.vad_threshold:
                     processed.fill(0.0)
             native = self._output_resampler.process(processed, self._48k_to_output) if self.output_rate != self._target_rate else processed
             final = np.zeros((native.shape[0], self.output_channels), dtype=np.float32)
@@ -159,7 +155,7 @@ class AudioEngine:
 
     @property
     def rnnoise_enabled(self) -> bool:
-        return self._pipelines[0].enabled
+        return self._pipelines[0].filters[3].enabled
 
     @property
     def vad_gate_enabled(self) -> bool:
@@ -191,6 +187,13 @@ class AudioEngine:
 
     def toggle_mono(self) -> None:
         self._config.set("engine.force_mono", not self.force_mono)
+
+    def toggle_feature(self, path: str) -> None:
+        """Toggle a UI-exposed boolean setting and publish it to DSP immediately."""
+        keys = path.split(".")
+        self._config.set(path, not self._config.get(*keys))
+        if path == "dsp.rnnoise_enabled":
+            self.reset_state()
 
     def adjust_volume(self, delta: float) -> None:
         self._config.set("engine.volume", max(self._config.get("engine", "volume_min"), self.volume + delta))

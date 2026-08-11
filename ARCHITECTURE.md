@@ -109,6 +109,14 @@ Any algorithm modifying audio must inherit from `BaseFilter` and obey its contra
 3. **Internal Window Accumulation:** If an algorithm requires a frame size `N != 480` (e.g., FFT windows of 1024 or 2048 samples), the filter **must maintain internal state buffers** to consume 480-sample blocks and emit 480-sample blocks seamlessly without altering the core pipeline stride[cite: 10].
 4. **Parameter Synchronization:** Mutating parameters (e.g., gain, threshold) must use atomic assignments or lock-free state swaps[cite: 10].
 
+#### Standard Voice Processing Chain
+
+The standard chain is assembled by `DSPPipeline.create_standard()` in this order:
+
+`Input → optional core mixer/downmix → High-Pass → Transient Removal → Smart Noise Gate → RNNoise → De-Esser → Compressor → AGC → Soft Limiter → optional core mixer/upmix → Output`
+
+The mixer remains a routing concern in `core/engine.py`; every DSP node accepts configured mono or N-channel canonical frames and owns independent state for every configured channel. Filter configuration lives under `dsp` in `config-default.json`. Runtime changes are delivered through `ConfigManager` to `DSPPipeline.on_config_changed()`, where coefficients and envelope constants are recalculated before subsequent frame processing.
+
 ### Pattern B: Audio Bus, Routing & Multi-Input Contract (`core/`)
 Adding multi-channel monitoring, auxiliary sends, sidetone outputs, or soundboard/background playback requires extending `core/engine.py` using the Bus & Mixer Matrix model:
 

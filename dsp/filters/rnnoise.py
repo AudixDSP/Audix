@@ -14,8 +14,9 @@ from dsp.base_filter import BaseFilter
 class RNNoiseFilter(BaseFilter):
     """Wrapper for the native RNNoise library using a single canonical frame."""
 
-    def __init__(self, frame_samples: int) -> None:
+    def __init__(self, frame_samples: int, enabled: bool) -> None:
         self._frame_samples = frame_samples
+        self.enabled = enabled
         self._state = None
         self._load_library()
         self._state = self._fn_create(None)
@@ -55,11 +56,16 @@ class RNNoiseFilter(BaseFilter):
     def process(self, frame: np.ndarray, far_end_ref=None) -> tuple[np.ndarray, float]:
         if frame.shape[0] != self._frame_samples:
             raise ValueError(f"RNNoise expects {self._frame_samples} samples, got {frame.shape[0]}")
+        if not self.enabled:
+            return frame, 0.0
         np.multiply(frame, 32767.0, out=self._pcm_in)
         probability = self._fn_process(self._state, self._ptr_out, self._ptr_in)
-        output = np.empty(self._frame_samples, dtype=np.float32)
-        np.multiply(self._pcm_out, 1.0 / 32767.0, out=output)
-        return output, float(probability)
+        np.multiply(self._pcm_out, 1.0 / 32767.0, out=self._pcm_out)
+        return self._pcm_out, float(probability)
+
+    def on_config_changed(self, path: str, value) -> None:
+        if path == "dsp.rnnoise_enabled":
+            self.enabled = value
 
     def reset(self) -> None:
         self.close()
