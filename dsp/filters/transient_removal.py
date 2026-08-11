@@ -15,15 +15,16 @@ class TransientRemoval(PreallocatedFrameFilter):
         self._configure(settings)
 
     def _configure(self, settings) -> None:
-        self.attack_ms, self.release_ms, self.threshold_ratio, self.rms_window_ms = (settings["attack_ms"], settings["release_ms"], settings["threshold_ratio"], settings["rms_window_ms"])
+        self.attack_ms, self.release_ms, self.threshold_ratio, self.rms_window_ms, self.max_attenuation_db = (settings["attack_ms"], settings["release_ms"], settings["threshold_ratio"], settings["rms_window_ms"], settings["max_attenuation_db"])
         self._attack = math.exp(-1.0 / max(1.0, self.attack_ms * self.sample_rate / 1000.0))
         self._release = math.exp(-1.0 / max(1.0, self.release_ms * self.sample_rate / 1000.0))
         self._rms_response = math.exp(-1.0 / max(1.0, self.rms_window_ms * self.sample_rate / 1000.0))
+        self._minimum_gain = 10.0 ** (-self.max_attenuation_db / 20.0)
 
     def on_config_changed(self, path, value) -> None:
         if path == "dsp.transient_removal.enabled": self.enabled = value; return
         if path.startswith("dsp.transient_removal."):
-            settings = {key: getattr(self, key) for key in ("attack_ms", "release_ms", "threshold_ratio", "rms_window_ms")}
+            settings = {key: getattr(self, key) for key in ("attack_ms", "release_ms", "threshold_ratio", "rms_window_ms", "max_attenuation_db")}
             settings[path.rsplit(".", 1)[1]] = value; self._configure(settings)
 
     def process(self, frame, far_end_ref=None):
@@ -35,7 +36,7 @@ class TransientRemoval(PreallocatedFrameFilter):
                 sample = matrix[index, channel]
                 self._rms_squared[channel] = self._rms_response * self._rms_squared[channel] + (1.0 - self._rms_response) * sample * sample
                 rms = math.sqrt(self._rms_squared[channel])
-                desired = min(1.0, self.threshold_ratio * rms / abs(sample)) if abs(sample) > 1e-8 else 1.0
+                desired = max(self._minimum_gain, min(1.0, self.threshold_ratio * rms / abs(sample))) if abs(sample) > 1e-8 else 1.0
                 coefficient = self._attack if desired < self._gain[channel] else self._release
                 self._gain[channel] = desired + coefficient * (self._gain[channel] - desired)
                 self._output[index, channel] = sample * self._gain[channel]

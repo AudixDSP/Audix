@@ -19,8 +19,6 @@ class SoftLimiter(PreallocatedFrameFilter):
         if not 0.0 < threshold <= 1.0:
             raise ValueError("limiter.threshold must be in (0, 1].")
         self.threshold = threshold
-        # tanh(x / threshold) has unit slope at zero, preserving quiet speech.
-        self._normalizer = threshold
 
     def _set_release(self, release_ms: float) -> None:
         self.release_ms = release_ms
@@ -42,7 +40,14 @@ class SoftLimiter(PreallocatedFrameFilter):
         for index in range(self.frame_samples):
             for channel in range(self.channels):
                 sample = matrix[index, channel]
-                target = self.threshold / abs(sample) if abs(sample) > self.threshold else 1.0
+                magnitude = abs(sample)
+                if magnitude <= self.threshold or self.threshold >= 1.0:
+                    target = 1.0
+                else:
+                    knee = self.threshold + (1.0 - self.threshold) * math.tanh(
+                        (magnitude - self.threshold) / (1.0 - self.threshold)
+                    )
+                    target = knee / magnitude
                 self._gain[channel] = target if target < self._gain[channel] else target + self._release * (self._gain[channel] - target)
-                self._output[index, channel] = math.tanh(sample * self._gain[channel] / self.threshold) * self._normalizer
+                self._output[index, channel] = sample * self._gain[channel]
         return self._result(mono), 0.0
