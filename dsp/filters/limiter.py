@@ -71,3 +71,6 @@ class SoftLimiter(PreallocatedFrameFilter):
             np.float32(self._release),
         )
         return self._result(mono), 0.0
+
+    def reset_state(self) -> None:
+        self._gain.fill(1.0)

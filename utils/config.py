@@ -135,12 +135,6 @@ class ConfigManager:
                 listener("", copy.deepcopy(snapshot))
             except Exception as exc:
                 self._logger.exception(f"Config listener failed for full reset: {exc}")
-        for key_path, val in _flatten_dict(snapshot):
-            for listener in listeners:
-                try:
-                    listener(key_path, val)
-                except Exception as exc:
-                    self._logger.exception(f"Config listener failed for {key_path}: {exc}")
         self._enqueue_persist(("reset", None))
 
     def _enqueue_persist(self, command: _PersistCommand) -> None:

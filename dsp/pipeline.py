@@ -1,6 +1,7 @@
 """Thread-owned sequential processing of canonical audio frames."""
 from __future__ import annotations
 
+import threading
 import numpy as np
 
 from dsp.base_filter import BaseFilter
@@ -15,6 +16,14 @@ class DSPPipeline:
         self.enabled = enabled
         self.vad_gate_enabled = vad_gate_enabled
         self.vad_threshold = vad_threshold
+        self._cached_filter_chain: list[tuple[BaseFilter, threading.RLock | None]] = []
+        self._rebuild_cached_chain()
+
+    def _rebuild_cached_chain(self) -> None:
+        self._cached_filter_chain = [
+            (audio_filter, getattr(audio_filter, "_lock", None))
+            for audio_filter in self.filters
+        ]
 
     @classmethod
     def create_standard(cls, channels: int, sample_rate: int, frame_samples: int, config, rnnoise: BaseFilter) -> "DSPPipeline":
@@ -38,29 +47,29 @@ class DSPPipeline:
                 dsp_val = value["dsp"]
                 self.vad_gate_enabled = dsp_val.get("vad_gate_enabled", self.vad_gate_enabled)
                 self.vad_threshold = dsp_val.get("vad_threshold", self.vad_threshold)
-            for audio_filter in self.filters:
-                lock = getattr(audio_filter, "_lock", None)
+            for audio_filter, lock in self._cached_filter_chain:
                 if lock:
                     with lock:
                         audio_filter.on_config_changed(path, value)
                 else:
                     audio_filter.on_config_changed(path, value)
+            self._rebuild_cached_chain()
             return
-        if path == "dsp.vad_gate_enabled": self.vad_gate_enabled = value
-        elif path == "dsp.vad_threshold": self.vad_threshold = value
-        for audio_filter in self.filters:
-            lock = getattr(audio_filter, "_lock", None)
+        if path == "dsp.vad_gate_enabled":
+            self.vad_gate_enabled = value
+        elif path == "dsp.vad_threshold":
+            self.vad_threshold = value
+        for audio_filter, lock in self._cached_filter_chain:
             if lock:
                 with lock:
                     audio_filter.on_config_changed(path, value)
             else:
                 audio_filter.on_config_changed(path, value)
+        self._rebuild_cached_chain()
 
     def process(self, frame: np.ndarray, far_end_ref=None, apply_vad_gate: bool = True) -> tuple[np.ndarray, float | None]:
         result, probability, has_probability = frame, 0.0, False
-        for audio_filter in self.filters:
-            # Acquire per-filter lock if present to avoid concurrent mutations
-            lock = getattr(audio_filter, "_lock", None)
+        for audio_filter, lock in self._cached_filter_chain:
             if lock:
                 with lock:
                     result, filter_probability = audio_filter.process(result, far_end_ref)
@@ -76,17 +85,23 @@ class DSPPipeline:
         return result, probability if has_probability else None
 
     def reset(self) -> None:
-        for audio_filter in self.filters:
-            lock = getattr(audio_filter, "_lock", None)
+        for audio_filter, lock in self._cached_filter_chain:
             if lock:
                 with lock:
                     audio_filter.reset()
             else:
                 audio_filter.reset()
 
+    def reset_state(self) -> None:
+        for audio_filter, lock in self._cached_filter_chain:
+            if lock:
+                with lock:
+                    audio_filter.reset_state()
+            else:
+                audio_filter.reset_state()
+
     def close(self) -> None:
-        for audio_filter in self.filters:
-            lock = getattr(audio_filter, "_lock", None)
+        for audio_filter, lock in self._cached_filter_chain:
             if lock:
                 with lock:
                     audio_filter.close()

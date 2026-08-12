@@ -81,7 +81,10 @@ class AudioEngine:
         if path == "":
             if isinstance(value, dict) and "engine" in value:
                 self.volume = value["engine"].get("volume", self.volume)
+                previous_force_mono = self.force_mono
                 self.force_mono = value["engine"].get("force_mono", self.force_mono)
+                if self.force_mono != previous_force_mono:
+                    self.reset_state()
             for pipeline in self._pipelines:
                 pipeline.on_config_changed(path, value)
             return
@@ -89,6 +92,7 @@ class AudioEngine:
             self.volume = value
         elif path == "engine.force_mono":
             self.force_mono = value
+            self.reset_state()
         elif path.startswith("dsp."):
             for pipeline in self._pipelines:
                 pipeline.on_config_changed(path, value)

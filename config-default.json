@@ -21,10 +21,10 @@
     "noise_gate": {"enabled": false, "threshold_db": -40.0, "floor_db": -80.0, "attack_ms": 5.0, "hold_ms": 100.0, "release_ms": 200.0},
     "deesser": {"enabled": false, "low_hz": 5000.0, "high_hz": 8000.0, "threshold_db": -15.0, "ratio": 4.0, "attack_ms": 1.0, "release_ms": 20.0},
     "compressor": {"enabled": false, "threshold_db": -20.0, "ratio": 3.0, "knee_width_db": 6.0, "makeup_gain_db": 0.0, "attack_ms": 10.0, "release_ms": 100.0, "rms_window_ms": 10.0},
-    "agc": {"enabled": false, "target_db": -12.0, "max_gain_db": 12.0, "window_ms": 2000.0},
+    "agc": {"enabled": false, "target_db": -12.0, "max_gain_db": 12.0, "attack_ms": 10.0, "release_ms": 200.0},
     "limiter": {"enabled": false, "threshold": 0.95, "release_ms": 50.0}
   },
-  "engine": {"force_mono": false, "volume": 1.0, "volume_step": 1.0, "volume_min": 0.0, "volume_max": 2.0},
+  "engine": {"force_mono": false, "volume": 1.0, "volume_step": 1.0, "volume_min": 0.0, "volume_max": 10.0},
   "persistence": {"shutdown_timeout_ms": 2000},
   "ui": {"clear_screen": true}
 }

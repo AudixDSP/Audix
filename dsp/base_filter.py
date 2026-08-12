@@ -23,6 +23,10 @@ class BaseFilter(ABC):
     def reset(self) -> None:
         """Reset state accumulated between frames."""
 
+    def reset_state(self) -> None:
+        """Reset all runtime filter state that must be cleared on channel or format changes."""
+        self.reset()
+
     def close(self) -> None:
         """Release resources held by the filter."""
 
