@@ -48,7 +48,11 @@ class AudioEngine:
         capacity = config.get("audio", "queue_capacity")
         self.input_queue = BoundedFrameQueue(capacity, (self.input_block, self.input_channels))
         self.output_queue = BoundedFrameQueue(capacity, (self.output_block, self.output_channels))
-        self._mono_accum_capacity = self._frame_samples + self.input_block
+        # Account for upsampling growth in the accumulator. The stored samples are
+        # resampled to target rate before accumulation, so raw input block size
+        # must be scaled by the input->48k ratio.
+        max_resampled_input = int(np.ceil(self.input_block * max(self._input_to_48k, 1.0)))
+        self._mono_accum_capacity = self._frame_samples + max_resampled_input + 16
         self._mono_accum = np.empty((self._mono_accum_capacity,), dtype=np.float32)
         self._mono_accum_head = 0
         self._mono_accum_length = 0
@@ -61,7 +65,7 @@ class AudioEngine:
         self._mono_resampler_output = np.empty((self._max_resampler_capacity, 1), dtype=np.float32)
         self._mono_output_resampler_output = np.empty((self._max_resampler_capacity, 1), dtype=np.float32)
         self._multi_resampler_output = np.empty((self._max_resampler_capacity, self.channels), dtype=np.float32)
-        self._multi_accum_capacity = self._frame_samples + self.input_block
+        self._multi_accum_capacity = self._frame_samples + max_resampled_input + 16
         self._multi_accum = np.empty((self._multi_accum_capacity, self.channels), dtype=np.float32)
         self._multi_accum_head = 0
         self._multi_accum_length = 0
@@ -236,8 +240,12 @@ class AudioEngine:
                 if self.output_channels > 1:
                     reserved[: native.shape[0], 1:] = reserved[: native.shape[0], :1]
                 self.output_queue.commit_write(native.shape[0])
-                self._mono_accum_head = (self._mono_accum_head + self._frame_samples) % self._mono_accum_capacity
-                self._mono_accum_length -= self._frame_samples
+            else:
+                # Output queue backpressure: drop the rendered output frame rather
+                # than retrying the same input and busy-spin in the processing loop.
+                pass
+            self._mono_accum_head = (self._mono_accum_head + self._frame_samples) % self._mono_accum_capacity
+            self._mono_accum_length -= self._frame_samples
 
     def _process_multi(self, chunk: np.ndarray, chunk_rows: int) -> None:
         incoming = chunk[:chunk_rows, :self.channels]
@@ -288,8 +296,12 @@ class AudioEngine:
                 if self.output_channels > self.channels:
                     reserved[: native.shape[0], self.channels:] = reserved[: native.shape[0], :1]
                 self.output_queue.commit_write(native.shape[0])
-                self._multi_accum_head = (self._multi_accum_head + self._frame_samples) % self._multi_accum_capacity
-                self._multi_accum_length -= self._frame_samples
+            else:
+                # Output queue backpressure: drop the rendered output frame rather
+                # than retrying the same input and busy-spin in the processing loop.
+                pass
+            self._multi_accum_head = (self._multi_accum_head + self._frame_samples) % self._multi_accum_capacity
+            self._multi_accum_length -= self._frame_samples
 
     def reset_state(self) -> None:
         for pipeline in self._pipelines:
