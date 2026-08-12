@@ -314,7 +314,11 @@ class AudioEngine:
             self.reset_state()
 
     def adjust_volume(self, delta: float) -> None:
-        self._config.set("engine.volume", max(self._config.get("engine", "volume_min"), self.volume + delta))
+        self.volume = min(
+            self._config.get("engine", "volume_max"),
+            max(self._config.get("engine", "volume_min"), self.volume + delta),
+        )
+        self._config.set("engine.volume", self.volume)
 
     def stop(self) -> None:
         self.running.clear()

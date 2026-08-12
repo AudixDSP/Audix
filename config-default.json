@@ -24,7 +24,7 @@
     "agc": {"enabled": false, "target_db": -12.0, "max_gain_db": 12.0, "window_ms": 2000.0},
     "limiter": {"enabled": false, "threshold": 0.95, "release_ms": 50.0}
   },
-  "engine": {"force_mono": false, "volume": 1.0, "volume_step": 1.0, "volume_min": 0.0},
+  "engine": {"force_mono": false, "volume": 1.0, "volume_step": 1.0, "volume_min": 0.0, "volume_max": 2.0},
   "persistence": {"shutdown_timeout_ms": 2000},
   "ui": {"clear_screen": true}
 }

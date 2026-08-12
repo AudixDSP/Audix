@@ -40,7 +40,10 @@ class RNNoiseFilter(BaseFilter):
         elif system == "darwin":
             relative_path = Path("lib/mac/librnnoise.dylib")
         elif system == "linux":
-            relative_path = Path("lib/linux/arm64/librnnoise.so") if "arm" in arch else Path("lib/linux/x64/librnnoise.so")
+            if arch in ("aarch64", "arm64", "armv8l") or "arm" in arch:
+                relative_path = Path("lib/linux/arm64/librnnoise.so")
+            else:
+                relative_path = Path("lib/linux/x64/librnnoise.so")
         else:
             raise RuntimeError(f"Unsupported OS: {system}")
 

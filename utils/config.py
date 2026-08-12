@@ -10,6 +10,8 @@ import threading
 from pathlib import Path
 from typing import Any, Callable
 
+from utils.logger import get_logger
+
 _PersistCommand = tuple[str, dict[str, Any] | None]
 
 
@@ -60,6 +62,7 @@ class ConfigManager:
     """
 
     def __init__(self, defaults: dict[str, Any], path: Path) -> None:
+        self._logger = get_logger(__name__)
         self._defaults = defaults
         self._settings = copy.deepcopy(defaults)
         self.path = path
@@ -117,8 +120,8 @@ class ConfigManager:
         for listener in tuple(self._listeners):
             try:
                 listener(path, value)
-            except Exception:
-                pass
+            except Exception as exc:
+                self._logger.exception(f"Config listener failed for {path}: {exc}")
         self._enqueue_persist(("write", snapshot))
 
     def factory_reset(self) -> None:
@@ -130,31 +133,46 @@ class ConfigManager:
         for listener in listeners:
             try:
                 listener("", copy.deepcopy(snapshot))
-            except Exception:
-                pass
+            except Exception as exc:
+                self._logger.exception(f"Config listener failed for full reset: {exc}")
         for key_path, val in _flatten_dict(snapshot):
             for listener in listeners:
                 try:
                     listener(key_path, val)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    self._logger.exception(f"Config listener failed for {key_path}: {exc}")
         self._enqueue_persist(("reset", None))
 
     def _enqueue_persist(self, command: _PersistCommand) -> None:
         try:
             self._writes.put_nowait(command)
+            return
         except queue.Full:
+            pass
+
+        try:
+            pending = self._writes.get_nowait()
+        except queue.Empty:
+            self._logger.error("Config persistence queue unexpectedly empty while replacing pending write.")
+            return
+
+        if pending[0] in ("close", "reset"):
             try:
-                dropped = self._writes.get_nowait()
-                if dropped[0] in ("close", "reset"):
-                    self._writes.put_nowait(dropped)
-                    return
-            except queue.Empty:
-                pass
+                self._writes.put_nowait(pending)
+            except queue.Full:
+                self._logger.error("Failed to restore pending close/reset command in config persistence queue.")
+            return
+
+        if command[0] == "write":
             try:
                 self._writes.put_nowait(command)
             except queue.Full:
-                pass
+                self._logger.error("Failed to replace pending write command in config persistence queue.")
+        else:
+            try:
+                self._writes.put_nowait(command)
+            except queue.Full:
+                self._logger.error("Failed to enqueue persistence command after replacing pending write.")
 
     def _persist_loop(self) -> None:
         while True:
@@ -172,8 +190,8 @@ class ConfigManager:
                         json.dump(snapshot, destination, indent=2, sort_keys=True)
                         destination.write("\n")
                     temporary.replace(self.path)
-            except Exception:
-                pass
+            except Exception as exc:
+                self._logger.exception(f"Failed to persist configuration action {action}: {exc}")
 
     def close(self) -> None:
         """Flush queued persistence work during normal application shutdown."""
