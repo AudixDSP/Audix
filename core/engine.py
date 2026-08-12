@@ -9,6 +9,7 @@ import numpy as np
 from core.buffer import BoundedFrameQueue
 from dsp.filters import RNNoiseFilter
 from dsp.pipeline import DSPPipeline
+from utils.logger import get_logger
 from utils.resampler import StreamingResampler
 
 
@@ -16,6 +17,7 @@ class AudioEngine:
     """Owns audio transport; DSP remains isolated in :class:`DSPPipeline`."""
 
     def __init__(self, stream_config: dict, config) -> None:
+        self._logger = get_logger(__name__)
         self._config = config
         self.input_channels, self.output_channels = stream_config["in_channels"], stream_config["out_channels"]
         self.channels = min(self.input_channels, self.output_channels)
@@ -139,10 +141,22 @@ class AudioEngine:
             except queue.Empty:
                 continue
             mono = self.force_mono or self.input_channels == 1 or self.output_channels == 1
-            if mono:
-                self._process_mono(chunk, chunk_rows)
-            else:
-                self._process_multi(chunk, chunk_rows)
+            try:
+                if mono:
+                    self._process_mono(chunk, chunk_rows)
+                else:
+                    self._process_multi(chunk, chunk_rows)
+            except Exception as e:
+                self._logger.exception(f"Audio processing error in engine loop: {e}")
+                self._fill_output_silence()
+                continue
+
+    def _fill_output_silence(self, frame_samples: int = 480) -> None:
+        reserved = self.output_queue.reserve_write()
+        if reserved.shape[0] >= 1:
+            count = min(frame_samples, reserved.shape[0])
+            reserved[:count, :] = 0.0
+            self.output_queue.commit_write(count)
 
     @property
     def rnnoise_enabled(self) -> bool:
