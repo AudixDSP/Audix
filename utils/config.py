@@ -4,7 +4,6 @@ from __future__ import annotations
 import copy
 import json
 import os
-import queue
 import sys
 import threading
 from pathlib import Path
@@ -68,7 +67,10 @@ class ConfigManager:
         self.path = path
         self._listeners: list[Callable[[str, Any], None]] = []
         self._lock = threading.Lock()
-        self._writes: queue.Queue[_PersistCommand] = queue.Queue(maxsize=1)
+        self._persist_lock = threading.Lock()
+        self._persist_cv = threading.Condition(self._persist_lock)
+        self._pending_command: _PersistCommand | None = None
+        self._closing = False
         self._worker = threading.Thread(target=self._persist_loop, name="config-persist", daemon=True)
         self._worker.start()
 
@@ -138,41 +140,37 @@ class ConfigManager:
         self._enqueue_persist(("reset", None))
 
     def _enqueue_persist(self, command: _PersistCommand) -> None:
-        try:
-            self._writes.put_nowait(command)
-            return
-        except queue.Full:
-            pass
+        """Enqueue a single pending persistence action in a mutable mailbox.
 
-        try:
-            pending = self._writes.get_nowait()
-        except queue.Empty:
-            self._logger.error("Config persistence queue unexpectedly empty while replacing pending write.")
-            return
-
-        if pending[0] in ("close", "reset"):
-            try:
-                self._writes.put_nowait(pending)
-            except queue.Full:
-                self._logger.error("Failed to restore pending close/reset command in config persistence queue.")
-            return
-
-        if command[0] == "write":
-            try:
-                self._writes.put_nowait(command)
-            except queue.Full:
-                self._logger.error("Failed to replace pending write command in config persistence queue.")
-        else:
-            try:
-                self._writes.put_nowait(command)
-            except queue.Full:
-                self._logger.error("Failed to enqueue persistence command after replacing pending write.")
+        This worker only cares about the final durable state. Rapid successive
+        calls coalesce into the last command, and nothing is ever silently dropped.
+        """
+        with self._persist_cv:
+            self._pending_command = command
+            self._persist_cv.notify()
 
     def _persist_loop(self) -> None:
+        """Worker thread for durable config persistence.
+
+        The worker uses a single mutable mailbox slot: the most recent pending
+        command always wins, and the loop only exits once shutdown is requested
+        and there is no pending work left to flush.
+        """
         while True:
-            action, snapshot = self._writes.get()
-            if action == "close":
-                return
+            with self._persist_cv:
+                while self._pending_command is None and not self._closing:
+                    self._persist_cv.wait()
+
+                if self._pending_command is None and self._closing:
+                    return
+
+                command = self._pending_command
+                self._pending_command = None
+
+            if command is None:
+                continue
+
+            action, snapshot = command
             try:
                 if action == "reset":
                     self.path.unlink(missing_ok=True)
@@ -189,6 +187,8 @@ class ConfigManager:
 
     def close(self) -> None:
         """Flush queued persistence work during normal application shutdown."""
-        self._writes.put(("close", None))
+        with self._persist_cv:
+            self._closing = True
+            self._persist_cv.notify()
         self._worker.join(timeout=self.get("persistence", "shutdown_timeout_ms") / 1000)
 
