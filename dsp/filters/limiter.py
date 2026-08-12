@@ -3,8 +3,29 @@ from __future__ import annotations
 
 import math
 import numpy as np
+from numba import njit
 
 from dsp.base_filter import PreallocatedFrameFilter
+
+
+@njit(fastmath=True, cache=True)
+def _limiter_frame(matrix, output, gain, threshold, release):
+    rows = matrix.shape[0]
+    channels = matrix.shape[1]
+    for index in range(rows):
+        for channel in range(channels):
+            sample = matrix[index, channel]
+            magnitude = abs(sample)
+            if magnitude <= threshold or threshold >= 1.0:
+                target = 1.0
+            else:
+                knee = threshold + (1.0 - threshold) * math.tanh((magnitude - threshold) / (1.0 - threshold))
+                target = knee / magnitude
+            if target < gain[channel]:
+                gain[channel] = target
+            else:
+                gain[channel] = target + release * (gain[channel] - target)
+            output[index, channel] = sample * gain[channel]
 
 
 class SoftLimiter(PreallocatedFrameFilter):
@@ -42,17 +63,11 @@ class SoftLimiter(PreallocatedFrameFilter):
         if not self.enabled:
             np.copyto(self._output, matrix)
             return self._result(mono), 0.0
-        for index in range(self.frame_samples):
-            for channel in range(self.channels):
-                sample = matrix[index, channel]
-                magnitude = abs(sample)
-                if magnitude <= self.threshold or self.threshold >= 1.0:
-                    target = 1.0
-                else:
-                    knee = self.threshold + (1.0 - self.threshold) * math.tanh(
-                        (magnitude - self.threshold) / (1.0 - self.threshold)
-                    )
-                    target = knee / magnitude
-                self._gain[channel] = target if target < self._gain[channel] else target + self._release * (self._gain[channel] - target)
-                self._output[index, channel] = sample * self._gain[channel]
+        _limiter_frame(
+            matrix,
+            self._output,
+            self._gain,
+            np.float32(self.threshold),
+            np.float32(self._release),
+        )
         return self._result(mono), 0.0

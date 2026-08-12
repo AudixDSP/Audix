@@ -1,3 +1,4 @@
+numba==0.67.0
 numpy==2.5.1
 samplerate==0.2.4
 sounddevice==0.5.5

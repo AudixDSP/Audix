@@ -3,8 +3,22 @@ from __future__ import annotations
 
 import math
 import numpy as np
+from numba import njit
 
 from dsp.base_filter import PreallocatedFrameFilter
+
+
+@njit(fastmath=True, cache=True)
+def _highpass_frame(matrix, output, z1, z2, b0, b1, b2, a1, a2):
+    rows = matrix.shape[0]
+    channels = matrix.shape[1]
+    for index in range(rows):
+        for channel in range(channels):
+            sample = matrix[index, channel]
+            output_sample = b0 * sample + z1[channel]
+            z1[channel] = b1 * sample - a1 * output_sample + z2[channel]
+            z2[channel] = b2 * sample - a2 * output_sample
+            output[index, channel] = output_sample
 
 
 class HighPassFilter(PreallocatedFrameFilter):
@@ -42,11 +56,15 @@ class HighPassFilter(PreallocatedFrameFilter):
         if not self.enabled:
             np.copyto(self._output, matrix)
             return self._result(mono), 0.0
-        for index in range(self.frame_samples):
-            for channel in range(self.channels):
-                sample = matrix[index, channel]
-                output = self._b0 * sample + self._z1[channel]
-                self._z1[channel] = self._b1 * sample - self._a1 * output + self._z2[channel]
-                self._z2[channel] = self._b2 * sample - self._a2 * output
-                self._output[index, channel] = output
+        _highpass_frame(
+            matrix,
+            self._output,
+            self._z1,
+            self._z2,
+            np.float32(self._b0),
+            np.float32(self._b1),
+            np.float32(self._b2),
+            np.float32(self._a1),
+            np.float32(self._a2),
+        )
         return self._result(mono), 0.0

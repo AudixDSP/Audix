@@ -3,7 +3,31 @@ from __future__ import annotations
 
 import math
 import numpy as np
+from numba import njit
 from dsp.base_filter import PreallocatedFrameFilter
+
+
+@njit(fastmath=True, cache=True)
+def _deesser_frame(matrix, output, z1, z2, band_power, gain, b0, b2, a1, a2, threshold, ratio_exponent, attack, release):
+    rows = matrix.shape[0]
+    channels = matrix.shape[1]
+    for index in range(rows):
+        for channel in range(channels):
+            sample = matrix[index, channel]
+            band = b0 * sample + z1[channel]
+            z1[channel] = -a1 * band + z2[channel]
+            z2[channel] = b2 * sample - a2 * band
+            power = band * band
+            envelope_coefficient = attack if power > band_power[channel] else release
+            band_power[channel] = power + envelope_coefficient * (band_power[channel] - power)
+            level = math.sqrt(max(0.0, band_power[channel]))
+            if level > threshold:
+                desired = pow(level / threshold, ratio_exponent)
+            else:
+                desired = 1.0
+            coefficient = attack if desired < gain[channel] else release
+            gain[channel] = desired + coefficient * (gain[channel] - desired)
+            output[index, channel] = sample * gain[channel]
 
 
 class DeEsser(PreallocatedFrameFilter):
@@ -50,16 +74,20 @@ class DeEsser(PreallocatedFrameFilter):
         matrix, mono = self._matrix(frame)
         if not self.enabled:
             np.copyto(self._output, matrix); return self._result(mono), 0.0
-        for index in range(self.frame_samples):
-            for channel in range(self.channels):
-                sample = matrix[index, channel]; band = self._b0 * sample + self._z1[channel]
-                self._z1[channel] = -self._a1 * band + self._z2[channel]; self._z2[channel] = self._b2 * sample - self._a2 * band
-                power = band * band
-                envelope_coefficient = self._attack if power > self._band_power[channel] else self._release
-                self._band_power[channel] = power + envelope_coefficient * (self._band_power[channel] - power)
-                level = math.sqrt(max(0.0, float(self._band_power[channel])))
-                desired = (level / self._threshold) ** self._ratio_exponent if level > self._threshold else 1.0
-                coefficient = self._attack if desired < self._gain[channel] else self._release
-                self._gain[channel] = desired + coefficient * (self._gain[channel] - desired)
-                self._output[index, channel] = sample * self._gain[channel]
+        _deesser_frame(
+            matrix,
+            self._output,
+            self._z1,
+            self._z2,
+            self._band_power,
+            self._gain,
+            np.float32(self._b0),
+            np.float32(self._b2),
+            np.float32(self._a1),
+            np.float32(self._a2),
+            np.float32(self._threshold),
+            np.float32(self._ratio_exponent),
+            np.float32(self._attack),
+            np.float32(self._release),
+        )
         return self._result(mono), 0.0

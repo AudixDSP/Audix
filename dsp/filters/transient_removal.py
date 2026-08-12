@@ -3,7 +3,34 @@ from __future__ import annotations
 
 import math
 import numpy as np
+from numba import njit
 from dsp.base_filter import PreallocatedFrameFilter
+
+
+@njit(fastmath=True, cache=True)
+def _transient_removal_frame(matrix, output, rms_squared, gain, attack, release, rms_response, minimum_gain, threshold_ratio):
+    rows = matrix.shape[0]
+    channels = matrix.shape[1]
+    for index in range(rows):
+        for channel in range(channels):
+            sample = matrix[index, channel]
+            rms_squared[channel] = rms_response * rms_squared[channel] + (1.0 - rms_response) * sample * sample
+            rms = math.sqrt(max(0.0, rms_squared[channel]))
+            if sample >= 0.0:
+                sample_abs = sample
+            else:
+                sample_abs = -sample
+            if sample_abs > 1e-8:
+                desired = threshold_ratio * rms / sample_abs
+                if desired < minimum_gain:
+                    desired = minimum_gain
+                elif desired > 1.0:
+                    desired = 1.0
+            else:
+                desired = 1.0
+            coefficient = attack if desired < gain[channel] else release
+            gain[channel] = desired + coefficient * (gain[channel] - desired)
+            output[index, channel] = sample * gain[channel]
 
 
 class TransientRemoval(PreallocatedFrameFilter):
@@ -37,13 +64,15 @@ class TransientRemoval(PreallocatedFrameFilter):
         matrix, mono = self._matrix(frame)
         if not self.enabled:
             np.copyto(self._output, matrix); return self._result(mono), 0.0
-        for index in range(self.frame_samples):
-            for channel in range(self.channels):
-                sample = matrix[index, channel]
-                self._rms_squared[channel] = self._rms_response * self._rms_squared[channel] + (1.0 - self._rms_response) * sample * sample
-                rms = math.sqrt(max(0.0, float(self._rms_squared[channel])))
-                desired = max(self._minimum_gain, min(1.0, self.threshold_ratio * rms / abs(sample))) if abs(sample) > 1e-8 else 1.0
-                coefficient = self._attack if desired < self._gain[channel] else self._release
-                self._gain[channel] = desired + coefficient * (self._gain[channel] - desired)
-                self._output[index, channel] = sample * self._gain[channel]
+        _transient_removal_frame(
+            matrix,
+            self._output,
+            self._rms_squared,
+            self._gain,
+            np.float32(self._attack),
+            np.float32(self._release),
+            np.float32(self._rms_response),
+            np.float32(self._minimum_gain),
+            np.float32(self.threshold_ratio),
+        )
         return self._result(mono), 0.0

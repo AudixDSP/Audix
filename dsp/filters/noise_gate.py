@@ -3,7 +3,33 @@ from __future__ import annotations
 
 import math
 import numpy as np
+from numba import njit
 from dsp.base_filter import PreallocatedFrameFilter
+
+
+@njit(fastmath=True, cache=True)
+def _noise_gate_frame(matrix, output, gain, hold, rms_squared, threshold, floor_gain, attack, release, hold_samples):
+    rows = matrix.shape[0]
+    channels = matrix.shape[1]
+    for index in range(rows):
+        for channel in range(channels):
+            sample = matrix[index, channel]
+            power = sample * sample
+            detector_coefficient = attack if power > rms_squared[channel] else release
+            rms_squared[channel] = power + detector_coefficient * (rms_squared[channel] - power)
+            if math.sqrt(max(0.0, rms_squared[channel])) >= threshold:
+                hold[channel] = hold_samples
+                target = 1.0
+                coefficient = attack
+            elif hold[channel] > 0:
+                hold[channel] -= 1
+                target = 1.0
+                coefficient = attack
+            else:
+                target = floor_gain
+                coefficient = release
+            gain[channel] = target + coefficient * (gain[channel] - target)
+            output[index, channel] = sample * gain[channel]
 
 
 class SmartNoiseGate(PreallocatedFrameFilter):
@@ -41,18 +67,16 @@ class SmartNoiseGate(PreallocatedFrameFilter):
         matrix, mono = self._matrix(frame)
         if not self.enabled:
             np.copyto(self._output, matrix); return self._result(mono), 0.0
-        for index in range(self.frame_samples):
-            for channel in range(self.channels):
-                sample = matrix[index, channel]
-                power = sample * sample
-                detector_coefficient = self._attack if power > self._rms_squared[channel] else self._release
-                self._rms_squared[channel] = power + detector_coefficient * (self._rms_squared[channel] - power)
-                if math.sqrt(max(0.0, float(self._rms_squared[channel]))) >= self._threshold:
-                    self._hold[channel] = self._hold_samples; target = 1.0; coefficient = self._attack
-                elif self._hold[channel] > 0:
-                    self._hold[channel] -= 1; target = 1.0; coefficient = self._attack
-                else:
-                    target = self._floor_gain; coefficient = self._release
-                self._gain[channel] = target + coefficient * (self._gain[channel] - target)
-                self._output[index, channel] = sample * self._gain[channel]
+        _noise_gate_frame(
+            matrix,
+            self._output,
+            self._gain,
+            self._hold,
+            self._rms_squared,
+            np.float32(self._threshold),
+            np.float32(self._floor_gain),
+            np.float32(self._attack),
+            np.float32(self._release),
+            np.int32(self._hold_samples),
+        )
         return self._result(mono), 0.0

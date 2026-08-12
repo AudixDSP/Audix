@@ -3,7 +3,32 @@ from __future__ import annotations
 
 import math
 import numpy as np
+from numba import njit
 from dsp.base_filter import PreallocatedFrameFilter
+
+
+@njit(fastmath=True, cache=True)
+def _compressor_frame(matrix, output, rms_squared, gain, threshold, attack, release, compression_slope, knee_half, makeup_gain, rms_response, knee_width):
+    rows = matrix.shape[0]
+    channels = matrix.shape[1]
+    for index in range(rows):
+        for channel in range(channels):
+            sample = matrix[index, channel]
+            rms_squared[channel] = rms_response * rms_squared[channel] + (1.0 - rms_response) * sample * sample
+            level = math.sqrt(max(0.0, rms_squared[channel]))
+            level_db = 20.0 * math.log10(max(level, 1e-12))
+            over_db = level_db - threshold
+            if over_db <= -knee_half:
+                reduction_db = 0.0
+            elif over_db >= knee_half:
+                reduction_db = over_db * compression_slope
+            else:
+                knee_position = over_db + knee_half
+                reduction_db = (knee_position * knee_position / (2.0 * knee_width)) * compression_slope
+            desired = makeup_gain * (10.0 ** (-reduction_db / 20.0))
+            coefficient = attack if desired < gain[channel] else release
+            gain[channel] = desired + coefficient * (gain[channel] - desired)
+            output[index, channel] = sample * gain[channel]
 
 
 class Compressor(PreallocatedFrameFilter):
@@ -48,22 +73,18 @@ class Compressor(PreallocatedFrameFilter):
         matrix, mono = self._matrix(frame)
         if not self.enabled:
             np.copyto(self._output, matrix); return self._result(mono), 0.0
-        for index in range(self.frame_samples):
-            for channel in range(self.channels):
-                sample = matrix[index, channel]
-                self._rms_squared[channel] = self._rms_response * self._rms_squared[channel] + (1.0 - self._rms_response) * sample * sample
-                level = math.sqrt(max(0.0, float(self._rms_squared[channel])))
-                level_db = 20.0 * math.log10(max(level, 1e-12))
-                over_db = level_db - self.threshold_db
-                if over_db <= -self._knee_half:
-                    reduction_db = 0.0
-                elif over_db >= self._knee_half:
-                    reduction_db = over_db * self._compression_slope
-                else:
-                    knee_position = over_db + self._knee_half
-                    reduction_db = (knee_position * knee_position / (2.0 * self.knee_width_db)) * self._compression_slope
-                desired = self._makeup_gain * (10.0 ** (-reduction_db / 20.0))
-                coefficient = self._attack if desired < self._gain[channel] else self._release
-                self._gain[channel] = desired + coefficient * (self._gain[channel] - desired)
-                self._output[index, channel] = sample * self._gain[channel]
+        _compressor_frame(
+            matrix,
+            self._output,
+            self._rms_squared,
+            self._gain,
+            np.float32(self._threshold),
+            np.float32(self._attack),
+            np.float32(self._release),
+            np.float32(self._compression_slope),
+            np.float32(self._knee_half),
+            np.float32(self._makeup_gain),
+            np.float32(self._rms_response),
+            np.float32(self.knee_width_db),
+        )
         return self._result(mono), 0.0
