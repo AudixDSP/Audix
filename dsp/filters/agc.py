@@ -26,7 +26,7 @@ def _agc_frame(matrix, output, rms_squared, gain, target, max_gain, attack, rele
                 desired = max_gain
             if power < freeze_floor and desired > gain[channel]:
                 desired = gain[channel]
-            gain_coefficient = attack if desired > gain[channel] else release
+            gain_coefficient = attack if desired < gain[channel] else release
             gain[channel] = desired + gain_coefficient * (gain[channel] - desired)
             output[index, channel] = sample * gain[channel]
 

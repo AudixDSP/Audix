@@ -48,7 +48,6 @@ class Compressor(PreallocatedFrameFilter):
         self.release_ms = float(settings["release_ms"])
         self.rms_window_ms = float(settings["rms_window_ms"])
 
-        self._threshold = 10.0 ** (self.threshold_db / 20.0)
         self._attack = math.exp(-1.0 / max(1.0, self.attack_ms * self.sample_rate / 1000.0))
         self._release = math.exp(-1.0 / max(1.0, self.release_ms * self.sample_rate / 1000.0))
         self._compression_slope = 1.0 - 1.0 / self.ratio
@@ -78,7 +77,7 @@ class Compressor(PreallocatedFrameFilter):
             self._output,
             self._rms_squared,
             self._gain,
-            np.float32(self._threshold),
+            np.float32(self.threshold_db),
             np.float32(self._attack),
             np.float32(self._release),
             np.float32(self._compression_slope),
