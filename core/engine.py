@@ -74,6 +74,11 @@ class AudioEngine:
         self._pending_output: np.ndarray | None = None
         self._pending_length = 0
         self._pending_offset = 0
+        # Thread-safe reset coordination flags (per ARCHITECTURE.md "Strict Unidirectional
+        # Thread Decoupling" invariant). These allow the UI thread to request state reset
+        # without directly mutating fields owned by the processing and callback threads.
+        self._reset_requested = threading.Event()
+        self._reset_output_requested = threading.Event()
         self.running = threading.Event()
         self.running.set()
         self.worker = threading.Thread(target=self._processing_loop, name="audio-core", daemon=True)
@@ -110,6 +115,23 @@ class AudioEngine:
             self.input_queue.commit_write(valid_frames)
 
     def output_callback(self, outdata, frames, time, status) -> None:
+        # Check if a reset was requested by the UI thread. If so, drain the output queue
+        # and reset pending state. This must happen here (not in the UI thread) because
+        # output_queue and _pending_* are owned by this callback and _processing_loop,
+        # not by the UI thread (ARCHITECTURE.md thread-ownership invariant).
+        if self._reset_output_requested.is_set():
+            # Drain all pending frames from the queue to maintain consistency.
+            while not self.output_queue.empty():
+                try:
+                    self.output_queue.reserve_read()
+                    self.output_queue.commit_read()
+                except queue.Empty:
+                    break
+            # Reset pending-output state to empty.
+            self._pending_output = None
+            self._pending_length = 0
+            self._pending_offset = 0
+            self._reset_output_requested.clear()
         outdata.fill(0.0)
         offset = 0
         while offset < frames:
@@ -144,6 +166,19 @@ class AudioEngine:
 
     def _processing_loop(self) -> None:
         while self.running.is_set() or not self.input_queue.empty():
+            # Check if a reset was requested by the UI thread. If so, reset accumulator
+            # state that is owned by this processing thread. This must happen here (not in
+            # the UI thread) because _mono_accum_* and _multi_accum_* are owned by the
+            # processing thread, not by the UI thread (ARCHITECTURE.md thread-ownership
+            # invariant).
+            if self._reset_requested.is_set():
+                self._mono_accum_head = 0
+                self._mono_accum_length = 0
+                self._multi_accum_head = 0
+                self._multi_accum_length = 0
+                self._reset_requested.clear()
+                # Signal the output callback to perform its part of the reset.
+                self._reset_output_requested.set()
             try:
                 chunk, chunk_rows = self.input_queue.get(timeout=self._worker_poll_timeout)
             except queue.Empty:
@@ -304,12 +339,17 @@ class AudioEngine:
             self._multi_accum_length -= self._frame_samples
 
     def reset_state(self) -> None:
+        # Signal the processing and output-callback threads to reset their respective
+        # owned state. This method is called from the UI/config thread and MUST NOT
+        # directly mutate state owned by the processing thread or hardware callback
+        # thread, per ARCHITECTURE.md "Strict Unidirectional Thread Decoupling" invariant.
+        # The pipeline.reset() call is safe here because each filter holds an RLock.
         for pipeline in self._pipelines:
             pipeline.reset()
-        self._mono_accum_length = 0
-        self._multi_accum_length = 0
-        self._pending_output, self._pending_length, self._pending_offset = None, 0, 0
-        self.output_queue.clear()
+        # Request the processing thread to reset its accumulator state.
+        self._reset_requested.set()
+        # The processing thread will set _reset_output_requested after it finishes,
+        # and the output callback will clear both flags when done.
 
     def toggle_rnnoise(self) -> None:
         enabled = not self.rnnoise_enabled
