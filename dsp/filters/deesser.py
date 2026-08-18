@@ -92,7 +92,7 @@ class DeEsser(PreallocatedFrameFilter):
         )
         return self._result(mono), 0.0
 
-    def reset_state(self) -> None:
+    def reset(self) -> None:
         self._z1.fill(0.0)
         self._z2.fill(0.0)
         self._band_power.fill(0.0)

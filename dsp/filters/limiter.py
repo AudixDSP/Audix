@@ -72,5 +72,5 @@ class SoftLimiter(PreallocatedFrameFilter):
         )
         return self._result(mono), 0.0
 
-    def reset_state(self) -> None:
+    def reset(self) -> None:
         self._gain.fill(1.0)

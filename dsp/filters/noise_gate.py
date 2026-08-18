@@ -81,7 +81,7 @@ class SmartNoiseGate(PreallocatedFrameFilter):
         )
         return self._result(mono), 0.0
 
-    def reset_state(self) -> None:
+    def reset(self) -> None:
         self._gain.fill(self._floor_gain)
         self._hold.fill(0)
         self._rms_squared.fill(0.0)
