@@ -51,7 +51,7 @@ class AutoGainControl(PreallocatedFrameFilter):
         self._release = math.exp(-1.0 / max(1.0, self.release_ms * self.sample_rate / 1000.0))
         self._freeze_floor = 10.0 ** (self._noise_gate_floor_db / 10.0)
 
-    def on_config_changed(self, path, value) -> None:
+    def configure(self, path, value) -> None:
         if path == "":
             if isinstance(value, dict) and "dsp" in value:
                 agc = value["dsp"].get("agc", {})

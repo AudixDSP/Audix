@@ -41,7 +41,7 @@ class DSPPipeline:
         ]
         return cls(filters, True, config.get("dsp", "vad_gate_enabled"), config.get("dsp", "vad_threshold"))
 
-    def on_config_changed(self, path: str, value) -> None:
+    def configure(self, path: str, value) -> None:
         if path == "":
             if isinstance(value, dict) and "dsp" in value:
                 dsp_val = value["dsp"]
@@ -50,9 +50,9 @@ class DSPPipeline:
             for audio_filter, lock in self._cached_filter_chain:
                 if lock:
                     with lock:
-                        audio_filter.on_config_changed(path, value)
+                        audio_filter.configure(path, value)
                 else:
-                    audio_filter.on_config_changed(path, value)
+                    audio_filter.configure(path, value)
             self._rebuild_cached_chain()
             return
         if path == "dsp.vad_gate_enabled":
@@ -62,9 +62,9 @@ class DSPPipeline:
         for audio_filter, lock in self._cached_filter_chain:
             if lock:
                 with lock:
-                    audio_filter.on_config_changed(path, value)
+                    audio_filter.configure(path, value)
             else:
-                audio_filter.on_config_changed(path, value)
+                audio_filter.configure(path, value)
         self._rebuild_cached_chain()
 
     def process(self, frame: np.ndarray, far_end_ref=None, apply_vad_gate: bool = True) -> tuple[np.ndarray, float | None]:
@@ -92,18 +92,10 @@ class DSPPipeline:
             else:
                 audio_filter.reset()
 
-    def reset_state(self) -> None:
+    def release(self) -> None:
         for audio_filter, lock in self._cached_filter_chain:
             if lock:
                 with lock:
-                    audio_filter.reset_state()
+                    audio_filter.release()
             else:
-                audio_filter.reset_state()
-
-    def close(self) -> None:
-        for audio_filter, lock in self._cached_filter_chain:
-            if lock:
-                with lock:
-                    audio_filter.close()
-            else:
-                audio_filter.close()
+                audio_filter.release()

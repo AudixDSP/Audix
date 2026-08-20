@@ -48,7 +48,7 @@ class TransientRemoval(PreallocatedFrameFilter):
         self._rms_response = math.exp(-1.0 / max(1.0, self.rms_window_ms * self.sample_rate / 1000.0))
         self._minimum_gain = 10.0 ** (-self.max_attenuation_db / 20.0)
 
-    def on_config_changed(self, path, value) -> None:
+    def configure(self, path, value) -> None:
         if path == "":
             if isinstance(value, dict) and "dsp" in value and "transient_removal" in value["dsp"]:
                 tr = value["dsp"]["transient_removal"]

@@ -40,7 +40,7 @@ class HighPassFilter(PreallocatedFrameFilter):
         self._a1, self._a2 = -2.0 * cosine * scale, (1.0 - alpha) * scale
         self.cutoff_hz, self.q = cutoff_hz, q
 
-    def on_config_changed(self, path: str, value) -> None:
+    def configure(self, path: str, value) -> None:
         if path == "":
             if isinstance(value, dict) and "dsp" in value and "highpass" in value["dsp"]:
                 hp = value["dsp"]["highpass"]

@@ -65,7 +65,7 @@ class RNNoiseFilter(BaseFilter):
         np.multiply(frame, 32767.0, out=self._pcm_in)
         state = self._state
         if not state:
-            # If closed, return input unchanged and zero probability.
+            # If released, return input unchanged and zero probability.
             return frame, 0.0
         try:
             probability = self._fn_process(state, self._ptr_out, self._ptr_in)
@@ -78,7 +78,7 @@ class RNNoiseFilter(BaseFilter):
         np.multiply(self._pcm_out, 1.0 / 32767.0, out=self._pcm_out)
         return self._pcm_out, float(probability)
 
-    def on_config_changed(self, path: str, value) -> None:
+    def configure(self, path: str, value) -> None:
         if path == "":
             if isinstance(value, dict) and "dsp" in value and "rnnoise_enabled" in value["dsp"]:
                 self.enabled = value["dsp"]["rnnoise_enabled"]
@@ -96,7 +96,7 @@ class RNNoiseFilter(BaseFilter):
         if not self._state:
             raise RuntimeError("RNNoise reset failed.")
 
-    def close(self) -> None:
+    def release(self) -> None:
         state, self._state = self._state, None
         if state and self._fn_destroy:
             try:
@@ -106,6 +106,6 @@ class RNNoiseFilter(BaseFilter):
 
     def __del__(self) -> None:
         try:
-            self.close()
+            self.release()
         except Exception:
             pass

@@ -95,7 +95,7 @@ class AudioEngine:
                 if self.force_mono != previous_force_mono:
                     self.reset_state()
             for pipeline in self._pipelines:
-                pipeline.on_config_changed(path, value)
+                pipeline.configure(path, value)
             return
         if path == "engine.volume":
             self.volume = value
@@ -104,7 +104,7 @@ class AudioEngine:
             self.reset_state()
         elif path.startswith("dsp."):
             for pipeline in self._pipelines:
-                pipeline.on_config_changed(path, value)
+                pipeline.configure(path, value)
 
     # The callbacks only transfer audio to/from bounded queues; they never run DSP.
     def input_callback(self, indata, frames, time, status) -> None:
@@ -380,7 +380,7 @@ class AudioEngine:
         self.running.clear()
         self.worker.join(timeout=2.0)
         for pipeline in self._pipelines:
-            pipeline.close()
+            pipeline.release()
 
 
 # Compatibility for integrations that imported the previous monolithic class.

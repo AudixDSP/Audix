@@ -43,7 +43,7 @@ class SoftLimiter(PreallocatedFrameFilter):
         self.release_ms = float(release_ms)
         self._release = math.exp(-1.0 / max(1.0, self.release_ms * self.sample_rate / 1000.0))
 
-    def on_config_changed(self, path: str, value) -> None:
+    def configure(self, path: str, value) -> None:
         if path == "":
             if isinstance(value, dict) and "dsp" in value and "limiter" in value["dsp"]:
                 lim = value["dsp"]["limiter"]

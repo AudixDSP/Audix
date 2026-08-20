@@ -50,7 +50,7 @@ class SmartNoiseGate(PreallocatedFrameFilter):
         self._release = math.exp(-1.0 / max(1.0, self.release_ms * self.sample_rate / 1000.0))
         self._hold_samples = int(self.hold_ms * self.sample_rate / 1000.0)
 
-    def on_config_changed(self, path, value) -> None:
+    def configure(self, path, value) -> None:
         if path == "":
             if isinstance(value, dict) and "dsp" in value and "noise_gate" in value["dsp"]:
                 ng = value["dsp"]["noise_gate"]
