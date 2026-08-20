@@ -1,10 +1,51 @@
 """Fast peak-to-RMS transient suppressor for mechanical impacts."""
 from __future__ import annotations
 
+from dataclasses import dataclass
 import math
 import numpy as np
 from numba import njit
 from dsp.base_filter import PreallocatedFrameFilter
+
+
+@dataclass(frozen=True)
+class TransientRemovalParams:
+    enabled: bool
+    attack_ms: float
+    release_ms: float
+    threshold_ratio: float
+    rms_window_ms: float
+    max_attenuation_db: float
+    attack: float
+    release: float
+    rms_response: float
+    minimum_gain: float
+
+
+def _create_transient_removal_params(enabled: bool, settings: dict, sample_rate: int) -> TransientRemovalParams:
+    attack_ms = float(settings["attack_ms"])
+    release_ms = float(settings["release_ms"])
+    threshold_ratio = float(settings["threshold_ratio"])
+    rms_window_ms = float(settings["rms_window_ms"])
+    max_attenuation_db = float(settings["max_attenuation_db"])
+
+    attack = math.exp(-1.0 / max(1.0, attack_ms * sample_rate / 1000.0))
+    release = math.exp(-1.0 / max(1.0, release_ms * sample_rate / 1000.0))
+    rms_response = math.exp(-1.0 / max(1.0, rms_window_ms * sample_rate / 1000.0))
+    minimum_gain = 10.0 ** (-max_attenuation_db / 20.0)
+
+    return TransientRemovalParams(
+        enabled=enabled,
+        attack_ms=attack_ms,
+        release_ms=release_ms,
+        threshold_ratio=threshold_ratio,
+        rms_window_ms=rms_window_ms,
+        max_attenuation_db=max_attenuation_db,
+        attack=attack,
+        release=release,
+        rms_response=rms_response,
+        minimum_gain=minimum_gain,
+    )
 
 
 @njit(fastmath=True, cache=True)
@@ -39,41 +80,57 @@ class TransientRemoval(PreallocatedFrameFilter):
         self.sample_rate = sample_rate
         self._rms_squared = np.zeros(channels, dtype=np.float32)
         self._gain = np.ones(channels, dtype=np.float32)
-        self._configure(settings)
+        self._params = _create_transient_removal_params(settings["enabled"], settings, sample_rate)
 
-    def _configure(self, settings) -> None:
-        self.attack_ms, self.release_ms, self.threshold_ratio, self.rms_window_ms, self.max_attenuation_db = (settings["attack_ms"], settings["release_ms"], settings["threshold_ratio"], settings["rms_window_ms"], settings["max_attenuation_db"])
-        self._attack = math.exp(-1.0 / max(1.0, self.attack_ms * self.sample_rate / 1000.0))
-        self._release = math.exp(-1.0 / max(1.0, self.release_ms * self.sample_rate / 1000.0))
-        self._rms_response = math.exp(-1.0 / max(1.0, self.rms_window_ms * self.sample_rate / 1000.0))
-        self._minimum_gain = 10.0 ** (-self.max_attenuation_db / 20.0)
+    @property
+    def enabled(self) -> bool:
+        return self._params.enabled
 
     def configure(self, path, value) -> None:
+        params = self._params
+        enabled = params.enabled
+        settings_dict = {
+            "attack_ms": params.attack_ms,
+            "release_ms": params.release_ms,
+            "threshold_ratio": params.threshold_ratio,
+            "rms_window_ms": params.rms_window_ms,
+            "max_attenuation_db": params.max_attenuation_db,
+        }
+
         if path == "":
             if isinstance(value, dict) and "dsp" in value and "transient_removal" in value["dsp"]:
                 tr = value["dsp"]["transient_removal"]
-                self.enabled = tr.get("enabled", self.enabled)
-                self._configure(tr)
+                enabled = tr.get("enabled", enabled)
+                for k in settings_dict:
+                    if k in tr:
+                        settings_dict[k] = tr[k]
+        elif path == "dsp.transient_removal.enabled":
+            enabled = value
+        elif path.startswith("dsp.transient_removal."):
+            key = path.rsplit(".", 1)[1]
+            if key in settings_dict:
+                settings_dict[key] = value
+        else:
             return
-        if path == "dsp.transient_removal.enabled": self.enabled = value; return
-        if path.startswith("dsp.transient_removal."):
-            settings = {key: getattr(self, key) for key in ("attack_ms", "release_ms", "threshold_ratio", "rms_window_ms", "max_attenuation_db")}
-            settings[path.rsplit(".", 1)[1]] = value; self._configure(settings)
+
+        self._params = _create_transient_removal_params(enabled, settings_dict, self.sample_rate)
 
     def process(self, frame, far_end_ref=None):
+        params = self._params
         matrix, mono = self._matrix(frame)
-        if not self.enabled:
-            np.copyto(self._output, matrix); return self._result(mono), 0.0
+        if not params.enabled:
+            np.copyto(self._output, matrix)
+            return self._result(mono), 0.0
         _transient_removal_frame(
             matrix,
             self._output,
             self._rms_squared,
             self._gain,
-            np.float32(self._attack),
-            np.float32(self._release),
-            np.float32(self._rms_response),
-            np.float32(self._minimum_gain),
-            np.float32(self.threshold_ratio),
+            np.float32(params.attack),
+            np.float32(params.release),
+            np.float32(params.rms_response),
+            np.float32(params.minimum_gain),
+            np.float32(params.threshold_ratio),
         )
         return self._result(mono), 0.0
 

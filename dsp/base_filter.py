@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-import threading
 from typing import Optional
 
 import numpy as np
@@ -17,8 +16,7 @@ class BaseFilter(ABC):
         """Return the processed canonical frame and an optional activity metric."""
 
     def __init__(self) -> None:
-        # Per-filter reentrant lock to protect state mutations vs real-time processing.
-        self._lock = threading.RLock()
+        pass
 
     def reset(self) -> None:
         """Reset state accumulated between frames."""
@@ -37,7 +35,6 @@ class PreallocatedFrameFilter(BaseFilter):
         super().__init__()
         self.frame_samples = frame_samples
         self.channels = channels
-        self.enabled = enabled
         self._output = np.empty((frame_samples, channels), dtype=np.float32)
 
     def _matrix(self, frame: np.ndarray) -> tuple[np.ndarray, bool]:

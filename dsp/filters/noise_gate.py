@@ -1,10 +1,54 @@
 """Envelope noise gate with per-channel attack, hold, and release state."""
 from __future__ import annotations
 
+from dataclasses import dataclass
 import math
 import numpy as np
 from numba import njit
 from dsp.base_filter import PreallocatedFrameFilter
+
+
+@dataclass(frozen=True)
+class NoiseGateParams:
+    enabled: bool
+    threshold_db: float
+    floor_db: float
+    attack_ms: float
+    hold_ms: float
+    release_ms: float
+    threshold: float
+    floor_gain: float
+    attack: float
+    release: float
+    hold_samples: int
+
+
+def _create_noise_gate_params(enabled: bool, settings: dict, sample_rate: int) -> NoiseGateParams:
+    threshold_db = float(settings["threshold_db"])
+    floor_db = float(settings["floor_db"])
+    attack_ms = float(settings["attack_ms"])
+    hold_ms = float(settings["hold_ms"])
+    release_ms = float(settings["release_ms"])
+
+    threshold = 10.0 ** (threshold_db / 20.0)
+    floor_gain = 10.0 ** (floor_db / 20.0)
+    attack = math.exp(-1.0 / max(1.0, attack_ms * sample_rate / 1000.0))
+    release = math.exp(-1.0 / max(1.0, release_ms * sample_rate / 1000.0))
+    hold_samples = int(hold_ms * sample_rate / 1000.0)
+
+    return NoiseGateParams(
+        enabled=enabled,
+        threshold_db=threshold_db,
+        floor_db=floor_db,
+        attack_ms=attack_ms,
+        hold_ms=hold_ms,
+        release_ms=release_ms,
+        threshold=threshold,
+        floor_gain=floor_gain,
+        attack=attack,
+        release=release,
+        hold_samples=hold_samples,
+    )
 
 
 @njit(fastmath=True, cache=True)
@@ -39,49 +83,63 @@ class SmartNoiseGate(PreallocatedFrameFilter):
         self._gain = np.zeros(channels, dtype=np.float32)
         self._hold = np.zeros(channels, dtype=np.int32)
         self._rms_squared = np.zeros(channels, dtype=np.float32)
-        self._configure(settings)
-        self._gain.fill(self._floor_gain)
+        self._params = _create_noise_gate_params(settings["enabled"], settings, sample_rate)
+        self._gain.fill(self._params.floor_gain)
 
-    def _configure(self, settings) -> None:
-        self.threshold_db, self.floor_db, self.attack_ms, self.hold_ms, self.release_ms = (settings["threshold_db"], settings["floor_db"], settings["attack_ms"], settings["hold_ms"], settings["release_ms"])
-        self._threshold = 10.0 ** (self.threshold_db / 20.0)
-        self._floor_gain = 10.0 ** (self.floor_db / 20.0)
-        self._attack = math.exp(-1.0 / max(1.0, self.attack_ms * self.sample_rate / 1000.0))
-        self._release = math.exp(-1.0 / max(1.0, self.release_ms * self.sample_rate / 1000.0))
-        self._hold_samples = int(self.hold_ms * self.sample_rate / 1000.0)
+    @property
+    def enabled(self) -> bool:
+        return self._params.enabled
 
     def configure(self, path, value) -> None:
+        params = self._params
+        enabled = params.enabled
+        settings_dict = {
+            "threshold_db": params.threshold_db,
+            "floor_db": params.floor_db,
+            "attack_ms": params.attack_ms,
+            "hold_ms": params.hold_ms,
+            "release_ms": params.release_ms,
+        }
+
         if path == "":
             if isinstance(value, dict) and "dsp" in value and "noise_gate" in value["dsp"]:
                 ng = value["dsp"]["noise_gate"]
-                self.enabled = ng.get("enabled", self.enabled)
-                self._configure(ng)
+                enabled = ng.get("enabled", enabled)
+                for k in settings_dict:
+                    if k in ng:
+                        settings_dict[k] = ng[k]
+        elif path == "dsp.noise_gate.enabled":
+            enabled = value
+        elif path.startswith("dsp.noise_gate."):
+            key = path.rsplit(".", 1)[1]
+            if key in settings_dict:
+                settings_dict[key] = value
+        else:
             return
-        if path == "dsp.noise_gate.enabled": self.enabled = value; return
-        if path.startswith("dsp.noise_gate."):
-            settings = {"threshold_db": self.threshold_db, "floor_db": self.floor_db, "attack_ms": self.attack_ms, "hold_ms": self.hold_ms, "release_ms": self.release_ms}
-            settings[path.rsplit(".", 1)[1]] = value
-            self._configure(settings)
+
+        self._params = _create_noise_gate_params(enabled, settings_dict, self.sample_rate)
 
     def process(self, frame, far_end_ref=None):
+        params = self._params
         matrix, mono = self._matrix(frame)
-        if not self.enabled:
-            np.copyto(self._output, matrix); return self._result(mono), 0.0
+        if not params.enabled:
+            np.copyto(self._output, matrix)
+            return self._result(mono), 0.0
         _noise_gate_frame(
             matrix,
             self._output,
             self._gain,
             self._hold,
             self._rms_squared,
-            np.float32(self._threshold),
-            np.float32(self._floor_gain),
-            np.float32(self._attack),
-            np.float32(self._release),
-            np.int32(self._hold_samples),
+            np.float32(params.threshold),
+            np.float32(params.floor_gain),
+            np.float32(params.attack),
+            np.float32(params.release),
+            np.int32(params.hold_samples),
         )
         return self._result(mono), 0.0
 
     def reset(self) -> None:
-        self._gain.fill(self._floor_gain)
+        self._gain.fill(self._params.floor_gain)
         self._hold.fill(0)
         self._rms_squared.fill(0.0)

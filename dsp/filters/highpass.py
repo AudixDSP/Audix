@@ -1,11 +1,45 @@
 """Stateful RBJ high-pass biquad with independent channel histories."""
 from __future__ import annotations
 
+from dataclasses import dataclass
 import math
 import numpy as np
 from numba import njit
 
 from dsp.base_filter import PreallocatedFrameFilter
+
+
+@dataclass(frozen=True)
+class HighPassParams:
+    enabled: bool
+    cutoff_hz: float
+    q: float
+    b0: float
+    b1: float
+    b2: float
+    a1: float
+    a2: float
+
+
+def _create_highpass_params(enabled: bool, cutoff_hz: float, q: float, sample_rate: int) -> HighPassParams:
+    cutoff_hz = max(10.0, min(float(cutoff_hz), sample_rate * 0.49))
+    q = max(0.1, min(float(q), 10.0))
+    omega = 2.0 * math.pi * cutoff_hz / sample_rate
+    alpha = math.sin(omega) / (2.0 * q)
+    cosine = math.cos(omega)
+    scale = 1.0 / (1.0 + alpha)
+    b0, b1, b2 = ((1.0 + cosine) * 0.5 * scale, -(1.0 + cosine) * scale, (1.0 + cosine) * 0.5 * scale)
+    a1, a2 = -2.0 * cosine * scale, (1.0 - alpha) * scale
+    return HighPassParams(
+        enabled=enabled,
+        cutoff_hz=cutoff_hz,
+        q=q,
+        b0=b0,
+        b1=b1,
+        b2=b2,
+        a1=a1,
+        a2=a2,
+    )
 
 
 @njit(fastmath=True, cache=True)
@@ -27,33 +61,41 @@ class HighPassFilter(PreallocatedFrameFilter):
         self.sample_rate = sample_rate
         self._z1 = np.zeros(channels, dtype=np.float32)
         self._z2 = np.zeros(channels, dtype=np.float32)
-        self._set_coefficients(settings["cutoff_hz"], settings["q"])
+        self._params = _create_highpass_params(
+            settings["enabled"], settings["cutoff_hz"], settings["q"], sample_rate
+        )
 
-    def _set_coefficients(self, cutoff_hz: float, q: float) -> None:
-        cutoff_hz = max(10.0, min(float(cutoff_hz), self.sample_rate * 0.49))
-        q = max(0.1, min(float(q), 10.0))
-        omega = 2.0 * math.pi * cutoff_hz / self.sample_rate
-        alpha = math.sin(omega) / (2.0 * q)
-        cosine = math.cos(omega)
-        scale = 1.0 / (1.0 + alpha)
-        self._b0, self._b1, self._b2 = ((1.0 + cosine) * 0.5 * scale, -(1.0 + cosine) * scale, (1.0 + cosine) * 0.5 * scale)
-        self._a1, self._a2 = -2.0 * cosine * scale, (1.0 - alpha) * scale
-        self.cutoff_hz, self.q = cutoff_hz, q
+    @property
+    def enabled(self) -> bool:
+        return self._params.enabled
 
     def configure(self, path: str, value) -> None:
+        params = self._params
+        enabled = params.enabled
+        cutoff_hz = params.cutoff_hz
+        q = params.q
+
         if path == "":
             if isinstance(value, dict) and "dsp" in value and "highpass" in value["dsp"]:
                 hp = value["dsp"]["highpass"]
-                self.enabled = hp.get("enabled", self.enabled)
-                self._set_coefficients(hp.get("cutoff_hz", self.cutoff_hz), hp.get("q", self.q))
+                enabled = hp.get("enabled", enabled)
+                cutoff_hz = hp.get("cutoff_hz", cutoff_hz)
+                q = hp.get("q", q)
+        elif path == "dsp.highpass.enabled":
+            enabled = value
+        elif path == "dsp.highpass.cutoff_hz":
+            cutoff_hz = value
+        elif path == "dsp.highpass.q":
+            q = value
+        else:
             return
-        if path == "dsp.highpass.enabled": self.enabled = value
-        elif path == "dsp.highpass.cutoff_hz": self._set_coefficients(value, self.q)
-        elif path == "dsp.highpass.q": self._set_coefficients(self.cutoff_hz, value)
+
+        self._params = _create_highpass_params(enabled, cutoff_hz, q, self.sample_rate)
 
     def process(self, frame, far_end_ref=None):
+        params = self._params
         matrix, mono = self._matrix(frame)
-        if not self.enabled:
+        if not params.enabled:
             np.copyto(self._output, matrix)
             return self._result(mono), 0.0
         _highpass_frame(
@@ -61,11 +103,11 @@ class HighPassFilter(PreallocatedFrameFilter):
             self._output,
             self._z1,
             self._z2,
-            np.float32(self._b0),
-            np.float32(self._b1),
-            np.float32(self._b2),
-            np.float32(self._a1),
-            np.float32(self._a2),
+            np.float32(params.b0),
+            np.float32(params.b1),
+            np.float32(params.b2),
+            np.float32(params.a1),
+            np.float32(params.a2),
         )
         return self._result(mono), 0.0
 

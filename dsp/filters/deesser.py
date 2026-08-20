@@ -1,10 +1,68 @@
 """Band-pass detector with fast gain reduction for sibilance."""
 from __future__ import annotations
 
+from dataclasses import dataclass
 import math
 import numpy as np
 from numba import njit
 from dsp.base_filter import PreallocatedFrameFilter
+
+
+@dataclass(frozen=True)
+class DeEsserParams:
+    enabled: bool
+    low_hz: float
+    high_hz: float
+    threshold_db: float
+    ratio: float
+    attack_ms: float
+    release_ms: float
+    b0: float
+    b2: float
+    a1: float
+    a2: float
+    threshold: float
+    ratio_exponent: float
+    attack: float
+    release: float
+
+
+def _create_deesser_params(enabled: bool, settings: dict, sample_rate: int) -> DeEsserParams:
+    low_hz = max(100.0, float(settings["low_hz"]))
+    high_hz = max(low_hz + 10.0, float(settings["high_hz"]))
+    threshold_db = float(settings["threshold_db"])
+    ratio = max(1.01, float(settings["ratio"]))
+    attack_ms = float(settings["attack_ms"])
+    release_ms = float(settings["release_ms"])
+
+    center = math.sqrt(low_hz * high_hz)
+    q = center / (high_hz - low_hz)
+    omega = 2.0 * math.pi * center / sample_rate
+    alpha = math.sin(omega) / (2.0 * q)
+    scale = 1.0 / (1.0 + alpha)
+    b0, b2, a1, a2 = alpha * scale, -alpha * scale, -2.0 * math.cos(omega) * scale, (1.0 - alpha) * scale
+    threshold = 10.0 ** (threshold_db / 20.0)
+    ratio_exponent = 1.0 / ratio - 1.0
+    attack = math.exp(-1.0 / max(1.0, attack_ms * sample_rate / 1000.0))
+    release = math.exp(-1.0 / max(1.0, release_ms * sample_rate / 1000.0))
+
+    return DeEsserParams(
+        enabled=enabled,
+        low_hz=low_hz,
+        high_hz=high_hz,
+        threshold_db=threshold_db,
+        ratio=ratio,
+        attack_ms=attack_ms,
+        release_ms=release_ms,
+        b0=b0,
+        b2=b2,
+        a1=a1,
+        a2=a2,
+        threshold=threshold,
+        ratio_exponent=ratio_exponent,
+        attack=attack,
+        release=release,
+    )
 
 
 @njit(fastmath=True, cache=True)
@@ -37,43 +95,48 @@ class DeEsser(PreallocatedFrameFilter):
         self._z1, self._z2 = np.zeros(channels, dtype=np.float32), np.zeros(channels, dtype=np.float32)
         self._band_power = np.zeros(channels, dtype=np.float32)
         self._gain = np.ones(channels, dtype=np.float32)
-        self._configure(settings)
+        self._params = _create_deesser_params(settings["enabled"], settings, sample_rate)
 
-    def _configure(self, settings) -> None:
-        self.low_hz = max(100.0, float(settings["low_hz"]))
-        self.high_hz = max(self.low_hz + 10.0, float(settings["high_hz"]))
-        self.threshold_db = float(settings["threshold_db"])
-        self.ratio = max(1.01, float(settings["ratio"]))
-        self.attack_ms = float(settings["attack_ms"])
-        self.release_ms = float(settings["release_ms"])
-
-        center = math.sqrt(self.low_hz * self.high_hz)
-        q = center / (self.high_hz - self.low_hz)
-        omega = 2.0 * math.pi * center / self.sample_rate
-        alpha = math.sin(omega) / (2.0 * q)
-        scale = 1.0 / (1.0 + alpha)
-        self._b0, self._b2, self._a1, self._a2 = alpha * scale, -alpha * scale, -2.0 * math.cos(omega) * scale, (1.0 - alpha) * scale
-        self._threshold = 10.0 ** (self.threshold_db / 20.0)
-        self._ratio_exponent = 1.0 / self.ratio - 1.0
-        self._attack = math.exp(-1.0 / max(1.0, self.attack_ms * self.sample_rate / 1000.0))
-        self._release = math.exp(-1.0 / max(1.0, self.release_ms * self.sample_rate / 1000.0))
+    @property
+    def enabled(self) -> bool:
+        return self._params.enabled
 
     def configure(self, path, value) -> None:
+        params = self._params
+        enabled = params.enabled
+        settings_dict = {
+            "low_hz": params.low_hz,
+            "high_hz": params.high_hz,
+            "threshold_db": params.threshold_db,
+            "ratio": params.ratio,
+            "attack_ms": params.attack_ms,
+            "release_ms": params.release_ms,
+        }
+
         if path == "":
             if isinstance(value, dict) and "dsp" in value and "deesser" in value["dsp"]:
                 de = value["dsp"]["deesser"]
-                self.enabled = de.get("enabled", self.enabled)
-                self._configure(de)
+                enabled = de.get("enabled", enabled)
+                for k in settings_dict:
+                    if k in de:
+                        settings_dict[k] = de[k]
+        elif path == "dsp.deesser.enabled":
+            enabled = value
+        elif path.startswith("dsp.deesser."):
+            key = path.rsplit(".", 1)[1]
+            if key in settings_dict:
+                settings_dict[key] = value
+        else:
             return
-        if path == "dsp.deesser.enabled": self.enabled = value; return
-        if path.startswith("dsp.deesser."):
-            settings = {key: getattr(self, key) for key in ("low_hz", "high_hz", "threshold_db", "ratio", "attack_ms", "release_ms")}
-            settings[path.rsplit(".", 1)[1]] = value; self._configure(settings)
+
+        self._params = _create_deesser_params(enabled, settings_dict, self.sample_rate)
 
     def process(self, frame, far_end_ref=None):
+        params = self._params
         matrix, mono = self._matrix(frame)
-        if not self.enabled:
-            np.copyto(self._output, matrix); return self._result(mono), 0.0
+        if not params.enabled:
+            np.copyto(self._output, matrix)
+            return self._result(mono), 0.0
         _deesser_frame(
             matrix,
             self._output,
@@ -81,14 +144,14 @@ class DeEsser(PreallocatedFrameFilter):
             self._z2,
             self._band_power,
             self._gain,
-            np.float32(self._b0),
-            np.float32(self._b2),
-            np.float32(self._a1),
-            np.float32(self._a2),
-            np.float32(self._threshold),
-            np.float32(self._ratio_exponent),
-            np.float32(self._attack),
-            np.float32(self._release),
+            np.float32(params.b0),
+            np.float32(params.b2),
+            np.float32(params.a1),
+            np.float32(params.a2),
+            np.float32(params.threshold),
+            np.float32(params.ratio_exponent),
+            np.float32(params.attack),
+            np.float32(params.release),
         )
         return self._result(mono), 0.0
 

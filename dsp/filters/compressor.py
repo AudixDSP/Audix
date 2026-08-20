@@ -1,10 +1,63 @@
 """RMS compressor with independent per-channel detector and gain states."""
 from __future__ import annotations
 
+from dataclasses import dataclass
 import math
 import numpy as np
 from numba import njit
 from dsp.base_filter import PreallocatedFrameFilter
+
+
+@dataclass(frozen=True)
+class CompressorParams:
+    enabled: bool
+    threshold_db: float
+    ratio: float
+    knee_width_db: float
+    makeup_gain_db: float
+    attack_ms: float
+    release_ms: float
+    rms_window_ms: float
+    attack: float
+    release: float
+    compression_slope: float
+    knee_half: float
+    makeup_gain: float
+    rms_response: float
+
+
+def _create_compressor_params(enabled: bool, settings: dict, sample_rate: int) -> CompressorParams:
+    threshold_db = float(settings["threshold_db"])
+    ratio = max(1.0, float(settings["ratio"]))
+    knee_width_db = max(0.1, float(settings["knee_width_db"]))
+    makeup_gain_db = float(settings["makeup_gain_db"])
+    attack_ms = float(settings["attack_ms"])
+    release_ms = float(settings["release_ms"])
+    rms_window_ms = float(settings["rms_window_ms"])
+
+    attack = math.exp(-1.0 / max(1.0, attack_ms * sample_rate / 1000.0))
+    release = math.exp(-1.0 / max(1.0, release_ms * sample_rate / 1000.0))
+    compression_slope = 1.0 - 1.0 / ratio
+    knee_half = knee_width_db * 0.5
+    makeup_gain = 10.0 ** (makeup_gain_db / 20.0)
+    rms_response = math.exp(-1.0 / max(1.0, rms_window_ms * sample_rate / 1000.0))
+
+    return CompressorParams(
+        enabled=enabled,
+        threshold_db=threshold_db,
+        ratio=ratio,
+        knee_width_db=knee_width_db,
+        makeup_gain_db=makeup_gain_db,
+        attack_ms=attack_ms,
+        release_ms=release_ms,
+        rms_window_ms=rms_window_ms,
+        attack=attack,
+        release=release,
+        compression_slope=compression_slope,
+        knee_half=knee_half,
+        makeup_gain=makeup_gain,
+        rms_response=rms_response,
+    )
 
 
 @njit(fastmath=True, cache=True)
@@ -37,54 +90,62 @@ class Compressor(PreallocatedFrameFilter):
         self.sample_rate = sample_rate
         self._rms_squared = np.zeros(channels, dtype=np.float32)
         self._gain = np.ones(channels, dtype=np.float32)
-        self._configure(settings)
+        self._params = _create_compressor_params(settings["enabled"], settings, sample_rate)
 
-    def _configure(self, settings) -> None:
-        self.threshold_db = float(settings["threshold_db"])
-        self.ratio = max(1.0, float(settings["ratio"]))
-        self.knee_width_db = max(0.1, float(settings["knee_width_db"]))
-        self.makeup_gain_db = float(settings["makeup_gain_db"])
-        self.attack_ms = float(settings["attack_ms"])
-        self.release_ms = float(settings["release_ms"])
-        self.rms_window_ms = float(settings["rms_window_ms"])
-
-        self._attack = math.exp(-1.0 / max(1.0, self.attack_ms * self.sample_rate / 1000.0))
-        self._release = math.exp(-1.0 / max(1.0, self.release_ms * self.sample_rate / 1000.0))
-        self._compression_slope = 1.0 - 1.0 / self.ratio
-        self._knee_half = self.knee_width_db * 0.5
-        self._makeup_gain = 10.0 ** (self.makeup_gain_db / 20.0)
-        self._rms_response = math.exp(-1.0 / max(1.0, self.rms_window_ms * self.sample_rate / 1000.0))
+    @property
+    def enabled(self) -> bool:
+        return self._params.enabled
 
     def configure(self, path, value) -> None:
+        params = self._params
+        enabled = params.enabled
+        settings_dict = {
+            "threshold_db": params.threshold_db,
+            "ratio": params.ratio,
+            "knee_width_db": params.knee_width_db,
+            "makeup_gain_db": params.makeup_gain_db,
+            "attack_ms": params.attack_ms,
+            "release_ms": params.release_ms,
+            "rms_window_ms": params.rms_window_ms,
+        }
+
         if path == "":
             if isinstance(value, dict) and "dsp" in value and "compressor" in value["dsp"]:
                 comp = value["dsp"]["compressor"]
-                self.enabled = comp.get("enabled", self.enabled)
-                self._configure(comp)
+                enabled = comp.get("enabled", enabled)
+                for k in settings_dict:
+                    if k in comp:
+                        settings_dict[k] = comp[k]
+        elif path == "dsp.compressor.enabled":
+            enabled = value
+        elif path.startswith("dsp.compressor."):
+            key = path.rsplit(".", 1)[1]
+            if key in settings_dict:
+                settings_dict[key] = value
+        else:
             return
-        if path == "dsp.compressor.enabled": self.enabled = value; return
-        if path.startswith("dsp.compressor."):
-            settings = {key: getattr(self, key) for key in ("threshold_db", "ratio", "knee_width_db", "makeup_gain_db", "attack_ms", "release_ms", "rms_window_ms")}
-            settings[path.rsplit(".", 1)[1]] = value
-            self._configure(settings)
+
+        self._params = _create_compressor_params(enabled, settings_dict, self.sample_rate)
 
     def process(self, frame, far_end_ref=None):
+        params = self._params
         matrix, mono = self._matrix(frame)
-        if not self.enabled:
-            np.copyto(self._output, matrix); return self._result(mono), 0.0
+        if not params.enabled:
+            np.copyto(self._output, matrix)
+            return self._result(mono), 0.0
         _compressor_frame(
             matrix,
             self._output,
             self._rms_squared,
             self._gain,
-            np.float32(self.threshold_db),
-            np.float32(self._attack),
-            np.float32(self._release),
-            np.float32(self._compression_slope),
-            np.float32(self._knee_half),
-            np.float32(self._makeup_gain),
-            np.float32(self._rms_response),
-            np.float32(self.knee_width_db),
+            np.float32(params.threshold_db),
+            np.float32(params.attack),
+            np.float32(params.release),
+            np.float32(params.compression_slope),
+            np.float32(params.knee_half),
+            np.float32(params.makeup_gain),
+            np.float32(params.rms_response),
+            np.float32(params.knee_width_db),
         )
         return self._result(mono), 0.0
 

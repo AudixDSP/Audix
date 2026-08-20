@@ -1,11 +1,33 @@
 """Preallocated soft-knee output limiter."""
 from __future__ import annotations
 
+from dataclasses import dataclass
 import math
 import numpy as np
 from numba import njit
 
 from dsp.base_filter import PreallocatedFrameFilter
+
+
+@dataclass(frozen=True)
+class LimiterParams:
+    enabled: bool
+    threshold: float
+    release_ms: float
+    release: float
+
+
+def _create_limiter_params(enabled: bool, raw_threshold: float, release_ms: float, sample_rate: int) -> LimiterParams:
+    threshold = max(0.01, min(float(raw_threshold), 0.999))
+    release_ms = float(release_ms)
+    release = math.exp(-1.0 / max(1.0, release_ms * sample_rate / 1000.0))
+
+    return LimiterParams(
+        enabled=enabled,
+        threshold=threshold,
+        release_ms=release_ms,
+        release=release,
+    )
 
 
 @njit(fastmath=True, cache=True)
@@ -33,42 +55,47 @@ class SoftLimiter(PreallocatedFrameFilter):
         super().__init__(frame_samples, channels, settings["enabled"])
         self.sample_rate = sample_rate
         self._gain = np.ones(channels, dtype=np.float32)
-        self._set_threshold(settings["threshold"])
-        self._set_release(settings["release_ms"])
+        self._params = _create_limiter_params(settings["enabled"], settings["threshold"], settings["release_ms"], sample_rate)
 
-    def _set_threshold(self, threshold: float) -> None:
-        self.threshold = max(0.01, min(float(threshold), 0.999))
-
-    def _set_release(self, release_ms: float) -> None:
-        self.release_ms = float(release_ms)
-        self._release = math.exp(-1.0 / max(1.0, self.release_ms * self.sample_rate / 1000.0))
+    @property
+    def enabled(self) -> bool:
+        return self._params.enabled
 
     def configure(self, path: str, value) -> None:
+        params = self._params
+        enabled = params.enabled
+        threshold = params.threshold
+        release_ms = params.release_ms
+
         if path == "":
             if isinstance(value, dict) and "dsp" in value and "limiter" in value["dsp"]:
                 lim = value["dsp"]["limiter"]
-                self.enabled = lim.get("enabled", self.enabled)
-                self._set_threshold(lim.get("threshold", self.threshold))
-                self._set_release(lim.get("release_ms", self.release_ms))
-            return
-        if path == "dsp.limiter.enabled":
-            self.enabled = value
+                enabled = lim.get("enabled", enabled)
+                threshold = lim.get("threshold", threshold)
+                release_ms = lim.get("release_ms", release_ms)
+        elif path == "dsp.limiter.enabled":
+            enabled = value
         elif path == "dsp.limiter.threshold":
-            self._set_threshold(value)
+            threshold = value
         elif path == "dsp.limiter.release_ms":
-            self._set_release(value)
+            release_ms = value
+        else:
+            return
+
+        self._params = _create_limiter_params(enabled, threshold, release_ms, self.sample_rate)
 
     def process(self, frame, far_end_ref=None):
+        params = self._params
         matrix, mono = self._matrix(frame)
-        if not self.enabled:
+        if not params.enabled:
             np.copyto(self._output, matrix)
             return self._result(mono), 0.0
         _limiter_frame(
             matrix,
             self._output,
             self._gain,
-            np.float32(self.threshold),
-            np.float32(self._release),
+            np.float32(params.threshold),
+            np.float32(params.release),
         )
         return self._result(mono), 0.0
 

@@ -1,10 +1,54 @@
 """Slow RMS automatic gain control."""
 from __future__ import annotations
 
+from dataclasses import dataclass
 import math
 import numpy as np
 from numba import njit
 from dsp.base_filter import PreallocatedFrameFilter
+
+
+@dataclass(frozen=True)
+class AGCParams:
+    enabled: bool
+    target_db: float
+    max_gain_db: float
+    attack_ms: float
+    release_ms: float
+    noise_gate_floor_db: float
+    target: float
+    max_gain: float
+    attack: float
+    release: float
+    freeze_floor: float
+
+
+def _create_agc_params(enabled: bool, settings: dict, sample_rate: int) -> AGCParams:
+    target_db = float(settings["target_db"])
+    max_gain_db = float(settings["max_gain_db"])
+    attack_ms = float(settings.get("attack_ms", settings.get("window_ms", 10.0)))
+    release_ms = float(settings.get("release_ms", 200.0))
+    noise_gate_floor_db = float(settings.get("noise_gate_floor_db", -80.0))
+
+    target = 10.0 ** (target_db / 20.0)
+    max_gain = 10.0 ** (max_gain_db / 20.0)
+    attack = math.exp(-1.0 / max(1.0, attack_ms * sample_rate / 1000.0))
+    release = math.exp(-1.0 / max(1.0, release_ms * sample_rate / 1000.0))
+    freeze_floor = 10.0 ** (noise_gate_floor_db / 10.0)
+
+    return AGCParams(
+        enabled=enabled,
+        target_db=target_db,
+        max_gain_db=max_gain_db,
+        attack_ms=attack_ms,
+        release_ms=release_ms,
+        noise_gate_floor_db=noise_gate_floor_db,
+        target=target,
+        max_gain=max_gain,
+        attack=attack,
+        release=release,
+        freeze_floor=freeze_floor,
+    )
 
 
 @njit(fastmath=True, cache=True)
@@ -37,71 +81,60 @@ class AutoGainControl(PreallocatedFrameFilter):
         self.sample_rate = sample_rate
         self._rms_squared = np.zeros(channels, dtype=np.float32)
         self._gain = np.ones(channels, dtype=np.float32)
-        self._configure(settings)
+        self._params = _create_agc_params(settings["enabled"], settings, sample_rate)
 
-    def _configure(self, settings) -> None:
-        self.target_db = float(settings["target_db"])
-        self.max_gain_db = float(settings["max_gain_db"])
-        self.attack_ms = float(settings.get("attack_ms", settings.get("window_ms", 10.0)))
-        self.release_ms = float(settings.get("release_ms", 200.0))
-        self._noise_gate_floor_db = float(settings.get("noise_gate_floor_db", -80.0))
-        self._target = 10.0 ** (self.target_db / 20.0)
-        self._max_gain = 10.0 ** (self.max_gain_db / 20.0)
-        self._attack = math.exp(-1.0 / max(1.0, self.attack_ms * self.sample_rate / 1000.0))
-        self._release = math.exp(-1.0 / max(1.0, self.release_ms * self.sample_rate / 1000.0))
-        self._freeze_floor = 10.0 ** (self._noise_gate_floor_db / 10.0)
+    @property
+    def enabled(self) -> bool:
+        return self._params.enabled
 
     def configure(self, path, value) -> None:
+        params = self._params
+        enabled = params.enabled
+        settings_dict = {
+            "target_db": params.target_db,
+            "max_gain_db": params.max_gain_db,
+            "attack_ms": params.attack_ms,
+            "release_ms": params.release_ms,
+            "noise_gate_floor_db": params.noise_gate_floor_db,
+        }
+
         if path == "":
             if isinstance(value, dict) and "dsp" in value:
                 agc = value["dsp"].get("agc", {})
-                self.enabled = agc.get("enabled", self.enabled)
-                self._configure({
-                    "target_db": agc.get("target_db", self.target_db),
-                    "max_gain_db": agc.get("max_gain_db", self.max_gain_db),
-                    "attack_ms": agc.get("attack_ms", self.attack_ms),
-                    "release_ms": agc.get("release_ms", self.release_ms),
-                    "noise_gate_floor_db": value["dsp"].get("noise_gate", {}).get("floor_db", self._noise_gate_floor_db),
-                })
+                enabled = agc.get("enabled", enabled)
+                for k in ("target_db", "max_gain_db", "attack_ms", "release_ms"):
+                    if k in agc:
+                        settings_dict[k] = agc[k]
+                settings_dict["noise_gate_floor_db"] = value["dsp"].get("noise_gate", {}).get("floor_db", settings_dict["noise_gate_floor_db"])
+        elif path == "dsp.agc.enabled":
+            enabled = value
+        elif path.startswith("dsp.agc."):
+            key = path.rsplit(".", 1)[1]
+            if key in settings_dict:
+                settings_dict[key] = value
+        elif path == "dsp.noise_gate.floor_db":
+            settings_dict["noise_gate_floor_db"] = value
+        else:
             return
-        if path == "dsp.agc.enabled":
-            self.enabled = value
-            return
-        if path.startswith("dsp.agc."):
-            settings = {
-                "target_db": self.target_db,
-                "max_gain_db": self.max_gain_db,
-                "attack_ms": self.attack_ms,
-                "release_ms": self.release_ms,
-                "noise_gate_floor_db": self._noise_gate_floor_db,
-            }
-            settings[path.rsplit(".", 1)[1]] = value
-            self._configure(settings)
-            return
-        if path == "dsp.noise_gate.floor_db":
-            settings = {
-                "target_db": self.target_db,
-                "max_gain_db": self.max_gain_db,
-                "attack_ms": self.attack_ms,
-                "release_ms": self.release_ms,
-                "noise_gate_floor_db": value,
-            }
-            self._configure(settings)
+
+        self._params = _create_agc_params(enabled, settings_dict, self.sample_rate)
 
     def process(self, frame, far_end_ref=None):
+        params = self._params
         matrix, mono = self._matrix(frame)
-        if not self.enabled:
-            np.copyto(self._output, matrix); return self._result(mono), 0.0
+        if not params.enabled:
+            np.copyto(self._output, matrix)
+            return self._result(mono), 0.0
         _agc_frame(
             matrix,
             self._output,
             self._rms_squared,
             self._gain,
-            np.float32(self._target),
-            np.float32(self._max_gain),
-            np.float32(self._attack),
-            np.float32(self._release),
-            np.float32(self._freeze_floor),
+            np.float32(params.target),
+            np.float32(params.max_gain),
+            np.float32(params.attack),
+            np.float32(params.release),
+            np.float32(params.freeze_floor),
         )
         return self._result(mono), 0.0
 
