@@ -71,6 +71,7 @@ class AudioEngine:
         self._multi_accum_length = 0
         self._multi_frame = np.empty((self._frame_samples, self.channels), dtype=np.float32)
         self._multi_processed = np.empty((self._frame_samples, self.channels), dtype=np.float32)
+        self._multi_channel_scratch = np.empty((self._frame_samples,), dtype=np.float32)
         self._pending_output: np.ndarray | None = None
         self._pending_length = 0
         self._pending_offset = 0
@@ -309,8 +310,9 @@ class AudioEngine:
             processed = self._multi_processed
             probability_sum, probability_count = 0.0, 0
             for channel in range(self.channels):
+                np.copyto(self._multi_channel_scratch, self._multi_frame[:, channel])
                 processed[:, channel], probability = self._pipelines[channel].process(
-                    self._multi_frame[:, channel], apply_vad_gate=False
+                    self._multi_channel_scratch, apply_vad_gate=False
                 )
                 if probability is not None:
                     probability_sum += probability

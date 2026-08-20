@@ -42,6 +42,8 @@ class PreallocatedFrameFilter(BaseFilter):
         matrix = frame[:, None] if frame.ndim == 1 else frame
         if matrix.shape != self._output.shape or matrix.dtype != np.float32:
             raise ValueError("Filters require configured contiguous float32 canonical frames.")
+        if not matrix.flags['C_CONTIGUOUS']:
+            raise ValueError("Filters require configured contiguous float32 canonical frames.")
         return matrix, mono
 
     def _result(self, mono: bool) -> np.ndarray:
