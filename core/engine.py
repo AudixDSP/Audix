@@ -177,6 +177,10 @@ class AudioEngine:
                 self._mono_accum_length = 0
                 self._multi_accum_head = 0
                 self._multi_accum_length = 0
+                self._input_resampler.reset()
+                self._output_resampler.reset()
+                self._mono_input_resampler.reset()
+                self._mono_output_resampler.reset()
                 self._reset_requested.clear()
                 # Signal the output callback to perform its part of the reset.
                 self._reset_output_requested.set()
