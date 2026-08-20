@@ -15,8 +15,8 @@ MENU_FEATURES = (
     ("4", "RNNoise (AI Suppressor)", "dsp.rnnoise_enabled"),
     ("5", "RNNoise VAD Gate (AI Voice Gate)", "dsp.vad_gate_enabled"),
     ("6", "De-Esser", "dsp.deesser.enabled"),
-    ("7", "Compressor", "dsp.compressor.enabled"),
-    ("8", "AGC", "dsp.agc.enabled"),
+    ("7", "AGC", "dsp.agc.enabled"),
+    ("8", "Compressor", "dsp.compressor.enabled"),
     ("9", "Soft Limiter", "dsp.limiter.enabled"),
 )
 

@@ -31,8 +31,8 @@ class DSPPipeline:
             SmartNoiseGate(frame_samples, channels, sample_rate, settings("noise_gate")),
             rnnoise,
             DeEsser(frame_samples, channels, sample_rate, settings("deesser")),
-            Compressor(frame_samples, channels, sample_rate, settings("compressor")),
             AutoGainControl(frame_samples, channels, sample_rate, settings("agc")),
+            Compressor(frame_samples, channels, sample_rate, settings("compressor")),
             SoftLimiter(frame_samples, channels, sample_rate, settings("limiter")),
         ]
         return cls(filters, True, config.get("dsp", "vad_gate_enabled"), config.get("dsp", "vad_threshold"))
