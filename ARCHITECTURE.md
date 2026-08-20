@@ -1,196 +1,279 @@
-# Real-Time Audio DSP Middleware - Architectural Blueprint & System Specification
+# Audix Real-Time Audio DSP Middleware: Architecture Specification & Blueprint
 
-## 1. Core Architectural Constraints & System Invariants
+Audix is a low-latency, real-time audio middleware engine engineered to bridge physical and virtual audio input interfaces with a digital signal processing (DSP) pipeline and multi-destination output buses.
 
-This system is a low-latency, real-time audio middleware engine bridging physical/virtual audio input interfaces with multi-destination processing and output buses[cite: 10].
-
-All components within this codebase must strictly observe four non-negotiable architectural invariants[cite: 10]:
-
-* **Real-Time Callback Isolation (Zero Dynamic Allocation):** Audio driver callbacks execute on real-time hardware threads (`sounddevice`/WASAPI)[cite: 10]. Callbacks must **NEVER** allocate heap memory (no dynamic array instantiation, string creation, or object spawning), execute blocking I/O, or acquire non-atomic locks[cite: 10].
-* **Fixed Canonical Frame Specification:** The internal processing pipeline operates exclusively on **48.0 kHz, 32-bit floating-point, 10ms frames (480 samples per frame)**[cite: 10]. All rate/size variations are absorbed at the boundary layers[cite: 10].
-* **Strict Unidirectional Thread Decoupling:** Hardware I/O, DSP Execution, and External Presentation (GUI/CLI) operate on isolated threads, communicating solely via lock-free ring buffers, thread-safe message queues, and atomic variables[cite: 10].
-* **Interface-Driven Extensibility:** The DSP pipeline knows nothing about concrete algorithms[cite: 10]. Every effect or filter interacts with the stream strictly through defined abstract interface contracts[cite: 10].
+This document serves as the definitive, language-agnostic architectural blueprint and system roadmap. It establishes non-negotiable invariants, systemic boundaries, concurrency contracts, memory safety models, and performance targets required across all current and future implementations.
 
 ---
 
-## 2. System Topology & Subsystem Boundaries
+## 1. Core Architectural Invariants
 
-    project_root/
-    ├── ARCHITECTURE.md          # Canonical structural specification
-    ├── config-default.json      # Immutable baseline configuration
-    ├── main.py                  # Entry point (Bootstrap & Assembly only)
-    ├── core/                    # Physical I/O, Buffering & Bus Routing
-    │   ├── engine.py            # Audio loop lifecycle, far-end reference, aux mixing & multi-bus distribution
-    │   ├── buffer.py            # Lock-free circular frame-normalizing buffer
-    │   └── device_mgr.py        # Audio endpoint discovery & driver abstraction
-    ├── dsp/                     # Signal Processing Pipeline & Abstract Contracts
-    │   ├── pipeline.py          # Dynamic, thread-safe Filter Chain execution
-    │   ├── base_filter.py       # Abstract Base Contract for audio nodes (supports dual-input/reference)
-    │   └── filters/             # Concrete DSP Filter Nodes (Denoise, AEC, EQ, VST3, etc.)
-    ├── ui/                      # Presentation Layer (Decoupled Observers)
-    │   ├── cli.py               # Asynchronous Terminal User Interface
-    │   └── widgets/             # Presentation visualizers and control abstractions
-    └── utils/                   # Cross-cutting Infrastructure
-        ├── config.py            # Two-layer configuration and async persistence
-        ├── resampler.py         # Boundary Sample Rate Conversion
-        └── logger.py            # Non-blocking logging infrastructure
+System stability and low-latency audio processing rely on strict adherence to four foundational architectural invariants.
 
-### Subsystem Boundaries & Ownership Rules
+### 1.1 Two-Tier Real-Time Threading Model
 
-| Subsystem | Thread Ownership | Primary Responsibility | Prohibited Actions |
-| :--- | :--- | :--- | :--- |
-| **`core/`** | Hardware Audio Callbacks / Core Thread | Stream lifecycle, WASAPI I/O, loopback capture (AEC reference), aux PCM mixing, frame normalization, multi-bus distribution. | Executing complex DSP algorithms, direct UI rendering, blocking locks[cite: 10]. |
-| **`dsp/`** | DSP Processing Thread | Sequential frame transformation, dual-stream evaluation (Mic + Reference), dynamic filter chain orchestration. | Direct driver calls, hardware device access, file I/O operations[cite: 10]. |
-| **`ui/`** | Main UI Event Loop (PyQt/CLI) | Asynchronous rendering of telemetry data, dispatching control parameter mutations. | Direct buffer manipulation, running code inside callback threads[cite: 10]. |
-| **`utils/`** | Utility / Helper Scope | Signal resampling at hardware boundaries, thread-safe log formatting. | Maintaining global state, instantiating engine contexts[cite: 10]. |
+The architecture enforces absolute isolation between hardware I/O and core signal processing through a strict two-tier threading model:
 
----
+* **Tier-1 (Hardware Audio Callback Context):** Invoked directly by system audio drivers or host audio APIs to handle hardware input, output, and loopback audio streams. 
+  * **Invariants:** Tier-1 threads are strictly forbidden from performing dynamic heap memory allocation, blocking file or network I/O, acquiring thread locks, or executing signal processing chains. 
+  * **Exclusive Responsibility:** Zero-copy or minimal-overhead data transfer into and out of pre-allocated thread-safe boundary buffer slots.
+* **Tier-2 (Core Processing Thread Context):** Owns sample-rate conversion, canonical buffer framing, and DSP pipeline execution under a strict per-frame time budget (~10 ms for canonical frames).
+  * **Invariants:** Tier-2 operates under strict lock-free guarantees. It must not acquire blocking mutexes, perform steady-state dynamic memory allocation, execute unbounded loops, or trigger blocking I/O.
+  * **Execution Safety:** Signal processing compute routines executed on Tier-2 must execute in compiled/optimized native execution contexts, avoiding runtime interpreter contention or execution stalls. Configuration and parameter mutations are consumed exclusively through lock-free mechanisms (e.g., atomic reference swaps / Copy-On-Write).
 
-## 3. Data Flow Architecture & Telemetry Taps
+### 1.2 Canonical Processing Frame Specification
 
-       ┌──────────────────────────────┐        ┌──────────────────────────────────────┐
-       │ Primary Hardware Input (Mic) │        │ Far-End Reference (System Loopback) │
-       └──────────────┬───────────────┘        └──────────────────┬───────────────────┘
-                      │ Driver Callback                           │ Driver Callback
-                      ▼                                           ▼
-       ┌──────────────────────────────┐        ┌──────────────────────────────────────┐
-       │ core/engine :: input_cb      │        │ core/engine :: loopback_cb           │
-       └──────────────┬───────────────┘        └──────────────────┬───────────────────┘
-                      │ Raw Mic Chunks                            │ Raw Ref Chunks
-                      ▼                                           ▼
-    ┌─────────────────────────────────────────────────────────────────────────────────┐
-    │ Core Processing Thread                                                          │
-    │                                                                                 │
-    │  ┌────────────────────────┐  ┌──────────────────────┐  ┌─────────────────────┐  │
-    │  │ Aux PCM Playback Stream│  │ RingBuffer (Mic)     │  │ RingBuffer (Ref)    │  │
-    │  │ (Soundboard/Music)     │  │ (Fixed 480 Samples)  │  │ (Fixed 480 Samples) │  │
-    │  └───────────┬────────────┘  └──────────┬───────────┘  └──────────┬──────────┘  │
-    │              │                          │                         │             │
-    │              ▼                          │                         │             │
-    │  ┌────────────────────────┐             │                         │             │
-    │  │ Pre-DSP Engine Mixer   ├─────────────┤                         │             │
-    │  └────────────────────────┘             │                         │             │
-    │                                         ▼                         ▼             │
-    │                              ┌──────────────────────────────────────────────┐   │
-    │                              │ dsp/pipeline :: Process Execution            │   │
-    │                              │ (Executes ordered chain; passes Ref to AEC)  │   │
-    │                              └──────────────────────┬───────────────────────┘   │
-    │                                                     │ Processed 480 Frame       │
-    │                                                     ▼                           │
-    │                              ┌──────────────────────────────────────────────┐   │
-    │                              │ core/engine :: Multi-Bus Router              │   │
-    │                              └──────┬────────────────────────────────┬──────┘   │
-    └─────────────────────────────────────┼────────────────────────────────┼──────────┘
-                                          │                                │
-                ┌─────────────────────────┘                                └────────────────────────┐
-                │ Processed Audio Frames                                    │ Non-blocking Level Tap │
-                ▼                                                           ▼
-   ┌──────────────────────────┐                                  ┌────────────────────────────────┐
-   │ Output Bus Queues        │                                  │ Telemetry Queue (Overwrite)    │
-   └────────────┬─────────────┘                                  └───────────────┬────────────────┘
-                │ Driver Callbacks                                               │ Async Poll (60 FPS)
-                ▼                                                                ▼
-   ┌──────────────────────────┐                                  ┌────────────────────────────────┐
-   │ Hardware Outputs / Virtual│                                 │ Presentation Layer (ui/)       │
-   │ Audio Cables             │                                 │ Visualizers & Control Panel    │
-   └──────────────────────────┘                                  └────────────────────────────────┘
+To decouple processing routines from hardware-specific chunk sizes, the internal DSP pipeline operates on a standardized, canonical audio frame format:
+
+* **Format Standards:** 48.0 kHz sample rate, 32-bit floating-point (IEEE 754), mono or multi-channel discrete PCM, fixed 10 ms frame length (480 samples per channel at 48 kHz).
+* **Hardware Interoperability:** The system must accept input/output streams at arbitrary native hardware sample rates and block sizes.
+* **Resampling & Framing Abstraction:** Rate and block size discrepancies between physical hardware and the canonical format are handled transparently within the Tier-2 processing thread context via dynamic resamplers and accumulator buffers prior to entering the filter chain.
+
+### 1.3 Thread Decoupling & Synchronization Framework
+
+Communication between Tier-1 audio callbacks, Tier-2 audio processing, and external application/UI layers relies strictly on lock-free primitives:
+
+* **Bounded Frame Queues:** Lock-free, Single-Producer Single-Consumer (SPSC) non-blocking queues (Try-Enqueue / Try-Dequeue) for high-priority audio frame traversal across thread boundaries.
+* **Low-Latency Signaling & Synchronization:** Tier-2 utilizes non-blocking adaptive synchronization (combining low-overhead atomic polling with CPU relaxation and lock-free thread notifications) to detect incoming frame availability without entering kernel-level blocking state transitions.
+* **Event Flags:** Atomic unidirectional flags used to command threads to re-initialize or reset their exclusively owned state objects safely.
+* **Atomic Reference Swaps (Copy-On-Write):** Configuration and runtime parameter updates are prepared in external contexts and published via atomic reference updates, allowing Tier-2 to acquire updated configurations in $O(1)$ wait-free time.
 
 ---
 
-## 4. Architectural Contracts & Extension Patterns
+## 2. System Topology & Domain Boundaries
 
-To introduce new capabilities without breaking the system layout, all extensions must implement one of the three standard system integration patterns[cite: 10]:
+The engine is partitioned into logical domains with strict rules governing state ownership, execution context, and cross-boundary interactions.
 
-### Pattern A: Signal Processing Extension Contract (`dsp/`)
-Any algorithm modifying audio must inherit from `BaseFilter` and obey its contract[cite: 10]:
+### 2.1 Subsystem Responsibilities & Domain Rules
 
-1. **Input Guarantee:** Receives pre-allocated contiguous 480-sample `float32` primary arrays, alongside an optional pre-allocated 480-sample `far_end_ref` array (for Echo Cancellation/AEC)[cite: 10].
-2. **Output Contract:** Returns processed 480-sample frames in-place or via pre-allocated scratchpad buffers[cite: 10].
-3. **Internal Window Accumulation:** If an algorithm requires a frame size `N != 480` (e.g., FFT windows of 1024 or 2048 samples), the filter **must maintain internal state buffers** to consume 480-sample blocks and emit 480-sample blocks seamlessly without altering the core pipeline stride[cite: 10].
-4. **Parameter Synchronization:** Mutating parameters (e.g., gain, threshold) must use atomic assignments or lock-free state swaps[cite: 10].
-
-#### Standard Voice Processing Chain
-
-The standard chain is assembled by `DSPPipeline.create_standard()` in this order:
-
-`Input → optional core mixer/downmix → High-Pass → Transient Removal → Smart Noise Gate → RNNoise → De-Esser → Compressor → AGC → Soft Limiter → optional core mixer/upmix → Output`
-
-The mixer remains a routing concern in `core/engine.py`; every DSP node accepts configured mono or N-channel canonical frames and owns independent state for every configured channel. Filter configuration lives under `dsp` in `config-default.json`. Runtime changes are delivered through `ConfigManager` to `DSPPipeline.on_config_changed()`, where coefficients and envelope constants are recalculated before subsequent frame processing.
-
-### Pattern B: Audio Bus, Routing & Multi-Input Contract (`core/`)
-Adding multi-channel monitoring, auxiliary sends, sidetone outputs, or soundboard/background playback requires extending `core/engine.py` using the Bus & Mixer Matrix model:
-
-1. **Far-End Loopback Capture:** When Acoustic Echo Cancellation (AEC) is enabled, `core/engine.py` captures system speaker output via a dedicated WASAPI loopback callback, normalizes it to 480 samples, and feeds it as a secondary reference stream to `dsp/pipeline.py`.
-2. **Auxiliary Audio Stream Mixing:** Soundboard clips or background music streams are streamed into a thread-safe ring buffer. The `core/engine.py` pre-DSP mixer performs zero-allocation linear summation into the primary mic stream prior to pipeline execution.
-3. **Bus Isolation:** Each output target is assigned an independent queue (`output_buses['bus_id']`)[cite: 10].
-4. **Consumer Decoupling:** Slow or non-responsive output devices must drop frames on their local queue rather than stalling the primary processing loop[cite: 10].
-
-### Pattern C: Visualizer & Observer Telemetry Pattern (`ui/`)
-UI controls or real-time meters must never read directly from the live audio buffer[cite: 10]:
-
-1. **Telemetry Taps:** The processing thread posts RMS, peak levels, or FFT data to a bounded, lock-free `telemetry_queue` using non-blocking writes (`put_nowait` with overwrite)[cite: 10].
-2. **Polling Observer:** The UI layer polls this queue on a UI thread timer (e.g., 60 Hz) to refresh meters, guaranteeing zero UI impact on real-time audio threads[cite: 10].
+| Domain / Layer | Core Responsibilities | Explicit Architectural Constraints |
+| --- | --- | --- |
+| **Core Architecture (`core/`)** | Manages Tier-1 audio context bindings, Tier-2 processing lifecycle, hardware stream synchronization, resampler object management, post-DSP mixing, per-channel filter dispatch, and multi-bus routing. | Resampling and buffer framing logic managed by `core/` must execute strictly within the Tier-2 processing thread context. `core/` must not perform unbounded work in Tier-1, acquire blocking locks on Tier-2, couple directly to UI frameworks, or hardcode specific filter algorithms. |
+| **DSP Framework (`dsp/`)** | Implements signal transformations conforming to the abstract filter contract on 480-sample canonical frames within Tier-2. | Forbidden from directly accessing audio hardware drivers, performing file system operations, acquiring thread locks, or maintaining GUI/application UI state. |
+| **Presentation / Control (`ui/` / `api`)** | Handles user interface rendering, system telemetry visualization, and dispatches configuration updates via Copy-On-Write mutations. | Strictly prohibited from directly touching audio frame queues or executing code within audio thread contexts. |
+| **Utilities & Persistence (`utils/`)** | Provides background configuration persistence, structured logging, resampler resource wrappers, and system diagnostics. | Must not retain cross-request state outside designated configuration management systems or mutate active audio buffers. |
 
 ---
 
-## 5. Threading & Memory Invariants
+## 3. Data Flow Architecture
 
-                                      THREAD BOUNDARIES
-    ───────────────────────────────────────────────────────────────────────────────────────
-     [Audio Hardware Thread]   ──(Lock-Free RingBuffers)──►  [Core Engine Thread]
-       - input_callback                                       - Frame normalization
-       - loopback_callback (AEC Ref)                         - Pre-DSP Aux PCM Mixing
-       - output_callback                                      - DSP Pipeline execution
-       (Zero Allocations)                                     - Bus distribution
-                                                                     │
-                                                           (Telemetry Tap Queue)
-                                                                     │
-                                                                     ▼
-                                                            [UI / Event Thread]
-                                                              - Rendering at 60Hz
-                                                              - Parameter Mutation
-    ───────────────────────────────────────────────────────────────────────────────────────
+Audio data propagates sequentially through a unidirectional processing pipeline:
 
-### Critical Enforcement Rules
-* **No Heap Allocations in Callbacks:** Pre-allocate all scratchpad matrices during application bootstrapping[cite: 10].
-* **Bounded Queue Execution:** Queues passing audio between threads must have fixed maximum capacities to prevent uncontrolled memory inflation under load[cite: 10].
-* **Fail-Safe Processing Window:** The total processing time across all filters in `dsp/pipeline` must strictly execute within the 10ms frame budget to prevent underruns[cite: 10].
+```
+[Hardware/Driver Input] 
+        │ (Tier-1 Callback)
+        ▼
+[SPSC Boundary Queue]
+        │
+        ▼
+[Resampling & Canonical Framing (48kHz / 480 Samples)] ── (Tier-2 Context / core/ Orchestration)
+        │
+        ▼
+[Sequential DSP Filter Pipeline]
+  ├── High-Pass Filter
+  ├── AEC Drift Compensation
+  ├── Acoustic Echo Cancellation (AEC)
+  ├── Transient Removal
+  ├── Voice Activity Detection & Smart Noise Gate
+  ├── Deep Noise Suppression
+  ├── De-Esser / Equalization
+  ├── Automatic Gain Control (AGC)
+  ├── Dynamic Range Compressor
+  └── Peak Limiter
+        │
+        ▼
+[Post-DSP Auxiliary Audio Summation] (Zero-allocation mixing)
+        │
+        ▼
+[Multi-Bus Router & Downmixing]
+        │
+        ▼
+[SPSC Output Boundary Queues]
+        │ (Tier-1 Callbacks)
+        ▼
+[Hardware / Output Drivers]
+```
 
 ---
 
-## 6. Structural Failure Modes & Diagnostics
+## 4. Concurrency, Memory & State Mutation Model
 
-| Structural Symptom | Root Architectural Cause | Verification / Diagnostic Method |
-| :--- | :--- | :--- |
-| **Buffer Underruns / Crackling** | Dynamic memory allocation or blocking thread lock inside an audio callback[cite: 10]. | Inspect callbacks for dynamic object creations (`np.array()`, string concat, `logger` calls)[cite: 10]. |
-| **Drifting Frame Latency** | Ring buffer size mismatch or resampler instance re-creation[cite: 10]. | Verify resampler reuse in `utils/resampler.py` and confirm `RingBuffer` chunk size is locked to 480 samples[cite: 10]. |
-| **Pipeline Processing Dropouts** | Cumulative DSP filter execution time exceeding the 10ms budget[cite: 10]. | Measure per-filter execution time within `dsp/pipeline.py` using high-resolution performance counters[cite: 10]. |
-| **UI Stutter / System Hangs** | UI thread acquiring mutexes shared with the processing thread[cite: 10]. | Audit parameter mutators; ensure UI communicates state updates asynchronously via lock-free atomic setters[cite: 10]. |
-| **AEC Reference Desynchronization** | Loopback ring buffer overrun/underrun due to clock drift between input and output hardware. | Verify buffer alignment between primary mic buffer and loopback buffer in `core/buffer.py`. |
+### 4.1 Cross-Thread Reset & Re-initialization Coordination
+
+State memory owned by a specific thread (e.g., resampler buffers, filter history, delay lines) must only be mutated or cleared by its owning thread context. When a system re-initialization or reset is requested:
+1. The triggering context updates configuration flags or posts an atomic event signal.
+2. The owning thread context consumes the event signal at frame boundary transitions and safely resets its internal arrays and state registers idempotently.
+
+### 4.2 Parameter Mutation Contracts & Memory Lifecycle
+
+Filter parameters are strictly immutable during processing within Tier-2. Dynamic parameter adjustments follow the **Copy-On-Write (COW)** and **Epoch-Based Lifecycle** pattern:
+
+1. **Mutation Preparation:** The control or UI context clones the active parameter state, applies changes, and validates boundaries off the real-time thread.
+2. **Atomic Publication:** The new parameter state is published using an atomic reference swap with release-acquire semantics.
+3. **Local Thread Epoch Update:** At the start of each 10 ms frame, Tier-2 fetches the active parameter reference and updates its local epoch marker in $O(1)$ wait-free time.
+4. **Lock-Free Deferred Memory Reclamation:** Superseded parameter state objects are tagged with the active global epoch and pushed to a fixed-capacity, lock-free cleanup queue (SPSC Ring Buffer). A background cleanup worker dequeues superseded instances and reclaims memory safely after all processing contexts have advanced past the retirement epoch, guaranteeing zero allocations and zero locks on Tier-2 during parameter adoption or cleanup offloading.
+
+### 4.3 Queue Semantics & Flow Control
+
+Boundary data transfers between threads rely on fixed-capacity SPSC ring buffers configured for deterministic memory usage:
+* Operations use non-blocking push and pop attempts (`Try-Enqueue` / `Try-Dequeue`).
+* Underflow or overflow conditions are handled deterministically (e.g., inserting zeroed frames or dropping non-critical samples) to prevent pipeline stalls.
+* Real-time audio threads must never block on locks or conditionally wait on system primitives that trigger thread context switches.
 
 ---
 
-## 7. Two-Layer Configuration Architecture
+## 5. Deterministic Execution & Performance Roadmap
 
-Configuration is owned by `utils/config.py` and has exactly two layers:
+To guarantee glitch-free real-time operation, system implementation must meet the following performance parameters:
 
-1. `config-default.json` is the immutable baseline shipped beside the application (or unpacked by PyInstaller).
-2. The writable platform-specific `config.json` is an optional user override. Its location is `%APPDATA%/Audix/config.json` on Windows, `~/Library/Application Support/Audix/config.json` on macOS, and `$XDG_CONFIG_HOME/Audix/config.json` (defaulting to `~/.config`) on Linux.
+* **Hard Frame Budget:** Total processing duration for a 10 ms canonical frame across all active pipelines must never exceed 10 ms wall-clock time.
+* **Deterministic Execution Path (No Automatic Bypassing / Load-Shedding):** The middleware engine must enforce deterministic pipeline execution. Under no circumstances may the system automatically drop, skip, or disable active DSP filters (e.g., turning off noise suppression or AEC due to CPU spikes or heavy system load). Pipeline execution behavior must remain strictly predictable and under explicit user/developer control.
+* **Explicit Filter Bypass Execution:** When a filter is explicitly set to a bypassed state by user configuration or control parameters, the node must perform a deterministic $O(1)$ identity pass-through (e.g., direct buffer pointer swap or memory copy) without dynamically reconstructing or mutating the processing graph topology during streaming.
+* **Audio-Clock-Driven Execution:** Processing cadence is strictly governed by incoming hardware audio samples. Software timers or arbitrary execution delays (`sleep`) must never drive the processing loop.
+* **Target Utilization Reserve:** Steady-state Tier-2 execution should operate under 50% CPU capacity limit per core to accommodate system scheduler jitter, multi-channel overhead, and transient background tasks without buffer underflows.
 
-`ConfigManager.load()` resolves the bundled location, reads and deep-merges both layers, and validates the non-negotiable canonical format (48 kHz, 10 ms) **once in `main.py` before endpoint discovery or stream construction**. The resulting manager is then injected into the device manager, engine, DSP pipeline, and CLI. Components must not introduce local configuration defaults; `config-default.json` is the only default-value source.
+---
 
-### Runtime Mutation, Persistence, and Factory Reset
+## 6. Configuration Architecture
 
-The UI calls engine control methods, which update `ConfigManager` using dotted setting paths. `ConfigManager` synchronously notifies its in-memory subscribers under lock protection, so the engine and pipeline receive scalar/atomic parameter changes immediately. The same operation places a snapshot on the bounded configuration persistence queue (`_writes` queue with `maxsize=1`). A dedicated `config-persist` worker thread processes commands asynchronously:
+* **Layered Merging Strategy:** System initialization merges immutable default settings with persistent user configurations.
+* **Runtime Syncing:** Parameter modifications are atomically swapped into the live engine while simultaneously sending snapshots to a background worker for non-blocking disk persistence.
+* **Factory Resets:** Triggering a factory reset replaces active parameters with default state, resets filter memory arrays, and asynchronously purges persistent configuration stores.
+* **Named Configuration Profiles (Presets):** Beyond the single 
+  default/override layering above, the configuration layer supports 
+  multiple named, persisted profiles (e.g., a "Gaming" profile, a 
+  "Streaming" profile, a "Music" profile). Exactly one profile is 
+  active at a time. Switching the active profile applies the same 
+  Copy-On-Write publication and reset flow described in §4.1–§4.2 as a 
+  Factory Reset, but restores the selected profile's values instead of 
+  bundled defaults.
+  
+---
 
-- **Write Command (`("write", snapshot)`):** Writes the user configuration to a `.tmp` file and atomically replaces `config.json`.
-- **Reset Command (`("reset", None)`):** Deletes (`unlink`) both `config.json` and any transient `config.json.tmp` files from the filesystem.
+## 7. DSP Pipeline Extensibility & Filter Specification
 
-#### Thread-Safe Factory Reset (`ConfigManager.factory_reset()`)
+### 7.1 Pipeline Topology Rules
 
-The `factory_reset()` method restores system configuration to factory defaults across all layers without blocking audio execution:
-1. **Thread-Safe Memory Reset:** Under `self._lock`, `self._settings` is replaced with a deep copy of `self._defaults`. Concurrent reads via `ConfigManager.get()` acquire `self._lock` and return thread-safe deep copies.
-2. **Comprehensive Observer Broadcast:** `factory_reset()` iterates over subscriber callbacks, emitting both a root snapshot update (`path=""`) and individual flattened key notifications (e.g. `path="engine.volume"`, `path="dsp.compressor.threshold_db"`). Subscribers (`AudioEngine`, `DSPPipeline`, and concrete DSP filters) update their running parameters instantly.
-3. **Async Persistent File Deletion:** Enqueues `("reset", None)` to the `config-persist` queue. The persistence worker deletes user overrides on disk. File operations are wrapped in exception handling to ensure worker thread resilience against transient file locks.
+The filter sequence is strictly ordered based on signal dependency requirements:
+1. **High-Pass Filtering:** Removes sub-audible DC and rumble components prior to adaptive filtering.
+2. **AEC Clock Drift Compensation:** Dynamically aligns reference signals relative to capture inputs before echo subtraction.
+3. **Acoustic Echo Cancellation (AEC):** Subsumes far-end acoustic reflections before non-linear noise suppression alters signal dynamics.
+4. **Noise Gate & Suppression:** Applies voice activity detection and noise reduction on cleaned primary signals.
+5. **Dynamics & Shaping:** AGC, Compression, and Limiting apply to the finalized, suppressed audio stream.
 
-Audio callbacks and the DSP/core worker threads never read configuration files, write configuration files, or call `ConfigManager.get()` as part of frame processing. They consume only the state copied into their pre-existing fields during startup or an immediate runtime mutation. The application flushes the persistence worker during normal shutdown after streams have stopped.
+### 7.2 AEC Clock Drift Correction Architecture
+
+To resolve clock drift caused by independent capture (ADC) and render (DAC) physical clocks:
+* **Asynchronous Estimation Task:** Clock skew estimation is computed periodically in a background worker context over a rolling history buffer of reference and input audio.
+* **Real-Time Resampling:** The computed drift ratio is made available to Tier-2 via atomic value updates. Tier-2 applies fractional resampling to the far-end reference buffer in deterministic $O(1)$ time immediately prior to AEC processing.
+
+### 7.3 Abstract Filter Contract
+
+All DSP nodes must conform to a standardized interface providing four core lifecycle operations:
+
+1. **Process (`process`):** Accepts input frame buffers (and optional reference buffers) and produces processed canonical outputs along with telemetry metrics.
+2. **Reset (`reset`):** Idempotently clears internal delay lines, filter taps, history states, and accumulated statistics. There is exactly one reset lifecycle operation. Implementations must 
+not split this into multiple inconsistently-invoked variants (e.g., a 
+no-op default `reset()` alongside a separate, rarely-called 
+`reset_state()`) — this exact split has previously caused filter 
+memory to silently survive an intended reset.
+3. **Configure (`configure`):** Consumes parameter updates in $O(1)$ lock-free time.
+4. **Release (`release`):** Releases allocated resources during pipeline tear-down.
+
+### 7.3.1 Non-Canonical Window Handling
+
+Some DSP nodes require an internal processing window larger than the 
+canonical 480-sample frame (e.g., FFT-based noise suppression, AEC 
+frequency-domain processing, pitch-shifting phase vocoders, or IR 
+convolution blocks). Such nodes MUST NOT alter the external pipeline 
+stride. Instead, they must maintain an internal accumulation/overlap 
+buffer that:
+* Consumes exactly one canonical 480-sample frame per `process()` call.
+* Emits exactly one canonical 480-sample frame per `process()` call, 
+  using internally buffered look-ahead/overlap-add as needed.
+* Owns and reports any additional latency introduced by internal 
+  windowing via a `filter.latency_samples` property, so the engine can 
+  account for total pipeline delay.
+
+### 7.4 DSP Node Certification Requirements
+
+A DSP module is approved for integration into the Audix framework only if it satisfies the following criteria:
+* Zero dynamic memory allocations during steady-state processing inside `process()`.
+* Fully lock-free operation during parameter updates and state updates.
+* Execution within optimized/compiled native execution contexts free of runtime interpreter blocking.
+* **Bit-Exact Pass-Through Verification in Bypass State:** When disabled or in bypass state, the filter node must perform a bit-exact identity pass-through of IEEE 754 floating-point samples (via direct buffer pointer swap or zero-copy buffer transfer) without applying numerical arithmetic transformations that could introduce floating-point noise or FMA drift.
+
+* **Third-Party Plugin Nodes (VST3, etc.):** External plugin formats 
+  are integrated as ordinary filter nodes conforming to the same 
+  contract (§7.3) — Audix calls them synchronously within the pipeline 
+  like any other node. Because their internal implementation is 
+  outside Audix's control, the zero-allocation/lock-free criteria 
+  above are the plugin author's responsibility, not Audix's: if a 
+  third-party plugin allocates, blocks, or misbehaves internally, the 
+  resulting latency or glitch originates from that plugin, not from 
+  the Audix pipeline itself.
+
+---
+
+## 8. Multi-Bus Routing & Endpoint Architecture
+
+* **Channel Downmixing:** Non-matching physical channel counts are converted to canonical formats using standardized downmix matrices prior to pipeline ingestion.
+* * **Isolated Multi-Channel Processing:** Multi-channel layouts maintain 
+  independent filter state instances per channel to preserve adaptive 
+  filter parameters and gain tracking.
+* **Output Bus Backpressure Isolation:** Each destination output queue manages localized backpressure. Overflow on a stalled output device drops frames locally, isolating other active output destinations and the core audio pipeline from blocking stalls.
+
+---
+
+## 9. Telemetry & Presentation Observer Architecture
+
+* **Decoupled Telemetry Metrics:** Tier-2 computes basic per-frame instantaneous metrics (e.g., peak amplitude and RMS energy) and posts them to lock-free single-slot mailboxes upon frame completion.
+* **Offloaded Signal Processing for UI:** Continuous temporal envelope processing, decay ballistics (e.g., peak-hold decay curves), and clipping hold timers are strictly computed within presentation/UI polling loops on the UI thread.
+* **Zero Backpressure:** Telemetry mechanisms are non-blocking; an unresponsive or minimized UI exerts zero performance impact on audio processing.
+
+---
+
+## 10. Dependency Management & Execution Environment
+
+* **Runtime Self-Containment:** All required external computational libraries, compiled binary kernels, or specialized DSP modules must be bundled or linked statically/managed cleanly within the deployment environment to ensure deterministic execution without relying on unmanaged host system dependencies.
+* **Isolated Processing Handles:** Multi-channel or multi-stream contexts must maintain isolated instances of signal processing state objects to prevent cross-channel memory contamination.
+* **Deterministic Fail-Fast Initialization:** Dependencies required by 
+  a feature the user has explicitly enabled must be resolved and 
+  validated before that feature becomes active; if resolution fails, 
+  the application must abort with a structured error rather than 
+  silently entering an unverified fallback mode. Dependencies for 
+  optional, disabled-by-default features (e.g., AI noise-suppression 
+  models, VST3 hosting, IR convolution assets) must be resolved lazily, 
+  only at the moment the user enables the corresponding feature — 
+  their absence must never prevent application startup or affect 
+  unrelated pipeline stages.
+
+---
+
+## 11. Application Lifecycle Roadmap
+
+1. **Initialization:** Load default and user configuration layers; validate formatting constraints.
+2. **Hardware Discovery:** Query system audio driver capabilities and available channels.
+3. **Pipeline Construction:** Allocate SPSC boundary queues, resamplers, and canonical processing buffers.
+4. **Engine Launch:** Spawn Tier-2 processing worker, background estimation tasks, and memory cleanup tasks.
+5. **Stream Activation:** Connect Tier-1 driver callbacks to boundary queues.
+6. **Active Processing Loop:** Tier-2 processes frames driven by audio clock availability while UI polls telemetry asynchronously.
+7. **Graceful Shutdown:** Deactivate Tier-1 audio streams, drain and join Tier-2 processing loops, flush background workers, execute component teardown routines, and commit configuration states.
+
+### 11.1 Runtime Device Recovery (Failover)
+
+Beyond the linear startup/shutdown lifecycle above, an active input or 
+output device may become unavailable during Stream Activation (step 5) 
+or the Active Processing Loop (step 6). Device connectivity is governed 
+by an explicit per-endpoint state machine, independent of the Tier-2 
+processing loop:
+
+`Connected → Lost (stream error/disconnect detected) → Reconnecting 
+(periodic retry against a backup or the same device) → Connected 
+(resumed) | Failed (retries exhausted, user notified)`
+
+Detection and retry occur outside the Tier-1 callback and Tier-2 
+processing contexts (e.g., a dedicated monitor thread or timer), and 
+must never block the audio callback or processing loop. On successful 
+reconnection, the affected stream is recreated and the corresponding 
+pipeline state is reset per §4.1.
