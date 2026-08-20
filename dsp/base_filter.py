@@ -46,9 +46,10 @@ class PreallocatedFrameFilter(BaseFilter):
             raise ValueError("Filters require configured contiguous float32 canonical frames.")
         return matrix, mono
 
-    def _result(self, mono: bool) -> np.ndarray:
+    def _result(self, mono: bool, sanitize: bool = True) -> np.ndarray:
         # Sanitize invalid numeric results before returning to the caller to
         # protect downstream consumers from NaN/inf values originating from
         # parameter edge cases or native code.
-        np.nan_to_num(self._output, copy=False, nan=0.0, posinf=0.0, neginf=0.0)
+        if sanitize:
+            np.nan_to_num(self._output, copy=False, nan=0.0, posinf=0.0, neginf=0.0)
         return self._output[:, 0] if mono else self._output

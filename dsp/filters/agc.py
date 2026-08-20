@@ -124,7 +124,7 @@ class AutoGainControl(PreallocatedFrameFilter):
         matrix, mono = self._matrix(frame)
         if not params.enabled:
             np.copyto(self._output, matrix)
-            return self._result(mono), 0.0
+            return self._result(mono, sanitize=False), 0.0
         _agc_frame(
             matrix,
             self._output,
