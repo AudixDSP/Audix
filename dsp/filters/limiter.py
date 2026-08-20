@@ -38,7 +38,7 @@ def _limiter_frame(matrix, output, gain, threshold, release):
         for channel in range(channels):
             sample = matrix[index, channel]
             magnitude = abs(sample)
-            if magnitude <= threshold or threshold >= 1.0:
+            if magnitude <= threshold:
                 target = 1.0
             else:
                 knee = threshold + (1.0 - threshold) * math.tanh((magnitude - threshold) / (1.0 - threshold))

@@ -26,7 +26,7 @@ class AGCParams:
 def _create_agc_params(enabled: bool, settings: dict, sample_rate: int) -> AGCParams:
     target_db = float(settings["target_db"])
     max_gain_db = float(settings["max_gain_db"])
-    attack_ms = float(settings.get("attack_ms", settings.get("window_ms", 10.0)))
+    attack_ms = float(settings.get("attack_ms", 10.0))
     release_ms = float(settings.get("release_ms", 200.0))
     noise_gate_floor_db = float(settings.get("noise_gate_floor_db", -80.0))
 

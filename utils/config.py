@@ -42,17 +42,6 @@ def _merge(defaults: dict[str, Any], overrides: dict[str, Any]) -> dict[str, Any
     return result
 
 
-def _flatten_dict(d: dict[str, Any], prefix: str = "") -> list[tuple[str, Any]]:
-    items: list[tuple[str, Any]] = []
-    for k, v in d.items():
-        new_key = f"{prefix}.{k}" if prefix else k
-        if isinstance(v, dict):
-            items.extend(_flatten_dict(v, new_key))
-        else:
-            items.append((new_key, v))
-    return items
-
-
 class ConfigManager:
     """Owns configuration outside real-time threads.
 

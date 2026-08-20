@@ -58,8 +58,6 @@ class AudioEngine:
         self._mono_accum_length = 0
         self._mono_frame = np.empty((self._frame_samples,), dtype=np.float32)
         self._mono_convert = np.empty((self.input_block,), dtype=np.float32)
-        self._input_to_48k = self._target_rate / self.input_rate
-        self._48k_to_output = self.output_rate / self._target_rate
         self._max_resampler_capacity = int(np.ceil(max(self.input_block, self._frame_samples) * max(self._input_to_48k, self._48k_to_output, 1.0))) + 16
         self._mono_resampler_input = np.empty((self.input_block, 1), dtype=np.float32)
         self._mono_resampler_output = np.empty((self._max_resampler_capacity, 1), dtype=np.float32)
@@ -122,12 +120,7 @@ class AudioEngine:
         # not by the UI thread (ARCHITECTURE.md thread-ownership invariant).
         if self._reset_output_requested.is_set():
             # Drain all pending frames from the queue to maintain consistency.
-            while not self.output_queue.empty():
-                try:
-                    self.output_queue.reserve_read()
-                    self.output_queue.commit_read()
-                except queue.Empty:
-                    break
+            self.output_queue.clear()
             # Reset pending-output state to empty.
             self._pending_output = None
             self._pending_length = 0
@@ -359,16 +352,6 @@ class AudioEngine:
         # The processing thread will set _reset_output_requested after it finishes,
         # and the output callback will clear both flags when done.
 
-    def toggle_rnnoise(self) -> None:
-        enabled = not self.rnnoise_enabled
-        self._config.set("dsp.rnnoise_enabled", enabled)
-        self.reset_state()
-
-    def toggle_vad_gate(self) -> None:
-        self._config.set("dsp.vad_gate_enabled", not self.vad_gate_enabled)
-
-    def toggle_mono(self) -> None:
-        self._config.set("engine.force_mono", not self.force_mono)
 
     def toggle_feature(self, path: str) -> None:
         """Toggle a UI-exposed boolean setting and publish it to DSP immediately."""
