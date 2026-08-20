@@ -90,7 +90,7 @@ def _deesser_frame(matrix, output, z1, z2, band_power, gain, b0, b2, a1, a2, thr
 
 class DeEsser(PreallocatedFrameFilter):
     def __init__(self, frame_samples, channels, sample_rate, settings) -> None:
-        super().__init__(frame_samples, channels, settings["enabled"])
+        super().__init__(frame_samples, channels)
         self.sample_rate = sample_rate
         self._z1, self._z2 = np.zeros(channels, dtype=np.float32), np.zeros(channels, dtype=np.float32)
         self._band_power = np.zeros(channels, dtype=np.float32)

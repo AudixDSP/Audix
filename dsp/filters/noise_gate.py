@@ -78,7 +78,7 @@ def _noise_gate_frame(matrix, output, gain, hold, rms_squared, threshold, floor_
 
 class SmartNoiseGate(PreallocatedFrameFilter):
     def __init__(self, frame_samples, channels, sample_rate, settings) -> None:
-        super().__init__(frame_samples, channels, settings["enabled"])
+        super().__init__(frame_samples, channels)
         self.sample_rate = sample_rate
         self._gain = np.zeros(channels, dtype=np.float32)
         self._hold = np.zeros(channels, dtype=np.int32)

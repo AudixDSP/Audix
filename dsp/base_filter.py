@@ -31,7 +31,7 @@ class BaseFilter(ABC):
 class PreallocatedFrameFilter(BaseFilter):
     """Common fixed-frame storage for filters that support mono or N channels."""
 
-    def __init__(self, frame_samples: int, channels: int, enabled: bool) -> None:
+    def __init__(self, frame_samples: int, channels: int) -> None:
         super().__init__()
         self.frame_samples = frame_samples
         self.channels = channels

@@ -86,7 +86,7 @@ def _compressor_frame(matrix, output, rms_squared, gain, threshold, attack, rele
 
 class Compressor(PreallocatedFrameFilter):
     def __init__(self, frame_samples, channels, sample_rate, settings) -> None:
-        super().__init__(frame_samples, channels, settings["enabled"])
+        super().__init__(frame_samples, channels)
         self.sample_rate = sample_rate
         self._rms_squared = np.zeros(channels, dtype=np.float32)
         self._gain = np.ones(channels, dtype=np.float32)

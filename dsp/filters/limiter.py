@@ -52,7 +52,7 @@ def _limiter_frame(matrix, output, gain, threshold, release):
 
 class SoftLimiter(PreallocatedFrameFilter):
     def __init__(self, frame_samples, channels, sample_rate, settings) -> None:
-        super().__init__(frame_samples, channels, settings["enabled"])
+        super().__init__(frame_samples, channels)
         self.sample_rate = sample_rate
         self._gain = np.ones(channels, dtype=np.float32)
         self._params = _create_limiter_params(settings["enabled"], settings["threshold"], settings["release_ms"], sample_rate)
