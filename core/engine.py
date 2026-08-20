@@ -262,6 +262,7 @@ class AudioEngine:
             if first_copy < self._frame_samples:
                 np.copyto(self._mono_frame[first_copy:], self._mono_accum[:self._frame_samples - first_copy])
 
+            np.nan_to_num(self._mono_frame, copy=False, nan=0.0, posinf=0.0, neginf=0.0)
             processed, _ = self._pipelines[0].process(self._mono_frame)
             if self.output_rate != self._target_rate:
                 self._mono_resampler_output[:self._frame_samples, 0] = processed
@@ -311,6 +312,7 @@ class AudioEngine:
             if first_copy < self._frame_samples:
                 np.copyto(self._multi_frame[first_copy:, :], self._multi_accum[:self._frame_samples - first_copy, :])
 
+            np.nan_to_num(self._multi_frame, copy=False, nan=0.0, posinf=0.0, neginf=0.0)
             processed = self._multi_processed
             probability_sum, probability_count = 0.0, 0
             for channel in range(self.channels):
