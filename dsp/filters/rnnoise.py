@@ -9,6 +9,7 @@ from pathlib import Path
 import numpy as np
 
 from dsp.base_filter import BaseFilter
+from utils.config import bundled_root
 from utils.logger import get_logger
 
 
@@ -56,7 +57,7 @@ class RNNoiseFilter(BaseFilter):
         else:
             raise RuntimeError(f"Unsupported OS: {system}")
 
-        library_path = Path(__file__).resolve().parents[2] / relative_path
+        library_path = bundled_root() / relative_path
         if not library_path.exists():
             raise FileNotFoundError(f"Library not found: {library_path}")
         library = ctypes.CDLL(os.fspath(library_path))
