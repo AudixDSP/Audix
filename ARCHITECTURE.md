@@ -94,6 +94,12 @@ Audio data propagates sequentially through a unidirectional processing pipeline:
 [Hardware / Output Drivers]
 ```
 
+Background music mixing (§ "Post-DSP Auxiliary Audio Summation" above) is
+implemented in `core/background_audio.py`. File decoding runs on a dedicated
+non-real-time worker thread; the Tier-2 processing thread owns the playback
+cursor and performs the zero-allocation additive mix, consuming newly loaded
+tracks via the same Event-based handoff used for state resets (§4.1).
+
 ---
 
 ## 4. Concurrency, Memory & State Mutation Model

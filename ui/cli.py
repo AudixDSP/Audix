@@ -65,13 +65,16 @@ def render_menu(engine: AudioEngine, config) -> None:
         print(f" [{shortcut}] {label}: {'ON' if config.get(*path.split('.')) else 'OFF'}")
     print(" [+] Volume Up   [-] Volume Down")
     print(f"     Volume: {engine.volume:.1f}x")
+    print(' [/lm "path"] Load & Play Background Audio   [/lms] Stop Background Audio')
+    print(f"     Background Audio: {engine.background_audio_status}")
     print(" [r] Factory Reset Config\n [q] Quit\n================================")
 
 
 def run_cli(engine: AudioEngine, config) -> None:
     while True:
         render_menu(engine, config)
-        choice = input("> ").strip().lower()
+        raw_choice = input("> ").strip()
+        choice = raw_choice.lower()
         if choice == "q":
             return
         feature = next((item for item in MENU_FEATURES if item[0] == choice), None)
@@ -84,3 +87,18 @@ def run_cli(engine: AudioEngine, config) -> None:
         elif choice == "r":
             config.factory_reset()
             engine.reset_state()
+        elif choice.startswith("/lm "):
+            raw_path = raw_choice[len("/lm "):].strip()
+            if len(raw_path) >= 2 and raw_path[0] == raw_path[-1] and raw_path[0] in ('"', "'"):
+                raw_path = raw_path[1:-1]
+            if raw_path:
+                try:
+                    engine.load_background_audio(raw_path)
+                    print(f"Queued background audio: {raw_path}")
+                except Exception as exc:
+                    print(f"Failed to queue background audio: {exc}")
+            else:
+                print('Usage: /lm "<path-to-audio-file>"')
+        elif choice == "/lms":
+            engine.stop_background_audio()
+            print("Background audio stopped.")

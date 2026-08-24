@@ -8,6 +8,7 @@ Audix is a high-performance, real-time audio processing engine built in Python. 
 
 - **Fixed Canonical Processing:** Operates strictly on 48.0 kHz, 32-bit floating-point, 10 ms audio frames (480 samples per frame).
 - **Modular DSP Pipeline:** Extensible filter chain including High-Pass Filter, Transient Removal, Smart Noise Gate, RNNoise AI Noise Suppression, De-Esser, RMS Compressor, Auto Gain Control (AGC), and Soft Limiter.
+- **Background Audio Mixing:** Load an audio file (`/lm "<path>"` in the CLI) and mix it directly into the processed microphone signal before it reaches the output device; `/lms` stops playback.
 - **Two-Layer Configuration:** Immutable baseline (`config-default.json`) combined with platform-specific user overrides (`config.json`).
 - **Thread-Safe Factory Reset:** Synchronously restores in-memory settings to bundled defaults while asynchronously clearing user overrides via a dedicated persistence worker thread.
 - **Zero-Allocation Callbacks:** Audio callbacks operate lock-free without heap allocations to prevent buffer underruns and crackling.

@@ -7,6 +7,7 @@ import queue
 import numpy as np
 
 from core.buffer import BoundedFrameQueue
+from core.background_audio import BackgroundAudioController
 from dsp.filters import RNNoiseFilter
 from dsp.pipeline import DSPPipeline
 from utils.logger import get_logger
@@ -39,6 +40,8 @@ class AudioEngine:
             1, self._target_rate, self._frame_samples, config,
             RNNoiseFilter(self._frame_samples, config.get("dsp", "rnnoise_enabled"))
         ) for _ in range(max(1, self.channels))]
+        self._background_audio = BackgroundAudioController(self._target_rate, max(1, self.channels))
+        self._background_audio.set_volume(config.get("background_audio", "volume"))
         converter = config.get("audio", "resampler_converter")
         self._input_resampler = StreamingResampler(self.channels or 1, converter)
         self._output_resampler = StreamingResampler(self.channels or 1, converter)
@@ -93,6 +96,8 @@ class AudioEngine:
                 self.force_mono = value["engine"].get("force_mono", self.force_mono)
                 if self.force_mono != previous_force_mono:
                     self.reset_state()
+            if isinstance(value, dict) and "background_audio" in value:
+                self._background_audio.set_volume(value["background_audio"].get("volume", 1.0))
             for pipeline in self._pipelines:
                 pipeline.configure(path, value)
             return
@@ -101,6 +106,8 @@ class AudioEngine:
         elif path == "engine.force_mono":
             self.force_mono = value
             self.reset_state()
+        elif path == "background_audio.volume":
+            self._background_audio.set_volume(value)
         elif path.startswith("dsp."):
             for pipeline in self._pipelines:
                 pipeline.configure(path, value)
@@ -257,6 +264,7 @@ class AudioEngine:
 
             np.nan_to_num(self._mono_frame, copy=False, nan=0.0, posinf=0.0, neginf=0.0)
             processed, _ = self._pipelines[0].process(self._mono_frame)
+            self._background_audio.mix_into(processed, mono=True)
             if self.output_rate != self._target_rate:
                 self._mono_resampler_output[:self._frame_samples, 0] = processed
                 resampled = self._mono_output_resampler.process(
@@ -320,6 +328,7 @@ class AudioEngine:
                 average_probability = probability_sum / probability_count
                 if average_probability < self.vad_threshold:
                     processed.fill(0.0)
+            self._background_audio.mix_into(processed, mono=False)
             if self.output_rate != self._target_rate:
                 resampled = self._output_resampler.process(processed, self._48k_to_output, out=self._multi_resampler_output)
                 resampled_rows = resampled.shape[0]
@@ -367,11 +376,26 @@ class AudioEngine:
         )
         self._config.set("engine.volume", self.volume)
 
+    def load_background_audio(self, path: str) -> None:
+        """Queue a background-music file for asynchronous decode and
+        playback. Non-blocking; safe to call from the UI thread."""
+        self._background_audio.enqueue_file(path)
+
+    def stop_background_audio(self) -> None:
+        self._background_audio.stop()
+
+    @property
+    def background_audio_status(self) -> str:
+        if self._background_audio.is_playing:
+            return self._background_audio.current_path or "Playing"
+        return "OFF"
+
     def stop(self) -> None:
         self.running.clear()
         self.worker.join(timeout=2.0)
         for pipeline in self._pipelines:
             pipeline.release()
+        self._background_audio.close()
 
 
 # Compatibility for integrations that imported the previous monolithic class.

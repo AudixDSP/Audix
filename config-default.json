@@ -11,6 +11,7 @@
     "output_clip_min": -1.0,
     "output_clip_max": 1.0
   },
+  "background_audio": {"volume": 1.0},
   "device": {"host_api_name": "WASAPI"},
   "dsp": {
     "rnnoise_enabled": false,
