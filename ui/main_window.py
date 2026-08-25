@@ -13,11 +13,13 @@ from PyQt6.QtCore import QSize, Qt
 from PyQt6.QtGui import QCloseEvent, QGuiApplication, QHideEvent, QShowEvent
 from PyQt6.QtWidgets import (
     QApplication,
+    QComboBox,
     QFrame,
     QHBoxLayout,
     QLabel,
     QMainWindow,
     QMessageBox,
+    QPushButton,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
@@ -31,9 +33,7 @@ from ui.config_bridge import ConfigBridge
 from ui.hotkey_manager import HotkeyManager
 from ui.theme import THEME_AUTO, apply_theme
 from ui.tray_manager import TrayManager
-from ui.widgets.device_panel import DevicePanel
 from ui.widgets.dsp_rack import DSPRack
-from ui.widgets.master_controls import MasterControls
 from ui.widgets.media_player import MediaPlayerPanel
 from ui.widgets.preferences import PreferencesDialog, PreferencesPanel
 from ui.widgets.sidebar import RoutingSidebar
@@ -41,7 +41,7 @@ from utils.config import ConfigManager
 
 
 class AudixMainWindow(QMainWindow):
-    """Top-level window: top bar → master bar → hamburger sidebar + stacked central views."""
+    """Top-level window: narrow global header bar → hamburger sidebar + stacked central views."""
 
     def __init__(
         self,
@@ -87,41 +87,56 @@ class AudixMainWindow(QMainWindow):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
-        # ── Top Bar (title + device selection) ────────────────────────
-        top_bar = QFrame()
-        top_bar.setObjectName("TopBar")
-        top_bar.setFixedHeight(120)
-        top_lay = QVBoxLayout(top_bar)
-        top_lay.setContentsMargins(16, 8, 16, 8)
-        top_lay.setSpacing(8)
+        # ── Global Permanent Header Bar ───────────────────────────────
+        header_bar = QFrame()
+        header_bar.setObjectName("TopBar")
+        header_bar.setFixedHeight(54)
+        header_lay = QHBoxLayout(header_bar)
+        header_lay.setContentsMargins(20, 8, 20, 8)
+        header_lay.setSpacing(16)
 
-        title_row = QHBoxLayout()
+        # 1. Left: AUDIX Logo
         app_title = QLabel("AUDIX")
         app_title.setObjectName("AppTitle")
-        title_row.addWidget(app_title)
+        header_lay.addWidget(app_title)
 
-        title_row.addStretch()
+        # Centering stretch
+        header_lay.addStretch(1)
 
+        # 2. Center: Preset Dropdown
+        preset_box = QHBoxLayout()
+        preset_box.setSpacing(8)
+        preset_lbl = QLabel("Preset:")
+        preset_lbl.setObjectName("DeviceLabel")
+        preset_box.addWidget(preset_lbl)
+        self._preset_combo = QComboBox()
+        self._preset_combo.setObjectName("PresetCombo")
+        self._preset_combo.setMinimumWidth(160)
+        self._preset_combo.setMinimumHeight(32)
+        self._preset_combo.addItems(["Default", "Gaming", "Music", "Meeting", "Broadcasting"])
+        preset_box.addWidget(self._preset_combo)
+        header_lay.addLayout(preset_box)
+
+        # Right stretch
+        header_lay.addStretch(1)
+
+        # 3. Right: Status Label + Start/Restart Engine Button
+        status_box = QHBoxLayout()
+        status_box.setSpacing(12)
         self._status = QLabel("Engine: Stopped")
         self._status.setObjectName("StatusLabel")
-        title_row.addWidget(self._status)
-        top_lay.addLayout(title_row)
+        self._status.setStyleSheet("color: #8b949e; font-weight: 600; font-size: 12px;")
+        status_box.addWidget(self._status)
 
-        self._device_panel = DevicePanel(device_manager, self._bridge)
-        self._device_panel.devices_selected.connect(self._start_engine)
-        top_lay.addWidget(self._device_panel)
+        self._start_btn = QPushButton("▶  Start Engine")
+        self._start_btn.setObjectName("StartButton")
+        self._start_btn.setMinimumHeight(34)
+        self._start_btn.setMinimumWidth(130)
+        self._start_btn.clicked.connect(self._on_start_click)
+        status_box.addWidget(self._start_btn)
+        header_lay.addLayout(status_box)
 
-        root.addWidget(top_bar)
-
-        # ── Master Controls Bar ───────────────────────────────────────
-        master_bar = QFrame()
-        master_bar.setObjectName("MasterBar")
-        master_bar.setFixedHeight(60)
-        master_lay = QHBoxLayout(master_bar)
-        master_lay.setContentsMargins(16, 4, 16, 4)
-        self._master = MasterControls(self._bridge)
-        master_lay.addWidget(self._master)
-        root.addWidget(master_bar)
+        root.addWidget(header_bar)
 
         # ── Content Area: Collapsible Sidebar + Stacked Content Views ──
         content = QHBoxLayout()
@@ -138,8 +153,8 @@ class AudixMainWindow(QMainWindow):
         self._stack = QStackedWidget()
         self._stack.setObjectName("ContentStack")
 
-        # Page 0: DSP Rack
-        self._rack = DSPRack(self._bridge)
+        # Page 0: DSP Rack (contains Input/Output settings cards & filter list)
+        self._rack = DSPRack(self._bridge, self._dm)
         self._stack.addWidget(self._rack)
 
         # Page 1: Media Player Panel
@@ -186,6 +201,21 @@ class AudixMainWindow(QMainWindow):
     def _on_bus_selected(self, bus_name: str) -> None:
         """Handle routing bus item selection."""
         self._stack.setCurrentIndex(0)
+
+    # ── Engine Start Click ────────────────────────────────────────────
+
+    def _on_start_click(self) -> None:
+        """Handle Start / Restart Engine button click from global header."""
+        in_idx = self._rack.selected_input()
+        out_idx = self._rack.selected_output()
+        if in_idx is not None and out_idx is not None:
+            self._start_engine(in_idx, out_idx)
+        else:
+            QMessageBox.warning(
+                self,
+                "Device Selection Required",
+                "Please ensure valid audio input and output devices are selected in the DSP Rack settings.",
+            )
 
     # ── Mute / Unmute Logic ───────────────────────────────────────────
 
@@ -257,6 +287,17 @@ class AudixMainWindow(QMainWindow):
 
     # ── Engine Lifecycle ──────────────────────────────────────────────
 
+    def _set_engine_running_ui(self, running: bool) -> None:
+        """Update button label and styling based on engine running state."""
+        if running:
+            self._start_btn.setText("\u27f3  Restart Engine")
+            self._start_btn.setObjectName("RestartButton")
+        else:
+            self._start_btn.setText("\u25b6  Start Engine")
+            self._start_btn.setObjectName("StartButton")
+        self._start_btn.style().unpolish(self._start_btn)
+        self._start_btn.style().polish(self._start_btn)
+
     def _start_engine(self, input_dev: int, output_dev: int) -> None:
         """Create streams, build the engine, and start processing."""
         self._stop_engine()
@@ -291,12 +332,13 @@ class AudixMainWindow(QMainWindow):
             self._in_stream.start()
 
             self._status.setText("Engine: Running \u2713")
-            self._status.setStyleSheet("color: #2ea043; font-weight: bold;")
-            self._device_panel.set_engine_running(True)
+            self._status.setStyleSheet("color: #2ea043; font-weight: bold; font-size: 12px;")
+            self._set_engine_running_ui(True)
 
         except Exception as exc:
             self._status.setText("Engine: Error")
-            self._status.setStyleSheet("color: #e94560; font-weight: bold;")
+            self._status.setStyleSheet("color: #e94560; font-weight: bold; font-size: 12px;")
+            self._set_engine_running_ui(False)
             QMessageBox.critical(
                 self,
                 "Engine Error",
@@ -327,9 +369,9 @@ class AudixMainWindow(QMainWindow):
 
         self._in_stream = None
 
-        self._device_panel.set_engine_running(False)
+        self._set_engine_running_ui(False)
         self._status.setText("Engine: Stopped")
-        self._status.setStyleSheet("color: #8b949e;")
+        self._status.setStyleSheet("color: #8b949e; font-size: 12px;")
 
     # ── Application Shutdown ──────────────────────────────────────────
 
@@ -373,3 +415,4 @@ class AudixMainWindow(QMainWindow):
         if self._tray_manager:
             self._tray_manager.hide()
         self._config.close()
+

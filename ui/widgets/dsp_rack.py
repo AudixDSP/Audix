@@ -1,10 +1,12 @@
-"""DSP rack: scrollable container for the ordered filter-card chain."""
+"""DSP rack: scrollable container for the device settings cards and ordered filter-card chain."""
 from __future__ import annotations
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QScrollArea, QVBoxLayout, QWidget
 
+from core.device_mgr import AudioDeviceManager
 from ui.config_bridge import ConfigBridge
+from ui.widgets.device_panel import DeviceSettingsPanel
 from ui.widgets.filter_cards import (
     AGCCard,
     CompressorCard,
@@ -18,8 +20,9 @@ from ui.widgets.filter_cards import (
 
 
 class DSPRack(QScrollArea):
-    """Vertically scrollable rack containing one card per DSP filter,
-    ordered to match ``DSPPipeline.create_standard``.
+    """Vertically scrollable rack containing:
+    1. Input Settings & Output Settings balanced cards row at the top.
+    2. One card per DSP filter, ordered to match ``DSPPipeline.create_standard``.
 
     Adding a new filter card is a one-line change: append the widget
     class to the ``_CARD_CLASSES`` tuple.
@@ -37,7 +40,12 @@ class DSPRack(QScrollArea):
         LimiterCard,
     )
 
-    def __init__(self, bridge: ConfigBridge, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        bridge: ConfigBridge,
+        device_manager: AudioDeviceManager | None = None,
+        parent: QWidget | None = None,
+    ) -> None:
         super().__init__(parent)
         self.setObjectName("DSPRack")
         self.setWidgetResizable(True)
@@ -50,9 +58,38 @@ class DSPRack(QScrollArea):
         layout.setContentsMargins(16, 16, 16, 16)
         layout.setSpacing(12)
 
+        # ── 1. Device Settings Cards Row (Input & Output Settings) ─────
+        if device_manager is not None:
+            self._device_settings = DeviceSettingsPanel(device_manager, bridge, self)
+        else:
+            self._device_settings = None
+
+        if self._device_settings is not None:
+            layout.addWidget(self._device_settings)
+
+        # ── 2. Filter Cards Chain ──────────────────────────────────────
         self._cards = [cls(bridge) for cls in self._CARD_CLASSES]
         for card in self._cards:
             layout.addWidget(card)
 
         layout.addStretch()
         self.setWidget(container)
+
+    @property
+    def device_settings(self) -> DeviceSettingsPanel | None:
+        return self._device_settings
+
+    def selected_input(self) -> int | None:
+        if self._device_settings is not None:
+            return self._device_settings.selected_input()
+        return None
+
+    def selected_output(self) -> int | None:
+        if self._device_settings is not None:
+            return self._device_settings.selected_output()
+        return None
+
+    def refresh_devices(self) -> None:
+        if self._device_settings is not None:
+            self._device_settings.refresh_devices()
+
