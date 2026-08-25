@@ -30,5 +30,6 @@
   },
   "engine": {"force_mono": false, "input_gain": 1.0, "input_gain_step": 1.0, "input_gain_min": 0.0, "input_gain_max": 10.0},
   "persistence": {"shutdown_timeout_ms": 2000},
+  "sidetone": {"enabled": false, "device_index": null},
   "ui": {"clear_screen": true}
 }

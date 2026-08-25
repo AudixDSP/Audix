@@ -33,6 +33,33 @@ class AudioDeviceManager:
             return exact
         return next((api["index"] for api in host_apis if needle in api["name"].lower()), None)
 
+    def default_output_device_index(self) -> int | None:
+        host_api_index = self.default_host_api_index()
+        if host_api_index is not None:
+            try:
+                for api in self.list_host_apis():
+                    if api["index"] == host_api_index:
+                        dev = api.get("default_output_device")
+                        if dev is not None and dev >= 0:
+                            return int(dev)
+            except Exception:
+                pass
+        try:
+            default_dev = sd.default.device
+            if isinstance(default_dev, (list, tuple)) and len(default_dev) > 1:
+                dev = default_dev[1]
+                if dev is not None and dev >= 0:
+                    return int(dev)
+        except Exception:
+            pass
+        try:
+            device_info = sd.query_devices(kind="output")
+            if device_info and "index" in device_info:
+                return int(device_info["index"])
+        except Exception:
+            pass
+        return None
+
     def get_clean_device_list(self, host_api_index: int | None = None) -> tuple[dict[int, str], dict[int, str]]:
         inputs, outputs = {}, {}
         for index, device in enumerate(sd.query_devices()):

@@ -1,0 +1,329 @@
+"""Sidetone (monitoring) audio endpoint management and frame routing."""
+from __future__ import annotations
+
+import queue
+import threading
+from typing import TYPE_CHECKING
+
+import numpy as np
+
+try:
+    import sounddevice as sd
+except ImportError as exc:
+    raise RuntimeError("sounddevice module missing. Please install requirements.txt.") from exc
+
+from core.buffer import BoundedFrameQueue
+from utils.logger import get_logger
+from utils.resampler import StreamingResampler
+
+if TYPE_CHECKING:
+    from core.device_mgr import AudioDeviceManager
+
+
+class SidetoneMonitor:
+    """Dedicated monitoring output stream for real-time sidetone listening.
+    
+    Architecture & Threading Guarantees:
+    - Lazy resolution (ARCHITECTURE.md §10): Does not open or query audio devices
+      until explicitly enabled by the user.
+    - Worker thread isolation (ARCHITECTURE.md §4.1): Device query and stream
+      construction/destruction run on a dedicated worker thread, never blocking
+      Tier-1 callbacks or the Tier-2 processing loop.
+    - Tier-2 non-blocking push: push_frame() pushes canonical frames into a
+      BoundedFrameQueue without waiting or blocking. Drops on backpressure.
+    - Tier-1 non-blocking output: Drains the boundary queue in the output callback,
+      outputting silence on underflow.
+    """
+
+    def __init__(self, device_manager: AudioDeviceManager, config) -> None:
+        self._logger = get_logger(__name__)
+        self._device_manager = device_manager
+        self._config = config
+        self._target_rate = config.get("audio", "target_rate")
+        self._frame_samples = self._target_rate * config.get("audio", "frame_ms") // 1000
+
+        # Public state
+        self._enabled = False
+        self._active_device_index: int | None = None
+        self._active_device_name: str | None = None
+
+        # Stream & processing components
+        self._stream: sd.OutputStream | None = None
+        self._stream_rate: float = float(self._target_rate)
+        self._stream_channels: int = 2
+        self._stream_block: int = self._frame_samples
+        self._48k_to_output: float = 1.0
+
+        # Resamplers and queue
+        self._queue: BoundedFrameQueue | None = None
+        self._resampler: StreamingResampler | None = None
+        self._mono_resampler: StreamingResampler | None = None
+        self._resampler_input: np.ndarray | None = None
+        self._resampler_output: np.ndarray | None = None
+        self._mono_resampler_input: np.ndarray | None = None
+        self._mono_resampler_output: np.ndarray | None = None
+
+        # Output callback scratch
+        self._pending_output: np.ndarray | None = None
+        self._pending_length: int = 0
+        self._pending_offset: int = 0
+
+        # Command mailbox for worker thread
+        self._lock = threading.Lock()
+        self._cv = threading.Condition(self._lock)
+        self._pending_command: tuple[str, int | None] | None = None
+        self._closing = False
+        self._worker = threading.Thread(target=self._worker_loop, name="sidetone-worker", daemon=True)
+        self._worker.start()
+
+    # ------------------------------------------------------------------
+    # UI-Thread Public API (Non-blocking)
+    # ------------------------------------------------------------------
+    @property
+    def is_enabled(self) -> bool:
+        return self._enabled
+
+    @property
+    def active_device_index(self) -> int | None:
+        return self._active_device_index
+
+    @property
+    def active_device_name(self) -> str | None:
+        return self._active_device_name
+
+    def enable(self, device_index: int | None = None) -> None:
+        """Enable sidetone output on the specified or default device."""
+        with self._cv:
+            self._pending_command = ("enable", device_index)
+            self._cv.notify()
+
+    def disable(self) -> None:
+        """Disable sidetone output and stop monitoring stream."""
+        with self._cv:
+            self._pending_command = ("disable", None)
+            self._cv.notify()
+
+    def set_device(self, device_index: int | None) -> None:
+        """Change the monitoring output device (hot-swap while enabled)."""
+        with self._cv:
+            self._pending_command = ("set_device", device_index)
+            self._cv.notify()
+
+    def close(self) -> None:
+        """Shut down the background worker and close streams on engine exit."""
+        with self._cv:
+            self._closing = True
+            self._cv.notify()
+        self._worker.join(timeout=2.0)
+
+    # ------------------------------------------------------------------
+    # Worker Thread (Device I/O & Stream Management)
+    # ------------------------------------------------------------------
+    def _worker_loop(self) -> None:
+        while True:
+            with self._cv:
+                while self._pending_command is None and not self._closing:
+                    self._cv.wait()
+                if self._pending_command is None and self._closing:
+                    self._close_stream()
+                    return
+                command, target_device = self._pending_command
+                self._pending_command = None
+
+            if self._closing:
+                self._close_stream()
+                return
+
+            if command == "enable":
+                self._open_stream(target_device)
+            elif command == "disable":
+                self._close_stream()
+            elif command == "set_device":
+                if self._enabled:
+                    self._open_stream(target_device)
+                else:
+                    self._active_device_index = target_device
+
+    def _open_stream(self, target_device_index: int | None) -> None:
+        self._close_stream()
+
+        device_index = target_device_index
+        if device_index is None:
+            device_index = self._config.get("sidetone", "device_index")
+        if device_index is None:
+            device_index = self._device_manager.default_output_device_index()
+
+        if device_index is None:
+            self._logger.warning("No default output device available for sidetone monitoring.")
+            self._enabled = False
+            return
+
+        try:
+            device_info = sd.query_devices(device_index)
+            out_channels = int(device_info["max_output_channels"])
+            if out_channels <= 0:
+                raise ValueError(f"Device {device_index} ({device_info.get('name')}) has no output channels.")
+            
+            channels = min(2, out_channels)
+            rate = float(device_info["default_samplerate"])
+            frame_ms = self._config.get("audio", "frame_ms")
+            blocksize = int(round(rate * frame_ms / 1000))
+            dtype = self._config.get("audio", "stream_dtype")
+            latency = self._config.get("audio", "stream_latency")
+
+            self._stream_rate = rate
+            self._stream_channels = channels
+            self._stream_block = blocksize
+            self._48k_to_output = rate / self._target_rate
+
+            capacity = self._config.get("audio", "queue_capacity")
+            self._queue = BoundedFrameQueue(capacity, (blocksize, channels))
+
+            converter = self._config.get("audio", "resampler_converter")
+            self._resampler = StreamingResampler(channels, converter)
+            self._mono_resampler = StreamingResampler(1, converter)
+
+            max_cap = int(np.ceil(max(blocksize, self._frame_samples) * max(self._48k_to_output, 1.0))) + 16
+            self._resampler_input = np.empty((self._frame_samples, channels), dtype=np.float32)
+            self._resampler_output = np.empty((max_cap, channels), dtype=np.float32)
+            self._mono_resampler_input = np.empty((self._frame_samples, 1), dtype=np.float32)
+            self._mono_resampler_output = np.empty((max_cap, 1), dtype=np.float32)
+
+            self._pending_output = None
+            self._pending_length = 0
+            self._pending_offset = 0
+
+            stream = sd.OutputStream(
+                device=device_index,
+                samplerate=rate,
+                blocksize=blocksize,
+                dtype=dtype,
+                channels=channels,
+                callback=self._output_callback,
+                latency=latency,
+            )
+            stream.start()
+            self._stream = stream
+            self._active_device_index = device_index
+            self._active_device_name = str(device_info.get("name", f"Device {device_index}"))
+            self._enabled = True
+            self._logger.info(
+                f"Sidetone monitor active on '{self._active_device_name}' (ID {device_index}, {rate:.0f}Hz, {channels}ch)"
+            )
+        except Exception as exc:
+            self._logger.warning(f"Failed to start sidetone monitor on device ID {device_index}: {exc}")
+            self._close_stream()
+            self._enabled = False
+
+    def _close_stream(self) -> None:
+        self._enabled = False
+        stream = self._stream
+        self._stream = None
+        if stream is not None:
+            try:
+                stream.stop()
+            except Exception:
+                pass
+            try:
+                stream.close()
+            except Exception:
+                pass
+        if self._queue is not None:
+            self._queue.clear()
+        self._pending_output = None
+        self._pending_length = 0
+        self._pending_offset = 0
+        if self._resampler is not None:
+            self._resampler.reset()
+        if self._mono_resampler is not None:
+            self._mono_resampler.reset()
+
+    # ------------------------------------------------------------------
+    # Tier-2 Audio Frame Tap (Non-blocking)
+    # ------------------------------------------------------------------
+    def push_frame(self, processed: np.ndarray, mono: bool) -> None:
+        """Push a processed canonical 48kHz audio frame to the sidetone queue.
+        
+        Called exclusively by Tier-2 processing loop. Must never block.
+        """
+        if not self._enabled or self._stream is None or self._queue is None:
+            return
+
+        try:
+            if mono:
+                if self._stream_rate != self._target_rate:
+                    self._mono_resampler_input[:self._frame_samples, 0] = processed
+                    resampled = self._mono_resampler.process(
+                        self._mono_resampler_input[:self._frame_samples, :],
+                        self._48k_to_output,
+                        out=self._mono_resampler_output,
+                    )
+                    resampled_rows = resampled.shape[0]
+                    native = self._mono_resampler_output[:resampled_rows, 0]
+                else:
+                    native = processed
+
+                rows = native.shape[0]
+                reserved = self._queue.reserve_write()
+                if reserved.shape[0] >= rows:
+                    reserved[:rows, 0] = native
+                    if self._stream_channels > 1:
+                        for ch in range(1, self._stream_channels):
+                            reserved[:rows, ch] = native
+                    self._queue.commit_write(rows)
+            else:
+                in_channels = processed.shape[1] if processed.ndim > 1 else 1
+                ch_count = min(in_channels, self._stream_channels)
+                if self._stream_rate != self._target_rate:
+                    self._resampler_input[:self._frame_samples, :ch_count] = processed[:, :ch_count]
+                    resampled = self._resampler.process(
+                        self._resampler_input[:self._frame_samples, :ch_count],
+                        self._48k_to_output,
+                        out=self._resampler_output,
+                    )
+                    resampled_rows = resampled.shape[0]
+                    native = self._resampler_output[:resampled_rows, :ch_count]
+                else:
+                    native = processed[:, :ch_count] if processed.ndim > 1 else processed
+
+                rows = native.shape[0]
+                reserved = self._queue.reserve_write()
+                if reserved.shape[0] >= rows:
+                    if native.ndim > 1:
+                        reserved[:rows, :ch_count] = native[:, :ch_count]
+                    else:
+                        reserved[:rows, 0] = native
+                    if self._stream_channels > ch_count:
+                        for ch in range(ch_count, self._stream_channels):
+                            reserved[:rows, ch] = reserved[:rows, 0]
+                    self._queue.commit_write(rows)
+        except Exception:
+            # Drop frame on error / backpressure without interrupting Tier-2
+            pass
+
+    # ------------------------------------------------------------------
+    # Tier-1 Audio Callback Context (Non-blocking)
+    # ------------------------------------------------------------------
+    def _output_callback(self, outdata: np.ndarray, frames: int, time, status) -> None:
+        outdata.fill(0.0)
+        if self._queue is None:
+            return
+
+        offset = 0
+        while offset < frames:
+            if self._pending_output is None or self._pending_offset >= self._pending_length:
+                if self._queue.empty():
+                    break
+                try:
+                    self._pending_output, self._pending_length = self._queue.reserve_read()
+                    self._queue.commit_read()
+                    self._pending_offset = 0
+                except queue.Empty:
+                    break
+            available = self._pending_length - self._pending_offset
+            count = min(frames - offset, available)
+            outdata[offset:offset + count] = self._pending_output[self._pending_offset:self._pending_offset + count]
+            self._pending_offset += count
+            offset += count
+
+        np.clip(outdata, -1.0, 1.0, out=outdata)

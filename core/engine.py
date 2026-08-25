@@ -8,6 +8,8 @@ import numpy as np
 
 from core.buffer import BoundedFrameQueue
 from core.background_audio import BackgroundAudioController
+from core.device_mgr import AudioDeviceManager
+from core.sidetone import SidetoneMonitor
 from dsp.filters import RNNoiseFilter
 from dsp.pipeline import DSPPipeline
 from utils.logger import get_logger
@@ -41,6 +43,10 @@ class AudioEngine:
         ) for _ in range(max(1, self.channels))]
         self._background_audio = BackgroundAudioController(self._target_rate, max(1, self.channels))
         self._background_audio.set_volume(config.get("background_audio", "volume"))
+        self._device_manager = AudioDeviceManager(config)
+        self._sidetone_monitor = SidetoneMonitor(self._device_manager, config)
+        if config.get("sidetone", "enabled"):
+            self._sidetone_monitor.enable(config.get("sidetone", "device_index"))
         converter = config.get("audio", "resampler_converter")
         self._input_resampler = StreamingResampler(self.channels or 1, converter)
         self._output_resampler = StreamingResampler(self.channels or 1, converter)
@@ -98,6 +104,12 @@ class AudioEngine:
                     self.reset_state()
             if isinstance(value, dict) and "background_audio" in value:
                 self._background_audio.set_volume(value["background_audio"].get("volume", 1.0))
+            if isinstance(value, dict) and "sidetone" in value:
+                sidetone_conf = value["sidetone"]
+                if sidetone_conf.get("enabled", False):
+                    self._sidetone_monitor.enable(sidetone_conf.get("device_index"))
+                else:
+                    self._sidetone_monitor.disable()
             for pipeline in self._pipelines:
                 pipeline.configure(path, value)
             return
@@ -108,6 +120,13 @@ class AudioEngine:
             self.reset_state()
         elif path == "background_audio.volume":
             self._background_audio.set_volume(value)
+        elif path == "sidetone.enabled":
+            if value:
+                self._sidetone_monitor.enable(self._config.get("sidetone", "device_index"))
+            else:
+                self._sidetone_monitor.disable()
+        elif path == "sidetone.device_index":
+            self._sidetone_monitor.set_device(value)
         elif path.startswith("dsp."):
             for pipeline in self._pipelines:
                 pipeline.configure(path, value)
@@ -267,6 +286,8 @@ class AudioEngine:
             processed, _ = self._pipelines[0].process(self._mono_frame)
             self._apply_input_gain(processed, mono=True)
             self._background_audio.mix_into(processed, mono=True)
+            if self._sidetone_monitor.is_enabled:
+                self._sidetone_monitor.push_frame(processed, mono=True)
             if self.output_rate != self._target_rate:
                 self._mono_resampler_output[:self._frame_samples, 0] = processed
                 resampled = self._mono_output_resampler.process(
@@ -305,7 +326,7 @@ class AudioEngine:
         first_write = min(length, self._multi_accum_capacity - write_index)
         np.copyto(self._multi_accum[write_index:write_index + first_write, :], samples[:first_write, :])
         if first_write < length:
-            np.copyto(self._multi_accum[:length - first_write], samples[first_write:, :])
+            np.copyto(self._multi_accum[:length - first_write], samples[first_write:])
         self._multi_accum_length += length
 
         while self._multi_accum_length >= self._frame_samples:
@@ -332,6 +353,8 @@ class AudioEngine:
                     processed.fill(0.0)
             self._apply_input_gain(processed, mono=False)
             self._background_audio.mix_into(processed, mono=False)
+            if self._sidetone_monitor.is_enabled:
+                self._sidetone_monitor.push_frame(processed, mono=False)
             if self.output_rate != self._target_rate:
                 resampled = self._output_resampler.process(processed, self._48k_to_output, out=self._multi_resampler_output)
                 resampled_rows = resampled.shape[0]
@@ -394,6 +417,10 @@ class AudioEngine:
         return "OFF"
 
     @property
+    def sidetone_monitor(self) -> SidetoneMonitor:
+        return self._sidetone_monitor
+
+    @property
     def input_stream(self):
         return self._input_stream
 
@@ -432,6 +459,7 @@ class AudioEngine:
         for pipeline in self._pipelines:
             pipeline.release()
         self._background_audio.close()
+        self._sidetone_monitor.close()
 
 
 # Compatibility for integrations that imported the previous monolithic class.
