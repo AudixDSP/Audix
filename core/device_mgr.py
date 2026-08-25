@@ -60,19 +60,40 @@ class AudioDeviceManager:
             output_block=int(round(output_rate * frame_ms / 1000)),
         )
 
-    def create_streams(self, input_device, output_device, config, input_callback, output_callback):
+    def create_input_stream(self, device, config, callback, finished_callback=None):
         dtype = self._config.get("audio", "stream_dtype")
         latency = self._config.get("audio", "stream_latency")
-        input_stream = sd.InputStream(
-            device=input_device, samplerate=config["input_rate"], blocksize=config["input_block"],
-            dtype=dtype, channels=config["in_channels"], callback=input_callback, latency=latency
+        return sd.InputStream(
+            device=device,
+            samplerate=config["input_rate"],
+            blocksize=config["input_block"],
+            dtype=dtype,
+            channels=config["in_channels"],
+            callback=callback,
+            latency=latency,
+            finished_callback=finished_callback,
         )
+
+    def create_output_stream(self, device, config, callback, finished_callback=None):
+        dtype = self._config.get("audio", "stream_dtype")
+        latency = self._config.get("audio", "stream_latency")
+        return sd.OutputStream(
+            device=device,
+            samplerate=config["output_rate"],
+            blocksize=config["output_block"],
+            dtype=dtype,
+            channels=config["out_channels"],
+            callback=callback,
+            latency=latency,
+            finished_callback=finished_callback,
+        )
+
+    def create_streams(self, input_device, output_device, config, input_callback, output_callback, input_finished_callback=None, output_finished_callback=None):
+        input_stream = self.create_input_stream(input_device, config, input_callback, finished_callback=input_finished_callback)
         try:
-            output_stream = sd.OutputStream(
-                device=output_device, samplerate=config["output_rate"], blocksize=config["output_block"],
-                dtype=dtype, channels=config["out_channels"], callback=output_callback, latency=latency
-            )
+            output_stream = self.create_output_stream(output_device, config, output_callback, finished_callback=output_finished_callback)
         except Exception:
             input_stream.close()
             raise
         return input_stream, output_stream
+

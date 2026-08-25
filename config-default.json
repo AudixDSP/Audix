@@ -12,7 +12,10 @@
     "output_clip_max": 1.0
   },
   "background_audio": {"volume": 1.0},
-  "device": {"host_api_name": "WASAPI"},
+  "device": {
+    "host_api_name": "WASAPI",
+    "failover_poll_ms": 1000
+  },
   "dsp": {
     "rnnoise_enabled": false,
     "vad_gate_enabled": false,

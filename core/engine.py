@@ -81,6 +81,7 @@ class AudioEngine:
         # without directly mutating fields owned by the processing and callback threads.
         self._reset_requested = threading.Event()
         self._reset_output_requested = threading.Event()
+        self._input_stream = None
         self.running = threading.Event()
         self.running.set()
         self.worker = threading.Thread(target=self._processing_loop, name="audio-core", daemon=True)
@@ -390,9 +391,42 @@ class AudioEngine:
             return self._background_audio.current_path or "Playing"
         return "OFF"
 
+    @property
+    def input_stream(self):
+        return self._input_stream
+
+    def replace_input_stream(self, new_stream) -> None:
+        """Replace the active input stream and reset pipeline state.
+        
+        Closes the old input stream if present and calls reset_state()
+        so pipeline/accumulator state does not carry over stale samples.
+        """
+        old_stream = self._input_stream
+        self._input_stream = new_stream
+        if old_stream is not None and old_stream is not new_stream:
+            try:
+                old_stream.stop()
+            except Exception:
+                pass
+            try:
+                old_stream.close()
+            except Exception:
+                pass
+        self.reset_state()
+
     def stop(self) -> None:
         self.running.clear()
         self.worker.join(timeout=2.0)
+        if self._input_stream is not None:
+            try:
+                self._input_stream.stop()
+            except Exception:
+                pass
+            try:
+                self._input_stream.close()
+            except Exception:
+                pass
+            self._input_stream = None
         for pipeline in self._pipelines:
             pipeline.release()
         self._background_audio.close()
