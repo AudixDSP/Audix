@@ -4,3 +4,4 @@ samplerate==0.2.4
 sounddevice==0.5.5
 soundfile==0.13.1
 PyQt6>=6.7
+keyboard>=0.13.5

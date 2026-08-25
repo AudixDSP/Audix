@@ -44,6 +44,9 @@ class ConfigBridge(QObject):
         """Dispatch a configuration mutation via ``ConfigManager.set()``."""
         self._config.set(path, value)
 
-    def get(self, *path: str) -> Any:
-        """Read a configuration value via ``ConfigManager.get()``."""
-        return self._config.get(*path)
+    def get(self, *path: str, default: Any = None) -> Any:
+        """Read a configuration value via ``ConfigManager.get()`` with optional fallback."""
+        try:
+            return self._config.get(*path)
+        except (KeyError, TypeError, IndexError):
+            return default

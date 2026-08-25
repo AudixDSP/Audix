@@ -1,19 +1,23 @@
 """Audix main application window — assembles all UI components.
 
 The window owns the lifecycle of the ``AudioEngine``, ``InputDeviceMonitor``,
-and the associated audio streams.  All parameter mutations flow exclusively
-through ``ConfigBridge`` → ``ConfigManager.set()`` to respect the COW
-lock-free contract described in ARCHITECTURE.md §4.2.
+the system tray integration, global hotkeys, and the associated audio streams.
+All parameter mutations flow exclusively through ``ConfigBridge`` → ``ConfigManager.set()``
+to respect the COW lock-free contract described in ARCHITECTURE.md §4.2.
 """
 from __future__ import annotations
 
-from PyQt6.QtCore import QSize
+from typing import Any
+from PyQt6.QtCore import QSize, Qt
+from PyQt6.QtGui import QCloseEvent, QGuiApplication, QHideEvent, QShowEvent
 from PyQt6.QtWidgets import (
+    QApplication,
     QFrame,
     QHBoxLayout,
     QLabel,
     QMainWindow,
     QMessageBox,
+    QPushButton,
     QVBoxLayout,
     QWidget,
 )
@@ -22,10 +26,13 @@ from core.device_mgr import AudioDeviceManager
 from core.device_monitor import InputDeviceMonitor
 from core.engine import AudioEngine
 from ui.config_bridge import ConfigBridge
-from ui.theme import AUDIX_STYLESHEET
+from ui.hotkey_manager import HotkeyManager
+from ui.theme import THEME_AUTO, apply_theme
+from ui.tray_manager import TrayManager
 from ui.widgets.device_panel import DevicePanel
 from ui.widgets.dsp_rack import DSPRack
 from ui.widgets.master_controls import MasterControls
+from ui.widgets.preferences import PreferencesDialog
 from ui.widgets.sidebar import RoutingSidebar
 from utils.config import ConfigManager
 
@@ -43,25 +50,36 @@ class AudixMainWindow(QMainWindow):
         self._dm = device_manager
         self._bridge = ConfigBridge(config, self)
 
-        # Engine / stream lifecycle state.
+        # Lifecycle & state flags
+        self._is_quitting = False
+        self._has_shown_tray_hint = False
+        self._pre_mute_gain = float(self._bridge.get("engine", "input_gain", default=1.0))
+        if self._pre_mute_gain <= 0.0:
+            self._pre_mute_gain = 1.0
+
+        # Engine / stream lifecycle state
         self._engine: AudioEngine | None = None
         self._monitor: InputDeviceMonitor | None = None
         self._in_stream = None
         self._out_stream = None
+        self._prefs_dialog: PreferencesDialog | None = None
 
         self.setWindowTitle("Audix \u2014 Real-Time Audio DSP")
         self.setMinimumSize(QSize(1100, 700))
         self.resize(1280, 800)
-        self.setStyleSheet(AUDIX_STYLESHEET)
 
-        # ── central layout ────────────────────────────────────────────
+        # ── Setup Theme ───────────────────────────────────────────────
+        self._theme_mode = str(self._bridge.get("ui", "theme", default=THEME_AUTO))
+        apply_theme(self, self._theme_mode)
+
+        # ── Central Layout ────────────────────────────────────────────
         central = QWidget()
         self.setCentralWidget(central)
         root = QVBoxLayout(central)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
-        # ── top bar (title + device selection) ────────────────────────
+        # ── Top Bar (title + preferences + device selection) ──────────
         top_bar = QFrame()
         top_bar.setObjectName("TopBar")
         top_bar.setFixedHeight(120)
@@ -73,7 +91,14 @@ class AudixMainWindow(QMainWindow):
         app_title = QLabel("AUDIX")
         app_title.setObjectName("AppTitle")
         title_row.addWidget(app_title)
+
         title_row.addStretch()
+
+        self._prefs_btn = QPushButton("⚙ Preferences")
+        self._prefs_btn.setObjectName("SettingsButton")
+        self._prefs_btn.clicked.connect(self.open_preferences)
+        title_row.addWidget(self._prefs_btn)
+
         self._status = QLabel("Engine: Stopped")
         self._status.setObjectName("StatusLabel")
         title_row.addWidget(self._status)
@@ -85,7 +110,7 @@ class AudixMainWindow(QMainWindow):
 
         root.addWidget(top_bar)
 
-        # ── master controls bar ───────────────────────────────────────
+        # ── Master Controls Bar ───────────────────────────────────────
         master_bar = QFrame()
         master_bar.setObjectName("MasterBar")
         master_bar.setFixedHeight(60)
@@ -95,7 +120,7 @@ class AudixMainWindow(QMainWindow):
         master_lay.addWidget(self._master)
         root.addWidget(master_bar)
 
-        # ── content area (sidebar + DSP rack) ─────────────────────────
+        # ── Content Area (sidebar + DSP rack) ─────────────────────────
         content = QHBoxLayout()
         content.setContentsMargins(0, 0, 0, 0)
         content.setSpacing(0)
@@ -105,7 +130,100 @@ class AudixMainWindow(QMainWindow):
         content.addWidget(self._rack)
         root.addLayout(content, stretch=1)
 
-    # ── engine lifecycle ──────────────────────────────────────────────
+        # ── System Tray & Global Hotkeys ──────────────────────────────
+        self._tray_manager = TrayManager(self)
+        self._tray_manager.toggle_window_requested.connect(self.toggle_window_visibility)
+        self._tray_manager.toggle_mute_requested.connect(self.toggle_mic_mute)
+        self._tray_manager.open_preferences_requested.connect(self.open_preferences)
+        self._tray_manager.quit_requested.connect(self.quit_application)
+        self._tray_manager.show()
+
+        # Update initial mute state in tray
+        initial_gain = float(self._bridge.get("engine", "input_gain", default=1.0))
+        self._tray_manager.update_mute_state(initial_gain == 0.0)
+
+        # Global hotkey manager
+        self._hotkey_manager = HotkeyManager(self)
+        self._hotkey_manager.hotkey_triggered.connect(self.toggle_mic_mute)
+        initial_hotkey = str(self._bridge.get("ui", "mute_hotkey", default="ctrl+shift+m"))
+        self._hotkey_manager.register_hotkey(initial_hotkey)
+
+        # ── Listener for Config and System Theme Changes ──────────────
+        self._bridge.config_changed.connect(self._on_config_changed)
+        app = QGuiApplication.instance()
+        if app is not None and hasattr(app.styleHints(), "colorSchemeChanged"):
+            app.styleHints().colorSchemeChanged.connect(self._on_system_color_scheme_changed)
+
+    # ── Mute / Unmute Logic ───────────────────────────────────────────
+
+    def toggle_mic_mute(self) -> None:
+        """Toggle microphone gain between 0.0 (muted) and the prior active level."""
+        current_gain = float(self._bridge.get("engine", "input_gain", default=1.0))
+        if current_gain > 0.0:
+            self._pre_mute_gain = current_gain
+            self._bridge.set("engine.input_gain", 0.0)
+            self._tray_manager.show_message("Audix", "Microphone Muted")
+        else:
+            restore_gain = getattr(self, "_pre_mute_gain", 1.0)
+            if restore_gain <= 0.0:
+                restore_gain = 1.0
+            self._bridge.set("engine.input_gain", restore_gain)
+            self._tray_manager.show_message("Audix", f"Microphone Unmuted ({restore_gain:.1f}x)")
+
+    # ── Preferences ───────────────────────────────────────────────────
+
+    def open_preferences(self) -> None:
+        """Open the Preferences and Settings dialog."""
+        if self._prefs_dialog is None:
+            self._prefs_dialog = PreferencesDialog(self._bridge, self)
+        self._prefs_dialog.show()
+        self._prefs_dialog.raise_()
+        self._prefs_dialog.activateWindow()
+
+    # ── Theming & Config Changes ──────────────────────────────────────
+
+    def _on_system_color_scheme_changed(self) -> None:
+        if self._theme_mode == THEME_AUTO:
+            apply_theme(self, THEME_AUTO)
+            if self._prefs_dialog is not None:
+                apply_theme(self._prefs_dialog, THEME_AUTO)
+
+    def _on_config_changed(self, path: str, value: Any) -> None:
+        if path == "ui.theme":
+            self._theme_mode = str(value)
+            apply_theme(self, self._theme_mode)
+            if self._prefs_dialog is not None:
+                apply_theme(self._prefs_dialog, self._theme_mode)
+        elif path == "ui.mute_hotkey":
+            self._hotkey_manager.register_hotkey(str(value))
+        elif path == "engine.input_gain":
+            is_muted = (float(value) == 0.0)
+            self._tray_manager.update_mute_state(is_muted)
+            if not is_muted:
+                self._pre_mute_gain = float(value)
+
+    # ── Window Visibility & System Tray Handling ──────────────────────
+
+    def toggle_window_visibility(self) -> None:
+        """Toggle between showing and hiding the main application window."""
+        if self.isVisible() and not self.isMinimized():
+            self.hide()
+            self._tray_manager.update_window_state(False)
+        else:
+            self.showNormal()
+            self.activateWindow()
+            self.raise_()
+            self._tray_manager.update_window_state(True)
+
+    def showEvent(self, event: QShowEvent) -> None:  # noqa: N802
+        super().showEvent(event)
+        self._tray_manager.update_window_state(True)
+
+    def hideEvent(self, event: QHideEvent) -> None:  # noqa: N802
+        super().hideEvent(event)
+        self._tray_manager.update_window_state(False)
+
+    # ── Engine Lifecycle ──────────────────────────────────────────────
 
     def _start_engine(self, input_dev: int, output_dev: int) -> None:
         """Create streams, build the engine, and start processing."""
@@ -174,17 +292,50 @@ class AudixMainWindow(QMainWindow):
             self._engine.stop()
             self._engine = None
 
-        # input stream is closed by engine.stop(); just clear reference.
         self._in_stream = None
 
         self._device_panel.set_engine_running(False)
         self._status.setText("Engine: Stopped")
         self._status.setStyleSheet("color: #8b949e;")
 
-    # ── graceful shutdown ─────────────────────────────────────────────
+    # ── Application Shutdown ──────────────────────────────────────────
 
-    def closeEvent(self, event) -> None:  # noqa: N802
-        """Stop the engine and flush config persistence before quitting."""
+    def quit_application(self) -> None:
+        """Explicitly shut down the entire application from menu/tray."""
+        self._is_quitting = True
+        self.close()
+        app = QApplication.instance()
+        if app is not None:
+            app.quit()
+
+    def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802
+        """Intercept window close: minimize to tray or perform full shutdown."""
+        if self._is_quitting:
+            self._cleanup_and_shutdown()
+            event.accept()
+            return
+
+        close_to_tray = bool(self._bridge.get("ui", "close_to_tray", default=True))
+        if close_to_tray:
+            event.ignore()
+            self.hide()
+            self._tray_manager.update_window_state(False)
+            if not self._has_shown_tray_hint:
+                self._has_shown_tray_hint = True
+                self._tray_manager.show_message(
+                    "Audix",
+                    "Audix is running in the background. Click the tray icon to open.",
+                )
+        else:
+            self._is_quitting = True
+            self._cleanup_and_shutdown()
+            event.accept()
+
+    def _cleanup_and_shutdown(self) -> None:
+        """Perform orderly shutdown of background workers, audio threads, and config."""
+        if self._hotkey_manager:
+            self._hotkey_manager.close()
         self._stop_engine()
+        if self._tray_manager:
+            self._tray_manager.hide()
         self._config.close()
-        event.accept()

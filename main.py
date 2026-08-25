@@ -29,8 +29,20 @@ def main() -> None:
     from ui.main_window import AudixMainWindow
 
     app = QApplication(sys.argv)
+    app.setQuitOnLastWindowClosed(False)
+
     window = AudixMainWindow(config, device_manager)
-    window.show()
+
+    try:
+        start_minimized = bool(config.get("ui", "start_minimized_to_tray"))
+    except Exception:
+        start_minimized = False
+
+    if not start_minimized:
+        window.show()
+    else:
+        window.toggle_window_visibility()  # Ensure initial state is properly reflected
+
     sys.exit(app.exec())
 
     # --- CLI mode (disabled; retained for reference) -----------------------

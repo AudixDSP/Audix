@@ -1,10 +1,20 @@
-"""Dark-mode QSS stylesheet and colour constants for the Audix GUI."""
+"""Dark and Light mode QSS stylesheets and theme manager for the Audix GUI."""
+from __future__ import annotations
+
+from typing import Any
+from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QGuiApplication
+from PyQt6.QtWidgets import QApplication, QWidget
+
+THEME_DARK = "dark"
+THEME_LIGHT = "light"
+THEME_AUTO = "auto"
 
 # ---------------------------------------------------------------------------
-# Colour palette — reference tokens used by QSS and custom-painted widgets.
+# Colour palettes — reference tokens
 # ---------------------------------------------------------------------------
 
-COLORS = {
+DARK_COLORS = {
     "bg_darkest": "#0d1117",
     "bg_dark": "#161b22",
     "bg_card": "#1c2333",
@@ -22,11 +32,33 @@ COLORS = {
     "slider_handle": "#e94560",
 }
 
+LIGHT_COLORS = {
+    "bg_darkest": "#f6f8fa",
+    "bg_dark": "#ffffff",
+    "bg_card": "#ffffff",
+    "bg_input": "#ffffff",
+    "border": "#d0d7de",
+    "border_hover": "#8c959f",
+    "text_primary": "#1f2328",
+    "text_secondary": "#656d76",
+    "text_muted": "#8c959f",
+    "accent": "#e94560",
+    "accent_hover": "#d73a49",
+    "toggle_on": "#1f883d",
+    "toggle_off": "#8c959f",
+    "slider_groove": "#d0d7de",
+    "slider_handle": "#e94560",
+}
+
+# Alias for backwards compatibility
+COLORS = DARK_COLORS
+
+
 # ---------------------------------------------------------------------------
-# Global application stylesheet.
+# Dark Stylesheet
 # ---------------------------------------------------------------------------
 
-AUDIX_STYLESHEET = """
+DARK_STYLESHEET = """
 /* ── Base ─────────────────────────────────────────────────────────────── */
 
 QMainWindow, QWidget {
@@ -34,6 +66,11 @@ QMainWindow, QWidget {
     color: #e6edf3;
     font-family: "Segoe UI", "Inter", "SF Pro Display", sans-serif;
     font-size: 13px;
+}
+
+QDialog {
+    background-color: #0d1117;
+    color: #e6edf3;
 }
 
 /* ── Top Bar ──────────────────────────────────────────────────────────── */
@@ -103,6 +140,25 @@ QComboBox QAbstractItemView {
 
 /* ── Buttons ──────────────────────────────────────────────────────────── */
 
+QPushButton {
+    background-color: #21262d;
+    color: #e6edf3;
+    border: 1px solid #30363d;
+    border-radius: 6px;
+    padding: 6px 14px;
+    font-size: 13px;
+    font-weight: 500;
+}
+
+QPushButton:hover {
+    background-color: #30363d;
+    border-color: #8b949e;
+}
+
+QPushButton:pressed {
+    background-color: #161b22;
+}
+
 QPushButton#StartButton, QPushButton#RestartButton {
     background-color: #238636;
     color: #ffffff;
@@ -116,6 +172,20 @@ QPushButton#StartButton, QPushButton#RestartButton {
 QPushButton#StartButton:hover  { background-color: #2ea043; }
 QPushButton#RestartButton      { background-color: #1f6feb; }
 QPushButton#RestartButton:hover { background-color: #388bfd; }
+
+QPushButton#SettingsButton {
+    background-color: #21262d;
+    color: #e6edf3;
+    border: 1px solid #30363d;
+    border-radius: 6px;
+    padding: 5px 12px;
+    font-size: 12px;
+}
+
+QPushButton#SettingsButton:hover {
+    background-color: #30363d;
+    border-color: #e94560;
+}
 
 /* ── Sidebar ──────────────────────────────────────────────────────────── */
 
@@ -252,7 +322,7 @@ QScrollBar::sub-line:vertical { height: 0; }
 QScrollBar::add-page:vertical,
 QScrollBar::sub-page:vertical { background: none; }
 
-/* ── Tooltips ─────────────────────────────────────────────────────────── */
+/* ── Tooltips & Menus ─────────────────────────────────────────────────── */
 
 QToolTip {
     background-color: #1c2333;
@@ -262,4 +332,480 @@ QToolTip {
     padding: 6px;
     font-size: 12px;
 }
+
+QMenu {
+    background-color: #161b22;
+    color: #e6edf3;
+    border: 1px solid #30363d;
+    border-radius: 6px;
+    padding: 4px 0px;
+}
+
+QMenu::item {
+    padding: 6px 24px 6px 12px;
+    border-radius: 4px;
+    margin: 2px 4px;
+}
+
+QMenu::item:selected {
+    background-color: #e94560;
+    color: #ffffff;
+}
+
+QMenu::separator {
+    height: 1px;
+    background-color: #30363d;
+    margin: 4px 8px;
+}
+
+/* ── Dialogs & Form Inputs ────────────────────────────────────────────── */
+
+QGroupBox {
+    font-weight: 600;
+    border: 1px solid #30363d;
+    border-radius: 8px;
+    margin-top: 12px;
+    padding-top: 14px;
+    color: #e6edf3;
+}
+
+QGroupBox::title {
+    subcontrol-origin: margin;
+    subcontrol-position: top left;
+    left: 12px;
+    padding: 0 4px;
+    color: #8b949e;
+}
+
+QLineEdit {
+    background-color: #0d1117;
+    color: #e6edf3;
+    border: 1px solid #30363d;
+    border-radius: 6px;
+    padding: 6px 10px;
+    min-height: 24px;
+}
+
+QLineEdit:focus {
+    border-color: #e94560;
+}
+
+QCheckBox {
+    color: #e6edf3;
+    spacing: 8px;
+}
+
+QCheckBox::indicator {
+    width: 18px;
+    height: 18px;
+    border: 1px solid #30363d;
+    border-radius: 4px;
+    background-color: #0d1117;
+}
+
+QCheckBox::indicator:hover {
+    border-color: #e94560;
+}
+
+QCheckBox::indicator:checked {
+    background-color: #e94560;
+    border-color: #e94560;
+}
 """
+
+
+# ---------------------------------------------------------------------------
+# Light Stylesheet
+# ---------------------------------------------------------------------------
+
+LIGHT_STYLESHEET = """
+/* ── Base ─────────────────────────────────────────────────────────────── */
+
+QMainWindow, QWidget {
+    background-color: #f6f8fa;
+    color: #1f2328;
+    font-family: "Segoe UI", "Inter", "SF Pro Display", sans-serif;
+    font-size: 13px;
+}
+
+QDialog {
+    background-color: #f6f8fa;
+    color: #1f2328;
+}
+
+/* ── Top Bar ──────────────────────────────────────────────────────────── */
+
+#TopBar {
+    background-color: #ffffff;
+    border-bottom: 1px solid #d0d7de;
+}
+
+#MasterBar {
+    background-color: #f0f2f5;
+    border-bottom: 1px solid #d0d7de;
+}
+
+#AppTitle {
+    font-size: 22px;
+    font-weight: 800;
+    color: #e94560;
+    letter-spacing: 4px;
+}
+
+#StatusLabel {
+    color: #656d76;
+    font-size: 12px;
+}
+
+#DeviceLabel {
+    color: #656d76;
+    font-size: 11px;
+    font-weight: 600;
+}
+
+/* ── ComboBox ─────────────────────────────────────────────────────────── */
+
+QComboBox {
+    background-color: #ffffff;
+    color: #1f2328;
+    border: 1px solid #d0d7de;
+    border-radius: 6px;
+    padding: 6px 12px;
+    min-height: 28px;
+}
+
+QComboBox:hover { border-color: #e94560; }
+
+QComboBox::drop-down {
+    border: none;
+    width: 24px;
+}
+
+QComboBox::down-arrow {
+    image: none;
+    border-left: 5px solid transparent;
+    border-right: 5px solid transparent;
+    border-top: 6px solid #656d76;
+    margin-right: 8px;
+}
+
+QComboBox QAbstractItemView {
+    background-color: #ffffff;
+    color: #1f2328;
+    border: 1px solid #d0d7de;
+    selection-background-color: #e94560;
+    selection-color: #ffffff;
+    padding: 4px;
+}
+
+/* ── Buttons ──────────────────────────────────────────────────────────── */
+
+QPushButton {
+    background-color: #f6f8fa;
+    color: #1f2328;
+    border: 1px solid #d0d7de;
+    border-radius: 6px;
+    padding: 6px 14px;
+    font-size: 13px;
+    font-weight: 500;
+}
+
+QPushButton:hover {
+    background-color: #eaeef2;
+    border-color: #8c959f;
+}
+
+QPushButton:pressed {
+    background-color: #d0d7de;
+}
+
+QPushButton#StartButton, QPushButton#RestartButton {
+    background-color: #1f883d;
+    color: #ffffff;
+    border: none;
+    border-radius: 8px;
+    padding: 8px 20px;
+    font-weight: 700;
+    font-size: 13px;
+}
+
+QPushButton#StartButton:hover  { background-color: #2ea043; }
+QPushButton#RestartButton      { background-color: #0969da; }
+QPushButton#RestartButton:hover { background-color: #218bff; }
+
+QPushButton#SettingsButton {
+    background-color: #ffffff;
+    color: #1f2328;
+    border: 1px solid #d0d7de;
+    border-radius: 6px;
+    padding: 5px 12px;
+    font-size: 12px;
+}
+
+QPushButton#SettingsButton:hover {
+    background-color: #f0f2f5;
+    border-color: #e94560;
+}
+
+/* ── Sidebar ──────────────────────────────────────────────────────────── */
+
+#Sidebar {
+    background-color: #ffffff;
+    border-right: 1px solid #d0d7de;
+}
+
+#SidebarHeader {
+    color: #656d76;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 2px;
+}
+
+#BusList {
+    background-color: transparent;
+    border: none;
+    color: #1f2328;
+    font-size: 13px;
+    outline: none;
+}
+
+#BusList::item {
+    padding: 10px 8px;
+    border-radius: 6px;
+    margin: 2px 0;
+}
+
+#BusList::item:selected {
+    background-color: #ffebe9;
+    color: #e94560;
+    font-weight: 600;
+}
+
+#BusList::item:hover:!selected {
+    background-color: #f0f2f5;
+}
+
+#SidebarStatus {
+    color: #8c959f;
+    font-size: 11px;
+    font-style: italic;
+}
+
+/* ── DSP Rack ─────────────────────────────────────────────────────────── */
+
+#DSPRack {
+    background-color: #f6f8fa;
+    border: none;
+}
+
+#RackContainer {
+    background-color: #f6f8fa;
+}
+
+/* ── Filter Cards ─────────────────────────────────────────────────────── */
+
+#FilterCard {
+    background-color: #ffffff;
+    border: 1px solid #d0d7de;
+    border-radius: 10px;
+}
+
+#FilterCard:hover {
+    border-color: #8c959f;
+}
+
+#FilterTitle {
+    font-size: 15px;
+    font-weight: 700;
+    color: #1f2328;
+}
+
+#FilterDescription {
+    font-size: 11px;
+    color: #656d76;
+}
+
+#CardSeparator {
+    color: #d0d7de;
+    margin: 4px 0px;
+}
+
+/* ── Sliders (44 px minimum touch target) ─────────────────────────────── */
+
+QSlider::groove:horizontal {
+    background: #d0d7de;
+    height: 6px;
+    border-radius: 3px;
+}
+
+QSlider::handle:horizontal {
+    background: #e94560;
+    width: 18px;
+    height: 18px;
+    margin: -7px 0;
+    border-radius: 9px;
+    border: 2px solid #ffffff;
+}
+
+QSlider::handle:horizontal:hover {
+    background: #d73a49;
+    width: 20px;
+    height: 20px;
+    margin: -8px 0;
+    border-radius: 10px;
+}
+
+QSlider::sub-page:horizontal {
+    background: #e94560;
+    border-radius: 3px;
+}
+
+/* ── Scrollbar ────────────────────────────────────────────────────────── */
+
+QScrollBar:vertical {
+    background: #f6f8fa;
+    width: 10px;
+    border: none;
+}
+
+QScrollBar::handle:vertical {
+    background: #d0d7de;
+    border-radius: 5px;
+    min-height: 30px;
+}
+
+QScrollBar::handle:vertical:hover { background: #8c959f; }
+
+QScrollBar::add-line:vertical,
+QScrollBar::sub-line:vertical { height: 0; }
+
+QScrollBar::add-page:vertical,
+QScrollBar::sub-page:vertical { background: none; }
+
+/* ── Tooltips & Menus ─────────────────────────────────────────────────── */
+
+QToolTip {
+    background-color: #ffffff;
+    color: #1f2328;
+    border: 1px solid #d0d7de;
+    border-radius: 4px;
+    padding: 6px;
+    font-size: 12px;
+}
+
+QMenu {
+    background-color: #ffffff;
+    color: #1f2328;
+    border: 1px solid #d0d7de;
+    border-radius: 6px;
+    padding: 4px 0px;
+}
+
+QMenu::item {
+    padding: 6px 24px 6px 12px;
+    border-radius: 4px;
+    margin: 2px 4px;
+}
+
+QMenu::item:selected {
+    background-color: #e94560;
+    color: #ffffff;
+}
+
+QMenu::separator {
+    height: 1px;
+    background-color: #d0d7de;
+    margin: 4px 8px;
+}
+
+/* ── Dialogs & Form Inputs ────────────────────────────────────────────── */
+
+QGroupBox {
+    font-weight: 600;
+    border: 1px solid #d0d7de;
+    border-radius: 8px;
+    margin-top: 12px;
+    padding-top: 14px;
+    color: #1f2328;
+}
+
+QGroupBox::title {
+    subcontrol-origin: margin;
+    subcontrol-position: top left;
+    left: 12px;
+    padding: 0 4px;
+    color: #656d76;
+}
+
+QLineEdit {
+    background-color: #ffffff;
+    color: #1f2328;
+    border: 1px solid #d0d7de;
+    border-radius: 6px;
+    padding: 6px 10px;
+    min-height: 24px;
+}
+
+QLineEdit:focus {
+    border-color: #e94560;
+}
+
+QCheckBox {
+    color: #1f2328;
+    spacing: 8px;
+}
+
+QCheckBox::indicator {
+    width: 18px;
+    height: 18px;
+    border: 1px solid #d0d7de;
+    border-radius: 4px;
+    background-color: #ffffff;
+}
+
+QCheckBox::indicator:hover {
+    border-color: #e94560;
+}
+
+QCheckBox::indicator:checked {
+    background-color: #e94560;
+    border-color: #e94560;
+}
+"""
+
+AUDIX_STYLESHEET = DARK_STYLESHEET
+
+
+# ---------------------------------------------------------------------------
+# Theme Helper Functions
+# ---------------------------------------------------------------------------
+
+def is_system_dark() -> bool:
+    """Detect whether the host operating system is in Dark mode."""
+    app = QGuiApplication.instance()
+    if app is not None:
+        hints = app.styleHints()
+        if hasattr(hints, "colorScheme"):
+            return hints.colorScheme() == Qt.ColorScheme.Dark
+    return True
+
+
+def get_theme_stylesheet(theme_mode: str = THEME_AUTO) -> str:
+    """Return the QSS stylesheet for the requested theme mode ('dark', 'light', or 'auto')."""
+    mode = str(theme_mode).lower().strip()
+    if mode == THEME_LIGHT:
+        return LIGHT_STYLESHEET
+    elif mode == THEME_DARK:
+        return DARK_STYLESHEET
+    else:
+        return DARK_STYLESHEET if is_system_dark() else LIGHT_STYLESHEET
+
+
+def apply_theme(target: QWidget | QApplication | None = None, theme_mode: str = THEME_AUTO) -> str:
+    """Apply the selected theme stylesheet to the target widget or application."""
+    stylesheet = get_theme_stylesheet(theme_mode)
+    if target is None:
+        target = QApplication.instance()
+    if target is not None:
+        target.setStyleSheet(stylesheet)
+    return THEME_DARK if stylesheet == DARK_STYLESHEET else THEME_LIGHT
