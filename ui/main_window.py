@@ -38,7 +38,7 @@ from ui.theme import THEME_AUTO, apply_theme
 from ui.tray_manager import TrayManager
 from ui.widgets.dsp_rack import DSPRack
 from ui.widgets.media_player import MediaPlayerPanel
-from ui.widgets.preferences import PreferencesDialog, PreferencesPanel
+from ui.widgets.settings import SettingsDialog, SettingsPanel
 from ui.widgets.sidebar import RoutingSidebar
 from utils.config import ConfigManager
 
@@ -49,12 +49,13 @@ class AudixMainWindow(QMainWindow):
     def __init__(
         self,
         config: ConfigManager,
-        device_manager: AudioDeviceManager,
+        device_manager: AudioDeviceManager | None = None,
+        parent: QWidget | None = None,
     ) -> None:
-        super().__init__()
+        super().__init__(parent)
         self._config = config
         self._dm = device_manager
-        self._bridge = ConfigBridge(config, self)
+        self._bridge = ConfigBridge(config)
 
         # Background Audio & Playlist Controller (persists across engine restarts)
         self._bg_audio = BackgroundAudioController(target_rate=48000, channels=2)
@@ -73,7 +74,7 @@ class AudixMainWindow(QMainWindow):
         self._monitor: InputDeviceMonitor | None = None
         self._in_stream = None
         self._out_stream = None
-        self._prefs_dialog: PreferencesDialog | None = None
+        self._settings_dialog: SettingsDialog | None = None
 
         self.setWindowTitle("Audix \u2014 Real-Time Audio DSP")
         self.setMinimumSize(QSize(1100, 700))
@@ -200,7 +201,7 @@ class AudixMainWindow(QMainWindow):
         self._sidebar.bus_selected.connect(self._on_bus_selected)
         content.addWidget(self._sidebar)
 
-        # 2. Stacked Content Views (0: DSP Rack, 1: Media Player, 2: Preferences)
+        # 2. Stacked Content Views (0: DSP Rack, 1: Media Player, 2: Settings)
         self._stack = QStackedWidget()
         self._stack.setObjectName("ContentStack")
 
@@ -212,9 +213,9 @@ class AudixMainWindow(QMainWindow):
         self._media_player = MediaPlayerPanel(self._bridge, self._bg_audio)
         self._stack.addWidget(self._media_player)
 
-        # Page 2: Preferences Panel
-        self._prefs_panel = PreferencesPanel(self._bridge, self._dm)
-        self._stack.addWidget(self._prefs_panel)
+        # Page 2: Settings Panel
+        self._settings_panel = SettingsPanel(self._bridge, self._dm)
+        self._stack.addWidget(self._settings_panel)
 
         content.addWidget(self._stack, stretch=1)
         root.addLayout(content, stretch=1)
@@ -223,7 +224,7 @@ class AudixMainWindow(QMainWindow):
         self._tray_manager = TrayManager(self)
         self._tray_manager.toggle_window_requested.connect(self.toggle_window_visibility)
         self._tray_manager.toggle_mute_requested.connect(self.toggle_mic_mute)
-        self._tray_manager.open_preferences_requested.connect(self.open_preferences)
+        self._tray_manager.open_settings_requested.connect(self.open_settings)
         self._tray_manager.quit_requested.connect(self.quit_application)
         self._tray_manager.show()
 
@@ -324,7 +325,7 @@ class AudixMainWindow(QMainWindow):
     # ── Navigation & Page Switching ───────────────────────────────────
 
     def _on_navigation_page_changed(self, page_index: int) -> None:
-        """Switch stacked central content view between DSP Rack, Media Player, and Preferences."""
+        """Switch stacked central content view between DSP Rack, Media Player, and Settings."""
         self._stack.setCurrentIndex(page_index)
 
     def _on_bus_selected(self, bus_name: str) -> None:
@@ -362,10 +363,10 @@ class AudixMainWindow(QMainWindow):
             self._bridge.set("engine.input_gain", restore_gain)
             self._tray_manager.show_message("Audix", f"Microphone Unmuted ({restore_gain:.1f}x)")
 
-    # ── Preferences ───────────────────────────────────────────────────
+    # ── Settings ──────────────────────────────────────────────────────
 
-    def open_preferences(self) -> None:
-        """Navigate to the Preferences view in the main window."""
+    def open_settings(self) -> None:
+        """Navigate to the Settings view in the main window."""
         if not self.isVisible() or self.isMinimized():
             self.showNormal()
             self.activateWindow()

@@ -1,6 +1,7 @@
 """Reusable presentation widgets and observer abstractions."""
 
 from .media_player import MediaPlayerPanel
-from .preferences import PreferencesDialog, PreferencesPanel
+from .settings import SettingsDialog, SettingsPanel
 
-__all__ = ["MediaPlayerPanel", "PreferencesDialog", "PreferencesPanel"]
+__all__ = ["MediaPlayerPanel", "SettingsDialog", "SettingsPanel"]
+

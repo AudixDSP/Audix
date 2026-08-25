@@ -26,7 +26,7 @@ class NavigationItem:
 class RoutingSidebar(QWidget):
     """Modern collapsible sidebar with hamburger toggle button and navigation items."""
 
-    page_changed = pyqtSignal(int)  # 0: DSP Rack, 1: Media Player, 2: Preferences
+    page_changed = pyqtSignal(int)  # 0: DSP Rack, 1: Media Player, 2: Settings
     bus_selected = pyqtSignal(str)
 
     EXPANDED_WIDTH = 200
@@ -66,7 +66,7 @@ class RoutingSidebar(QWidget):
 
         layout.addLayout(top_row)
 
-        # ── Primary Navigation List (DSP Rack / Media Player / Preferences)
+        # ── Primary Navigation List (DSP Rack / Media Player / Settings)
         self._primary_nav = QListWidget()
         self._primary_nav.setObjectName("BusList")
         self._primary_nav.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -74,9 +74,9 @@ class RoutingSidebar(QWidget):
         self._primary_nav.setAccessibleName("Main Navigation Pages")
 
         self._primary_items = [
-            NavigationItem("fa5s.sliders-h", "DSP Rack", "DSP Filter Rack", page_index=0),
+            NavigationItem("fa5s.wave-square", "DSP Rack", "DSP Filter Rack", page_index=0),
             NavigationItem("fa5s.music", "Media Player", "Background Audio & Playlist", page_index=1),
-            NavigationItem("fa5s.cog", "Preferences", "Settings & Audio Engine", page_index=2),
+            NavigationItem("fa5s.cog", "Settings", "Audio Engine & Application Settings", page_index=2),
         ]
 
         for item_data in self._primary_items:

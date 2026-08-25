@@ -488,6 +488,65 @@ QCheckBox::indicator:checked {
     background-color: #e94560;
     border-color: #e94560;
 }
+
+/* ── QTabWidget & QTabBar ─────────────────────────────────────────────── */
+
+QTabWidget::pane {
+    border: 1px solid #30363d;
+    border-radius: 8px;
+    background-color: #161b22;
+    top: -1px;
+}
+
+QTabBar::tab {
+    background-color: #0d1117;
+    color: #8b949e;
+    border: 1px solid #30363d;
+    border-bottom: none;
+    border-top-left-radius: 6px;
+    border-top-right-radius: 6px;
+    padding: 8px 16px;
+    margin-right: 4px;
+    font-weight: 600;
+    font-size: 12px;
+}
+
+QTabBar::tab:selected {
+    background-color: #161b22;
+    color: #e6edf3;
+    border-color: #30363d;
+    border-top: 2px solid #e94560;
+}
+
+QTabBar::tab:hover:!selected {
+    background-color: #21262d;
+    color: #c9d1d9;
+}
+
+/* ── QSpinBox ─────────────────────────────────────────────────────────── */
+
+QSpinBox {
+    background-color: #0d1117;
+    color: #e6edf3;
+    border: 1px solid #30363d;
+    border-radius: 6px;
+    padding: 4px 8px;
+    min-height: 24px;
+}
+
+QSpinBox:focus {
+    border-color: #e94560;
+}
+
+QSpinBox::up-button, QSpinBox::down-button {
+    background-color: #161b22;
+    border: none;
+    width: 18px;
+}
+
+QSpinBox::up-button:hover, QSpinBox::down-button:hover {
+    background-color: #30363d;
+}
 """
 
 
@@ -924,6 +983,65 @@ QCheckBox::indicator:hover {
 QCheckBox::indicator:checked {
     background-color: #e94560;
     border-color: #e94560;
+}
+
+/* ── QTabWidget & QTabBar ─────────────────────────────────────────────── */
+
+QTabWidget::pane {
+    border: 1px solid #d0d7de;
+    border-radius: 8px;
+    background-color: #ffffff;
+    top: -1px;
+}
+
+QTabBar::tab {
+    background-color: #f6f8fa;
+    color: #656d76;
+    border: 1px solid #d0d7de;
+    border-bottom: none;
+    border-top-left-radius: 6px;
+    border-top-right-radius: 6px;
+    padding: 8px 16px;
+    margin-right: 4px;
+    font-weight: 600;
+    font-size: 12px;
+}
+
+QTabBar::tab:selected {
+    background-color: #ffffff;
+    color: #1f2328;
+    border-color: #d0d7de;
+    border-top: 2px solid #e94560;
+}
+
+QTabBar::tab:hover:!selected {
+    background-color: #eaeef2;
+    color: #24292f;
+}
+
+/* ── QSpinBox ─────────────────────────────────────────────────────────── */
+
+QSpinBox {
+    background-color: #ffffff;
+    color: #1f2328;
+    border: 1px solid #d0d7de;
+    border-radius: 6px;
+    padding: 4px 8px;
+    min-height: 24px;
+}
+
+QSpinBox:focus {
+    border-color: #e94560;
+}
+
+QSpinBox::up-button, QSpinBox::down-button {
+    background-color: #f6f8fa;
+    border: none;
+    width: 18px;
+}
+
+QSpinBox::up-button:hover, QSpinBox::down-button:hover {
+    background-color: #eaeef2;
 }
 """
 

@@ -54,7 +54,7 @@ class TrayManager(QObject):
 
     toggle_window_requested = pyqtSignal()
     toggle_mute_requested = pyqtSignal()
-    open_preferences_requested = pyqtSignal()
+    open_settings_requested = pyqtSignal()
     quit_requested = pyqtSignal()
 
     def __init__(self, parent: QObject | None = None) -> None:
@@ -89,9 +89,9 @@ class TrayManager(QObject):
 
         self._menu.addSeparator()
 
-        self._prefs_action = self._menu.addAction("Preferences...")
-        self._prefs_action.setIcon(qta.icon("fa5s.cog", color="#e6edf3"))
-        self._prefs_action.triggered.connect(self.open_preferences_requested.emit)
+        self._settings_action = self._menu.addAction("Settings...")
+        self._settings_action.setIcon(qta.icon("fa5s.cog", color="#e6edf3"))
+        self._settings_action.triggered.connect(self.open_settings_requested.emit)
 
         self._menu.addSeparator()
 
