@@ -16,7 +16,9 @@ from PyQt6.QtWidgets import (
     QComboBox,
     QFrame,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
+    QLineEdit,
     QMainWindow,
     QMessageBox,
     QPushButton,
@@ -93,7 +95,7 @@ class AudixMainWindow(QMainWindow):
         header_bar.setFixedHeight(54)
         header_lay = QHBoxLayout(header_bar)
         header_lay.setContentsMargins(20, 8, 20, 8)
-        header_lay.setSpacing(16)
+        header_lay.setSpacing(14)
 
         # 1. Left: AUDIX Logo
         app_title = QLabel("AUDIX")
@@ -103,18 +105,44 @@ class AudixMainWindow(QMainWindow):
         # Centering stretch
         header_lay.addStretch(1)
 
-        # 2. Center: Preset Dropdown
+        # 2. Center: Dynamic Preset Management Toolbar
         preset_box = QHBoxLayout()
-        preset_box.setSpacing(8)
+        preset_box.setSpacing(6)
         preset_lbl = QLabel("Preset:")
         preset_lbl.setObjectName("DeviceLabel")
         preset_box.addWidget(preset_lbl)
+
         self._preset_combo = QComboBox()
         self._preset_combo.setObjectName("PresetCombo")
-        self._preset_combo.setMinimumWidth(160)
+        self._preset_combo.setMinimumWidth(150)
         self._preset_combo.setMinimumHeight(32)
-        self._preset_combo.addItems(["Default", "Gaming", "Music", "Meeting", "Broadcasting"])
+        self._preset_combo.currentIndexChanged.connect(self._on_preset_combo_changed)
         preset_box.addWidget(self._preset_combo)
+
+        # Save Button
+        self._preset_save_btn = QPushButton("💾 Save")
+        self._preset_save_btn.setObjectName("PresetActionButton")
+        self._preset_save_btn.setToolTip("Save current adjustments to active preset")
+        self._preset_save_btn.setMinimumHeight(32)
+        self._preset_save_btn.clicked.connect(self._on_preset_save_clicked)
+        preset_box.addWidget(self._preset_save_btn)
+
+        # Add New Preset Button
+        self._preset_new_btn = QPushButton("➕ New")
+        self._preset_new_btn.setObjectName("PresetActionButton")
+        self._preset_new_btn.setToolTip("Create a new preset profile from current settings")
+        self._preset_new_btn.setMinimumHeight(32)
+        self._preset_new_btn.clicked.connect(self._on_preset_new_clicked)
+        preset_box.addWidget(self._preset_new_btn)
+
+        # Delete Preset Button
+        self._preset_delete_btn = QPushButton("🗑 Delete")
+        self._preset_delete_btn.setObjectName("PresetActionButton")
+        self._preset_delete_btn.setToolTip("Delete current preset profile")
+        self._preset_delete_btn.setMinimumHeight(32)
+        self._preset_delete_btn.clicked.connect(self._on_preset_delete_clicked)
+        preset_box.addWidget(self._preset_delete_btn)
+
         header_lay.addLayout(preset_box)
 
         # Right stretch
@@ -137,6 +165,11 @@ class AudixMainWindow(QMainWindow):
         header_lay.addLayout(status_box)
 
         root.addWidget(header_bar)
+
+        # ── Populate Initial Presets ──────────────────────────────────
+        self._populate_presets()
+        self._bridge.preset_list_changed.connect(self._populate_presets)
+
 
         # ── Content Area: Collapsible Sidebar + Stacked Content Views ──
         content = QHBoxLayout()
@@ -191,6 +224,84 @@ class AudixMainWindow(QMainWindow):
         app = QGuiApplication.instance()
         if app is not None and hasattr(app.styleHints(), "colorSchemeChanged"):
             app.styleHints().colorSchemeChanged.connect(self._on_system_color_scheme_changed)
+
+    # ── Dynamic Preset Management ─────────────────────────────────────
+
+    def _populate_presets(self) -> None:
+        """Populate preset combo box with available profiles and select the active one."""
+        self._preset_combo.blockSignals(True)
+        presets = self._bridge.list_presets()
+        active = self._bridge.get_active_preset()
+        self._preset_combo.clear()
+        self._preset_combo.addItems(presets)
+        idx = self._preset_combo.findText(active)
+        if idx >= 0:
+            self._preset_combo.setCurrentIndex(idx)
+        elif self._preset_combo.count() > 0:
+            self._preset_combo.setCurrentIndex(0)
+        self._preset_combo.blockSignals(False)
+
+    def _on_preset_combo_changed(self, index: int) -> None:
+        """Handle user selecting a different preset profile from dropdown."""
+        selected_name = self._preset_combo.currentText()
+        if selected_name and selected_name != self._bridge.get_active_preset():
+            self._bridge.apply_preset(selected_name)
+            self._tray_manager.show_message("Audix", f"Active preset: '{selected_name}'")
+
+    def _on_preset_save_clicked(self) -> None:
+        """Save current active slider/toggle parameters to the selected preset file."""
+        active_name = self._preset_combo.currentText() or self._bridge.get_active_preset()
+        saved = self._bridge.save_current_as_preset(active_name)
+        self._tray_manager.show_message("Audix", f"Preset '{saved}' saved successfully.")
+
+    def _on_preset_new_clicked(self) -> None:
+        """Create a new custom preset profile from current settings."""
+        name, ok = QInputDialog.getText(
+            self,
+            "Create New Preset Profile",
+            "Enter a name for the new audio profile:",
+            QLineEdit.EchoMode.Normal,
+        )
+        if ok and name.strip():
+            clean = name.strip()
+            existing = self._bridge.list_presets()
+            if clean in existing:
+                QMessageBox.warning(
+                    self,
+                    "Preset Exists",
+                    f"A preset profile named '{clean}' already exists. Please choose a different name.",
+                )
+                return
+            created = self._bridge.create_preset(clean)
+            self._populate_presets()
+            self._tray_manager.show_message("Audix", f"Preset profile '{created}' created.")
+
+    def _on_preset_delete_clicked(self) -> None:
+        """Delete the currently selected preset profile."""
+        active_name = self._preset_combo.currentText() or self._bridge.get_active_preset()
+        all_presets = self._bridge.list_presets()
+        if len(all_presets) <= 1:
+            QMessageBox.information(
+                self,
+                "Cannot Delete Preset",
+                "At least one preset profile must remain active.",
+            )
+            return
+
+        reply = QMessageBox.question(
+            self,
+            "Delete Preset Profile",
+            f"Are you sure you want to permanently delete the preset profile '{active_name}'?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if reply == QMessageBox.StandardButton.Yes:
+            fallback = self._bridge.delete_preset(active_name)
+            self._populate_presets()
+            self._tray_manager.show_message(
+                "Audix",
+                f"Preset '{active_name}' deleted. Active preset: '{fallback}'.",
+            )
 
     # ── Navigation & Page Switching ───────────────────────────────────
 

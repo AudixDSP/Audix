@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from utils.logger import get_logger
+from utils.preset_mgr import PresetManager
 
 _PersistCommand = tuple[str, dict[str, Any] | None]
 
@@ -49,11 +50,12 @@ class ConfigManager:
     subscribers synchronously, then enqueue a snapshot for the persistence worker.
     """
 
-    def __init__(self, defaults: dict[str, Any], path: Path) -> None:
+    def __init__(self, defaults: dict[str, Any], path: Path, preset_mgr: PresetManager | None = None) -> None:
         self._logger = get_logger(__name__)
         self._defaults = defaults
         self._settings = copy.deepcopy(defaults)
         self.path = path
+        self._preset_mgr = preset_mgr or PresetManager(path.parent / "presets")
         self._listeners: list[Callable[[str, Any], None]] = []
         self._lock = threading.Lock()
         self._persist_lock = threading.Lock()
@@ -70,6 +72,7 @@ class ConfigManager:
             defaults = json.load(source)
         application_name = defaults["application"]["name"]
         path = user_config_path(application_name)
+        preset_mgr = PresetManager(path.parent / "presets")
         overrides: dict[str, Any] = {}
         if path.exists():
             with path.open("r", encoding="utf-8") as source:
@@ -79,7 +82,16 @@ class ConfigManager:
             overrides = candidate
         settings = _merge(defaults, overrides)
         cls._validate(settings)
-        return cls(settings, path)
+        instance = cls(settings, path, preset_mgr=preset_mgr)
+
+        # Apply saved active preset if available
+        active_preset = settings.get("active_preset", "Default")
+        if preset_mgr.has_preset(active_preset):
+            try:
+                instance._apply_preset_internal(active_preset, notify=False)
+            except Exception:
+                pass
+        return instance
 
     @staticmethod
     def _validate(settings: dict[str, Any]) -> None:
@@ -89,12 +101,15 @@ class ConfigManager:
         if audio["queue_capacity"] < 1:
             raise ValueError("audio.queue_capacity must be positive.")
 
-    def get(self, *path: str) -> Any:
+    def get(self, *path: str, default: Any = None) -> Any:
         with self._lock:
             value: Any = self._settings
-            for key in path:
-                value = value[key]
-            return copy.deepcopy(value) if isinstance(value, (dict, list)) else value
+            try:
+                for key in path:
+                    value = value[key]
+                return copy.deepcopy(value) if isinstance(value, (dict, list)) else value
+            except (KeyError, TypeError, IndexError):
+                return default
 
     def subscribe(self, listener: Callable[[str, Any], None]) -> None:
         self._listeners.append(listener)
@@ -115,10 +130,102 @@ class ConfigManager:
                 self._logger.exception(f"Config listener failed for {path}: {exc}")
         self._enqueue_persist(("write", snapshot))
 
+    # ── Dynamic Preset Profiles ───────────────────────────────────────
+
+    @property
+    def preset_manager(self) -> PresetManager:
+        return self._preset_mgr
+
+    def list_presets(self) -> list[str]:
+        """Return list of all available preset profile names."""
+        return self._preset_mgr.list_presets()
+
+    def get_active_preset(self) -> str:
+        """Return the name of the currently active preset profile."""
+        with self._lock:
+            return str(self._settings.get("active_preset", "Default"))
+
+    def _apply_preset_internal(self, name: str, notify: bool = True) -> None:
+        preset_data = self._preset_mgr.load_preset(name)
+        with self._lock:
+            if "dsp" in preset_data:
+                self._settings["dsp"] = copy.deepcopy(preset_data["dsp"])
+            if "engine" in preset_data:
+                for k, v in preset_data["engine"].items():
+                    self._settings["engine"][k] = v
+            if "sidetone" in preset_data:
+                for k, v in preset_data["sidetone"].items():
+                    self._settings["sidetone"][k] = v
+            self._settings["active_preset"] = name
+            snapshot = copy.deepcopy(self._settings)
+
+        if notify:
+            listeners = tuple(self._listeners)
+            for listener in listeners:
+                try:
+                    listener("", copy.deepcopy(snapshot))
+                    listener("active_preset", name)
+                except Exception as exc:
+                    self._logger.exception(f"Config listener failed on preset change: {exc}")
+        self._enqueue_persist(("write", snapshot))
+
+    def apply_preset(self, name: str) -> None:
+        """Load and apply a preset configuration, broadcasting changes to all listeners."""
+        self._apply_preset_internal(name, notify=True)
+
+    def save_current_as_preset(self, name: str | None = None, description: str = "") -> str:
+        """Save current active DSP and engine settings into the target preset file."""
+        target_name = name or self.get_active_preset()
+        with self._lock:
+            snapshot = copy.deepcopy(self._settings)
+        saved_name = self._preset_mgr.save_preset(target_name, snapshot, description=description)
+        with self._lock:
+            self._settings["active_preset"] = saved_name
+            final_snapshot = copy.deepcopy(self._settings)
+        for listener in tuple(self._listeners):
+            try:
+                listener("preset.saved", saved_name)
+            except Exception as exc:
+                self._logger.exception(f"Config listener failed on preset.saved: {exc}")
+        self._enqueue_persist(("write", final_snapshot))
+        return saved_name
+
+    def create_preset(self, name: str, description: str = "") -> str:
+        """Create a new preset file from current settings and set it as active."""
+        with self._lock:
+            snapshot = copy.deepcopy(self._settings)
+        created_name = self._preset_mgr.create_preset(name, snapshot, description=description)
+        self.apply_preset(created_name)
+        for listener in tuple(self._listeners):
+            try:
+                listener("preset.created", created_name)
+            except Exception as exc:
+                self._logger.exception(f"Config listener failed on preset.created: {exc}")
+        return created_name
+
+    def delete_preset(self, name: str) -> str:
+        """Delete a preset file. If active, switches to the next available preset."""
+        current_active = self.get_active_preset()
+        self._preset_mgr.delete_preset(name)
+        all_presets = self.list_presets()
+        fallback_name = current_active
+        if current_active == name:
+            fallback_name = all_presets[0] if all_presets else "Default"
+            self.apply_preset(fallback_name)
+        for listener in tuple(self._listeners):
+            try:
+                listener("preset.deleted", name)
+            except Exception as exc:
+                self._logger.exception(f"Config listener failed on preset.deleted: {exc}")
+        return fallback_name
+
+    # ── Reset and Persistence ─────────────────────────────────────────
+
     def factory_reset(self) -> None:
         """Restore bundled defaults in memory and remove the user override file."""
         with self._lock:
             self._settings = copy.deepcopy(self._defaults)
+            self._settings["active_preset"] = "Default"
             snapshot = copy.deepcopy(self._settings)
         listeners = tuple(self._listeners)
         for listener in listeners:
@@ -129,22 +236,11 @@ class ConfigManager:
         self._enqueue_persist(("reset", None))
 
     def _enqueue_persist(self, command: _PersistCommand) -> None:
-        """Enqueue a single pending persistence action in a mutable mailbox.
-
-        This worker only cares about the final durable state. Rapid successive
-        calls coalesce into the last command, and nothing is ever silently dropped.
-        """
         with self._persist_cv:
             self._pending_command = command
             self._persist_cv.notify()
 
     def _persist_loop(self) -> None:
-        """Worker thread for durable config persistence.
-
-        The worker uses a single mutable mailbox slot: the most recent pending
-        command always wins, and the loop only exits once shutdown is requested
-        and there is no pending work left to flush.
-        """
         while True:
             with self._persist_cv:
                 while self._pending_command is None and not self._closing:
@@ -179,5 +275,6 @@ class ConfigManager:
         with self._persist_cv:
             self._closing = True
             self._persist_cv.notify()
-        self._worker.join(timeout=self.get("persistence", "shutdown_timeout_ms") / 1000)
+        self._worker.join(timeout=self.get("persistence", "shutdown_timeout_ms", default=2000) / 1000)
+
 

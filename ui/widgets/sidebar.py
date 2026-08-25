@@ -4,13 +4,11 @@ from __future__ import annotations
 from PyQt6.QtCore import QSize, Qt, pyqtSignal
 from PyQt6.QtGui import QCursor
 from PyQt6.QtWidgets import (
-    QFrame,
     QHBoxLayout,
     QLabel,
     QListWidget,
     QListWidgetItem,
     QPushButton,
-    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -22,6 +20,7 @@ class NavigationItem:
         self.title = title
         self.tooltip = tooltip
         self.page_index = page_index
+
 
 
 class RoutingSidebar(QWidget):
@@ -84,44 +83,6 @@ class RoutingSidebar(QWidget):
         self._primary_nav.currentRowChanged.connect(self._on_primary_row_changed)
         layout.addWidget(self._primary_nav)
 
-        # ── Section Separator ─────────────────────────────────────────
-        self._sep = QFrame()
-        self._sep.setFrameShape(QFrame.Shape.HLine)
-        self._sep.setObjectName("CardSeparator")
-        layout.addWidget(self._sep)
-
-        # ── Output Routing Section (Future Multi-bus) ─────────────────
-        self._routing_header = QLabel("OUTPUT ROUTING")
-        self._routing_header.setObjectName("SidebarHeader")
-        self._routing_header.setContentsMargins(6, 4, 0, 0)
-        layout.addWidget(self._routing_header)
-
-        self._routing_nav = QListWidget()
-        self._routing_nav.setObjectName("BusList")
-        self._routing_nav.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-
-        self._routing_items = [
-            NavigationItem("🔊", "Main Out", "Main Physical Audio Output"),
-            NavigationItem("🎙", "Stream Out", "Virtual Stream Audio Bus"),
-            NavigationItem("🎧", "Monitor", "Headphone Sidetone Monitor"),
-        ]
-
-        for item_data in self._routing_items:
-            item = QListWidgetItem(f"{item_data.icon}   {item_data.title}")
-            item.setSizeHint(QSize(0, 42))
-            item.setToolTip(item_data.tooltip)
-            self._routing_nav.addItem(item)
-
-        self._routing_nav.itemClicked.connect(self._on_routing_item_clicked)
-        layout.addWidget(self._routing_nav)
-
-        # Status note at bottom
-        self._status_label = QLabel("Multi-bus routing\ncoming soon")
-        self._status_label.setObjectName("SidebarStatus")
-        self._status_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._status_label.setWordWrap(True)
-        layout.addWidget(self._status_label)
-
         layout.addStretch()
 
     # -- Toggle Collapse / Expand -------------------------------------------
@@ -137,22 +98,10 @@ class RoutingSidebar(QWidget):
         self.setFixedWidth(width)
 
         self._brand_label.setVisible(not collapsed)
-        self._routing_header.setVisible(not collapsed)
-        self._status_label.setVisible(not collapsed)
 
         # Update primary navigation items text
         for i, item_data in enumerate(self._primary_items):
             item = self._primary_nav.item(i)
-            if collapsed:
-                item.setText(f"  {item_data.icon}")
-                item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-            else:
-                item.setText(f"{item_data.icon}   {item_data.title}")
-                item.setTextAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
-
-        # Update routing navigation items text
-        for i, item_data in enumerate(self._routing_items):
-            item = self._routing_nav.item(i)
             if collapsed:
                 item.setText(f"  {item_data.icon}")
                 item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -172,14 +121,10 @@ class RoutingSidebar(QWidget):
             if page_idx is not None:
                 self.page_changed.emit(page_idx)
 
-    def _on_routing_item_clicked(self, item: QListWidgetItem) -> None:
-        row = self._routing_nav.row(item)
-        if 0 <= row < len(self._routing_items):
-            self.bus_selected.emit(self._routing_items[row].title)
-
     def select_page(self, page_index: int) -> None:
         """Set active page index programmatically."""
         for i, item_data in enumerate(self._primary_items):
             if item_data.page_index == page_index:
                 self._primary_nav.setCurrentRow(i)
                 break
+

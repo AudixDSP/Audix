@@ -23,9 +23,10 @@ class ConfigBridge(QObject):
         bridge.set("dsp.highpass.cutoff_hz", 120.0)                  # write
     """
 
-    # Emitted on every ``ConfigManager.set()`` or ``factory_reset()``.
-    # ``path`` is the dot-delimited key (empty string ``""`` on full reset).
+    # Emitted on every ``ConfigManager.set()``, ``apply_preset()``, or ``factory_reset()``.
+    # ``path`` is the dot-delimited key (empty string ``""`` on full reset / preset load).
     config_changed = pyqtSignal(str, object)
+    preset_list_changed = pyqtSignal()
 
     def __init__(self, config: ConfigManager, parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -37,6 +38,8 @@ class ConfigBridge(QObject):
     def _on_config_change(self, path: str, value: Any) -> None:
         """ConfigManager listener → emits a **queued** Qt signal."""
         self.config_changed.emit(path, value)
+        if path.startswith("preset.") or path == "active_preset":
+            self.preset_list_changed.emit()
 
     # -- convenience wrappers (call from GUI thread) ------------------------
 
@@ -47,6 +50,40 @@ class ConfigBridge(QObject):
     def get(self, *path: str, default: Any = None) -> Any:
         """Read a configuration value via ``ConfigManager.get()`` with optional fallback."""
         try:
-            return self._config.get(*path)
+            return self._config.get(*path, default=default)
         except (KeyError, TypeError, IndexError):
             return default
+
+    # -- Dynamic Preset Profiles -------------------------------------------
+
+    def list_presets(self) -> list[str]:
+        """Return list of available preset profile names."""
+        return self._config.list_presets()
+
+    def get_active_preset(self) -> str:
+        """Return active preset name."""
+        return self._config.get_active_preset()
+
+    def apply_preset(self, name: str) -> None:
+        """Load and apply a preset configuration."""
+        self._config.apply_preset(name)
+        self.preset_list_changed.emit()
+
+    def save_current_as_preset(self, name: str | None = None, description: str = "") -> str:
+        """Save current adjustments into active or target preset profile."""
+        saved = self._config.save_current_as_preset(name, description=description)
+        self.preset_list_changed.emit()
+        return saved
+
+    def create_preset(self, name: str, description: str = "") -> str:
+        """Create a new named preset profile from current settings."""
+        created = self._config.create_preset(name, description=description)
+        self.preset_list_changed.emit()
+        return created
+
+    def delete_preset(self, name: str) -> str:
+        """Delete a preset profile."""
+        fallback = self._config.delete_preset(name)
+        self.preset_list_changed.emit()
+        return fallback
+

@@ -178,7 +178,7 @@ QPushButton#StartButton:hover  { background-color: #2ea043; }
 QPushButton#RestartButton      { background-color: #1f6feb; }
 QPushButton#RestartButton:hover { background-color: #388bfd; }
 
-QPushButton#SettingsButton {
+QPushButton#SettingsButton, QPushButton#PresetActionButton {
     background-color: #21262d;
     color: #e6edf3;
     border: 1px solid #30363d;
@@ -187,7 +187,7 @@ QPushButton#SettingsButton {
     font-size: 12px;
 }
 
-QPushButton#SettingsButton:hover {
+QPushButton#SettingsButton:hover, QPushButton#PresetActionButton:hover {
     background-color: #30363d;
     border-color: #e94560;
 }
@@ -615,7 +615,7 @@ QPushButton#StartButton:hover  { background-color: #2ea043; }
 QPushButton#RestartButton      { background-color: #0969da; }
 QPushButton#RestartButton:hover { background-color: #218bff; }
 
-QPushButton#SettingsButton {
+QPushButton#SettingsButton, QPushButton#PresetActionButton {
     background-color: #ffffff;
     color: #1f2328;
     border: 1px solid #d0d7de;
@@ -624,7 +624,7 @@ QPushButton#SettingsButton {
     font-size: 12px;
 }
 
-QPushButton#SettingsButton:hover {
+QPushButton#SettingsButton:hover, QPushButton#PresetActionButton:hover {
     background-color: #f0f2f5;
     border-color: #e94560;
 }
