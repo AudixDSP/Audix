@@ -11,16 +11,32 @@ class AudioDeviceManager:
     def __init__(self, config) -> None:
         self._config = config
 
-    def get_clean_device_list(self) -> tuple[dict[int, str], dict[int, str]]:
-        devices, hostapis = sd.query_devices(), sd.query_hostapis()
+    def list_host_apis(self) -> list[dict]:
+        return [
+            {
+                "index": index,
+                "name": api["name"],
+                "default_input_device": api["default_input_device"],
+                "default_output_device": api["default_output_device"],
+            }
+            for index, api in enumerate(sd.query_hostapis())
+        ]
+
+    def default_host_api_index(self) -> int | None:
         host_api_name = self._config.get("device", "host_api_name")
-        target_api_index = next(
-            (i for i, api in enumerate(hostapis) if host_api_name.lower() in api["name"].lower()),
-            None
-        )
+        if not host_api_name:
+            return None
+        needle = str(host_api_name).lower()
+        host_apis = self.list_host_apis()
+        exact = next((api["index"] for api in host_apis if api["name"].lower() == needle), None)
+        if exact is not None:
+            return exact
+        return next((api["index"] for api in host_apis if needle in api["name"].lower()), None)
+
+    def get_clean_device_list(self, host_api_index: int | None = None) -> tuple[dict[int, str], dict[int, str]]:
         inputs, outputs = {}, {}
-        for index, device in enumerate(devices):
-            if target_api_index is not None and device["hostapi"] != target_api_index:
+        for index, device in enumerate(sd.query_devices()):
+            if host_api_index is not None and device["hostapi"] != host_api_index:
                 continue
             if device["max_input_channels"] > 0:
                 inputs[index] = device["name"]

@@ -21,8 +21,36 @@ MENU_FEATURES = (
 )
 
 
-def select_devices(device_manager: AudioDeviceManager) -> tuple[int, int]:
-    inputs, outputs = device_manager.get_clean_device_list()
+def select_devices(device_manager: AudioDeviceManager, config) -> tuple[int, int]:
+    host_apis = device_manager.list_host_apis()
+    if not host_apis:
+        raise RuntimeError("No audio host APIs found.")
+
+    default_host_api = device_manager.default_host_api_index()
+    valid_host_apis = {api["index"]: api for api in host_apis}
+    print("\n--- Host APIs ---")
+    for api in host_apis:
+        suffix = " (default)" if default_host_api is not None and api["index"] == default_host_api else ""
+        print(f" [{api['index']}] {api['name']}{suffix}")
+    while True:
+        try:
+            prompt = "\nSelect Host API ID"
+            if default_host_api is not None:
+                prompt += f" [{default_host_api}]"
+            raw_choice = input(f"{prompt}: ").strip()
+            if raw_choice == "" and default_host_api is not None:
+                chosen_host_api_index = default_host_api
+            else:
+                chosen_host_api_index = int(raw_choice)
+            if chosen_host_api_index in valid_host_apis:
+                break
+            print(f"Invalid selection. Please choose an ID from the list: {list(valid_host_apis.keys())}")
+        except ValueError:
+            print("Please enter a valid numeric host API ID.")
+
+    config.set("device.host_api_name", valid_host_apis[chosen_host_api_index]["name"])
+
+    inputs, outputs = device_manager.get_clean_device_list(chosen_host_api_index)
     if not inputs:
         raise RuntimeError("No suitable audio input devices found.")
     if not outputs:

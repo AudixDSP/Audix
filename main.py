@@ -17,7 +17,7 @@ def main() -> None:
     device_manager = AudioDeviceManager(config)
     engine = None
     try:
-        input_device, output_device = select_devices(device_manager)
+        input_device, output_device = select_devices(device_manager, config)
         stream_config = device_manager.get_stream_config(input_device, output_device, config.get("audio", "frame_ms"))
         engine = AudioEngine(stream_config, config)
         input_stream, output_stream = device_manager.create_streams(
