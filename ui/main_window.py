@@ -9,8 +9,9 @@ to respect the COW lock-free contract described in ARCHITECTURE.md §4.2.
 from __future__ import annotations
 
 from typing import Any
+import qtawesome as qta
 from PyQt6.QtCore import QSize, Qt
-from PyQt6.QtGui import QCloseEvent, QGuiApplication, QHideEvent, QShowEvent
+from PyQt6.QtGui import QCloseEvent, QCursor, QGuiApplication, QHideEvent, QShowEvent
 from PyQt6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -93,6 +94,7 @@ class AudixMainWindow(QMainWindow):
         header_bar = QFrame()
         header_bar.setObjectName("TopBar")
         header_bar.setFixedHeight(54)
+        header_bar.setAccessibleName("Application Header")
         header_lay = QHBoxLayout(header_bar)
         header_lay.setContentsMargins(20, 8, 20, 8)
         header_lay.setSpacing(14)
@@ -116,28 +118,39 @@ class AudixMainWindow(QMainWindow):
         self._preset_combo.setObjectName("PresetCombo")
         self._preset_combo.setMinimumWidth(150)
         self._preset_combo.setMinimumHeight(32)
+        self._preset_combo.setAccessibleName("Active Preset Profile")
+        self._preset_combo.setToolTip("Select active DSP configuration preset")
         self._preset_combo.currentIndexChanged.connect(self._on_preset_combo_changed)
         preset_box.addWidget(self._preset_combo)
 
         # Save Button
-        self._preset_save_btn = QPushButton("💾 Save")
+        self._preset_save_btn = QPushButton(" Save")
         self._preset_save_btn.setObjectName("PresetActionButton")
+        self._preset_save_btn.setIcon(qta.icon("fa5s.save", color="#e6edf3"))
+        self._preset_save_btn.setIconSize(QSize(13, 13))
+        self._preset_save_btn.setAccessibleName("Save Preset")
         self._preset_save_btn.setToolTip("Save current adjustments to active preset")
         self._preset_save_btn.setMinimumHeight(32)
         self._preset_save_btn.clicked.connect(self._on_preset_save_clicked)
         preset_box.addWidget(self._preset_save_btn)
 
         # Add New Preset Button
-        self._preset_new_btn = QPushButton("➕ New")
+        self._preset_new_btn = QPushButton(" New")
         self._preset_new_btn.setObjectName("PresetActionButton")
+        self._preset_new_btn.setIcon(qta.icon("fa5s.plus", color="#e6edf3"))
+        self._preset_new_btn.setIconSize(QSize(13, 13))
+        self._preset_new_btn.setAccessibleName("Create New Preset")
         self._preset_new_btn.setToolTip("Create a new preset profile from current settings")
         self._preset_new_btn.setMinimumHeight(32)
         self._preset_new_btn.clicked.connect(self._on_preset_new_clicked)
         preset_box.addWidget(self._preset_new_btn)
 
         # Delete Preset Button
-        self._preset_delete_btn = QPushButton("🗑 Delete")
+        self._preset_delete_btn = QPushButton(" Delete")
         self._preset_delete_btn.setObjectName("PresetActionButton")
+        self._preset_delete_btn.setIcon(qta.icon("fa5s.trash-alt", color="#e6edf3"))
+        self._preset_delete_btn.setIconSize(QSize(13, 13))
+        self._preset_delete_btn.setAccessibleName("Delete Preset")
         self._preset_delete_btn.setToolTip("Delete current preset profile")
         self._preset_delete_btn.setMinimumHeight(32)
         self._preset_delete_btn.clicked.connect(self._on_preset_delete_clicked)
@@ -154,10 +167,15 @@ class AudixMainWindow(QMainWindow):
         self._status = QLabel("Engine: Stopped")
         self._status.setObjectName("StatusLabel")
         self._status.setStyleSheet("color: #8b949e; font-weight: 600; font-size: 12px;")
+        self._status.setAccessibleName("Engine Status")
         status_box.addWidget(self._status)
 
-        self._start_btn = QPushButton("▶  Start Engine")
+        self._start_btn = QPushButton(" Start Engine")
         self._start_btn.setObjectName("StartButton")
+        self._start_btn.setIcon(qta.icon("fa5s.play", color="#ffffff"))
+        self._start_btn.setIconSize(QSize(13, 13))
+        self._start_btn.setAccessibleName("Start Audio Engine")
+        self._start_btn.setToolTip("Start real-time audio DSP engine")
         self._start_btn.setMinimumHeight(34)
         self._start_btn.setMinimumWidth(130)
         self._start_btn.clicked.connect(self._on_start_click)
@@ -399,13 +417,19 @@ class AudixMainWindow(QMainWindow):
     # ── Engine Lifecycle ──────────────────────────────────────────────
 
     def _set_engine_running_ui(self, running: bool) -> None:
-        """Update button label and styling based on engine running state."""
+        """Update button label, icon, and styling based on engine running state."""
         if running:
-            self._start_btn.setText("\u27f3  Restart Engine")
+            self._start_btn.setText(" Restart Engine")
+            self._start_btn.setIcon(qta.icon("fa5s.redo-alt", color="#ffffff"))
             self._start_btn.setObjectName("RestartButton")
+            self._start_btn.setAccessibleName("Restart Audio Engine")
+            self._start_btn.setToolTip("Restart real-time audio DSP engine")
         else:
-            self._start_btn.setText("\u25b6  Start Engine")
+            self._start_btn.setText(" Start Engine")
+            self._start_btn.setIcon(qta.icon("fa5s.play", color="#ffffff"))
             self._start_btn.setObjectName("StartButton")
+            self._start_btn.setAccessibleName("Start Audio Engine")
+            self._start_btn.setToolTip("Start real-time audio DSP engine")
         self._start_btn.style().unpolish(self._start_btn)
         self._start_btn.style().polish(self._start_btn)
 
@@ -442,7 +466,7 @@ class AudixMainWindow(QMainWindow):
             self._out_stream.start()
             self._in_stream.start()
 
-            self._status.setText("Engine: Running \u2713")
+            self._status.setText("Engine: Running")
             self._status.setStyleSheet("color: #2ea043; font-weight: bold; font-size: 12px;")
             self._set_engine_running_ui(True)
 
@@ -459,10 +483,12 @@ class AudixMainWindow(QMainWindow):
     def _stop_engine(self) -> None:
         """Tear down the running engine and release all associated resources."""
         if self._monitor:
-            self._monitor.stop()
+            try:
+                self._monitor.stop()
+            except Exception:
+                pass
             self._monitor = None
 
-        # Stop output stream first (engine.stop() handles input stream).
         if self._out_stream is not None:
             try:
                 self._out_stream.stop()
@@ -475,14 +501,16 @@ class AudixMainWindow(QMainWindow):
             self._out_stream = None
 
         if self._engine is not None:
-            self._engine.stop()
+            try:
+                self._engine.stop()
+            except Exception:
+                pass
             self._engine = None
 
         self._in_stream = None
-
-        self._set_engine_running_ui(False)
         self._status.setText("Engine: Stopped")
-        self._status.setStyleSheet("color: #8b949e; font-size: 12px;")
+        self._status.setStyleSheet("color: #8b949e; font-weight: 600; font-size: 12px;")
+        self._set_engine_running_ui(False)
 
     # ── Application Shutdown ──────────────────────────────────────────
 

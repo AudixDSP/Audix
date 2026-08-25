@@ -1,6 +1,7 @@
 """System Tray management and context menu integration for Audix."""
 from __future__ import annotations
 
+import qtawesome as qta
 from PyQt6.QtCore import QObject, QPoint, QRectF, Qt, pyqtSignal
 from PyQt6.QtGui import QBrush, QColor, QFont, QIcon, QPainter, QPainterPath, QPen, QPixmap
 from PyQt6.QtWidgets import QMenu, QSystemTrayIcon, QWidget
@@ -22,13 +23,10 @@ def create_tray_icon(is_muted: bool = False, size: int = 64) -> QIcon:
     painter.drawRoundedRect(QRectF(3, 3, size - 6, size - 6), size * 0.25, size * 0.25)
 
     if not is_muted:
-        # Draw waveform / Audix 'A' glyph in accent color
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QBrush(QColor("#e94560")))
-
         # Stylized waveform bars
         bar_color = QColor("#e94560")
         painter.setBrush(QBrush(bar_color))
+        painter.setPen(Qt.PenStyle.NoPen)
         w = size * 0.1
         h_factors = [0.35, 0.65, 0.85, 0.55, 0.35]
         spacing = size * 0.14
@@ -43,7 +41,6 @@ def create_tray_icon(is_muted: bool = False, size: int = 64) -> QIcon:
     else:
         # Draw Muted microphone / cross indicator
         painter.setPen(QPen(QColor("#ff4d4f"), 4.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-        # Draw X
         offset = size * 0.28
         painter.drawLine(int(offset), int(offset), int(size - offset), int(size - offset))
         painter.drawLine(int(size - offset), int(offset), int(offset), int(size - offset))
@@ -53,19 +50,19 @@ def create_tray_icon(is_muted: bool = False, size: int = 64) -> QIcon:
 
 
 class TrayManager(QObject):
-    """Encapsulates QSystemTrayIcon, tray actions, and notification dispatch."""
+    """Encapsulates system tray icon lifecycle, context menu, and balloon notifications."""
 
     toggle_window_requested = pyqtSignal()
     toggle_mute_requested = pyqtSignal()
     open_preferences_requested = pyqtSignal()
     quit_requested = pyqtSignal()
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
         self._is_muted = False
         self._is_window_visible = True
 
-        self._tray_icon = QSystemTrayIcon(parent)
+        self._tray_icon = QSystemTrayIcon(self)
         self._tray_icon.setIcon(create_tray_icon(is_muted=False))
         self._tray_icon.setToolTip("Audix — Real-Time Audio DSP")
 
@@ -83,19 +80,23 @@ class TrayManager(QObject):
         self._menu.addSeparator()
 
         self._show_hide_action = self._menu.addAction("Hide Window")
+        self._show_hide_action.setIcon(qta.icon("fa5s.window-minimize", color="#e6edf3"))
         self._show_hide_action.triggered.connect(self.toggle_window_requested.emit)
 
-        self._mute_action = self._menu.addAction("🔇 Mute Mic")
+        self._mute_action = self._menu.addAction("Mute Mic")
+        self._mute_action.setIcon(qta.icon("fa5s.microphone-slash", color="#e6edf3"))
         self._mute_action.triggered.connect(self.toggle_mute_requested.emit)
 
         self._menu.addSeparator()
 
-        self._prefs_action = self._menu.addAction("⚙ Preferences...")
+        self._prefs_action = self._menu.addAction("Preferences...")
+        self._prefs_action.setIcon(qta.icon("fa5s.cog", color="#e6edf3"))
         self._prefs_action.triggered.connect(self.open_preferences_requested.emit)
 
         self._menu.addSeparator()
 
-        self._quit_action = self._menu.addAction("❌ Quit Audix")
+        self._quit_action = self._menu.addAction("Quit Audix")
+        self._quit_action.setIcon(qta.icon("fa5s.power-off", color="#e94560"))
         self._quit_action.triggered.connect(self.quit_requested.emit)
 
     def _on_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
@@ -119,10 +120,12 @@ class TrayManager(QObject):
         self._is_muted = is_muted
         self._tray_icon.setIcon(create_tray_icon(is_muted=is_muted))
         if is_muted:
-            self._mute_action.setText("🔊 Unmute Mic")
+            self._mute_action.setText("Unmute Mic")
+            self._mute_action.setIcon(qta.icon("fa5s.microphone", color="#2ea043"))
             self._tray_icon.setToolTip("Audix — Mic Muted")
         else:
-            self._mute_action.setText("🔇 Mute Mic")
+            self._mute_action.setText("Mute Mic")
+            self._mute_action.setIcon(qta.icon("fa5s.microphone-slash", color="#e6edf3"))
             self._tray_icon.setToolTip("Audix — Real-Time Audio DSP")
 
     def update_window_state(self, is_visible: bool) -> None:
@@ -130,8 +133,10 @@ class TrayManager(QObject):
         self._is_window_visible = is_visible
         if is_visible:
             self._show_hide_action.setText("Hide Window")
+            self._show_hide_action.setIcon(qta.icon("fa5s.window-minimize", color="#e6edf3"))
         else:
             self._show_hide_action.setText("Show Window")
+            self._show_hide_action.setIcon(qta.icon("fa5s.window-restore", color="#e6edf3"))
 
     def show_message(
         self,

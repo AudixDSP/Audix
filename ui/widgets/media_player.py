@@ -4,8 +4,9 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+import qtawesome as qta
 from PyQt6.QtCore import QPoint, QSize, Qt, QTimer
-from PyQt6.QtGui import QCursor, QDragEnterEvent, QDropEvent
+from PyQt6.QtGui import QCursor, QDragEnterEvent, QDropEvent, QIcon
 from PyQt6.QtWidgets import (
     QFileDialog,
     QFrame,
@@ -188,15 +189,21 @@ class MediaPlayerPanel(QWidget):
         controls_row.setSpacing(12)
 
         # Repeat Button
-        self._repeat_btn = QPushButton("🔁 Off")
+        self._repeat_btn = QPushButton(" Off")
         self._repeat_btn.setObjectName("SettingsButton")
+        self._repeat_btn.setIcon(qta.icon("fa5s.redo", color="#e6edf3"))
+        self._repeat_btn.setIconSize(QSize(13, 13))
+        self._repeat_btn.setAccessibleName("Toggle Repeat Mode")
         self._repeat_btn.setToolTip("Repeat Mode: Off / All / One")
         self._repeat_btn.clicked.connect(self._on_toggle_repeat)
         controls_row.addWidget(self._repeat_btn)
 
         # Shuffle Button
-        self._shuffle_btn = QPushButton("🔀 Shuffle")
+        self._shuffle_btn = QPushButton(" Shuffle")
         self._shuffle_btn.setObjectName("SettingsButton")
+        self._shuffle_btn.setIcon(qta.icon("fa5s.random", color="#e6edf3"))
+        self._shuffle_btn.setIconSize(QSize(13, 13))
+        self._shuffle_btn.setAccessibleName("Toggle Shuffle Mode")
         self._shuffle_btn.setToolTip("Toggle Shuffle Mode")
         self._shuffle_btn.clicked.connect(self._on_toggle_shuffle)
         controls_row.addWidget(self._shuffle_btn)
@@ -204,34 +211,45 @@ class MediaPlayerPanel(QWidget):
         controls_row.addStretch()
 
         # Previous Track
-        self._prev_btn = QPushButton("⏮")
+        self._prev_btn = QPushButton()
         self._prev_btn.setObjectName("SettingsButton")
+        self._prev_btn.setIcon(qta.icon("fa5s.step-backward", color="#e6edf3"))
+        self._prev_btn.setIconSize(QSize(14, 14))
         self._prev_btn.setFixedSize(40, 40)
+        self._prev_btn.setAccessibleName("Previous Track")
         self._prev_btn.setToolTip("Previous Track")
         self._prev_btn.clicked.connect(self._controller.previous_track)
         controls_row.addWidget(self._prev_btn)
 
         # Play / Pause (Primary Prominent Button)
-        self._play_btn = QPushButton("▶")
+        self._play_btn = QPushButton()
         self._play_btn.setObjectName("StartButton")
+        self._play_btn.setIcon(qta.icon("fa5s.play", color="#ffffff"))
+        self._play_btn.setIconSize(QSize(18, 18))
         self._play_btn.setFixedSize(50, 44)
-        self._play_btn.setStyleSheet("font-size: 18px; font-weight: bold;")
+        self._play_btn.setAccessibleName("Play / Pause")
         self._play_btn.setToolTip("Play / Pause")
         self._play_btn.clicked.connect(self._on_play_clicked)
         controls_row.addWidget(self._play_btn)
 
         # Stop
-        self._stop_btn = QPushButton("⏹")
+        self._stop_btn = QPushButton()
         self._stop_btn.setObjectName("SettingsButton")
+        self._stop_btn.setIcon(qta.icon("fa5s.stop", color="#e6edf3"))
+        self._stop_btn.setIconSize(QSize(14, 14))
         self._stop_btn.setFixedSize(40, 40)
+        self._stop_btn.setAccessibleName("Stop Playback")
         self._stop_btn.setToolTip("Stop Playback")
         self._stop_btn.clicked.connect(self._controller.stop)
         controls_row.addWidget(self._stop_btn)
 
         # Next Track
-        self._next_btn = QPushButton("⏭")
+        self._next_btn = QPushButton()
         self._next_btn.setObjectName("SettingsButton")
+        self._next_btn.setIcon(qta.icon("fa5s.step-forward", color="#e6edf3"))
+        self._next_btn.setIconSize(QSize(14, 14))
         self._next_btn.setFixedSize(40, 40)
+        self._next_btn.setAccessibleName("Next Track")
         self._next_btn.setToolTip("Next Track")
         self._next_btn.clicked.connect(self._controller.next_track)
         controls_row.addWidget(self._next_btn)
@@ -250,6 +268,7 @@ class MediaPlayerPanel(QWidget):
             suffix="×",
             decimals=2,
         )
+        self._vol_slider.setAccessibleName("Background Audio Volume Slider")
         self._vol_slider.setMinimumWidth(240)
         self._vol_slider.value_changed.connect(
             lambda v: self._bridge.set("background_audio.volume", v)
@@ -264,30 +283,45 @@ class MediaPlayerPanel(QWidget):
         tb_row = QHBoxLayout()
         tb_row.setSpacing(8)
 
-        self._add_files_btn = QPushButton("➕ Add Audio Files...")
+        self._add_files_btn = QPushButton(" Add Audio Files...")
         self._add_files_btn.setObjectName("SettingsButton")
+        self._add_files_btn.setIcon(qta.icon("fa5s.folder-open", color="#e6edf3"))
+        self._add_files_btn.setIconSize(QSize(13, 13))
+        self._add_files_btn.setAccessibleName("Add Audio Files to Playlist")
         self._add_files_btn.clicked.connect(self._on_add_files)
         tb_row.addWidget(self._add_files_btn)
 
-        self._remove_btn = QPushButton("🗑 Remove")
+        self._remove_btn = QPushButton(" Remove")
         self._remove_btn.setObjectName("SettingsButton")
+        self._remove_btn.setIcon(qta.icon("fa5s.trash-alt", color="#e6edf3"))
+        self._remove_btn.setIconSize(QSize(13, 13))
+        self._remove_btn.setAccessibleName("Remove Selected Audio File")
         self._remove_btn.clicked.connect(self._on_remove_selected)
         tb_row.addWidget(self._remove_btn)
 
-        self._move_up_btn = QPushButton("⬆ Move Up")
+        self._move_up_btn = QPushButton(" Move Up")
         self._move_up_btn.setObjectName("SettingsButton")
+        self._move_up_btn.setIcon(qta.icon("fa5s.arrow-up", color="#e6edf3"))
+        self._move_up_btn.setIconSize(QSize(13, 13))
+        self._move_up_btn.setAccessibleName("Move Selected Track Up")
         self._move_up_btn.clicked.connect(self._on_move_up)
         tb_row.addWidget(self._move_up_btn)
 
-        self._move_down_btn = QPushButton("⬇ Move Down")
+        self._move_down_btn = QPushButton(" Move Down")
         self._move_down_btn.setObjectName("SettingsButton")
+        self._move_down_btn.setIcon(qta.icon("fa5s.arrow-down", color="#e6edf3"))
+        self._move_down_btn.setIconSize(QSize(13, 13))
+        self._move_down_btn.setAccessibleName("Move Selected Track Down")
         self._move_down_btn.clicked.connect(self._on_move_down)
         tb_row.addWidget(self._move_down_btn)
 
         tb_row.addStretch()
 
-        self._clear_btn = QPushButton("❌ Clear Playlist")
+        self._clear_btn = QPushButton(" Clear Playlist")
         self._clear_btn.setObjectName("SettingsButton")
+        self._clear_btn.setIcon(qta.icon("fa5s.times", color="#e6edf3"))
+        self._clear_btn.setIconSize(QSize(13, 13))
+        self._clear_btn.setAccessibleName("Clear Entire Playlist")
         self._clear_btn.clicked.connect(self._controller.clear_playlist)
         tb_row.addWidget(self._clear_btn)
 
@@ -305,6 +339,7 @@ class MediaPlayerPanel(QWidget):
         self._table.setColumnWidth(1, 40)
         self._table.setColumnWidth(3, 80)
         self._table.setMinimumHeight(280)
+        self._table.setAccessibleName("Playlist Tracks Table")
         self._table.cellDoubleClicked.connect(self._on_cell_double_clicked)
         main_layout.addWidget(self._table, stretch=1)
 
@@ -320,22 +355,22 @@ class MediaPlayerPanel(QWidget):
         mode = self._controller.repeat_mode
         if mode == RepeatMode.OFF:
             new_mode = RepeatMode.ALL
-            self._repeat_btn.setText("🔁 All")
+            self._repeat_btn.setText(" All")
         elif mode == RepeatMode.ALL:
             new_mode = RepeatMode.ONE
-            self._repeat_btn.setText("🔂 One")
+            self._repeat_btn.setText(" One")
         else:
             new_mode = RepeatMode.OFF
-            self._repeat_btn.setText("🔁 Off")
+            self._repeat_btn.setText(" Off")
         self._controller.set_repeat_mode(new_mode)
 
     def _on_toggle_shuffle(self) -> None:
         new_shuffle = not self._controller.is_shuffle
         self._controller.set_shuffle(new_shuffle)
         if new_shuffle:
-            self._shuffle_btn.setText("🔀 On")
+            self._shuffle_btn.setText(" On")
         else:
-            self._shuffle_btn.setText("🔀 Off")
+            self._shuffle_btn.setText(" Off")
 
     def _on_seek_pressed(self) -> None:
         self._is_seeking = True
@@ -352,12 +387,12 @@ class MediaPlayerPanel(QWidget):
     def _on_add_files(self) -> None:
         files, _ = QFileDialog.getOpenFileNames(
             self,
-            "Select Audio Files",
+            "Add Audio Files to Playlist",
             "",
-            "Audio Files (*.wav *.mp3 *.flac *.ogg *.aiff *.aif *.m4a *.aac);;All Files (*.*)",
+            "Audio Files (*.wav *.mp3 *.flac *.ogg *.m4a);;All Files (*)",
         )
-        if files:
-            self._on_files_dropped(files)
+        for f in files:
+            self._controller.add_file(Path(f))
 
     def _on_files_dropped(self, paths: list[str]) -> None:
         for p in paths:
@@ -390,9 +425,9 @@ class MediaPlayerPanel(QWidget):
 
         # Update Play/Pause button
         if status["is_playing"]:
-            self._play_btn.setText("⏸")
+            self._play_btn.setIcon(qta.icon("fa5s.pause", color="#ffffff"))
         else:
-            self._play_btn.setText("▶")
+            self._play_btn.setIcon(qta.icon("fa5s.play", color="#ffffff"))
 
         # Update Track info
         self._track_title.setText(status["title"])
@@ -421,10 +456,13 @@ class MediaPlayerPanel(QWidget):
             status_item = self._table.item(r, 0)
             if status_item is not None:
                 if r == curr_idx and status["is_playing"]:
-                    status_item.setText("▶")
+                    status_item.setIcon(qta.icon("fa5s.play", color="#2ea043"))
+                    status_item.setText("")
                 elif r == curr_idx and status["is_paused"]:
-                    status_item.setText("⏸")
+                    status_item.setIcon(qta.icon("fa5s.pause", color="#8b949e"))
+                    status_item.setText("")
                 else:
+                    status_item.setIcon(QIcon())
                     status_item.setText("")
 
     def _on_playlist_changed(self) -> None:
@@ -442,8 +480,9 @@ class MediaPlayerPanel(QWidget):
         self._table.setRowCount(len(playlist))
         for i, track in enumerate(playlist):
             # Status icon
-            status_text = "▶" if (i == curr_idx and is_playing) else ""
-            status_item = QTableWidgetItem(status_text)
+            status_item = QTableWidgetItem()
+            if i == curr_idx and is_playing:
+                status_item.setIcon(qta.icon("fa5s.play", color="#2ea043"))
             status_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             status_item.setFlags(status_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
             self._table.setItem(i, 0, status_item)

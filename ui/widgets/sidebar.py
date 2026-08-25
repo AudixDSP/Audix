@@ -1,6 +1,7 @@
 """Hamburger sidebar navigation with collapsible icon-only and expanded modes."""
 from __future__ import annotations
 
+import qtawesome as qta
 from PyQt6.QtCore import QSize, Qt, pyqtSignal
 from PyQt6.QtGui import QCursor
 from PyQt6.QtWidgets import (
@@ -15,12 +16,11 @@ from PyQt6.QtWidgets import (
 
 
 class NavigationItem:
-    def __init__(self, icon: str, title: str, tooltip: str, page_index: int | None = None) -> None:
-        self.icon = icon
+    def __init__(self, icon_name: str, title: str, tooltip: str, page_index: int | None = None) -> None:
+        self.icon_name = icon_name
         self.title = title
         self.tooltip = tooltip
         self.page_index = page_index
-
 
 
 class RoutingSidebar(QWidget):
@@ -37,6 +37,7 @@ class RoutingSidebar(QWidget):
         self._is_collapsed = False
         self.setObjectName("Sidebar")
         self.setFixedWidth(self.EXPANDED_WIDTH)
+        self.setAccessibleName("Sidebar Navigation")
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(8, 12, 8, 12)
@@ -47,10 +48,13 @@ class RoutingSidebar(QWidget):
         top_row.setContentsMargins(4, 0, 4, 0)
         top_row.setSpacing(8)
 
-        self._hamburger_btn = QPushButton("☰")
+        self._hamburger_btn = QPushButton()
         self._hamburger_btn.setObjectName("HamburgerButton")
         self._hamburger_btn.setFixedSize(36, 36)
+        self._hamburger_btn.setIcon(qta.icon("fa5s.bars", color="#e6edf3"))
+        self._hamburger_btn.setIconSize(QSize(16, 16))
         self._hamburger_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self._hamburger_btn.setAccessibleName("Toggle Sidebar Navigation")
         self._hamburger_btn.setToolTip("Toggle Sidebar (Ctrl+B)")
         self._hamburger_btn.clicked.connect(self.toggle_collapse)
         top_row.addWidget(self._hamburger_btn)
@@ -66,15 +70,20 @@ class RoutingSidebar(QWidget):
         self._primary_nav = QListWidget()
         self._primary_nav.setObjectName("BusList")
         self._primary_nav.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._primary_nav.setIconSize(QSize(18, 18))
+        self._primary_nav.setAccessibleName("Main Navigation Pages")
 
         self._primary_items = [
-            NavigationItem("🎛", "DSP Rack", "DSP Filter Rack", page_index=0),
-            NavigationItem("🎵", "Media Player", "Background Audio & Playlist", page_index=1),
-            NavigationItem("⚙", "Preferences", "Settings & Audio Engine", page_index=2),
+            NavigationItem("fa5s.sliders-h", "DSP Rack", "DSP Filter Rack", page_index=0),
+            NavigationItem("fa5s.music", "Media Player", "Background Audio & Playlist", page_index=1),
+            NavigationItem("fa5s.cog", "Preferences", "Settings & Audio Engine", page_index=2),
         ]
 
         for item_data in self._primary_items:
-            item = QListWidgetItem(f"{item_data.icon}   {item_data.title}")
+            item = QListWidgetItem(
+                qta.icon(item_data.icon_name, color="#e6edf3"),
+                f"  {item_data.title}",
+            )
             item.setSizeHint(QSize(0, 42))
             item.setToolTip(item_data.tooltip)
             self._primary_nav.addItem(item)
@@ -102,11 +111,12 @@ class RoutingSidebar(QWidget):
         # Update primary navigation items text
         for i, item_data in enumerate(self._primary_items):
             item = self._primary_nav.item(i)
+            item.setIcon(qta.icon(item_data.icon_name, color="#e6edf3"))
             if collapsed:
-                item.setText(f"  {item_data.icon}")
+                item.setText("")
                 item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             else:
-                item.setText(f"{item_data.icon}   {item_data.title}")
+                item.setText(f"  {item_data.title}")
                 item.setTextAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
 
     @property
@@ -127,4 +137,5 @@ class RoutingSidebar(QWidget):
             if item_data.page_index == page_index:
                 self._primary_nav.setCurrentRow(i)
                 break
+
 

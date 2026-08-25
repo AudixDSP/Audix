@@ -6,7 +6,8 @@ and Output (device, sidetone) with persistent selection and COW bridge updates.
 from __future__ import annotations
 
 from typing import Any
-from PyQt6.QtCore import Qt, pyqtSignal
+import qtawesome as qta
+from PyQt6.QtCore import QSize, Qt, pyqtSignal
 from PyQt6.QtWidgets import (
     QComboBox,
     QFrame,
@@ -35,6 +36,7 @@ class InputSettingsCard(QFrame):
     ) -> None:
         super().__init__(parent)
         self.setObjectName("FilterCard")
+        self.setAccessibleName("Input Audio Settings Card")
         self._dm = device_manager
         self._bridge = bridge
         self._inputs: dict[int, str] = {}
@@ -47,7 +49,13 @@ class InputSettingsCard(QFrame):
         # ── Card Header ───────────────────────────────────────────────
         header_row = QHBoxLayout()
         header_row.setContentsMargins(0, 0, 0, 0)
-        title_lbl = QLabel("🎙  INPUT SETTINGS")
+        header_row.setSpacing(8)
+
+        icon_lbl = QLabel()
+        icon_lbl.setPixmap(qta.icon("fa5s.microphone", color="#e6edf3").pixmap(QSize(14, 14)))
+        header_row.addWidget(icon_lbl)
+
+        title_lbl = QLabel("INPUT SETTINGS")
         title_lbl.setObjectName("FilterTitle")
         title_lbl.setStyleSheet("font-size: 13px; font-weight: 700; letter-spacing: 1px;")
         header_row.addWidget(title_lbl)
@@ -63,6 +71,8 @@ class InputSettingsCard(QFrame):
 
         self._in_combo = QComboBox()
         self._in_combo.setMinimumHeight(32)
+        self._in_combo.setAccessibleName("Input Audio Device")
+        self._in_combo.setToolTip("Select primary microphone or audio input hardware endpoint")
         self._in_combo.currentIndexChanged.connect(self._on_input_device_changed)
         in_col.addWidget(self._in_combo)
         card_lay.addLayout(in_col)
@@ -77,6 +87,7 @@ class InputSettingsCard(QFrame):
             suffix="×",
             decimals=1,
         )
+        self._gain.setAccessibleName("Input Gain Slider")
         self._gain.value_changed.connect(
             lambda v: self._bridge.set("engine.input_gain", v)
         )
@@ -97,6 +108,8 @@ class InputSettingsCard(QFrame):
         mono_row.addStretch()
 
         self._mono_toggle = ToggleSwitch(checked=bool(bridge.get("engine", "force_mono", default=False)))
+        self._mono_toggle.setAccessibleName("Force Mono Input Toggle")
+        self._mono_toggle.setToolTip("Toggle mono mixing for multi-channel inputs")
         self._mono_toggle.toggled_signal.connect(
             lambda v: self._bridge.set("engine.force_mono", v)
         )
@@ -178,6 +191,7 @@ class OutputSettingsCard(QFrame):
     ) -> None:
         super().__init__(parent)
         self.setObjectName("FilterCard")
+        self.setAccessibleName("Output Audio Settings Card")
         self._dm = device_manager
         self._bridge = bridge
         self._outputs: dict[int, str] = {}
@@ -190,7 +204,13 @@ class OutputSettingsCard(QFrame):
         # ── Card Header ───────────────────────────────────────────────
         header_row = QHBoxLayout()
         header_row.setContentsMargins(0, 0, 0, 0)
-        title_lbl = QLabel("🔊  OUTPUT SETTINGS")
+        header_row.setSpacing(8)
+
+        icon_lbl = QLabel()
+        icon_lbl.setPixmap(qta.icon("fa5s.headphones", color="#e6edf3").pixmap(QSize(14, 14)))
+        header_row.addWidget(icon_lbl)
+
+        title_lbl = QLabel("OUTPUT SETTINGS")
         title_lbl.setObjectName("FilterTitle")
         title_lbl.setStyleSheet("font-size: 13px; font-weight: 700; letter-spacing: 1px;")
         header_row.addWidget(title_lbl)
@@ -206,6 +226,8 @@ class OutputSettingsCard(QFrame):
 
         self._out_combo = QComboBox()
         self._out_combo.setMinimumHeight(32)
+        self._out_combo.setAccessibleName("Output Audio Device")
+        self._out_combo.setToolTip("Select primary speakers, headphones, or virtual output cable")
         self._out_combo.currentIndexChanged.connect(self._on_output_device_changed)
         out_col.addWidget(self._out_combo)
         card_lay.addLayout(out_col)
@@ -225,6 +247,8 @@ class OutputSettingsCard(QFrame):
         st_row.addStretch()
 
         self._sidetone_toggle = ToggleSwitch(checked=bool(bridge.get("sidetone", "enabled", default=False)))
+        self._sidetone_toggle.setAccessibleName("Sidetone Mic Monitor Toggle")
+        self._sidetone_toggle.setToolTip("Enable zero-latency microphone monitoring into headphones")
         self._sidetone_toggle.toggled_signal.connect(
             lambda v: self._bridge.set("sidetone.enabled", v)
         )
@@ -236,12 +260,18 @@ class OutputSettingsCard(QFrame):
         note_frame.setStyleSheet(
             "background-color: rgba(255, 255, 255, 0.02); border: 1px solid rgba(255, 255, 255, 0.06); border-radius: 6px; padding: 6px;"
         )
-        note_lay = QVBoxLayout(note_frame)
+        note_lay = QHBoxLayout(note_frame)
         note_lay.setContentsMargins(8, 6, 8, 6)
-        note_txt = QLabel("⚡ <b>Low-latency output:</b> 48kHz / 10ms frame buffer synced with DSP pipeline.")
+        note_lay.setSpacing(6)
+
+        note_icon = QLabel()
+        note_icon.setPixmap(qta.icon("fa5s.bolt", color="#8b949e").pixmap(QSize(12, 12)))
+        note_lay.addWidget(note_icon)
+
+        note_txt = QLabel("<b>Low-latency output:</b> 48kHz / 10ms frame buffer synced with DSP pipeline.")
         note_txt.setStyleSheet("color: #8b949e; font-size: 11px;")
         note_txt.setWordWrap(True)
-        note_lay.addWidget(note_txt)
+        note_lay.addWidget(note_txt, stretch=1)
         card_lay.addWidget(note_frame)
 
         card_lay.addStretch()

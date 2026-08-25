@@ -9,7 +9,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from PyQt6.QtCore import Qt
+import qtawesome as qta
+from PyQt6.QtCore import QSize, Qt
 from PyQt6.QtGui import QCursor
 from PyQt6.QtWidgets import (
     QFrame,
@@ -40,6 +41,7 @@ class RNNoiseCard(QFrame):
         self._is_expanded = initially_expanded
 
         self.setObjectName("FilterCard")
+        self.setAccessibleName("RNNoise AI Denoiser Filter Card")
         self.setFrameShape(QFrame.Shape.StyledPanel)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
 
@@ -49,15 +51,18 @@ class RNNoiseCard(QFrame):
 
         # ── 1. Clickable Header Row ───────────────────────────────────
         self._header = CardHeaderWidget(self)
+        self._header.setAccessibleName("RNNoise AI Denoiser Header")
+        self._header.setToolTip(f"Click to {'collapse' if self._is_expanded else 'expand'} RNNoise AI Denoiser settings")
         header_layout = QHBoxLayout(self._header)
         header_layout.setContentsMargins(8, 6, 8, 6)
         header_layout.setSpacing(12)
 
         # Chevron indicator
-        self._chevron = QLabel("▼" if self._is_expanded else "▶")
+        self._chevron = QLabel()
         self._chevron.setObjectName("ChevronIcon")
         self._chevron.setFixedWidth(16)
         self._chevron.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._update_chevron()
         header_layout.addWidget(self._chevron)
 
         # Title & Description
@@ -75,6 +80,8 @@ class RNNoiseCard(QFrame):
 
         self._toggle = ToggleSwitch()
         self._toggle.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self._toggle.setAccessibleName("Enable RNNoise AI Denoiser")
+        self._toggle.setToolTip("Toggle RNNoise AI Denoiser on/off")
         header_layout.addWidget(self._toggle)
 
         self._header.clicked.connect(self.toggle_expanded)
@@ -102,12 +109,15 @@ class RNNoiseCard(QFrame):
         vad_row.addWidget(vad_label)
         vad_row.addStretch()
         self._vad_toggle = ToggleSwitch()
+        self._vad_toggle.setAccessibleName("Enable VAD Voice Gate")
+        self._vad_toggle.setToolTip("Toggle Voice Activity Detection (VAD) Gate on/off")
         vad_row.addWidget(self._vad_toggle)
         body_layout.addLayout(vad_row)
 
         self._vad_threshold = ParamSlider(
             "VAD Threshold", 0.0, 1.0, 0.3, 0.01, "", 2, parent=self._body
         )
+        self._vad_threshold.setAccessibleName("VAD Threshold Slider")
         body_layout.addWidget(self._vad_threshold)
 
         layout.addWidget(self._body)
@@ -122,12 +132,17 @@ class RNNoiseCard(QFrame):
 
     # -- Accordion Expansion ------------------------------------------------
 
+    def _update_chevron(self) -> None:
+        icon_name = "fa5s.chevron-down" if self._is_expanded else "fa5s.chevron-right"
+        self._chevron.setPixmap(qta.icon(icon_name, color="#8b949e").pixmap(QSize(11, 11)))
+
     def toggle_expanded(self) -> None:
         self.set_expanded(not self._is_expanded)
 
     def set_expanded(self, expanded: bool) -> None:
         self._is_expanded = expanded
-        self._chevron.setText("▼" if self._is_expanded else "▶")
+        self._update_chevron()
+        self._header.setToolTip(f"Click to {'collapse' if self._is_expanded else 'expand'} RNNoise AI Denoiser settings")
         self._sep.setVisible(self._is_expanded)
         self._body.setVisible(self._is_expanded)
 

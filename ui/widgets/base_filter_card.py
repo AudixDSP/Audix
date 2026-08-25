@@ -8,8 +8,8 @@ underlying parameter container.
 from __future__ import annotations
 
 from typing import Any
-
-from PyQt6.QtCore import QEvent, QObject, Qt, pyqtSignal
+import qtawesome as qta
+from PyQt6.QtCore import QSize, Qt, pyqtSignal
 from PyQt6.QtGui import QCursor
 from PyQt6.QtWidgets import (
     QFrame,
@@ -25,8 +25,10 @@ from ui.widgets.param_slider import ParamSlider
 from ui.widgets.toggle_switch import ToggleSwitch
 
 
-class CardHeaderWidget(QFrame):
-    """Clickable header bar that emits ``clicked`` when pressed anywhere
+class CardHeaderWidget(QWidget):
+    """Clickable header bar for a filter card.
+
+    Emits ``clicked`` when the user clicks anywhere on the header bar,
     except its interactive child controls (e.g. ToggleSwitch).
     """
 
@@ -64,10 +66,12 @@ class BaseFilterCard(QFrame):
         super().__init__(parent)
         self._bridge = bridge
         self._config_prefix = config_prefix
+        self._title = title
         self._sliders: dict[str, ParamSlider] = {}
         self._is_expanded = initially_expanded
 
         self.setObjectName("FilterCard")
+        self.setAccessibleName(f"{title} Filter Card")
         self.setFrameShape(QFrame.Shape.StyledPanel)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
 
@@ -77,15 +81,18 @@ class BaseFilterCard(QFrame):
 
         # ── 1. Clickable Header Row ───────────────────────────────────
         self._header = CardHeaderWidget(self)
+        self._header.setAccessibleName(f"{title} Header")
+        self._header.setToolTip(f"Click to {'collapse' if self._is_expanded else 'expand'} {title} settings")
         header_layout = QHBoxLayout(self._header)
         header_layout.setContentsMargins(8, 6, 8, 6)
         header_layout.setSpacing(12)
 
         # Chevron indicator
-        self._chevron = QLabel("▼" if self._is_expanded else "▶")
+        self._chevron = QLabel()
         self._chevron.setObjectName("ChevronIcon")
         self._chevron.setFixedWidth(16)
         self._chevron.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._update_chevron()
         header_layout.addWidget(self._chevron)
 
         # Title and Subtitle Column
@@ -107,6 +114,8 @@ class BaseFilterCard(QFrame):
         # Toggle Switch (clicking toggle won't trigger header expansion)
         self._toggle = ToggleSwitch()
         self._toggle.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self._toggle.setAccessibleName(f"Enable {title} Filter")
+        self._toggle.setToolTip(f"Toggle {title} filter on/off")
         header_layout.addWidget(self._toggle)
 
         self._header.clicked.connect(self.toggle_expanded)
@@ -134,6 +143,10 @@ class BaseFilterCard(QFrame):
 
     # -- Accordion Expansion ------------------------------------------------
 
+    def _update_chevron(self) -> None:
+        icon_name = "fa5s.chevron-down" if self._is_expanded else "fa5s.chevron-right"
+        self._chevron.setPixmap(qta.icon(icon_name, color="#8b949e").pixmap(QSize(11, 11)))
+
     def toggle_expanded(self) -> None:
         """Toggle between expanded and collapsed states."""
         self.set_expanded(not self._is_expanded)
@@ -141,7 +154,8 @@ class BaseFilterCard(QFrame):
     def set_expanded(self, expanded: bool) -> None:
         """Set expansion state explicitly."""
         self._is_expanded = expanded
-        self._chevron.setText("▼" if self._is_expanded else "▶")
+        self._update_chevron()
+        self._header.setToolTip(f"Click to {'collapse' if self._is_expanded else 'expand'} {self._title} settings")
         self._sep.setVisible(self._is_expanded)
         self._body.setVisible(self._is_expanded)
 

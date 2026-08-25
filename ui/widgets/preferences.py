@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 from typing import Any
-from PyQt6.QtCore import Qt
+import qtawesome as qta
+from PyQt6.QtCore import QSize, Qt
 from PyQt6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -38,6 +39,7 @@ class PreferencesPanel(QWidget):
         self._dm = device_manager
         self._is_loading = False
 
+        self.setAccessibleName("Preferences and Settings Panel")
         self._setup_ui()
         self._load_from_config()
 
@@ -77,24 +79,38 @@ class PreferencesPanel(QWidget):
 
         self._host_api_combo = QComboBox()
         self._host_api_combo.setMinimumHeight(30)
+        self._host_api_combo.setAccessibleName("Host Audio API")
+        self._host_api_combo.setToolTip("Select audio driver host API (WASAPI, MME, DirectSound)")
         self._populate_host_apis()
         self._host_api_combo.currentIndexChanged.connect(self._on_host_api_changed)
         api_row.addWidget(self._host_api_combo, stretch=1)
         engine_layout.addLayout(api_row)
 
-        api_hint = QLabel("ℹ Changing the Host API reloads available audio endpoints and requires restarting the engine.")
+        hint_row = QHBoxLayout()
+        hint_row.setSpacing(6)
+        hint_icon = QLabel()
+        hint_icon.setPixmap(qta.icon("fa5s.info-circle", color="#8b949e").pixmap(QSize(13, 13)))
+        hint_row.addWidget(hint_icon)
+        api_hint = QLabel("Changing the Host API reloads available audio endpoints and requires restarting the engine.")
         api_hint.setStyleSheet("color: #8b949e; font-size: 11px;")
         api_hint.setWordWrap(True)
-        engine_layout.addWidget(api_hint)
+        hint_row.addWidget(api_hint, stretch=1)
+        engine_layout.addLayout(hint_row)
 
         # Canonical Engine Specs Info Box
         info_frame = QFrame()
         info_frame.setStyleSheet("background-color: rgba(233, 69, 96, 0.08); border: 1px solid rgba(233, 69, 96, 0.25); border-radius: 6px; padding: 8px;")
-        info_layout = QVBoxLayout(info_frame)
+        info_layout = QHBoxLayout(info_frame)
         info_layout.setContentsMargins(8, 8, 8, 8)
-        info_text = QLabel("⚡ <b>Canonical Real-Time DSP Engine:</b> 48.0 kHz / 32-bit Float / 10 ms (480-sample) fixed frames.")
+        info_layout.setSpacing(8)
+
+        bolt_icon = QLabel()
+        bolt_icon.setPixmap(qta.icon("fa5s.bolt", color="#e94560").pixmap(QSize(14, 14)))
+        info_layout.addWidget(bolt_icon)
+
+        info_text = QLabel("<b>Canonical Real-Time DSP Engine:</b> 48.0 kHz / 32-bit Float / 10 ms (480-sample) fixed frames.")
         info_text.setStyleSheet("color: #e6edf3; font-size: 12px;")
-        info_layout.addWidget(info_text)
+        info_layout.addWidget(info_text, stretch=1)
         engine_layout.addWidget(info_frame)
 
         main_layout.addWidget(engine_group)
@@ -106,6 +122,8 @@ class PreferencesPanel(QWidget):
         theme_layout.setSpacing(12)
 
         self._theme_combo = QComboBox()
+        self._theme_combo.setAccessibleName("Application Color Theme")
+        self._theme_combo.setToolTip("Select UI color appearance theme")
         self._theme_combo.addItem("Auto (Sync with OS)", THEME_AUTO)
         self._theme_combo.addItem("Dark Mode", THEME_DARK)
         self._theme_combo.addItem("Light Mode", THEME_LIGHT)
@@ -121,12 +139,14 @@ class PreferencesPanel(QWidget):
         behavior_layout.setSpacing(10)
 
         self._close_to_tray_cb = QCheckBox("Minimize to system tray on window close (X)")
+        self._close_to_tray_cb.setAccessibleName("Close to System Tray Option")
         self._close_to_tray_cb.toggled.connect(
             lambda checked: self._bridge.set("ui.close_to_tray", checked)
         )
         behavior_layout.addWidget(self._close_to_tray_cb)
 
         self._start_minimized_cb = QCheckBox("Start Audix minimized to system tray")
+        self._start_minimized_cb.setAccessibleName("Start Minimized Option")
         self._start_minimized_cb.toggled.connect(
             lambda checked: self._bridge.set("ui.start_minimized_to_tray", checked)
         )
@@ -147,6 +167,8 @@ class PreferencesPanel(QWidget):
 
         self._hotkey_edit = QLineEdit()
         self._hotkey_edit.setPlaceholderText("e.g. ctrl+shift+m")
+        self._hotkey_edit.setAccessibleName("Microphone Mute Global Hotkey")
+        self._hotkey_edit.setToolTip("Set global keyboard shortcut to mute/unmute microphone")
         self._hotkey_edit.editingFinished.connect(self._on_hotkey_edited)
         hk_row.addWidget(self._hotkey_edit)
         hotkey_layout.addLayout(hk_row)
@@ -160,8 +182,12 @@ class PreferencesPanel(QWidget):
 
         # ── 5. Action Buttons ────────────────────────────────────────
         btn_row = QHBoxLayout()
-        self._reset_btn = QPushButton("Restore UI Defaults")
+        self._reset_btn = QPushButton(" Restore UI Defaults")
         self._reset_btn.setObjectName("SettingsButton")
+        self._reset_btn.setIcon(qta.icon("fa5s.undo-alt", color="#e6edf3"))
+        self._reset_btn.setIconSize(QSize(13, 13))
+        self._reset_btn.setAccessibleName("Restore UI Default Settings")
+        self._reset_btn.setToolTip("Reset user interface configurations back to factory defaults")
         self._reset_btn.clicked.connect(self._on_restore_defaults)
         btn_row.addWidget(self._reset_btn)
 
