@@ -7,17 +7,18 @@ from core.device_mgr import AudioDeviceManager
 from core.engine import AudioEngine
 
 
-MENU_FEATURES = (
-    ("0", "Force Mono Mix (Mixer)", "engine.force_mono"),
-    ("1", "High-Pass Filter", "dsp.highpass.enabled"),
-    ("2", "Transient Removal", "dsp.transient_removal.enabled"),
-    ("3", "Smart Noise Gate (Volume Threshold)", "dsp.noise_gate.enabled"),
-    ("4", "RNNoise (AI Suppressor)", "dsp.rnnoise_enabled"),
-    ("5", "RNNoise VAD Gate (AI Voice Gate)", "dsp.vad_gate_enabled"),
-    ("6", "De-Esser", "dsp.deesser.enabled"),
-    ("7", "AGC", "dsp.agc.enabled"),
-    ("8", "Compressor", "dsp.compressor.enabled"),
-    ("9", "Soft Limiter", "dsp.limiter.enabled"),
+COMMANDS = (
+    ("/mono", "Force Mono Mix (Mixer)", "engine.force_mono"),
+    ("/highpass", "High-Pass Filter", "dsp.highpass.enabled"),
+    ("/transient", "Transient Removal", "dsp.transient_removal.enabled"),
+    ("/noisegate", "Smart Noise Gate (Volume Threshold)", "dsp.noise_gate.enabled"),
+    ("/rnnoise", "RNNoise (AI Suppressor)", "dsp.rnnoise_enabled"),
+    ("/vad", "RNNoise VAD Gate (AI Voice Gate)", "dsp.vad_gate_enabled"),
+    ("/deesser", "De-Esser", "dsp.deesser.enabled"),
+    ("/agc", "AGC", "dsp.agc.enabled"),
+    ("/compressor", "Compressor", "dsp.compressor.enabled"),
+    ("/limiter", "Soft Limiter", "dsp.limiter.enabled"),
+    ("/sidetone", "Sidetone Monitor", "sidetone.enabled"),
 )
 
 
@@ -83,50 +84,94 @@ def select_devices(device_manager: AudioDeviceManager, config) -> tuple[int, int
     return input_device, output_device
 
 
-def render_menu(engine: AudioEngine, config) -> None:
+def render_menu(engine: AudioEngine, config, help_visible: bool = False, monitor=None) -> None:
     if config.get("ui", "clear_screen"):
         print("\033[H\033[2J", end="")
     print("================================\n AUDIO DSP CORE\n================================")
+    if monitor is not None:
+        backup_suffix = " (Backup Device)" if getattr(monitor, "is_using_backup_device", False) else ""
+        device_name = getattr(monitor, "active_device_name", "Unknown")
+        print(f" Input Device: {device_name}{backup_suffix}")
     print(f" Channels: In {engine.input_channels}, Out {engine.output_channels}")
     print(f" Input Rate: {engine.input_rate:.0f}Hz, Output Rate: {engine.output_rate:.0f}Hz")
-    for shortcut, label, path in MENU_FEATURES:
-        print(f" [{shortcut}] {label}: {'ON' if config.get(*path.split('.')) else 'OFF'}")
-    print(" [+] Volume Up   [-] Volume Down")
-    print(f"     Mic Volume: {engine.input_gain:.1f}x")
-    print(' [/lm "path"] Load & Play Background Audio   [/lms] Stop Background Audio')
-    print(f"     Background Audio: {engine.background_audio_status}")
-    print(" [r] Factory Reset Config\n [q] Quit\n================================")
+    for _slash, label, path in COMMANDS:
+        print(f" {label}: {'ON' if config.get(*path.split('.')) else 'OFF'}")
+    print(f" Mic Volume: {engine.input_gain:.1f}x")
+    print(f" Background Audio: {engine.background_audio_status}")
+    print("--------------------------------")
+    print(" Type /help to see available commands.")
+    if help_visible:
+        print("\n--- Command Reference ---")
+        for cmd, label, _path in COMMANDS:
+            print(f"  {cmd:<12} Toggle {label}")
+        print(f"  {'+':<12} Mic Volume Up (+{engine.input_gain_step:.1f})")
+        print(f"  {'-':<12} Mic Volume Down (-{engine.input_gain_step:.1f})")
+        print(f"  {'/lm \"path\"':<12} Load & Play Background Audio")
+        print(f"  {'/lms':<12} Stop Background Audio")
+        print(f"  {'/reset':<12} Factory Reset Config")
+        print(f"  {'/help':<12} Toggle Command Reference")
+        print(f"  {'/quit':<12} Quit Application")
+        print("-------------------------")
+    print("================================")
 
 
-def run_cli(engine: AudioEngine, config) -> None:
+def run_cli(engine: AudioEngine, config, monitor=None) -> None:
+    help_visible = False
+    message: str | None = None
     while True:
-        render_menu(engine, config)
-        raw_choice = input("> ").strip()
-        choice = raw_choice.lower()
-        if choice == "q":
+        render_menu(engine, config, help_visible=help_visible, monitor=monitor)
+        if message:
+            print(message)
+            message = None
+        try:
+            raw_choice = input("> ").strip()
+        except (KeyboardInterrupt, EOFError):
             return
-        feature = next((item for item in MENU_FEATURES if item[0] == choice), None)
-        if feature:
-            engine.toggle_feature(feature[2])
-        elif choice == "+":
-            engine.adjust_input_gain(engine.input_gain_step)
-        elif choice == "-":
-            engine.adjust_input_gain(-engine.input_gain_step)
-        elif choice == "r":
+        if not raw_choice:
+            continue
+        choice = raw_choice.lower()
+
+        if choice == "/help":
+            help_visible = not help_visible
+            continue
+
+        if choice == "/quit":
+            return
+
+        if choice == "/reset":
             config.factory_reset()
             engine.reset_state()
-        elif choice.startswith("/lm "):
+            message = "Config reset to factory defaults."
+            continue
+
+        if choice == "+":
+            engine.adjust_input_gain(engine.input_gain_step)
+            continue
+        elif choice == "-":
+            engine.adjust_input_gain(-engine.input_gain_step)
+            continue
+
+        feature = next((item for item in COMMANDS if item[0].lower() == choice), None)
+        if feature:
+            engine.toggle_feature(feature[2])
+            continue
+
+        if choice.startswith("/lm "):
             raw_path = raw_choice[len("/lm "):].strip()
             if len(raw_path) >= 2 and raw_path[0] == raw_path[-1] and raw_path[0] in ('"', "'"):
                 raw_path = raw_path[1:-1]
             if raw_path:
                 try:
                     engine.load_background_audio(raw_path)
-                    print(f"Queued background audio: {raw_path}")
+                    message = f"Queued background audio: {raw_path}"
                 except Exception as exc:
-                    print(f"Failed to queue background audio: {exc}")
+                    message = f"Failed to queue background audio: {exc}"
             else:
-                print('Usage: /lm "<path-to-audio-file>"')
+                message = 'Usage: /lm "<path-to-audio-file>"'
+            continue
         elif choice == "/lms":
             engine.stop_background_audio()
-            print("Background audio stopped.")
+            message = "Background audio stopped."
+            continue
+
+        message = "Unknown command. Type /help for the list of commands."

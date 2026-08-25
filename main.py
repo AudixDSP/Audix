@@ -35,7 +35,7 @@ def main() -> None:
         )
         monitor.start()
         with input_stream, output_stream:
-            run_cli(engine, config)
+            run_cli(engine, config, monitor=monitor)
     except (KeyboardInterrupt, EOFError):
         print("\nTermination requested.")
     except Exception as exc:
