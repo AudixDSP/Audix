@@ -1,4 +1,4 @@
-"""Preferences and settings dialog for the Audix application."""
+"""Preferences and audio engine settings panel for the Audix application."""
 from __future__ import annotations
 
 from typing import Any
@@ -14,24 +14,29 @@ from PyQt6.QtWidgets import (
     QLabel,
     QLineEdit,
     QPushButton,
+    QScrollArea,
     QVBoxLayout,
     QWidget,
 )
 
+from core.device_mgr import AudioDeviceManager
 from ui.config_bridge import ConfigBridge
 from ui.theme import THEME_AUTO, THEME_DARK, THEME_LIGHT
 
 
-class PreferencesDialog(QDialog):
-    """Preferences and application settings configuration dialog."""
+class PreferencesPanel(QWidget):
+    """Embeddable preferences widget for the main window navigation stack."""
 
-    def __init__(self, bridge: ConfigBridge, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        bridge: ConfigBridge,
+        device_manager: AudioDeviceManager | None = None,
+        parent: QWidget | None = None,
+    ) -> None:
         super().__init__(parent)
         self._bridge = bridge
-
-        self.setWindowTitle("Preferences — Audix")
-        self.setFixedSize(500, 440)
-        self.setWindowFlags(self.windowFlags() & ~Qt.WindowType.WindowContextHelpButtonHint)
+        self._dm = device_manager
+        self._is_loading = False
 
         self._setup_ui()
         self._load_from_config()
@@ -39,12 +44,63 @@ class PreferencesDialog(QDialog):
         self._bridge.config_changed.connect(self._on_config_changed)
 
     def _setup_ui(self) -> None:
-        main_layout = QVBoxLayout(self)
-        main_layout.setContentsMargins(20, 20, 20, 20)
-        main_layout.setSpacing(16)
+        outer_layout = QVBoxLayout(self)
+        outer_layout.setContentsMargins(0, 0, 0, 0)
 
-        # ── 1. Appearance / Theme Group ──────────────────────────────
-        theme_group = QGroupBox("Appearance")
+        # Scrollable container
+        scroll = QScrollArea(self)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setObjectName("RackContainer")
+
+        container = QWidget()
+        container.setObjectName("RackContainer")
+        main_layout = QVBoxLayout(container)
+        main_layout.setContentsMargins(24, 20, 24, 20)
+        main_layout.setSpacing(18)
+
+        # Page Header
+        header_lbl = QLabel("Settings & Preferences")
+        header_lbl.setStyleSheet("font-size: 20px; font-weight: 800; color: #e6edf3;")
+        main_layout.addWidget(header_lbl)
+
+        # ── 1. Audio Engine & Drivers Group ───────────────────────────
+        engine_group = QGroupBox("Audio Engine & Drivers")
+        engine_layout = QVBoxLayout(engine_group)
+        engine_layout.setContentsMargins(16, 16, 16, 16)
+        engine_layout.setSpacing(12)
+
+        api_row = QHBoxLayout()
+        api_label = QLabel("Host Audio API:")
+        api_label.setFixedWidth(130)
+        api_row.addWidget(api_label)
+
+        self._host_api_combo = QComboBox()
+        self._host_api_combo.setMinimumHeight(30)
+        self._populate_host_apis()
+        self._host_api_combo.currentIndexChanged.connect(self._on_host_api_changed)
+        api_row.addWidget(self._host_api_combo, stretch=1)
+        engine_layout.addLayout(api_row)
+
+        api_hint = QLabel("ℹ Changing the Host API reloads available audio endpoints and requires restarting the engine.")
+        api_hint.setStyleSheet("color: #8b949e; font-size: 11px;")
+        api_hint.setWordWrap(True)
+        engine_layout.addWidget(api_hint)
+
+        # Canonical Engine Specs Info Box
+        info_frame = QFrame()
+        info_frame.setStyleSheet("background-color: rgba(233, 69, 96, 0.08); border: 1px solid rgba(233, 69, 96, 0.25); border-radius: 6px; padding: 8px;")
+        info_layout = QVBoxLayout(info_frame)
+        info_layout.setContentsMargins(8, 8, 8, 8)
+        info_text = QLabel("⚡ <b>Canonical Real-Time DSP Engine:</b> 48.0 kHz / 32-bit Float / 10 ms (480-sample) fixed frames.")
+        info_text.setStyleSheet("color: #e6edf3; font-size: 12px;")
+        info_layout.addWidget(info_text)
+        engine_layout.addWidget(info_frame)
+
+        main_layout.addWidget(engine_group)
+
+        # ── 2. Appearance / Theme Group ──────────────────────────────
+        theme_group = QGroupBox("Appearance & Theming")
         theme_layout = QFormLayout(theme_group)
         theme_layout.setContentsMargins(16, 16, 16, 16)
         theme_layout.setSpacing(12)
@@ -55,10 +111,10 @@ class PreferencesDialog(QDialog):
         self._theme_combo.addItem("Light Mode", THEME_LIGHT)
         self._theme_combo.currentIndexChanged.connect(self._on_theme_changed)
 
-        theme_layout.addRow("Theme:", self._theme_combo)
+        theme_layout.addRow("Theme Mode:", self._theme_combo)
         main_layout.addWidget(theme_group)
 
-        # ── 2. Behavior Settings Group ───────────────────────────────
+        # ── 3. Behavior Settings Group ───────────────────────────────
         behavior_group = QGroupBox("Window & System Tray Behavior")
         behavior_layout = QVBoxLayout(behavior_group)
         behavior_layout.setContentsMargins(16, 16, 16, 16)
@@ -78,7 +134,7 @@ class PreferencesDialog(QDialog):
 
         main_layout.addWidget(behavior_group)
 
-        # ── 3. Global Hotkeys Group ──────────────────────────────────
+        # ── 4. Global Hotkeys Group ──────────────────────────────────
         hotkey_group = QGroupBox("Global Hotkeys")
         hotkey_layout = QVBoxLayout(hotkey_group)
         hotkey_layout.setContentsMargins(16, 16, 16, 16)
@@ -102,9 +158,7 @@ class PreferencesDialog(QDialog):
 
         main_layout.addWidget(hotkey_group)
 
-        # ── Bottom Action Buttons ────────────────────────────────────
-        main_layout.addStretch()
-
+        # ── 5. Action Buttons ────────────────────────────────────────
         btn_row = QHBoxLayout()
         self._reset_btn = QPushButton("Restore UI Defaults")
         self._reset_btn.setObjectName("SettingsButton")
@@ -112,40 +166,61 @@ class PreferencesDialog(QDialog):
         btn_row.addWidget(self._reset_btn)
 
         btn_row.addStretch()
-
-        self._close_btn = QPushButton("Done")
-        self._close_btn.setObjectName("SettingsButton")
-        self._close_btn.setMinimumWidth(80)
-        self._close_btn.clicked.connect(self.accept)
-        btn_row.addWidget(self._close_btn)
-
         main_layout.addLayout(btn_row)
+
+        main_layout.addStretch()
+        scroll.setWidget(container)
+        outer_layout.addWidget(scroll)
+
+    def _populate_host_apis(self) -> None:
+        self._host_api_combo.clear()
+        if self._dm is not None:
+            host_apis = self._dm.list_host_apis()
+            for api in host_apis:
+                self._host_api_combo.addItem(api["name"], api["name"])
+        else:
+            self._host_api_combo.addItems(["WASAPI", "MME", "Windows DirectSound"])
 
     def _load_from_config(self) -> None:
         """Load current settings into the dialog controls."""
+        self._is_loading = True
+
+        # Host API
+        current_api = str(self._bridge.get("device", "host_api_name", default="WASAPI"))
+        for i in range(self._host_api_combo.count()):
+            if current_api.lower() in self._host_api_combo.itemText(i).lower():
+                self._host_api_combo.setCurrentIndex(i)
+                break
+
+        # Theme
         theme = str(self._bridge.get("ui", "theme", default=THEME_AUTO)).lower()
         idx = self._theme_combo.findData(theme)
         if idx >= 0:
-            self._theme_combo.blockSignals(True)
             self._theme_combo.setCurrentIndex(idx)
-            self._theme_combo.blockSignals(False)
 
+        # Behavior
         close_to_tray = bool(self._bridge.get("ui", "close_to_tray", default=True))
-        self._close_to_tray_cb.blockSignals(True)
         self._close_to_tray_cb.setChecked(close_to_tray)
-        self._close_to_tray_cb.blockSignals(False)
 
         start_minimized = bool(self._bridge.get("ui", "start_minimized_to_tray", default=False))
-        self._start_minimized_cb.blockSignals(True)
         self._start_minimized_cb.setChecked(start_minimized)
-        self._start_minimized_cb.blockSignals(False)
 
+        # Hotkeys
         hotkey = str(self._bridge.get("ui", "mute_hotkey", default="ctrl+shift+m"))
-        self._hotkey_edit.blockSignals(True)
         self._hotkey_edit.setText(hotkey)
-        self._hotkey_edit.blockSignals(False)
+
+        self._is_loading = False
+
+    def _on_host_api_changed(self) -> None:
+        if self._is_loading:
+            return
+        selected_api = self._host_api_combo.currentText()
+        if selected_api:
+            self._bridge.set("device.host_api_name", selected_api)
 
     def _on_theme_changed(self) -> None:
+        if self._is_loading:
+            return
         selected_theme = self._theme_combo.currentData()
         self._bridge.set("ui.theme", selected_theme)
 
@@ -162,5 +237,32 @@ class PreferencesDialog(QDialog):
         self._load_from_config()
 
     def _on_config_changed(self, path: str, value: Any) -> None:
-        if path == "" or path.startswith("ui."):
+        if path == "" or path.startswith("ui.") or path.startswith("device."):
             self._load_from_config()
+
+
+class PreferencesDialog(QDialog):
+    """Preferences dialog wrapper for tray menu integration."""
+
+    def __init__(
+        self,
+        bridge: ConfigBridge,
+        device_manager: AudioDeviceManager | None = None,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Preferences — Audix")
+        self.resize(540, 520)
+        self.setWindowFlags(self.windowFlags() & ~Qt.WindowType.WindowContextHelpButtonHint)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 16)
+
+        self._panel = PreferencesPanel(bridge, device_manager, self)
+        layout.addWidget(self._panel)
+
+        close_btn = QPushButton("Done")
+        close_btn.setObjectName("SettingsButton")
+        close_btn.setFixedWidth(90)
+        close_btn.clicked.connect(self.accept)
+        layout.addWidget(close_btn, alignment=Qt.AlignmentFlag.AlignRight)

@@ -14,7 +14,9 @@
   "background_audio": {"volume": 1.0},
   "device": {
     "host_api_name": "WASAPI",
-    "failover_poll_ms": 1000
+    "failover_poll_ms": 1000,
+    "saved_input_name": null,
+    "saved_output_name": null
   },
   "dsp": {
     "rnnoise_enabled": false,

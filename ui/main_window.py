@@ -1,7 +1,8 @@
 """Audix main application window — assembles all UI components.
 
 The window owns the lifecycle of the ``AudioEngine``, ``InputDeviceMonitor``,
-the system tray integration, global hotkeys, and the associated audio streams.
+the system tray integration, global hotkeys, hamburger sidebar navigation,
+and the associated audio streams.
 All parameter mutations flow exclusively through ``ConfigBridge`` → ``ConfigManager.set()``
 to respect the COW lock-free contract described in ARCHITECTURE.md §4.2.
 """
@@ -17,7 +18,7 @@ from PyQt6.QtWidgets import (
     QLabel,
     QMainWindow,
     QMessageBox,
-    QPushButton,
+    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -32,13 +33,13 @@ from ui.tray_manager import TrayManager
 from ui.widgets.device_panel import DevicePanel
 from ui.widgets.dsp_rack import DSPRack
 from ui.widgets.master_controls import MasterControls
-from ui.widgets.preferences import PreferencesDialog
+from ui.widgets.preferences import PreferencesDialog, PreferencesPanel
 from ui.widgets.sidebar import RoutingSidebar
 from utils.config import ConfigManager
 
 
 class AudixMainWindow(QMainWindow):
-    """Top-level window: top bar → master bar → sidebar + DSP rack."""
+    """Top-level window: top bar → master bar → hamburger sidebar + stacked central view."""
 
     def __init__(
         self,
@@ -79,7 +80,7 @@ class AudixMainWindow(QMainWindow):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
-        # ── Top Bar (title + preferences + device selection) ──────────
+        # ── Top Bar (title + device selection) ────────────────────────
         top_bar = QFrame()
         top_bar.setObjectName("TopBar")
         top_bar.setFixedHeight(120)
@@ -93,11 +94,6 @@ class AudixMainWindow(QMainWindow):
         title_row.addWidget(app_title)
 
         title_row.addStretch()
-
-        self._prefs_btn = QPushButton("⚙ Preferences")
-        self._prefs_btn.setObjectName("SettingsButton")
-        self._prefs_btn.clicked.connect(self.open_preferences)
-        title_row.addWidget(self._prefs_btn)
 
         self._status = QLabel("Engine: Stopped")
         self._status.setObjectName("StatusLabel")
@@ -120,14 +116,30 @@ class AudixMainWindow(QMainWindow):
         master_lay.addWidget(self._master)
         root.addWidget(master_bar)
 
-        # ── Content Area (sidebar + DSP rack) ─────────────────────────
+        # ── Content Area: Collapsible Sidebar + Stacked Content View ──
         content = QHBoxLayout()
         content.setContentsMargins(0, 0, 0, 0)
         content.setSpacing(0)
+
+        # 1. Sidebar Navigation
         self._sidebar = RoutingSidebar()
+        self._sidebar.page_changed.connect(self._on_navigation_page_changed)
+        self._sidebar.bus_selected.connect(self._on_bus_selected)
         content.addWidget(self._sidebar)
+
+        # 2. Stacked Content Views (0: DSP Rack, 1: Preferences Panel)
+        self._stack = QStackedWidget()
+        self._stack.setObjectName("ContentStack")
+
+        # Page 0: DSP Rack
         self._rack = DSPRack(self._bridge)
-        content.addWidget(self._rack)
+        self._stack.addWidget(self._rack)
+
+        # Page 1: Preferences Panel
+        self._prefs_panel = PreferencesPanel(self._bridge, self._dm)
+        self._stack.addWidget(self._prefs_panel)
+
+        content.addWidget(self._stack, stretch=1)
         root.addLayout(content, stretch=1)
 
         # ── System Tray & Global Hotkeys ──────────────────────────────
@@ -154,6 +166,17 @@ class AudixMainWindow(QMainWindow):
         if app is not None and hasattr(app.styleHints(), "colorSchemeChanged"):
             app.styleHints().colorSchemeChanged.connect(self._on_system_color_scheme_changed)
 
+    # ── Navigation & Page Switching ───────────────────────────────────
+
+    def _on_navigation_page_changed(self, page_index: int) -> None:
+        """Switch stacked central content view between DSP Rack and Preferences."""
+        self._stack.setCurrentIndex(page_index)
+
+    def _on_bus_selected(self, bus_name: str) -> None:
+        """Handle routing bus item selection."""
+        # For now, return to DSP Rack view
+        self._stack.setCurrentIndex(0)
+
     # ── Mute / Unmute Logic ───────────────────────────────────────────
 
     def toggle_mic_mute(self) -> None:
@@ -173,27 +196,24 @@ class AudixMainWindow(QMainWindow):
     # ── Preferences ───────────────────────────────────────────────────
 
     def open_preferences(self) -> None:
-        """Open the Preferences and Settings dialog."""
-        if self._prefs_dialog is None:
-            self._prefs_dialog = PreferencesDialog(self._bridge, self)
-        self._prefs_dialog.show()
-        self._prefs_dialog.raise_()
-        self._prefs_dialog.activateWindow()
+        """Navigate to the Preferences view in the main window."""
+        if not self.isVisible() or self.isMinimized():
+            self.showNormal()
+            self.activateWindow()
+            self.raise_()
+        self._sidebar.select_page(1)
+        self._stack.setCurrentIndex(1)
 
     # ── Theming & Config Changes ──────────────────────────────────────
 
     def _on_system_color_scheme_changed(self) -> None:
         if self._theme_mode == THEME_AUTO:
             apply_theme(self, THEME_AUTO)
-            if self._prefs_dialog is not None:
-                apply_theme(self._prefs_dialog, THEME_AUTO)
 
     def _on_config_changed(self, path: str, value: Any) -> None:
         if path == "ui.theme":
             self._theme_mode = str(value)
             apply_theme(self, self._theme_mode)
-            if self._prefs_dialog is not None:
-                apply_theme(self._prefs_dialog, self._theme_mode)
         elif path == "ui.mute_hotkey":
             self._hotkey_manager.register_hotkey(str(value))
         elif path == "engine.input_gain":

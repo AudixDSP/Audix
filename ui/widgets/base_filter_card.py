@@ -1,18 +1,16 @@
-"""Abstract base class for DSP filter rack cards.
+"""Abstract base class for Windows 11-style collapsible DSP filter rack cards (Accordion).
 
 Every concrete filter card (high-pass, compressor, …) inherits from
-``BaseFilterCard`` and simply declares its parameter sliders via
-``_add_slider``.  The base class handles:
-
-* Header row with title, description, and enable / disable toggle.
-* Config path wiring for the toggle and every slider.
-* External-change reflection (factory reset, CLI mutations, …).
-* A consistent visual card frame for the rack layout.
+``BaseFilterCard`` and declares its parameter sliders via ``_add_slider``.
+The card header is always visible and clickable to expand / collapse the
+underlying parameter container.
 """
 from __future__ import annotations
 
 from typing import Any
 
+from PyQt6.QtCore import QEvent, QObject, Qt, pyqtSignal
+from PyQt6.QtGui import QCursor
 from PyQt6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -27,11 +25,31 @@ from ui.widgets.param_slider import ParamSlider
 from ui.widgets.toggle_switch import ToggleSwitch
 
 
-class BaseFilterCard(QFrame):
-    """Visual rack-card frame for a single DSP filter.
+class CardHeaderWidget(QFrame):
+    """Clickable header bar that emits ``clicked`` when pressed anywhere
+    except its interactive child controls (e.g. ToggleSwitch).
+    """
 
-    Subclasses call ``_add_slider(…)`` in their ``__init__`` for each
-    tunable parameter, then finish with ``load_initial_state()``.
+    clicked = pyqtSignal()
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("CardHeader")
+        self.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.clicked.emit()
+            event.accept()
+        else:
+            super().mousePressEvent(event)
+
+
+class BaseFilterCard(QFrame):
+    """Visual Windows 11-style accordion rack-card frame for a DSP filter.
+
+    The header contains a chevron indicator, title, description, and an
+    enable/disable toggle. Clicking the header expands or collapses the body.
     """
 
     def __init__(
@@ -41,24 +59,36 @@ class BaseFilterCard(QFrame):
         config_prefix: str,
         description: str = "",
         parent: QWidget | None = None,
+        initially_expanded: bool = False,
     ) -> None:
         super().__init__(parent)
         self._bridge = bridge
         self._config_prefix = config_prefix
         self._sliders: dict[str, ParamSlider] = {}
+        self._is_expanded = initially_expanded
 
         self.setObjectName("FilterCard")
         self.setFrameShape(QFrame.Shape.StyledPanel)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
 
         self._main_layout = QVBoxLayout(self)
-        self._main_layout.setContentsMargins(16, 12, 16, 12)
-        self._main_layout.setSpacing(8)
+        self._main_layout.setContentsMargins(12, 10, 12, 10)
+        self._main_layout.setSpacing(6)
 
-        # ── header row ────────────────────────────────────────────────
-        header = QHBoxLayout()
-        header.setSpacing(12)
+        # ── 1. Clickable Header Row ───────────────────────────────────
+        self._header = CardHeaderWidget(self)
+        header_layout = QHBoxLayout(self._header)
+        header_layout.setContentsMargins(8, 6, 8, 6)
+        header_layout.setSpacing(12)
 
+        # Chevron indicator
+        self._chevron = QLabel("▼" if self._is_expanded else "▶")
+        self._chevron.setObjectName("ChevronIcon")
+        self._chevron.setFixedWidth(16)
+        self._chevron.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        header_layout.addWidget(self._chevron)
+
+        # Title and Subtitle Column
         title_col = QVBoxLayout()
         title_col.setSpacing(2)
 
@@ -71,37 +101,60 @@ class BaseFilterCard(QFrame):
             desc.setObjectName("FilterDescription")
             title_col.addWidget(desc)
 
-        header.addLayout(title_col)
-        header.addStretch()
+        header_layout.addLayout(title_col)
+        header_layout.addStretch()
 
+        # Toggle Switch (clicking toggle won't trigger header expansion)
         self._toggle = ToggleSwitch()
-        header.addWidget(self._toggle)
+        self._toggle.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        header_layout.addWidget(self._toggle)
 
-        self._main_layout.addLayout(header)
+        self._header.clicked.connect(self.toggle_expanded)
+        self._main_layout.addWidget(self._header)
 
-        # ── separator ─────────────────────────────────────────────────
-        sep = QFrame()
-        sep.setFrameShape(QFrame.Shape.HLine)
-        sep.setObjectName("CardSeparator")
-        self._main_layout.addWidget(sep)
+        # ── 2. Separator Line ─────────────────────────────────────────
+        self._sep = QFrame()
+        self._sep.setFrameShape(QFrame.Shape.HLine)
+        self._sep.setObjectName("CardSeparator")
+        self._sep.setVisible(self._is_expanded)
+        self._main_layout.addWidget(self._sep)
 
-        # ── body (parameter sliders are appended here) ────────────────
+        # ── 3. Collapsible Body Container ─────────────────────────────
         self._body = QWidget()
+        self._body.setObjectName("CardBody")
         self._body_layout = QVBoxLayout(self._body)
-        self._body_layout.setContentsMargins(0, 4, 0, 0)
-        self._body_layout.setSpacing(4)
+        self._body_layout.setContentsMargins(8, 6, 8, 4)
+        self._body_layout.setSpacing(6)
+        self._body.setVisible(self._is_expanded)
         self._main_layout.addWidget(self._body)
 
-        # ── wiring ────────────────────────────────────────────────────
+        # ── Wiring ────────────────────────────────────────────────────
         self._toggle.toggled_signal.connect(self._on_toggle)
         bridge.config_changed.connect(self._on_config_changed)
 
-    # -- toggle dispatch ----------------------------------------------------
+    # -- Accordion Expansion ------------------------------------------------
+
+    def toggle_expanded(self) -> None:
+        """Toggle between expanded and collapsed states."""
+        self.set_expanded(not self._is_expanded)
+
+    def set_expanded(self, expanded: bool) -> None:
+        """Set expansion state explicitly."""
+        self._is_expanded = expanded
+        self._chevron.setText("▼" if self._is_expanded else "▶")
+        self._sep.setVisible(self._is_expanded)
+        self._body.setVisible(self._is_expanded)
+
+    @property
+    def is_expanded(self) -> bool:
+        return self._is_expanded
+
+    # -- Toggle dispatch ----------------------------------------------------
 
     def _on_toggle(self, enabled: bool) -> None:
         self._bridge.set(f"{self._config_prefix}.enabled", enabled)
 
-    # -- slider helpers (called by subclass __init__) -----------------------
+    # -- Slider helpers -----------------------------------------------------
 
     def _add_slider(
         self,
@@ -126,18 +179,15 @@ class BaseFilterCard(QFrame):
         slider.value_changed.connect(lambda v, p=config_path: self._bridge.set(p, v))
         return slider
 
-    # -- external config change reflection ----------------------------------
+    # -- External config change reflection ----------------------------------
 
     def _on_config_changed(self, path: str, value: Any) -> None:
-        # Full reset (factory defaults restored).
         if path == "":
             self._handle_full_reset(value)
             return
-        # Toggle state.
         if path == f"{self._config_prefix}.enabled":
             self._toggle.set_checked_no_signal(bool(value))
             return
-        # Slider parameter.
         prefix = f"{self._config_prefix}."
         if path.startswith(prefix):
             param = path[len(prefix):]
@@ -157,15 +207,16 @@ class BaseFilterCard(QFrame):
         except (KeyError, TypeError):
             pass
 
-    # -- initial state loader -----------------------------------------------
+    # -- Initial state loader -----------------------------------------------
 
     def load_initial_state(self) -> None:
-        """Read current config values into widgets.  Call at the end of
-        subclass ``__init__``."""
+        """Read current config values into widgets."""
         try:
             keys = self._config_prefix.split(".")
-            self._toggle.set_checked_no_signal(bool(self._bridge.get(*keys, "enabled")))
+            self._toggle.set_checked_no_signal(bool(self._bridge.get(*keys, "enabled", default=False)))
             for param_name, slider in self._sliders.items():
-                slider.set_value(float(self._bridge.get(*keys, param_name)))
+                val = self._bridge.get(*keys, param_name, default=None)
+                if val is not None:
+                    slider.set_value(float(val))
         except (KeyError, TypeError):
             pass

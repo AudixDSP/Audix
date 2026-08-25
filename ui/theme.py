@@ -73,6 +73,11 @@ QDialog {
     color: #e6edf3;
 }
 
+QStackedWidget {
+    background-color: #0d1117;
+    border: none;
+}
+
 /* ── Top Bar ──────────────────────────────────────────────────────────── */
 
 #TopBar {
@@ -187,6 +192,21 @@ QPushButton#SettingsButton:hover {
     border-color: #e94560;
 }
 
+QPushButton#HamburgerButton {
+    background-color: transparent;
+    color: #e6edf3;
+    border: 1px solid #30363d;
+    border-radius: 6px;
+    font-size: 16px;
+    font-weight: bold;
+    padding: 2px;
+}
+
+QPushButton#HamburgerButton:hover {
+    background-color: #21262d;
+    border-color: #e94560;
+}
+
 /* ── Sidebar ──────────────────────────────────────────────────────────── */
 
 #Sidebar {
@@ -210,7 +230,7 @@ QPushButton#SettingsButton:hover {
 }
 
 #BusList::item {
-    padding: 10px 8px;
+    padding: 8px 8px;
     border-radius: 6px;
     margin: 2px 0;
 }
@@ -222,7 +242,7 @@ QPushButton#SettingsButton:hover {
 }
 
 #BusList::item:hover:!selected {
-    background-color: #0d1117;
+    background-color: #21262d;
 }
 
 #SidebarStatus {
@@ -242,7 +262,7 @@ QPushButton#SettingsButton:hover {
     background-color: #0d1117;
 }
 
-/* ── Filter Cards ─────────────────────────────────────────────────────── */
+/* ── Filter Cards (Windows 11 Accordion Style) ────────────────────────── */
 
 #FilterCard {
     background-color: #161b22;
@@ -252,6 +272,21 @@ QPushButton#SettingsButton:hover {
 
 #FilterCard:hover {
     border-color: #484f58;
+}
+
+#CardHeader {
+    background-color: transparent;
+    border-radius: 6px;
+}
+
+#CardHeader:hover {
+    background-color: rgba(255, 255, 255, 0.04);
+}
+
+#ChevronIcon {
+    color: #8b949e;
+    font-size: 11px;
+    font-weight: bold;
 }
 
 #FilterTitle {
@@ -267,7 +302,11 @@ QPushButton#SettingsButton:hover {
 
 #CardSeparator {
     color: #30363d;
-    margin: 4px 0px;
+    margin: 2px 0px;
+}
+
+#CardBody {
+    background-color: transparent;
 }
 
 /* ── Sliders (44 px minimum touch target) ─────────────────────────────── */
@@ -433,6 +472,11 @@ QDialog {
     color: #1f2328;
 }
 
+QStackedWidget {
+    background-color: #f6f8fa;
+    border: none;
+}
+
 /* ── Top Bar ──────────────────────────────────────────────────────────── */
 
 #TopBar {
@@ -547,6 +591,21 @@ QPushButton#SettingsButton:hover {
     border-color: #e94560;
 }
 
+QPushButton#HamburgerButton {
+    background-color: transparent;
+    color: #1f2328;
+    border: 1px solid #d0d7de;
+    border-radius: 6px;
+    font-size: 16px;
+    font-weight: bold;
+    padding: 2px;
+}
+
+QPushButton#HamburgerButton:hover {
+    background-color: #eaeef2;
+    border-color: #e94560;
+}
+
 /* ── Sidebar ──────────────────────────────────────────────────────────── */
 
 #Sidebar {
@@ -570,7 +629,7 @@ QPushButton#SettingsButton:hover {
 }
 
 #BusList::item {
-    padding: 10px 8px;
+    padding: 8px 8px;
     border-radius: 6px;
     margin: 2px 0;
 }
@@ -602,7 +661,7 @@ QPushButton#SettingsButton:hover {
     background-color: #f6f8fa;
 }
 
-/* ── Filter Cards ─────────────────────────────────────────────────────── */
+/* ── Filter Cards (Windows 11 Accordion Style) ────────────────────────── */
 
 #FilterCard {
     background-color: #ffffff;
@@ -612,6 +671,21 @@ QPushButton#SettingsButton:hover {
 
 #FilterCard:hover {
     border-color: #8c959f;
+}
+
+#CardHeader {
+    background-color: transparent;
+    border-radius: 6px;
+}
+
+#CardHeader:hover {
+    background-color: rgba(0, 0, 0, 0.03);
+}
+
+#ChevronIcon {
+    color: #656d76;
+    font-size: 11px;
+    font-weight: bold;
 }
 
 #FilterTitle {
@@ -627,7 +701,11 @@ QPushButton#SettingsButton:hover {
 
 #CardSeparator {
     color: #d0d7de;
-    margin: 4px 0px;
+    margin: 2px 0px;
+}
+
+#CardBody {
+    background-color: transparent;
 }
 
 /* ── Sliders (44 px minimum touch target) ─────────────────────────────── */
