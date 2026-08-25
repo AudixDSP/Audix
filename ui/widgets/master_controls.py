@@ -1,4 +1,4 @@
-"""Master controls: input gain, background-audio volume, sidetone, presets."""
+"""Master controls: input gain, sidetone, force mono, and presets."""
 from __future__ import annotations
 
 from typing import Any
@@ -19,7 +19,7 @@ class MasterControls(QWidget):
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(16)
+        layout.setSpacing(20)
 
         # ── input gain ────────────────────────────────────────────────
         self._gain = ParamSlider(
@@ -31,21 +31,8 @@ class MasterControls(QWidget):
             suffix="×",
             decimals=1,
         )
-        self._gain.setMinimumWidth(280)
+        self._gain.setMinimumWidth(300)
         layout.addWidget(self._gain)
-
-        # ── background audio volume ───────────────────────────────────
-        self._bg_vol = ParamSlider(
-            "BG Volume",
-            0.0,
-            2.0,
-            bridge.get("background_audio", "volume"),
-            step=0.05,
-            suffix="×",
-            decimals=2,
-        )
-        self._bg_vol.setMinimumWidth(250)
-        layout.addWidget(self._bg_vol)
 
         # ── sidetone toggle ───────────────────────────────────────────
         st_col = QVBoxLayout()
@@ -85,9 +72,6 @@ class MasterControls(QWidget):
         self._gain.value_changed.connect(
             lambda v: self._bridge.set("engine.input_gain", v)
         )
-        self._bg_vol.value_changed.connect(
-            lambda v: self._bridge.set("background_audio.volume", v)
-        )
         self._sidetone.toggled_signal.connect(
             lambda v: self._bridge.set("sidetone.enabled", v)
         )
@@ -104,8 +88,6 @@ class MasterControls(QWidget):
             return
         if path == "engine.input_gain":
             self._gain.set_value(float(value))
-        elif path == "background_audio.volume":
-            self._bg_vol.set_value(float(value))
         elif path == "sidetone.enabled":
             self._sidetone.set_checked_no_signal(bool(value))
         elif path == "engine.force_mono":
@@ -115,10 +97,6 @@ class MasterControls(QWidget):
         try:
             self._gain.set_value(float(snapshot["engine"]["input_gain"]))
             self._mono.set_checked_no_signal(bool(snapshot["engine"]["force_mono"]))
-        except (KeyError, TypeError):
-            pass
-        try:
-            self._bg_vol.set_value(float(snapshot["background_audio"]["volume"]))
         except (KeyError, TypeError):
             pass
         try:

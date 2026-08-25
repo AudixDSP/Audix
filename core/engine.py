@@ -19,7 +19,7 @@ from utils.resampler import StreamingResampler
 class AudioEngine:
     """Owns audio transport; DSP remains isolated in :class:`DSPPipeline`."""
 
-    def __init__(self, stream_config: dict, config) -> None:
+    def __init__(self, stream_config: dict, config, background_audio: BackgroundAudioController | None = None) -> None:
         self._logger = get_logger(__name__)
         self._config = config
         self.input_channels, self.output_channels = stream_config["in_channels"], stream_config["out_channels"]
@@ -41,7 +41,11 @@ class AudioEngine:
             1, self._target_rate, self._frame_samples, config,
             RNNoiseFilter(self._frame_samples, config.get("dsp", "rnnoise_enabled"))
         ) for _ in range(max(1, self.channels))]
-        self._background_audio = BackgroundAudioController(self._target_rate, max(1, self.channels))
+        self._owns_background_audio = (background_audio is None)
+        if background_audio is not None:
+            self._background_audio = background_audio
+        else:
+            self._background_audio = BackgroundAudioController(self._target_rate, max(1, self.channels))
         self._background_audio.set_volume(config.get("background_audio", "volume"))
         self._device_manager = AudioDeviceManager(config)
         self._sidetone_monitor = SidetoneMonitor(self._device_manager, config)
@@ -456,8 +460,14 @@ class AudioEngine:
             self._input_stream = None
         for pipeline in self._pipelines:
             pipeline.release()
-        self._background_audio.close()
+        if self._owns_background_audio:
+            self._background_audio.close()
         self._sidetone_monitor.close()
+
+    @property
+    def background_audio(self) -> BackgroundAudioController:
+        return self._background_audio
+
 
 
 # Compatibility for integrations that imported the previous monolithic class.

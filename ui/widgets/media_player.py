@@ -1,0 +1,482 @@
+"""Media Player & Playlist view for mixing background audio with microphone input."""
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+from PyQt6.QtCore import QPoint, QSize, Qt, QTimer
+from PyQt6.QtGui import QCursor, QDragEnterEvent, QDropEvent
+from PyQt6.QtWidgets import (
+    QFileDialog,
+    QFrame,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QPushButton,
+    QScrollArea,
+    QSizePolicy,
+    QSlider,
+    QTableWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+
+from core.background_audio import BackgroundAudioController, RepeatMode
+from ui.config_bridge import ConfigBridge
+from ui.widgets.param_slider import ParamSlider
+
+
+def format_time(seconds: float) -> str:
+    """Format seconds into MM:SS string."""
+    mins = int(seconds) // 60
+    secs = int(seconds) % 60
+    return f"{mins:02d}:{secs:02d}"
+
+
+class PlaylistTable(QTableWidget):
+    """Table widget supporting drag-and-drop file import and row reordering."""
+
+    def __init__(self, on_files_dropped_callback, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._on_files_dropped = on_files_dropped_callback
+        self.setAcceptDrops(True)
+        self.setDragEnabled(True)
+        self.setDragDropMode(QTableWidget.DragDropMode.DragDrop)
+        self.setDefaultDropAction(Qt.DropAction.MoveAction)
+        self.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
+        self.setShowGrid(False)
+        self.setObjectName("PlaylistTable")
+        self.setAlternatingRowColors(False)
+        self.verticalHeader().setVisible(False)
+
+    def dragEnterEvent(self, event: QDragEnterEvent) -> None:  # noqa: N802
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+        else:
+            super().dragEnterEvent(event)
+
+    def dragMoveEvent(self, event) -> None:  # noqa: N802
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+        else:
+            super().dragMoveEvent(event)
+
+    def dropEvent(self, event: QDropEvent) -> None:  # noqa: N802
+        if event.mimeData().hasUrls():
+            paths = []
+            for url in event.mimeData().urls():
+                p = Path(url.toLocalFile())
+                if p.suffix.lower() in (".wav", ".mp3", ".flac", ".ogg", ".aiff", ".aif", ".m4a", ".aac"):
+                    paths.append(str(p))
+            if paths:
+                self._on_files_dropped(paths)
+                event.acceptProposedAction()
+                return
+        super().dropEvent(event)
+
+
+class MediaPlayerPanel(QWidget):
+    """Full-featured Media Player and Playlist view."""
+
+    def __init__(
+        self,
+        bridge: ConfigBridge,
+        controller: BackgroundAudioController,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._bridge = bridge
+        self._controller = controller
+        self._is_seeking = False
+
+        self._setup_ui()
+
+        # Connect callbacks
+        self._controller.subscribe_playlist_changed(self._on_playlist_changed)
+        self._controller.subscribe_track_changed(self._on_track_changed)
+        self._bridge.config_changed.connect(self._on_config_changed)
+
+        # Periodic UI update timer for seek bar & time readout
+        self._timer = QTimer(self)
+        self._timer.setInterval(80)  # ~12 fps smooth update
+        self._timer.timeout.connect(self._on_tick)
+        self._timer.start()
+
+        self._refresh_playlist_table()
+
+    def _setup_ui(self) -> None:
+        outer_layout = QVBoxLayout(self)
+        outer_layout.setContentsMargins(0, 0, 0, 0)
+
+        scroll = QScrollArea(self)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setObjectName("RackContainer")
+
+        container = QWidget()
+        container.setObjectName("RackContainer")
+        main_layout = QVBoxLayout(container)
+        main_layout.setContentsMargins(24, 20, 24, 20)
+        main_layout.setSpacing(16)
+
+        # ── 1. Page Header ────────────────────────────────────────────
+        header_row = QVBoxLayout()
+        header_row.setSpacing(4)
+        title_lbl = QLabel("Media Player & Background Audio")
+        title_lbl.setStyleSheet("font-size: 20px; font-weight: 800; color: #e6edf3;")
+        header_row.addWidget(title_lbl)
+
+        desc_lbl = QLabel("Mix background music and sound effects seamlessly into your live microphone broadcast.")
+        desc_lbl.setStyleSheet("color: #8b949e; font-size: 12px;")
+        header_row.addWidget(desc_lbl)
+        main_layout.addLayout(header_row)
+
+        # ── 2. Now Playing & Transport Card ───────────────────────────
+        self._now_playing_card = QFrame()
+        self._now_playing_card.setObjectName("FilterCard")
+        card_layout = QVBoxLayout(self._now_playing_card)
+        card_layout.setContentsMargins(20, 16, 20, 16)
+        card_layout.setSpacing(12)
+
+        # Track Info Row
+        info_row = QHBoxLayout()
+        track_info_col = QVBoxLayout()
+        track_info_col.setSpacing(2)
+
+        self._track_title = QLabel("No track selected")
+        self._track_title.setObjectName("FilterTitle")
+        self._track_title.setStyleSheet("font-size: 16px; font-weight: 700;")
+        track_info_col.addWidget(self._track_title)
+
+        self._track_meta = QLabel("Add audio files to the playlist below to begin.")
+        self._track_meta.setStyleSheet("color: #8b949e; font-size: 11px;")
+        track_info_col.addWidget(self._track_meta)
+        info_row.addLayout(track_info_col)
+        info_row.addStretch()
+
+        self._track_count_lbl = QLabel("0 tracks")
+        self._track_count_lbl.setStyleSheet("color: #8b949e; font-size: 12px; font-weight: 600;")
+        info_row.addWidget(self._track_count_lbl)
+        card_layout.addLayout(info_row)
+
+        # Progress / Seek Bar Row
+        seek_row = QHBoxLayout()
+        seek_row.setSpacing(10)
+
+        self._time_elapsed_lbl = QLabel("00:00")
+        self._time_elapsed_lbl.setStyleSheet("color: #8b949e; font-size: 11px; font-weight: 600; min-width: 36px;")
+        seek_row.addWidget(self._time_elapsed_lbl)
+
+        self._seek_slider = QSlider(Qt.Orientation.Horizontal)
+        self._seek_slider.setObjectName("ProgressSlider")
+        self._seek_slider.setRange(0, 1000)
+        self._seek_slider.setValue(0)
+        self._seek_slider.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self._seek_slider.sliderPressed.connect(self._on_seek_pressed)
+        self._seek_slider.sliderReleased.connect(self._on_seek_released)
+        seek_row.addWidget(self._seek_slider, stretch=1)
+
+        self._time_total_lbl = QLabel("00:00")
+        self._time_total_lbl.setStyleSheet("color: #8b949e; font-size: 11px; font-weight: 600; min-width: 36px;")
+        seek_row.addWidget(self._time_total_lbl)
+        card_layout.addLayout(seek_row)
+
+        # Transport Buttons & Volume Row
+        controls_row = QHBoxLayout()
+        controls_row.setSpacing(12)
+
+        # Repeat Button
+        self._repeat_btn = QPushButton("🔁 Off")
+        self._repeat_btn.setObjectName("SettingsButton")
+        self._repeat_btn.setToolTip("Repeat Mode: Off / All / One")
+        self._repeat_btn.clicked.connect(self._on_toggle_repeat)
+        controls_row.addWidget(self._repeat_btn)
+
+        # Shuffle Button
+        self._shuffle_btn = QPushButton("🔀 Shuffle")
+        self._shuffle_btn.setObjectName("SettingsButton")
+        self._shuffle_btn.setToolTip("Toggle Shuffle Mode")
+        self._shuffle_btn.clicked.connect(self._on_toggle_shuffle)
+        controls_row.addWidget(self._shuffle_btn)
+
+        controls_row.addStretch()
+
+        # Previous Track
+        self._prev_btn = QPushButton("⏮")
+        self._prev_btn.setObjectName("SettingsButton")
+        self._prev_btn.setFixedSize(40, 40)
+        self._prev_btn.setToolTip("Previous Track")
+        self._prev_btn.clicked.connect(self._controller.previous_track)
+        controls_row.addWidget(self._prev_btn)
+
+        # Play / Pause (Primary Prominent Button)
+        self._play_btn = QPushButton("▶")
+        self._play_btn.setObjectName("StartButton")
+        self._play_btn.setFixedSize(50, 44)
+        self._play_btn.setStyleSheet("font-size: 18px; font-weight: bold;")
+        self._play_btn.setToolTip("Play / Pause")
+        self._play_btn.clicked.connect(self._on_play_clicked)
+        controls_row.addWidget(self._play_btn)
+
+        # Stop
+        self._stop_btn = QPushButton("⏹")
+        self._stop_btn.setObjectName("SettingsButton")
+        self._stop_btn.setFixedSize(40, 40)
+        self._stop_btn.setToolTip("Stop Playback")
+        self._stop_btn.clicked.connect(self._controller.stop)
+        controls_row.addWidget(self._stop_btn)
+
+        # Next Track
+        self._next_btn = QPushButton("⏭")
+        self._next_btn.setObjectName("SettingsButton")
+        self._next_btn.setFixedSize(40, 40)
+        self._next_btn.setToolTip("Next Track")
+        self._next_btn.clicked.connect(self._controller.next_track)
+        controls_row.addWidget(self._next_btn)
+
+        controls_row.addStretch()
+
+        # Background Audio Volume Slider (Relocated from Top Bar)
+        vol_col = QVBoxLayout()
+        vol_col.setSpacing(2)
+        self._vol_slider = ParamSlider(
+            "BG Mix Volume",
+            0.0,
+            2.0,
+            self._bridge.get("background_audio", "volume", default=1.0),
+            step=0.05,
+            suffix="×",
+            decimals=2,
+        )
+        self._vol_slider.setMinimumWidth(240)
+        self._vol_slider.value_changed.connect(
+            lambda v: self._bridge.set("background_audio.volume", v)
+        )
+        vol_col.addWidget(self._vol_slider)
+        controls_row.addLayout(vol_col)
+
+        card_layout.addLayout(controls_row)
+        main_layout.addWidget(self._now_playing_card)
+
+        # ── 3. Playlist Toolbar ───────────────────────────────────────
+        tb_row = QHBoxLayout()
+        tb_row.setSpacing(8)
+
+        self._add_files_btn = QPushButton("➕ Add Audio Files...")
+        self._add_files_btn.setObjectName("SettingsButton")
+        self._add_files_btn.clicked.connect(self._on_add_files)
+        tb_row.addWidget(self._add_files_btn)
+
+        self._remove_btn = QPushButton("🗑 Remove")
+        self._remove_btn.setObjectName("SettingsButton")
+        self._remove_btn.clicked.connect(self._on_remove_selected)
+        tb_row.addWidget(self._remove_btn)
+
+        self._move_up_btn = QPushButton("⬆ Move Up")
+        self._move_up_btn.setObjectName("SettingsButton")
+        self._move_up_btn.clicked.connect(self._on_move_up)
+        tb_row.addWidget(self._move_up_btn)
+
+        self._move_down_btn = QPushButton("⬇ Move Down")
+        self._move_down_btn.setObjectName("SettingsButton")
+        self._move_down_btn.clicked.connect(self._on_move_down)
+        tb_row.addWidget(self._move_down_btn)
+
+        tb_row.addStretch()
+
+        self._clear_btn = QPushButton("❌ Clear Playlist")
+        self._clear_btn.setObjectName("SettingsButton")
+        self._clear_btn.clicked.connect(self._controller.clear_playlist)
+        tb_row.addWidget(self._clear_btn)
+
+        main_layout.addLayout(tb_row)
+
+        # ── 4. Playlist Table ─────────────────────────────────────────
+        self._table = PlaylistTable(self._on_files_dropped, self)
+        self._table.setColumnCount(4)
+        self._table.setHorizontalHeaderLabels(["Status", "#", "Title", "Duration"])
+        self._table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
+        self._table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Fixed)
+        self._table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        self._table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Fixed)
+        self._table.setColumnWidth(0, 50)
+        self._table.setColumnWidth(1, 40)
+        self._table.setColumnWidth(3, 80)
+        self._table.setMinimumHeight(280)
+        self._table.cellDoubleClicked.connect(self._on_cell_double_clicked)
+        main_layout.addWidget(self._table, stretch=1)
+
+        scroll.setWidget(container)
+        outer_layout.addWidget(scroll)
+
+    # -- Playback & Transport Callbacks -------------------------------------
+
+    def _on_play_clicked(self) -> None:
+        self._controller.toggle_play_pause()
+
+    def _on_toggle_repeat(self) -> None:
+        mode = self._controller.repeat_mode
+        if mode == RepeatMode.OFF:
+            new_mode = RepeatMode.ALL
+            self._repeat_btn.setText("🔁 All")
+        elif mode == RepeatMode.ALL:
+            new_mode = RepeatMode.ONE
+            self._repeat_btn.setText("🔂 One")
+        else:
+            new_mode = RepeatMode.OFF
+            self._repeat_btn.setText("🔁 Off")
+        self._controller.set_repeat_mode(new_mode)
+
+    def _on_toggle_shuffle(self) -> None:
+        new_shuffle = not self._controller.is_shuffle
+        self._controller.set_shuffle(new_shuffle)
+        if new_shuffle:
+            self._shuffle_btn.setText("🔀 On")
+        else:
+            self._shuffle_btn.setText("🔀 Off")
+
+    def _on_seek_pressed(self) -> None:
+        self._is_seeking = True
+
+    def _on_seek_released(self) -> None:
+        if self._controller.current_track:
+            fraction = self._seek_slider.value() / 1000.0
+            target_sec = fraction * self._controller.current_track.duration_seconds
+            self._controller.seek(target_sec)
+        self._is_seeking = False
+
+    # -- Playlist Actions ---------------------------------------------------
+
+    def _on_add_files(self) -> None:
+        files, _ = QFileDialog.getOpenFileNames(
+            self,
+            "Select Audio Files",
+            "",
+            "Audio Files (*.wav *.mp3 *.flac *.ogg *.aiff *.aif *.m4a *.aac);;All Files (*.*)",
+        )
+        if files:
+            self._on_files_dropped(files)
+
+    def _on_files_dropped(self, paths: list[str]) -> None:
+        for p in paths:
+            self._controller.enqueue_file(p, play_when_ready=False)
+
+    def _on_remove_selected(self) -> None:
+        row = self._table.currentRow()
+        if row >= 0:
+            self._controller.remove_track(row)
+
+    def _on_move_up(self) -> None:
+        row = self._table.currentRow()
+        if row > 0:
+            self._controller.move_track(row, row - 1)
+            self._table.setCurrentCell(row - 1, 2)
+
+    def _on_move_down(self) -> None:
+        row = self._table.currentRow()
+        if 0 <= row < self._table.rowCount() - 1:
+            self._controller.move_track(row, row + 1)
+            self._table.setCurrentCell(row + 1, 2)
+
+    def _on_cell_double_clicked(self, row: int, column: int) -> None:
+        self._controller.play(row)
+
+    # -- UI Refresh & Timer Tick --------------------------------------------
+
+    def _on_tick(self) -> None:
+        status = self._controller.get_playback_status()
+
+        # Update Play/Pause button
+        if status["is_playing"]:
+            self._play_btn.setText("⏸")
+        else:
+            self._play_btn.setText("▶")
+
+        # Update Track info
+        self._track_title.setText(status["title"])
+        curr_idx = status["current_index"]
+        total = status["playlist_count"]
+        if curr_idx >= 0 and total > 0:
+            self._track_meta.setText(f"Track {curr_idx + 1} of {total}")
+        else:
+            self._track_meta.setText("Playlist is empty" if total == 0 else "Ready")
+        self._track_count_lbl.setText(f"{total} track{'s' if total != 1 else ''}")
+
+        # Update progress and time labels
+        pos = status["position_seconds"]
+        dur = status["duration_seconds"]
+        self._time_elapsed_lbl.setText(format_time(pos))
+        self._time_total_lbl.setText(format_time(dur))
+
+        if not self._is_seeking and dur > 0.0:
+            slider_val = int((pos / dur) * 1000)
+            self._seek_slider.setValue(slider_val)
+        elif dur <= 0.0:
+            self._seek_slider.setValue(0)
+
+        # Update active row status in table
+        for r in range(self._table.rowCount()):
+            status_item = self._table.item(r, 0)
+            if status_item is not None:
+                if r == curr_idx and status["is_playing"]:
+                    status_item.setText("▶")
+                elif r == curr_idx and status["is_paused"]:
+                    status_item.setText("⏸")
+                else:
+                    status_item.setText("")
+
+    def _on_playlist_changed(self) -> None:
+        self._refresh_playlist_table()
+
+    def _on_track_changed(self, index: int) -> None:
+        if 0 <= index < self._table.rowCount():
+            self._table.setCurrentCell(index, 2)
+
+    def _refresh_playlist_table(self) -> None:
+        playlist = self._controller.playlist
+        curr_idx = self._controller.current_index
+        is_playing = self._controller.is_playing
+
+        self._table.setRowCount(len(playlist))
+        for i, track in enumerate(playlist):
+            # Status icon
+            status_text = "▶" if (i == curr_idx and is_playing) else ""
+            status_item = QTableWidgetItem(status_text)
+            status_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            status_item.setFlags(status_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+            self._table.setItem(i, 0, status_item)
+
+            # Number
+            num_item = QTableWidgetItem(str(i + 1))
+            num_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            num_item.setFlags(num_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+            self._table.setItem(i, 1, num_item)
+
+            # Title
+            title_item = QTableWidgetItem(track.title)
+            title_item.setToolTip(str(track.path))
+            title_item.setFlags(title_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+            self._table.setItem(i, 2, title_item)
+
+            # Duration
+            dur_item = QTableWidgetItem(format_time(track.duration_seconds))
+            dur_item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            dur_item.setFlags(dur_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+            self._table.setItem(i, 3, dur_item)
+
+        if 0 <= curr_idx < len(playlist):
+            self._table.setCurrentCell(curr_idx, 2)
+
+    def _on_config_changed(self, path: str, value: Any) -> None:
+        if path == "background_audio.volume":
+            self._vol_slider.set_value(float(value))
+            self._controller.set_volume(float(value))
+        elif path == "":
+            try:
+                vol = float(value["background_audio"]["volume"])
+                self._vol_slider.set_value(vol)
+                self._controller.set_volume(vol)
+            except (KeyError, TypeError):
+                pass

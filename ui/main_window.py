@@ -2,7 +2,7 @@
 
 The window owns the lifecycle of the ``AudioEngine``, ``InputDeviceMonitor``,
 the system tray integration, global hotkeys, hamburger sidebar navigation,
-and the associated audio streams.
+the background media player, and the associated audio streams.
 All parameter mutations flow exclusively through ``ConfigBridge`` → ``ConfigManager.set()``
 to respect the COW lock-free contract described in ARCHITECTURE.md §4.2.
 """
@@ -23,6 +23,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from core.background_audio import BackgroundAudioController
 from core.device_mgr import AudioDeviceManager
 from core.device_monitor import InputDeviceMonitor
 from core.engine import AudioEngine
@@ -33,13 +34,14 @@ from ui.tray_manager import TrayManager
 from ui.widgets.device_panel import DevicePanel
 from ui.widgets.dsp_rack import DSPRack
 from ui.widgets.master_controls import MasterControls
+from ui.widgets.media_player import MediaPlayerPanel
 from ui.widgets.preferences import PreferencesDialog, PreferencesPanel
 from ui.widgets.sidebar import RoutingSidebar
 from utils.config import ConfigManager
 
 
 class AudixMainWindow(QMainWindow):
-    """Top-level window: top bar → master bar → hamburger sidebar + stacked central view."""
+    """Top-level window: top bar → master bar → hamburger sidebar + stacked central views."""
 
     def __init__(
         self,
@@ -50,6 +52,11 @@ class AudixMainWindow(QMainWindow):
         self._config = config
         self._dm = device_manager
         self._bridge = ConfigBridge(config, self)
+
+        # Background Audio & Playlist Controller (persists across engine restarts)
+        self._bg_audio = BackgroundAudioController(target_rate=48000, channels=2)
+        initial_bg_vol = float(self._bridge.get("background_audio", "volume", default=1.0))
+        self._bg_audio.set_volume(initial_bg_vol)
 
         # Lifecycle & state flags
         self._is_quitting = False
@@ -116,7 +123,7 @@ class AudixMainWindow(QMainWindow):
         master_lay.addWidget(self._master)
         root.addWidget(master_bar)
 
-        # ── Content Area: Collapsible Sidebar + Stacked Content View ──
+        # ── Content Area: Collapsible Sidebar + Stacked Content Views ──
         content = QHBoxLayout()
         content.setContentsMargins(0, 0, 0, 0)
         content.setSpacing(0)
@@ -127,7 +134,7 @@ class AudixMainWindow(QMainWindow):
         self._sidebar.bus_selected.connect(self._on_bus_selected)
         content.addWidget(self._sidebar)
 
-        # 2. Stacked Content Views (0: DSP Rack, 1: Preferences Panel)
+        # 2. Stacked Content Views (0: DSP Rack, 1: Media Player, 2: Preferences)
         self._stack = QStackedWidget()
         self._stack.setObjectName("ContentStack")
 
@@ -135,7 +142,11 @@ class AudixMainWindow(QMainWindow):
         self._rack = DSPRack(self._bridge)
         self._stack.addWidget(self._rack)
 
-        # Page 1: Preferences Panel
+        # Page 1: Media Player Panel
+        self._media_player = MediaPlayerPanel(self._bridge, self._bg_audio)
+        self._stack.addWidget(self._media_player)
+
+        # Page 2: Preferences Panel
         self._prefs_panel = PreferencesPanel(self._bridge, self._dm)
         self._stack.addWidget(self._prefs_panel)
 
@@ -169,12 +180,11 @@ class AudixMainWindow(QMainWindow):
     # ── Navigation & Page Switching ───────────────────────────────────
 
     def _on_navigation_page_changed(self, page_index: int) -> None:
-        """Switch stacked central content view between DSP Rack and Preferences."""
+        """Switch stacked central content view between DSP Rack, Media Player, and Preferences."""
         self._stack.setCurrentIndex(page_index)
 
     def _on_bus_selected(self, bus_name: str) -> None:
         """Handle routing bus item selection."""
-        # For now, return to DSP Rack view
         self._stack.setCurrentIndex(0)
 
     # ── Mute / Unmute Logic ───────────────────────────────────────────
@@ -201,8 +211,8 @@ class AudixMainWindow(QMainWindow):
             self.showNormal()
             self.activateWindow()
             self.raise_()
-        self._sidebar.select_page(1)
-        self._stack.setCurrentIndex(1)
+        self._sidebar.select_page(2)
+        self._stack.setCurrentIndex(2)
 
     # ── Theming & Config Changes ──────────────────────────────────────
 
@@ -221,6 +231,8 @@ class AudixMainWindow(QMainWindow):
             self._tray_manager.update_mute_state(is_muted)
             if not is_muted:
                 self._pre_mute_gain = float(value)
+        elif path == "background_audio.volume":
+            self._bg_audio.set_volume(float(value))
 
     # ── Window Visibility & System Tray Handling ──────────────────────
 
@@ -252,7 +264,8 @@ class AudixMainWindow(QMainWindow):
             frame_ms = self._config.get("audio", "frame_ms")
             sc = self._dm.get_stream_config(input_dev, output_dev, frame_ms)
 
-            self._engine = AudioEngine(sc, self._config)
+            # Pass the persistent BackgroundAudioController to the engine
+            self._engine = AudioEngine(sc, self._config, background_audio=self._bg_audio)
 
             self._monitor = InputDeviceMonitor(
                 self._dm,
@@ -356,6 +369,7 @@ class AudixMainWindow(QMainWindow):
         if self._hotkey_manager:
             self._hotkey_manager.close()
         self._stop_engine()
+        self._bg_audio.close()
         if self._tray_manager:
             self._tray_manager.hide()
         self._config.close()

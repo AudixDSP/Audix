@@ -309,6 +309,44 @@ QPushButton#HamburgerButton:hover {
     background-color: transparent;
 }
 
+/* ── Playlist & Tables ────────────────────────────────────────────────── */
+
+QTableWidget {
+    background-color: #161b22;
+    color: #e6edf3;
+    border: 1px solid #30363d;
+    border-radius: 8px;
+    gridline-color: transparent;
+    selection-background-color: #1c2333;
+    selection-color: #e94560;
+    outline: none;
+}
+
+QTableWidget::item {
+    padding: 6px 8px;
+    border-bottom: 1px solid #21262d;
+}
+
+QTableWidget::item:selected {
+    background-color: #1c2333;
+    color: #e94560;
+    font-weight: 600;
+}
+
+QTableWidget::item:hover:!selected {
+    background-color: #21262d;
+}
+
+QHeaderView::section {
+    background-color: #131921;
+    color: #8b949e;
+    font-weight: 700;
+    font-size: 11px;
+    border: none;
+    border-bottom: 1px solid #30363d;
+    padding: 6px 8px;
+}
+
 /* ── Sliders (44 px minimum touch target) ─────────────────────────────── */
 
 QSlider::groove:horizontal {
@@ -706,6 +744,44 @@ QPushButton#HamburgerButton:hover {
 
 #CardBody {
     background-color: transparent;
+}
+
+/* ── Playlist & Tables ────────────────────────────────────────────────── */
+
+QTableWidget {
+    background-color: #ffffff;
+    color: #1f2328;
+    border: 1px solid #d0d7de;
+    border-radius: 8px;
+    gridline-color: transparent;
+    selection-background-color: #ffebe9;
+    selection-color: #e94560;
+    outline: none;
+}
+
+QTableWidget::item {
+    padding: 6px 8px;
+    border-bottom: 1px solid #f0f2f5;
+}
+
+QTableWidget::item:selected {
+    background-color: #ffebe9;
+    color: #e94560;
+    font-weight: 600;
+}
+
+QTableWidget::item:hover:!selected {
+    background-color: #f6f8fa;
+}
+
+QHeaderView::section {
+    background-color: #f0f2f5;
+    color: #656d76;
+    font-weight: 700;
+    font-size: 11px;
+    border: none;
+    border-bottom: 1px solid #d0d7de;
+    padding: 6px 8px;
 }
 
 /* ── Sliders (44 px minimum touch target) ─────────────────────────────── */
