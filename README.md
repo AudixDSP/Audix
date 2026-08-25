@@ -8,7 +8,11 @@ Audix is a high-performance, real-time audio processing engine built in Python. 
 
 - **Fixed Canonical Processing:** Operates strictly on 48.0 kHz, 32-bit floating-point, 10 ms audio frames (480 samples per frame).
 - **Modular DSP Pipeline:** Extensible filter chain including High-Pass Filter, Transient Removal, Smart Noise Gate, RNNoise AI Noise Suppression, De-Esser, RMS Compressor, Auto Gain Control (AGC), and Soft Limiter.
-- **Background Audio Mixing:** Load an audio file (`/lm "<path>"` in the CLI) and mix it directly into the processed microphone signal before it reaches the output device; `/lms` stops playback.
+- **Input Gain & Background Audio Isolation:** Independent microphone input gain control with click-free linear ramping (`+`/`-`), isolated from background audio mixing.
+- **Background Audio Mixing:** Load an audio file (`/lm "<path>"` in the CLI) and mix it additively into the microphone signal before output; `/lms` stops playback.
+- **Live Sidetone Monitoring:** Listen to the fully-mixed audio live on a dedicated or default output device with `/sidetone`, managed lazily on a non-blocking worker thread.
+- **Runtime Input Device Failover:** Dedicated monitor daemon detects disconnects and stream errors, automatically failing over to backup devices and restoring primary hardware upon recovery.
+- **Unified Slash Commands:** Intuitive command dispatch (`/mono`, `/rnnoise`, `/sidetone`, `/reset`, etc.) with interactive `/help` reference toggle.
 - **Two-Layer Configuration:** Immutable baseline (`config-default.json`) combined with platform-specific user overrides (`config.json`).
 - **Thread-Safe Factory Reset:** Synchronously restores in-memory settings to bundled defaults while asynchronously clearing user overrides via a dedicated persistence worker thread.
 - **Zero-Allocation Callbacks:** Audio callbacks operate lock-free without heap allocations to prevent buffer underruns and crackling.
@@ -23,7 +27,10 @@ Audix System Topology
 ├── core/                  # Audio Hardware Callbacks & Transport Engine
 │   ├── engine.py          # Processing Loop, Resampling & Bus Routing
 │   ├── buffer.py          # Bounded Lock-Free Frame Queues
-│   └── device_mgr.py      # sounddevice Driver Interface
+│   ├── device_mgr.py      # sounddevice Driver Interface
+│   ├── device_monitor.py  # Runtime Input Device Failover Monitor
+│   ├── background_audio.py# Background Music Loader & Tier-2 Mixer
+│   └── sidetone.py        # Lazy Sidetone Monitoring Output Stream
 ├── dsp/                   # Signal Processing Pipeline
 │   ├── base_filter.py     # Base Contracts for DSP Nodes
 │   ├── pipeline.py        # Sequential Filter Execution

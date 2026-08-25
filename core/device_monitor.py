@@ -73,10 +73,6 @@ class InputDeviceMonitor:
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
 
-        # If engine already has an input stream, attach the finished callback
-        if self._engine.input_stream is not None:
-            self._attach_finished_callback(self._engine.input_stream)
-
     @property
     def state(self) -> DeviceState:
         return self._state
@@ -107,17 +103,6 @@ class InputDeviceMonitor:
         Strictly lock-free and zero-allocation: sets the failure flag only.
         """
         self._stream_failed.set()
-
-    def _attach_finished_callback(self, stream) -> None:
-        if hasattr(stream, "_ptr") and stream._ptr:
-            try:
-                def finished_wrapper(_):
-                    self.on_stream_finished()
-
-                stream._finished_callback = sd._ffi.callback("PaStreamFinishedCallback", finished_wrapper)
-                sd._check(sd._lib.Pa_SetStreamFinishedCallback(stream._ptr, stream._finished_callback))
-            except Exception as exc:
-                self._logger.debug(f"Could not attach finished callback to existing stream: {exc}")
 
     def start(self) -> None:
         if self._thread is None:

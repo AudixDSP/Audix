@@ -45,8 +45,6 @@ class AudioEngine:
         self._background_audio.set_volume(config.get("background_audio", "volume"))
         self._device_manager = AudioDeviceManager(config)
         self._sidetone_monitor = SidetoneMonitor(self._device_manager, config)
-        if config.get("sidetone", "enabled"):
-            self._sidetone_monitor.enable(config.get("sidetone", "device_index"))
         converter = config.get("audio", "resampler_converter")
         self._input_resampler = StreamingResampler(self.channels or 1, converter)
         self._output_resampler = StreamingResampler(self.channels or 1, converter)

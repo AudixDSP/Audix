@@ -195,6 +195,16 @@ class TestSidetoneEngineIntegration(unittest.TestCase):
         passed_frame = self.engine.sidetone_monitor.push_frame.call_args[0][0]
         np.testing.assert_allclose(passed_frame, 0.7, rtol=1e-5)
 
+    def test_sidetone_not_auto_enabled_at_startup_even_if_config_true(self):
+        # Set sidetone.enabled = True in config prior to constructing a new engine
+        self.config.set("sidetone.enabled", True)
+        engine2 = AudioEngine(self.stream_config, self.config)
+        try:
+            # Immediately after construction, sidetone monitor must remain disabled
+            self.assertFalse(engine2.sidetone_monitor.is_enabled)
+        finally:
+            engine2.stop()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -48,7 +48,7 @@ The engine is partitioned into logical domains with strict rules governing state
 
 | Domain / Layer | Core Responsibilities | Explicit Architectural Constraints |
 | --- | --- | --- |
-| **Core Architecture (`core/`)** | Manages Tier-1 audio context bindings, Tier-2 processing lifecycle, hardware stream synchronization, resampler object management, post-DSP mixing, per-channel filter dispatch, and multi-bus routing. | Resampling and buffer framing logic managed by `core/` must execute strictly within the Tier-2 processing thread context. `core/` must not perform unbounded work in Tier-1, acquire blocking locks on Tier-2, couple directly to UI frameworks, or hardcode specific filter algorithms. |
+| **Core Architecture (`core/`)** | Manages Tier-1 audio context bindings, Tier-2 processing lifecycle, hardware stream synchronization, runtime device failover (`core/device_monitor.py`), resampler object management, input gain scaling, post-DSP auxiliary mixing (`core/background_audio.py`), sidetone monitoring (`core/sidetone.py`), per-channel filter dispatch, and multi-bus routing. | Resampling and buffer framing logic managed by `core/` must execute strictly within the Tier-2 processing thread context. `core/` must not perform unbounded work in Tier-1, acquire blocking locks on Tier-2, couple directly to UI frameworks, or hardcode specific filter algorithms. |
 | **DSP Framework (`dsp/`)** | Implements signal transformations conforming to the abstract filter contract on 480-sample canonical frames within Tier-2. | Forbidden from directly accessing audio hardware drivers, performing file system operations, acquiring thread locks, or maintaining GUI/application UI state. |
 | **Presentation / Control (`ui/` / `api`)** | Handles user interface rendering, system telemetry visualization, and dispatches configuration updates via Copy-On-Write mutations. | Strictly prohibited from directly touching audio frame queues or executing code within audio thread contexts. |
 | **Utilities & Persistence (`utils/`)** | Provides background configuration persistence, structured logging, resampler resource wrappers, and system diagnostics. | Must not retain cross-request state outside designated configuration management systems or mutate active audio buffers. |
@@ -82,7 +82,15 @@ Audio data propagates sequentially through a unidirectional processing pipeline:
   └── Peak Limiter
         │
         ▼
-[Post-DSP Auxiliary Audio Summation] (Zero-allocation mixing)
+[Microphone Input Gain] (Linear ramp across canonical frame)
+        │
+        ▼
+[Post-DSP Auxiliary Audio Summation] (core/background_audio.py - zero-allocation mix)
+        │
+        ├───► [Sidetone Monitoring Tap] ──► [SPSC Sidetone Queue] ──► [Tier-1 Sidetone Output]
+        │     (core/sidetone.py, non-blocking push before output resampler)
+        ▼
+[Main Output Resampling] (if output device rate != 48kHz)
         │
         ▼
 [Multi-Bus Router & Downmixing]
@@ -94,11 +102,7 @@ Audio data propagates sequentially through a unidirectional processing pipeline:
 [Hardware / Output Drivers]
 ```
 
-Background music mixing (§ "Post-DSP Auxiliary Audio Summation" above) is
-implemented in `core/background_audio.py`. File decoding runs on a dedicated
-non-real-time worker thread; the Tier-2 processing thread owns the playback
-cursor and performs the zero-allocation additive mix, consuming newly loaded
-tracks via the same Event-based handoff used for state resets (§4.1).
+Microphone input gain is applied directly to processed microphone frames via a linear ramp across the canonical frame immediately before post-DSP auxiliary audio summation. Background music mixing (`core/background_audio.py`) additively sums decoded audio into the frame in place, maintaining complete volume independence between microphone gain and background audio level. Sidetone monitoring (`core/sidetone.py`) taps this fully mixed canonical frame prior to main-output resampling. File decoding runs on a dedicated non-real-time worker thread; the Tier-2 processing thread owns the playback cursor and performs the zero-allocation additive mix, consuming newly loaded tracks via the same Event-based handoff used for state resets (§4.1).
 
 ---
 
@@ -224,10 +228,9 @@ A DSP module is approved for integration into the Audix framework only if it sat
 ## 8. Multi-Bus Routing & Endpoint Architecture
 
 * **Channel Downmixing:** Non-matching physical channel counts are converted to canonical formats using standardized downmix matrices prior to pipeline ingestion.
-* * **Isolated Multi-Channel Processing:** Multi-channel layouts maintain 
-  independent filter state instances per channel to preserve adaptive 
-  filter parameters and gain tracking.
+* **Isolated Multi-Channel Processing:** Multi-channel layouts maintain independent filter state instances per channel to preserve adaptive filter parameters and gain tracking.
 * **Output Bus Backpressure Isolation:** Each destination output queue manages localized backpressure. Overflow on a stalled output device drops frames locally, isolating other active output destinations and the core audio pipeline from blocking stalls.
+* **Sidetone Monitoring Bus:** An independent, optional secondary output endpoint (`core/sidetone.py`). Conforming to §10, device resolution and stream opening are deferred lazily until explicit user activation. Operating on a dedicated background worker thread with a condition-variable mailbox, it receives post-mix canonical frames via non-blocking boundary queue insertion and performs local resampling if needed, ensuring monitoring stalls or device errors never impact the main audio pipeline.
 
 ---
 
@@ -249,10 +252,10 @@ A DSP module is approved for integration into the Audix framework only if it sat
   the application must abort with a structured error rather than 
   silently entering an unverified fallback mode. Dependencies for 
   optional, disabled-by-default features (e.g., AI noise-suppression 
-  models, VST3 hosting, IR convolution assets) must be resolved lazily, 
-  only at the moment the user enables the corresponding feature — 
-  their absence must never prevent application startup or affect 
-  unrelated pipeline stages.
+  models, VST3 hosting, IR convolution assets, sidetone monitoring streams)
+  must be resolved lazily, only at the moment the user enables the
+  corresponding feature — their absence must never prevent application
+  startup or affect unrelated pipeline stages.
 
 ---
 
@@ -278,8 +281,4 @@ processing loop:
 (periodic retry against a backup or the same device) → Connected 
 (resumed) | Failed (retries exhausted, user notified)`
 
-Detection and retry occur outside the Tier-1 callback and Tier-2 
-processing contexts (e.g., a dedicated monitor thread or timer), and 
-must never block the audio callback or processing loop. On successful 
-reconnection, the affected stream is recreated and the corresponding 
-pipeline state is reset per §4.1.
+* **Input Device Recovery (`core/device_monitor.py`):** Runs on a dedicated daemon monitor thread. Failure detection combines PortAudio's public `finished_callback` registration with secondary `stream.active`/`stream.closed` polling. Upon failure, the monitor enters `Lost` followed by `Reconnecting`, iterating candidate clean devices and the configured host API default without blocking Tier-1 callbacks or the Tier-2 processing loop. On reconnection, `engine.replace_input_stream()` activates the replacement stream and executes a coordinated accumulator and filter reset per §4.1. If the original hardware endpoint reappears, the monitor automatically restores the primary stream.
