@@ -11,6 +11,7 @@ from utils.config import ConfigManager
 class TestEngineStreamManagement(unittest.TestCase):
     def setUp(self):
         self.config = ConfigManager.load()
+        self.config.factory_reset()
         self.stream_config = {
             "input_rate": 48000.0,
             "output_rate": 48000.0,
@@ -23,6 +24,7 @@ class TestEngineStreamManagement(unittest.TestCase):
 
     def tearDown(self):
         self.engine.stop()
+        self.config.factory_reset()
         self.config.close()
 
     def test_replace_input_stream_closes_old_and_resets(self):

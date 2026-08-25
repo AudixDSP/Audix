@@ -29,12 +29,11 @@ class AudioEngine:
         self._worker_poll_timeout = config.get("audio", "worker_poll_timeout_ms") / 1000
         self._clip_min = config.get("audio", "output_clip_min")
         self._clip_max = config.get("audio", "output_clip_max")
-        self.volume = self.last_volume = config.get("engine", "volume")
+        self.input_gain = self.last_input_gain = config.get("engine", "input_gain")
         self.force_mono = config.get("engine", "force_mono")
-        # The output stream has a fixed block size, so gain-ramp scratch space is
-        # allocated once at boot rather than in the callback.
-        self._ramp_positions = np.arange(self.output_block, dtype=np.float32)
-        self._volume_ramp = np.empty((self.output_block, 1), dtype=np.float32)
+        # Pre-allocated ramp scratch space for canonical Tier-2 frames.
+        self._frame_ramp_positions = np.arange(self._frame_samples, dtype=np.float32)
+        self._input_gain_ramp = np.empty((self._frame_samples,), dtype=np.float32)
         # Each channel has independent RNNoise state; each pipeline remains an extensible chain.
         self._pipelines = [DSPPipeline.create_standard(
             1, self._target_rate, self._frame_samples, config,
@@ -92,7 +91,7 @@ class AudioEngine:
         """Copy UI mutations into callback/DSP-owned scalar state without I/O."""
         if path == "":
             if isinstance(value, dict) and "engine" in value:
-                self.volume = value["engine"].get("volume", self.volume)
+                self.input_gain = value["engine"].get("input_gain", self.input_gain)
                 previous_force_mono = self.force_mono
                 self.force_mono = value["engine"].get("force_mono", self.force_mono)
                 if self.force_mono != previous_force_mono:
@@ -102,8 +101,8 @@ class AudioEngine:
             for pipeline in self._pipelines:
                 pipeline.configure(path, value)
             return
-        if path == "engine.volume":
-            self.volume = value
+        if path == "engine.input_gain":
+            self.input_gain = value
         elif path == "engine.force_mono":
             self.force_mono = value
             self.reset_state()
@@ -148,22 +147,6 @@ class AudioEngine:
             outdata[offset:offset + count] = self._pending_output[self._pending_offset:self._pending_offset + count]
             self._pending_offset += count
             offset += count
-        # CPython scalar assignment is atomic; do not acquire a UI-shared lock
-        # from the hardware callback.
-        volume = self.volume
-        if self.last_volume != volume:
-            if 1 < frames <= self.output_block:
-                ramp = self._volume_ramp[:frames, 0]
-                np.multiply(self._ramp_positions[:frames], (volume - self.last_volume) / (frames - 1), out=ramp)
-                np.add(ramp, self.last_volume, out=ramp)
-                outdata *= self._volume_ramp[:frames]
-            else:
-                # Nonstandard callback sizes are not expected with a fixed block
-                # stream. Preserve audio rather than allocating a temporary ramp.
-                outdata *= volume
-            self.last_volume = volume
-        elif volume != 1.0:  # Unity gain is an arithmetic identity, not a setting.
-            outdata *= volume
         np.clip(outdata, self._clip_min, self._clip_max, out=outdata)
 
     def _processing_loop(self) -> None:
@@ -207,6 +190,23 @@ class AudioEngine:
             reserved[:count, :] = 0.0
             self.output_queue.commit_write(count)
 
+    def _apply_input_gain(self, processed: np.ndarray, mono: bool) -> None:
+        gain = self.input_gain
+        if self.last_input_gain != gain:
+            if self._frame_samples > 1:
+                ramp = self._input_gain_ramp
+                np.multiply(self._frame_ramp_positions, (gain - self.last_input_gain) / (self._frame_samples - 1), out=ramp)
+                np.add(ramp, self.last_input_gain, out=ramp)
+                if mono:
+                    processed *= ramp
+                else:
+                    processed *= ramp[:, np.newaxis]
+            else:
+                processed *= gain
+            self.last_input_gain = gain
+        elif gain != 1.0:
+            processed *= gain
+
     @property
     def rnnoise_enabled(self) -> bool:
         for audio_filter in self._pipelines[0].filters:
@@ -223,8 +223,8 @@ class AudioEngine:
         return self._pipelines[0].vad_threshold
 
     @property
-    def volume_step(self) -> float:
-        return self._config.get("engine", "volume_step")
+    def input_gain_step(self) -> float:
+        return self._config.get("engine", "input_gain_step")
 
     def _process_mono(self, chunk: np.ndarray, chunk_rows: int) -> None:
         if self.input_channels == 1:
@@ -265,6 +265,7 @@ class AudioEngine:
 
             np.nan_to_num(self._mono_frame, copy=False, nan=0.0, posinf=0.0, neginf=0.0)
             processed, _ = self._pipelines[0].process(self._mono_frame)
+            self._apply_input_gain(processed, mono=True)
             self._background_audio.mix_into(processed, mono=True)
             if self.output_rate != self._target_rate:
                 self._mono_resampler_output[:self._frame_samples, 0] = processed
@@ -304,7 +305,7 @@ class AudioEngine:
         first_write = min(length, self._multi_accum_capacity - write_index)
         np.copyto(self._multi_accum[write_index:write_index + first_write, :], samples[:first_write, :])
         if first_write < length:
-            np.copyto(self._multi_accum[:length - first_write, :], samples[first_write:, :])
+            np.copyto(self._multi_accum[:length - first_write], samples[first_write:, :])
         self._multi_accum_length += length
 
         while self._multi_accum_length >= self._frame_samples:
@@ -312,7 +313,7 @@ class AudioEngine:
             first_copy = min(self._frame_samples, self._multi_accum_capacity - read_index)
             np.copyto(self._multi_frame[:first_copy, :], self._multi_accum[read_index:read_index + first_copy, :])
             if first_copy < self._frame_samples:
-                np.copyto(self._multi_frame[first_copy:, :], self._multi_accum[:self._frame_samples - first_copy, :])
+                np.copyto(self._multi_frame[first_copy:], self._multi_accum[:self._frame_samples - first_copy, :])
 
             np.nan_to_num(self._multi_frame, copy=False, nan=0.0, posinf=0.0, neginf=0.0)
             processed = self._multi_processed
@@ -329,6 +330,7 @@ class AudioEngine:
                 average_probability = probability_sum / probability_count
                 if average_probability < self.vad_threshold:
                     processed.fill(0.0)
+            self._apply_input_gain(processed, mono=False)
             self._background_audio.mix_into(processed, mono=False)
             if self.output_rate != self._target_rate:
                 resampled = self._output_resampler.process(processed, self._48k_to_output, out=self._multi_resampler_output)
@@ -370,12 +372,12 @@ class AudioEngine:
         if path == "dsp.rnnoise_enabled":
             self.reset_state()
 
-    def adjust_volume(self, delta: float) -> None:
-        self.volume = min(
-            self._config.get("engine", "volume_max"),
-            max(self._config.get("engine", "volume_min"), self.volume + delta),
+    def adjust_input_gain(self, delta: float) -> None:
+        self.input_gain = min(
+            self._config.get("engine", "input_gain_max"),
+            max(self._config.get("engine", "input_gain_min"), self.input_gain + delta),
         )
-        self._config.set("engine.volume", self.volume)
+        self._config.set("engine.input_gain", self.input_gain)
 
     def load_background_audio(self, path: str) -> None:
         """Queue a background-music file for asynchronous decode and

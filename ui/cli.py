@@ -92,7 +92,7 @@ def render_menu(engine: AudioEngine, config) -> None:
     for shortcut, label, path in MENU_FEATURES:
         print(f" [{shortcut}] {label}: {'ON' if config.get(*path.split('.')) else 'OFF'}")
     print(" [+] Volume Up   [-] Volume Down")
-    print(f"     Volume: {engine.volume:.1f}x")
+    print(f"     Mic Volume: {engine.input_gain:.1f}x")
     print(' [/lm "path"] Load & Play Background Audio   [/lms] Stop Background Audio')
     print(f"     Background Audio: {engine.background_audio_status}")
     print(" [r] Factory Reset Config\n [q] Quit\n================================")
@@ -109,9 +109,9 @@ def run_cli(engine: AudioEngine, config) -> None:
         if feature:
             engine.toggle_feature(feature[2])
         elif choice == "+":
-            engine.adjust_volume(engine.volume_step)
+            engine.adjust_input_gain(engine.input_gain_step)
         elif choice == "-":
-            engine.adjust_volume(-engine.volume_step)
+            engine.adjust_input_gain(-engine.input_gain_step)
         elif choice == "r":
             config.factory_reset()
             engine.reset_state()
