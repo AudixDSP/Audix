@@ -418,7 +418,6 @@ class AudixMainWindow(QMainWindow):
     def quit_application(self) -> None:
         """Explicitly shut down the entire application from menu/tray."""
         self._is_quitting = True
-        self._cleanup_and_shutdown()
         self.close()
         app = QApplication.instance()
         if app is not None:

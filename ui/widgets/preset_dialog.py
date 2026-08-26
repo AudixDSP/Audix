@@ -23,6 +23,7 @@ from PyQt6.QtWidgets import (
 )
 
 from ui.config_bridge import ConfigBridge
+from utils.preset_mgr import sanitize_preset_name
 
 
 class PresetManagerDialog(QDialog):
@@ -200,6 +201,15 @@ class PresetManagerDialog(QDialog):
     def _on_save_clicked(self, *args: Any) -> None:
         name = self._get_selected_preset_name()
         if name:
+            reply = QMessageBox.question(
+                self,
+                "Overwrite Preset",
+                f"Are you sure you want to overwrite preset '{name}' with current settings?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if reply != QMessageBox.StandardButton.Yes:
+                return
             self._bridge.save_current_as_preset(name)
             QMessageBox.information(
                 self,
@@ -216,7 +226,7 @@ class PresetManagerDialog(QDialog):
             QLineEdit.EchoMode.Normal,
         )
         if ok and name.strip():
-            clean = name.strip()
+            clean = sanitize_preset_name(name)
             existing = self._bridge.list_presets()
             if clean in existing:
                 QMessageBox.warning(
@@ -241,7 +251,7 @@ class PresetManagerDialog(QDialog):
             old_name,
         )
         if ok and new_name.strip() and new_name.strip() != old_name:
-            clean = new_name.strip()
+            clean = sanitize_preset_name(new_name)
             existing = self._bridge.list_presets()
             if clean in existing and clean != old_name:
                 QMessageBox.warning(

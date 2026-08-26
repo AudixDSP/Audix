@@ -54,8 +54,13 @@ class AudioDeviceManager:
             pass
         try:
             device_info = sd.query_devices(kind="output")
-            if device_info and "index" in device_info:
-                return int(device_info["index"])
+            if device_info:
+                # sd.query_devices(kind=...) omits "index"; find it by matching
+                # the returned device name against the full enumerated list.
+                default_name = device_info.get("name", "")
+                for idx, dev in enumerate(sd.query_devices()):
+                    if dev["name"] == default_name and dev["max_output_channels"] > 0:
+                        return idx
         except Exception:
             pass
         return None

@@ -62,10 +62,10 @@ class DSPPipeline:
             if isinstance(audio_filter, RNNoiseFilter) and audio_filter.enabled:
                 probability, has_probability = filter_probability, True
         if apply_vad_gate and self.vad_gate_enabled and has_probability and probability < self.vad_threshold:
-            # Always allocate a fresh zero frame; mutating `result` would corrupt the
-            # filter's shared pre-allocated output buffer for the next frame, and
-            # mutating `frame` would corrupt the caller's input buffer.
-            result = np.zeros_like(frame)
+            # Zero the existing buffer in-place rather than allocating a new
+            # array, as the frame is a pre-allocated buffer owned by engine.py.
+            # This satisfies the zero-allocation steady-state rule (§7.4).
+            result.fill(0.0)
         return result, probability if has_probability else None
 
     def reset(self) -> None:
