@@ -6,8 +6,14 @@ from typing import Optional
 
 import numpy as np
 
+
 class BaseFilter(ABC):
     """Transforms a 480-sample float32 frame, optionally using far-end audio."""
+
+    # Subclasses that produce voice-activity-detection probabilities
+    # should override this to True so the pipeline can evaluate the
+    # VAD gate without tight-coupling to a specific filter class.
+    reports_vad: bool = False
 
     @abstractmethod
     def process(

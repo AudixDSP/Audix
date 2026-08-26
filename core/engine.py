@@ -68,7 +68,8 @@ class AudioEngine:
         self._mono_accum_length = 0
         self._mono_frame = np.empty((self._frame_samples,), dtype=np.float32)
         self._mono_convert = np.empty((self.input_block,), dtype=np.float32)
-        self._max_resampler_capacity = int(np.ceil(max(self.input_block, self._frame_samples) * max(self._input_to_48k, self._48k_to_output, 1.0))) + 16
+        max_block = max(self.input_block, self._frame_samples)
+        self._max_resampler_capacity = int(np.ceil(max_block * max(self._input_to_48k, self._48k_to_output, 1.0))) + 16
         self._mono_resampler_input = np.empty((self.input_block, 1), dtype=np.float32)
         self._mono_resampler_output = np.empty((self._max_resampler_capacity, 1), dtype=np.float32)
         self._mono_output_resampler_output = np.empty((self._max_resampler_capacity, 1), dtype=np.float32)
@@ -208,10 +209,10 @@ class AudioEngine:
                 self._fill_output_silence()
                 continue
 
-    def _fill_output_silence(self, frame_samples: int = 480) -> None:
+    def _fill_output_silence(self) -> None:
         reserved = self.output_queue.reserve_write()
         if reserved.shape[0] >= 1:
-            count = min(frame_samples, reserved.shape[0])
+            count = min(self._frame_samples, reserved.shape[0])
             reserved[:count, :] = 0.0
             self.output_queue.commit_write(count)
 
@@ -430,7 +431,7 @@ class AudioEngine:
 
     def replace_input_stream(self, new_stream) -> None:
         """Replace the active input stream and reset pipeline state.
-        
+
         Closes the old input stream if present and calls reset_state()
         so pipeline/accumulator state does not carry over stale samples.
         """
@@ -469,7 +470,6 @@ class AudioEngine:
     @property
     def background_audio(self) -> BackgroundAudioController:
         return self._background_audio
-
 
 
 # Compatibility for integrations that imported the previous monolithic class.

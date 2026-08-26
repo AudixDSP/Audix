@@ -9,6 +9,7 @@ guaranteeing minimal memory usage and zero audio stuttering/lag.
 from __future__ import annotations
 
 import enum
+import itertools
 import queue
 import random
 import threading
@@ -85,6 +86,7 @@ class BackgroundAudioController:
 
         # Asynchronous background loader thread & request queue for lazy loading
         self._load_queue: queue.Queue[tuple[int, int, Path, bool, int] | None] = queue.Queue()
+        self._load_id_gen = itertools.count(1)
         self._current_load_id = 0
         self._closing = False
         self._worker = threading.Thread(
@@ -397,7 +399,7 @@ class BackgroundAudioController:
 
     def _request_lazy_load(self, index: int, play_immediately: bool = True, seek_pos: int = 0) -> None:
         if 0 <= index < len(self._playlist):
-            self._current_load_id += 1
+            self._current_load_id = next(self._load_id_gen)
             path = self._playlist[index].path
             self._load_queue.put((self._current_load_id, index, path, play_immediately, seek_pos))
 

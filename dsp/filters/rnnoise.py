@@ -16,6 +16,8 @@ from utils.logger import get_logger
 class RNNoiseFilter(BaseFilter):
     """Wrapper for the native RNNoise library using a single canonical frame."""
 
+    reports_vad: bool = True
+
     def __init__(self, frame_samples: int, enabled: bool) -> None:
         super().__init__()
         self._frame_samples = frame_samples
@@ -85,7 +87,9 @@ class RNNoiseFilter(BaseFilter):
         try:
             probability = self._fn_process(state, self._ptr_out, self._ptr_in)
         except Exception:
-            # On C-level errors, avoid crashing the audio thread.
+            # On C-level errors, output silence rather than a frozen buffer
+            # from the previous frame (which causes robotic looping artifacts).
+            self._pcm_out.fill(0.0)
             probability = 0.0
         # Protect against NaN/inf from native code.
         if not np.isfinite(probability):

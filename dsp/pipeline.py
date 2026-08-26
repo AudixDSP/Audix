@@ -4,7 +4,7 @@ from __future__ import annotations
 import numpy as np
 
 from dsp.base_filter import BaseFilter
-from dsp.filters import AutoGainControl, Compressor, DeEsser, HighPassFilter, RNNoiseFilter, SmartNoiseGate, SoftLimiter, TransientRemoval
+from dsp.filters import AutoGainControl, Compressor, DeEsser, HighPassFilter, SmartNoiseGate, SoftLimiter, TransientRemoval
 
 
 class DSPPipeline:
@@ -15,16 +15,13 @@ class DSPPipeline:
         self.enabled = enabled
         self.vad_gate_enabled = vad_gate_enabled
         self.vad_threshold = vad_threshold
-        self._cached_filter_chain: list[BaseFilter] = []
-        self._rebuild_cached_chain()
-
-    def _rebuild_cached_chain(self) -> None:
-        self._cached_filter_chain = list(self.filters)
 
     @classmethod
     def create_standard(cls, channels: int, sample_rate: int, frame_samples: int, config, rnnoise: BaseFilter) -> "DSPPipeline":
         """Create the fixed post-mixer chain; RNNoise stays in its existing slot."""
-        settings = lambda name: config.get("dsp", name)
+        def settings(name: str):
+            return config.get("dsp", name)
+
         filters: list[BaseFilter] = [
             HighPassFilter(frame_samples, channels, sample_rate, settings("highpass")),
             TransientRemoval(frame_samples, channels, sample_rate, settings("transient_removal")),
@@ -43,23 +40,18 @@ class DSPPipeline:
                 dsp_val = value["dsp"]
                 self.vad_gate_enabled = dsp_val.get("vad_gate_enabled", self.vad_gate_enabled)
                 self.vad_threshold = dsp_val.get("vad_threshold", self.vad_threshold)
-            for audio_filter in self._cached_filter_chain:
-                audio_filter.configure(path, value)
-            self._rebuild_cached_chain()
-            return
-        if path == "dsp.vad_gate_enabled":
+        elif path == "dsp.vad_gate_enabled":
             self.vad_gate_enabled = value
         elif path == "dsp.vad_threshold":
             self.vad_threshold = value
-        for audio_filter in self._cached_filter_chain:
+        for audio_filter in self.filters:
             audio_filter.configure(path, value)
-        self._rebuild_cached_chain()
 
     def process(self, frame: np.ndarray, far_end_ref=None, apply_vad_gate: bool = True) -> tuple[np.ndarray, float | None]:
         result, probability, has_probability = frame, 0.0, False
-        for audio_filter in self._cached_filter_chain:
+        for audio_filter in self.filters:
             result, filter_probability = audio_filter.process(result, far_end_ref)
-            if isinstance(audio_filter, RNNoiseFilter) and audio_filter.enabled:
+            if getattr(audio_filter, "reports_vad", False) and audio_filter.enabled:
                 probability, has_probability = filter_probability, True
         if apply_vad_gate and self.vad_gate_enabled and has_probability and probability < self.vad_threshold:
             # Zero the existing buffer in-place rather than allocating a new
@@ -69,9 +61,9 @@ class DSPPipeline:
         return result, probability if has_probability else None
 
     def reset(self) -> None:
-        for audio_filter in self._cached_filter_chain:
+        for audio_filter in self.filters:
             audio_filter.reset()
 
     def release(self) -> None:
-        for audio_filter in self._cached_filter_chain:
+        for audio_filter in self.filters:
             audio_filter.release()

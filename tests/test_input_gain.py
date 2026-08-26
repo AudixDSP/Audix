@@ -106,6 +106,27 @@ class TestInputGain(unittest.TestCase):
         finally:
             engine_multi.stop()
 
+    def test_force_mono_with_multichannel_input(self):
+        stream_config = {
+            "input_rate": 48000.0,
+            "output_rate": 48000.0,
+            "input_block": 480,
+            "output_block": 480,
+            "in_channels": 2,
+            "out_channels": 2,
+        }
+        engine_multi = AudioEngine(stream_config, self.config)
+        try:
+            engine_multi.force_mono = True
+            chunk = np.ones((480, 2), dtype=np.float32)
+            chunk[:, 0] = 0.4
+            chunk[:, 1] = 0.8
+            # Should average channels (0.4 + 0.8)/2 = 0.6 using _mono_convert without raising AttributeError
+            engine_multi._process_mono(chunk, 480)
+            self.assertEqual(engine_multi._mono_accum_length, 0)
+        finally:
+            engine_multi.stop()
+
     def test_input_gain_ramp_on_gain_change(self):
         self.engine.last_input_gain = 1.0
         self.engine.input_gain = 3.0

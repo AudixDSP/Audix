@@ -339,7 +339,7 @@ class MediaPlayerPanel(QWidget):
         self._vol_slider = ParamSlider(
             "BG Mix Volume",
             0.0,
-            2.0,
+            1.0,
             self._bridge.get("background_audio", "volume", default=1.0),
             step=0.05,
             suffix="×",
@@ -355,7 +355,6 @@ class MediaPlayerPanel(QWidget):
 
         card_layout.addLayout(controls_row)
         main_layout.addWidget(self._now_playing_card)
-
 
     # -- Playback & Transport Callbacks -------------------------------------
 
