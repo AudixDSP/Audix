@@ -87,3 +87,10 @@ class ConfigBridge(QObject):
         self.preset_list_changed.emit()
         return fallback
 
+    def rename_preset(self, old_name: str, new_name: str) -> str:
+        """Rename a preset profile."""
+        renamed = self._config.rename_preset(old_name, new_name)
+        self.preset_list_changed.emit()
+        return renamed
+
+

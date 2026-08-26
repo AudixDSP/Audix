@@ -15,7 +15,7 @@ class LimiterCard(BaseFilterCard):
             bridge,
             "Soft Limiter",
             "dsp.limiter",
-            description="Peak limiting to prevent clipping",
+            description="Prevent audio clipping",
             parent=parent,
         )
         self._add_slider("Threshold", "threshold", 0.1, 1.0, 0.95, 0.01, "", 2)

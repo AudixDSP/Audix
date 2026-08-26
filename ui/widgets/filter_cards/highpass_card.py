@@ -15,7 +15,7 @@ class HighPassCard(BaseFilterCard):
             bridge,
             "High-Pass Filter",
             "dsp.highpass",
-            description="Remove low-frequency rumble and DC offset",
+            description="Cut low rumble & DC offset",
             parent=parent,
         )
         self._add_slider("Cutoff Freq", "cutoff_hz", 20.0, 500.0, 80.0, 1.0, " Hz", 0)

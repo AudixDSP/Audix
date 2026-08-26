@@ -15,7 +15,7 @@ class TransientRemovalCard(BaseFilterCard):
             bridge,
             "Transient Removal",
             "dsp.transient_removal",
-            description="Suppress mechanical impacts and clicks",
+            description="Suppress clicks & key clatter",
             parent=parent,
         )
         self._add_slider("Attack", "attack_ms", 0.1, 20.0, 1.0, 0.1, " ms", 1)

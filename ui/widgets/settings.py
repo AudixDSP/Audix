@@ -101,7 +101,7 @@ class SettingsPanel(QWidget):
         # 1. Audio Engine Tab
         self._tabs.addTab(
             self._create_audio_tab(),
-            qta.icon("fa5s.sliders-h", color="#e6edf3"),
+            qta.icon("fa5s.wave-square", color="#e6edf3"),
             "Audio Engine",
         )
 
@@ -246,7 +246,7 @@ class SettingsPanel(QWidget):
         bolt_icon.setPixmap(qta.icon("fa5s.bolt", color="#e94560").pixmap(QSize(14, 14)))
         info_layout.addWidget(bolt_icon)
 
-        info_text = QLabel("<b>Canonical DSP Pipeline:</b> 48.0 kHz / 32-bit Float / 10 ms (480-sample) fixed frames with lock-free ringbuffers.")
+        info_text = QLabel("<b>DSP Pipeline:</b> 48 kHz · 32-bit Float · 10 ms fixed frames.")
         info_text.setStyleSheet("color: #e6edf3; font-size: 12px;")
         info_layout.addWidget(info_text, stretch=1)
         layout.addWidget(info_frame)
@@ -278,26 +278,6 @@ class SettingsPanel(QWidget):
         theme_lay.addRow("Theme Mode:", self._theme_combo)
 
         layout.addWidget(theme_group)
-
-        # Aesthetic Preview Note
-        note_frame = QFrame()
-        note_frame.setStyleSheet(
-            "background-color: rgba(255, 255, 255, 0.02); border: 1px solid rgba(255, 255, 255, 0.06); border-radius: 6px; padding: 10px;"
-        )
-        note_lay = QHBoxLayout(note_frame)
-        note_lay.setContentsMargins(8, 6, 8, 6)
-        note_lay.setSpacing(8)
-
-        pal_icon = QLabel()
-        pal_icon.setPixmap(qta.icon("fa5s.palette", color="#8b949e").pixmap(QSize(14, 14)))
-        note_lay.addWidget(pal_icon)
-
-        note_text = QLabel("Audix uses Windows 11 Fluent dark aesthetics with customizable accent colors and crisp typography.")
-        note_text.setStyleSheet("color: #8b949e; font-size: 11px;")
-        note_text.setWordWrap(True)
-        note_lay.addWidget(note_text, stretch=1)
-        layout.addWidget(note_frame)
-
         layout.addStretch()
         return tab
 
@@ -315,7 +295,7 @@ class SettingsPanel(QWidget):
         tray_lay.setContentsMargins(14, 14, 14, 14)
         tray_lay.setSpacing(10)
 
-        self._close_to_tray_cb = QCheckBox("Minimize to system tray when closing the window (X)")
+        self._close_to_tray_cb = QCheckBox("Minimize to system tray when closing window (X)")
         self._close_to_tray_cb.setAccessibleName("Close to System Tray")
         self._close_to_tray_cb.toggled.connect(
             lambda checked: self._bridge.set("ui.close_to_tray", checked)
@@ -408,7 +388,7 @@ class SettingsPanel(QWidget):
         info_ic.setPixmap(qta.icon("fa5s.info-circle", color="#8b949e").pixmap(QSize(14, 14)))
         hint_lay.addWidget(info_ic)
 
-        hint_text = QLabel("Global hotkeys are registered system-wide and function across fullscreen games, Discord, and streaming apps.")
+        hint_text = QLabel("Global hotkeys work across all applications and fullscreen games.")
         hint_text.setStyleSheet("color: #8b949e; font-size: 11px;")
         hint_text.setWordWrap(True)
         hint_lay.addWidget(hint_text, stretch=1)

@@ -66,13 +66,15 @@ class ConfigManager:
         self._worker.start()
 
     @classmethod
-    def load(cls) -> "ConfigManager":
+    def load(cls, path: Path | None = None, preset_mgr: PresetManager | None = None) -> "ConfigManager":
         default_path = bundled_root() / "config-default.json"
         with default_path.open("r", encoding="utf-8") as source:
             defaults = json.load(source)
-        application_name = defaults["application"]["name"]
-        path = user_config_path(application_name)
-        preset_mgr = PresetManager(path.parent / "presets")
+        if path is None:
+            application_name = defaults["application"]["name"]
+            path = user_config_path(application_name)
+        if preset_mgr is None:
+            preset_mgr = PresetManager(path.parent / "presets")
         overrides: dict[str, Any] = {}
         if path.exists():
             with path.open("r", encoding="utf-8") as source:
@@ -218,6 +220,29 @@ class ConfigManager:
             except Exception as exc:
                 self._logger.exception(f"Config listener failed on preset.deleted: {exc}")
         return fallback_name
+
+    def rename_preset(self, old_name: str, new_name: str) -> str:
+        """Rename a preset file. If active, updates the active preset reference."""
+        current_active = self.get_active_preset()
+        renamed = self._preset_mgr.rename_preset(old_name, new_name)
+        if current_active == old_name:
+            with self._lock:
+                self._settings["active_preset"] = renamed
+                snapshot = copy.deepcopy(self._settings)
+            for listener in tuple(self._listeners):
+                try:
+                    listener("active_preset", renamed)
+                    listener("preset.renamed", (old_name, renamed))
+                except Exception as exc:
+                    self._logger.exception(f"Config listener failed on preset.renamed: {exc}")
+            self._enqueue_persist(("write", snapshot))
+        else:
+            for listener in tuple(self._listeners):
+                try:
+                    listener("preset.renamed", (old_name, renamed))
+                except Exception as exc:
+                    self._logger.exception(f"Config listener failed on preset.renamed: {exc}")
+        return renamed
 
     # ── Reset and Persistence ─────────────────────────────────────────
 

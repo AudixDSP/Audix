@@ -2,9 +2,10 @@
 from __future__ import annotations
 
 import qtawesome as qta
-from PyQt6.QtCore import QObject, QPoint, QRectF, Qt, pyqtSignal
-from PyQt6.QtGui import QBrush, QColor, QFont, QIcon, QPainter, QPainterPath, QPen, QPixmap
-from PyQt6.QtWidgets import QMenu, QSystemTrayIcon, QWidget
+from PyQt6 import sip
+from PyQt6.QtCore import QObject, QRectF, Qt, pyqtSignal
+from PyQt6.QtGui import QAction, QBrush, QColor, QIcon, QPainter, QPen, QPixmap
+from PyQt6.QtWidgets import QMenu, QSystemTrayIcon
 
 
 def create_tray_icon(is_muted: bool = False, size: int = 64) -> QIcon:
@@ -61,6 +62,12 @@ class TrayManager(QObject):
         super().__init__(parent)
         self._is_muted = False
         self._is_window_visible = True
+        self._is_closed = False
+
+        self._show_hide_action: QAction | None = None
+        self._mute_action: QAction | None = None
+        self._settings_action: QAction | None = None
+        self._quit_action: QAction | None = None
 
         self._tray_icon = QSystemTrayIcon(self)
         self._tray_icon.setIcon(create_tray_icon(is_muted=False))
@@ -107,36 +114,81 @@ class TrayManager(QObject):
             self.toggle_window_requested.emit()
 
     def show(self) -> None:
-        self._tray_icon.show()
+        if self._is_closed:
+            return
+        try:
+            if not sip.isdeleted(self._tray_icon):
+                self._tray_icon.show()
+        except RuntimeError:
+            pass
 
     def hide(self) -> None:
-        self._tray_icon.hide()
+        try:
+            if not sip.isdeleted(self._tray_icon):
+                self._tray_icon.hide()
+        except RuntimeError:
+            pass
 
     def is_visible(self) -> bool:
-        return self._tray_icon.isVisible()
+        if self._is_closed:
+            return False
+        try:
+            if not sip.isdeleted(self._tray_icon):
+                return self._tray_icon.isVisible()
+        except RuntimeError:
+            pass
+        return False
 
     def update_mute_state(self, is_muted: bool) -> None:
         """Update tray menu action and icon reflecting mic mute status."""
         self._is_muted = is_muted
-        self._tray_icon.setIcon(create_tray_icon(is_muted=is_muted))
-        if is_muted:
-            self._mute_action.setText("Unmute Mic")
-            self._mute_action.setIcon(qta.icon("fa5s.microphone", color="#2ea043"))
-            self._tray_icon.setToolTip("Audix — Mic Muted")
-        else:
-            self._mute_action.setText("Mute Mic")
-            self._mute_action.setIcon(qta.icon("fa5s.microphone-slash", color="#e6edf3"))
-            self._tray_icon.setToolTip("Audix — Real-Time Audio DSP")
+        if self._is_closed:
+            return
+
+        try:
+            if not sip.isdeleted(self._tray_icon):
+                self._tray_icon.setIcon(create_tray_icon(is_muted=is_muted))
+                self._tray_icon.setToolTip("Audix — Mic Muted" if is_muted else "Audix — Real-Time Audio DSP")
+        except RuntimeError:
+            pass
+
+        if self._mute_action is not None:
+            try:
+                if sip.isdeleted(self._mute_action):
+                    self._mute_action = None
+                    return
+                if is_muted:
+                    self._mute_action.setText("Unmute Mic")
+                    self._mute_action.setIcon(qta.icon("fa5s.microphone", color="#2ea043"))
+                else:
+                    self._mute_action.setText("Mute Mic")
+                    self._mute_action.setIcon(qta.icon("fa5s.microphone-slash", color="#e6edf3"))
+            except RuntimeError:
+                self._mute_action = None
 
     def update_window_state(self, is_visible: bool) -> None:
         """Update menu action text reflecting main window visibility."""
         self._is_window_visible = is_visible
-        if is_visible:
-            self._show_hide_action.setText("Hide Window")
-            self._show_hide_action.setIcon(qta.icon("fa5s.window-minimize", color="#e6edf3"))
-        else:
-            self._show_hide_action.setText("Show Window")
-            self._show_hide_action.setIcon(qta.icon("fa5s.window-restore", color="#e6edf3"))
+        if self._is_closed or self._show_hide_action is None:
+            return
+
+        try:
+            if sip.isdeleted(self._show_hide_action):
+                self._show_hide_action = None
+                return
+            if is_visible:
+                self._show_hide_action.setText("Hide Window")
+                self._show_hide_action.setIcon(qta.icon("fa5s.window-minimize", color="#e6edf3"))
+            else:
+                self._show_hide_action.setText("Show Window")
+                self._show_hide_action.setIcon(qta.icon("fa5s.window-restore", color="#e6edf3"))
+        except RuntimeError:
+            self._show_hide_action = None
+
+    @staticmethod
+    def is_available() -> bool:
+        """Check if system tray is supported and available on host OS."""
+        return QSystemTrayIcon.isSystemTrayAvailable()
 
     def show_message(
         self,
@@ -146,5 +198,30 @@ class TrayManager(QObject):
         timeout_ms: int = 3000,
     ) -> None:
         """Show a system tray balloon notification."""
-        if self._tray_icon.isVisible():
-            self._tray_icon.showMessage(title, message, icon, timeout_ms)
+        if self._is_closed:
+            return
+        try:
+            if not sip.isdeleted(self._tray_icon) and self._tray_icon.isVisible():
+                self._tray_icon.showMessage(title, message, icon, timeout_ms)
+        except RuntimeError:
+            pass
+
+    def close(self) -> None:
+        """Hide and cleanly tear down tray icon and context menu."""
+        self._is_closed = True
+        try:
+            if not sip.isdeleted(self._tray_icon):
+                self._tray_icon.hide()
+        except RuntimeError:
+            pass
+
+        try:
+            if not sip.isdeleted(self._menu):
+                self._menu.clear()
+        except RuntimeError:
+            pass
+
+        self._show_hide_action = None
+        self._mute_action = None
+        self._settings_action = None
+        self._quit_action = None

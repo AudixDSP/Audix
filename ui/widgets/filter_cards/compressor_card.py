@@ -15,7 +15,7 @@ class CompressorCard(BaseFilterCard):
             bridge,
             "Compressor",
             "dsp.compressor",
-            description="Dynamic range compression",
+            description="Even out vocal dynamics",
             parent=parent,
         )
         self._add_slider("Threshold", "threshold_db", -60.0, 0.0, -20.0, 0.5, " dB", 1)

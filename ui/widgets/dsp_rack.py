@@ -1,4 +1,4 @@
-"""DSP rack: scrollable container for the device settings cards and ordered filter-card chain."""
+"""DSP Core: scrollable container for the device/preset settings and ordered filter-card chain."""
 from __future__ import annotations
 
 from PyQt6.QtCore import Qt
@@ -19,9 +19,9 @@ from ui.widgets.filter_cards import (
 )
 
 
-class DSPRack(QScrollArea):
-    """Vertically scrollable rack containing:
-    1. Input Settings & Output Settings balanced cards row at the top.
+class DSPCore(QScrollArea):
+    """Vertically scrollable DSP Core view containing:
+    1. Audio Devices (Left) & Controls/Presets (Right) 2-column header panel at the top.
     2. One card per DSP filter, ordered to match ``DSPPipeline.create_standard``.
 
     Adding a new filter card is a one-line change: append the widget
@@ -47,7 +47,7 @@ class DSPRack(QScrollArea):
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
-        self.setObjectName("DSPRack")
+        self.setObjectName("DSPCore")
         self.setWidgetResizable(True)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)

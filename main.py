@@ -24,11 +24,13 @@ def main() -> None:
     device_manager = AudioDeviceManager(config)
 
     # --- GUI mode ----------------------------------------------------------
+    from PyQt6.QtGui import QFont
     from PyQt6.QtWidgets import QApplication
 
     from ui.main_window import AudixMainWindow
 
     app = QApplication(sys.argv)
+    app.setFont(QFont("Segoe UI", 10))
     app.setQuitOnLastWindowClosed(False)
 
     window = AudixMainWindow(config, device_manager)

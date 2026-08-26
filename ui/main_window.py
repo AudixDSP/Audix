@@ -14,12 +14,9 @@ from PyQt6.QtCore import QSize, Qt
 from PyQt6.QtGui import QCloseEvent, QCursor, QGuiApplication, QHideEvent, QShowEvent
 from PyQt6.QtWidgets import (
     QApplication,
-    QComboBox,
     QFrame,
     QHBoxLayout,
-    QInputDialog,
     QLabel,
-    QLineEdit,
     QMainWindow,
     QMessageBox,
     QPushButton,
@@ -36,7 +33,7 @@ from ui.config_bridge import ConfigBridge
 from ui.hotkey_manager import HotkeyManager
 from ui.theme import THEME_AUTO, apply_theme
 from ui.tray_manager import TrayManager
-from ui.widgets.dsp_rack import DSPRack
+from ui.widgets.dsp_rack import DSPCore
 from ui.widgets.media_player import MediaPlayerPanel
 from ui.widgets.settings import SettingsDialog, SettingsPanel
 from ui.widgets.sidebar import RoutingSidebar
@@ -108,61 +105,7 @@ class AudixMainWindow(QMainWindow):
         # Centering stretch
         header_lay.addStretch(1)
 
-        # 2. Center: Dynamic Preset Management Toolbar
-        preset_box = QHBoxLayout()
-        preset_box.setSpacing(6)
-        preset_lbl = QLabel("Preset:")
-        preset_lbl.setObjectName("DeviceLabel")
-        preset_box.addWidget(preset_lbl)
-
-        self._preset_combo = QComboBox()
-        self._preset_combo.setObjectName("PresetCombo")
-        self._preset_combo.setMinimumWidth(150)
-        self._preset_combo.setMinimumHeight(32)
-        self._preset_combo.setAccessibleName("Active Preset Profile")
-        self._preset_combo.setToolTip("Select active DSP configuration preset")
-        self._preset_combo.currentIndexChanged.connect(self._on_preset_combo_changed)
-        preset_box.addWidget(self._preset_combo)
-
-        # Save Button
-        self._preset_save_btn = QPushButton(" Save")
-        self._preset_save_btn.setObjectName("PresetActionButton")
-        self._preset_save_btn.setIcon(qta.icon("fa5s.save", color="#e6edf3"))
-        self._preset_save_btn.setIconSize(QSize(13, 13))
-        self._preset_save_btn.setAccessibleName("Save Preset")
-        self._preset_save_btn.setToolTip("Save current adjustments to active preset")
-        self._preset_save_btn.setMinimumHeight(32)
-        self._preset_save_btn.clicked.connect(self._on_preset_save_clicked)
-        preset_box.addWidget(self._preset_save_btn)
-
-        # Add New Preset Button
-        self._preset_new_btn = QPushButton(" New")
-        self._preset_new_btn.setObjectName("PresetActionButton")
-        self._preset_new_btn.setIcon(qta.icon("fa5s.plus", color="#e6edf3"))
-        self._preset_new_btn.setIconSize(QSize(13, 13))
-        self._preset_new_btn.setAccessibleName("Create New Preset")
-        self._preset_new_btn.setToolTip("Create a new preset profile from current settings")
-        self._preset_new_btn.setMinimumHeight(32)
-        self._preset_new_btn.clicked.connect(self._on_preset_new_clicked)
-        preset_box.addWidget(self._preset_new_btn)
-
-        # Delete Preset Button
-        self._preset_delete_btn = QPushButton(" Delete")
-        self._preset_delete_btn.setObjectName("PresetActionButton")
-        self._preset_delete_btn.setIcon(qta.icon("fa5s.trash-alt", color="#e6edf3"))
-        self._preset_delete_btn.setIconSize(QSize(13, 13))
-        self._preset_delete_btn.setAccessibleName("Delete Preset")
-        self._preset_delete_btn.setToolTip("Delete current preset profile")
-        self._preset_delete_btn.setMinimumHeight(32)
-        self._preset_delete_btn.clicked.connect(self._on_preset_delete_clicked)
-        preset_box.addWidget(self._preset_delete_btn)
-
-        header_lay.addLayout(preset_box)
-
-        # Right stretch
-        header_lay.addStretch(1)
-
-        # 3. Right: Status Label + Start/Restart Engine Button
+        # 2. Right: Status Label + Dynamic Engine Controls (Fixed Width: 150px)
         status_box = QHBoxLayout()
         status_box.setSpacing(12)
         self._status = QLabel("Engine: Stopped")
@@ -171,28 +114,60 @@ class AudixMainWindow(QMainWindow):
         self._status.setAccessibleName("Engine Status")
         status_box.addWidget(self._status)
 
+        # Engine controls container (Fixed width 150px to prevent layout shift)
+        self._engine_btn_stack = QStackedWidget()
+        self._engine_btn_stack.setFixedSize(150, 34)
+        self._engine_btn_stack.setContentsMargins(0, 0, 0, 0)
+
+        # Page 0: Stopped State (Single Start Engine button: 150px)
         self._start_btn = QPushButton(" Start Engine")
         self._start_btn.setObjectName("StartButton")
         self._start_btn.setIcon(qta.icon("fa5s.play", color="#ffffff"))
         self._start_btn.setIconSize(QSize(13, 13))
         self._start_btn.setAccessibleName("Start Audio Engine")
         self._start_btn.setToolTip("Start real-time audio DSP engine")
-        self._start_btn.setMinimumHeight(34)
-        self._start_btn.setMinimumWidth(130)
+        self._start_btn.setFixedSize(150, 34)
         self._start_btn.clicked.connect(self._on_start_click)
-        status_box.addWidget(self._start_btn)
+        self._engine_btn_stack.addWidget(self._start_btn)
+
+        # Page 1: Running State (Larger Red Stop button 110px + Restart icon button 34px + spacing 6px = 150px)
+        running_widget = QWidget()
+        running_lay = QHBoxLayout(running_widget)
+        running_lay.setContentsMargins(0, 0, 0, 0)
+        running_lay.setSpacing(6)
+
+        self._stop_btn = QPushButton(" Stop")
+        self._stop_btn.setObjectName("StopButton")
+        self._stop_btn.setIcon(qta.icon("fa5s.stop", color="#ffffff"))
+        self._stop_btn.setIconSize(QSize(12, 12))
+        self._stop_btn.setAccessibleName("Stop Audio Engine")
+        self._stop_btn.setToolTip("Stop real-time audio DSP engine")
+        self._stop_btn.setFixedSize(110, 34)
+        self._stop_btn.clicked.connect(self._stop_engine)
+        running_lay.addWidget(self._stop_btn)
+
+        self._restart_btn = QPushButton()
+        self._restart_btn.setObjectName("RestartButton")
+        self._restart_btn.setIcon(qta.icon("fa5s.redo-alt", color="#58a6ff"))
+        self._restart_btn.setIconSize(QSize(13, 13))
+        self._restart_btn.setAccessibleName("Restart Audio Engine")
+        self._restart_btn.setToolTip("Restart real-time audio DSP engine")
+        self._restart_btn.setFixedSize(34, 34)
+        self._restart_btn.clicked.connect(self._on_restart_click)
+        running_lay.addWidget(self._restart_btn)
+
+        self._engine_btn_stack.addWidget(running_widget)
+        self._engine_btn_stack.setCurrentIndex(0)
+
+        status_box.addWidget(self._engine_btn_stack)
         header_lay.addLayout(status_box)
 
         root.addWidget(header_bar)
 
-        # ── Populate Initial Presets ──────────────────────────────────
-        self._populate_presets()
-        self._bridge.preset_list_changed.connect(self._populate_presets)
-
-
         # ── Content Area: Collapsible Sidebar + Stacked Content Views ──
         content = QHBoxLayout()
         content.setContentsMargins(0, 0, 0, 0)
+
         content.setSpacing(0)
 
         # 1. Sidebar Navigation
@@ -205,8 +180,8 @@ class AudixMainWindow(QMainWindow):
         self._stack = QStackedWidget()
         self._stack.setObjectName("ContentStack")
 
-        # Page 0: DSP Rack (contains Input/Output settings cards & filter list)
-        self._rack = DSPRack(self._bridge, self._dm)
+        # Page 0: DSP Core (contains Input/Output settings cards & filter chain)
+        self._rack = DSPCore(self._bridge, self._dm)
         self._stack.addWidget(self._rack)
 
         # Page 1: Media Player Panel
@@ -244,98 +219,20 @@ class AudixMainWindow(QMainWindow):
         if app is not None and hasattr(app.styleHints(), "colorSchemeChanged"):
             app.styleHints().colorSchemeChanged.connect(self._on_system_color_scheme_changed)
 
-    # ── Dynamic Preset Management ─────────────────────────────────────
-
-    def _populate_presets(self) -> None:
-        """Populate preset combo box with available profiles and select the active one."""
-        self._preset_combo.blockSignals(True)
-        presets = self._bridge.list_presets()
-        active = self._bridge.get_active_preset()
-        self._preset_combo.clear()
-        self._preset_combo.addItems(presets)
-        idx = self._preset_combo.findText(active)
-        if idx >= 0:
-            self._preset_combo.setCurrentIndex(idx)
-        elif self._preset_combo.count() > 0:
-            self._preset_combo.setCurrentIndex(0)
-        self._preset_combo.blockSignals(False)
-
-    def _on_preset_combo_changed(self, index: int) -> None:
-        """Handle user selecting a different preset profile from dropdown."""
-        selected_name = self._preset_combo.currentText()
-        if selected_name and selected_name != self._bridge.get_active_preset():
-            self._bridge.apply_preset(selected_name)
-            self._tray_manager.show_message("Audix", f"Active preset: '{selected_name}'")
-
-    def _on_preset_save_clicked(self) -> None:
-        """Save current active slider/toggle parameters to the selected preset file."""
-        active_name = self._preset_combo.currentText() or self._bridge.get_active_preset()
-        saved = self._bridge.save_current_as_preset(active_name)
-        self._tray_manager.show_message("Audix", f"Preset '{saved}' saved successfully.")
-
-    def _on_preset_new_clicked(self) -> None:
-        """Create a new custom preset profile from current settings."""
-        name, ok = QInputDialog.getText(
-            self,
-            "Create New Preset Profile",
-            "Enter a name for the new audio profile:",
-            QLineEdit.EchoMode.Normal,
-        )
-        if ok and name.strip():
-            clean = name.strip()
-            existing = self._bridge.list_presets()
-            if clean in existing:
-                QMessageBox.warning(
-                    self,
-                    "Preset Exists",
-                    f"A preset profile named '{clean}' already exists. Please choose a different name.",
-                )
-                return
-            created = self._bridge.create_preset(clean)
-            self._populate_presets()
-            self._tray_manager.show_message("Audix", f"Preset profile '{created}' created.")
-
-    def _on_preset_delete_clicked(self) -> None:
-        """Delete the currently selected preset profile."""
-        active_name = self._preset_combo.currentText() or self._bridge.get_active_preset()
-        all_presets = self._bridge.list_presets()
-        if len(all_presets) <= 1:
-            QMessageBox.information(
-                self,
-                "Cannot Delete Preset",
-                "At least one preset profile must remain active.",
-            )
-            return
-
-        reply = QMessageBox.question(
-            self,
-            "Delete Preset Profile",
-            f"Are you sure you want to permanently delete the preset profile '{active_name}'?",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
-        )
-        if reply == QMessageBox.StandardButton.Yes:
-            fallback = self._bridge.delete_preset(active_name)
-            self._populate_presets()
-            self._tray_manager.show_message(
-                "Audix",
-                f"Preset '{active_name}' deleted. Active preset: '{fallback}'.",
-            )
-
     # ── Navigation & Page Switching ───────────────────────────────────
 
     def _on_navigation_page_changed(self, page_index: int) -> None:
-        """Switch stacked central content view between DSP Rack, Media Player, and Settings."""
+        """Switch stacked central content view between DSP Core, Media Player, and Settings."""
         self._stack.setCurrentIndex(page_index)
 
     def _on_bus_selected(self, bus_name: str) -> None:
         """Handle routing bus item selection."""
         self._stack.setCurrentIndex(0)
 
-    # ── Engine Start Click ────────────────────────────────────────────
+    # ── Engine Start / Restart Click ──────────────────────────────────
 
     def _on_start_click(self) -> None:
-        """Handle Start / Restart Engine button click from global header."""
+        """Handle Start Engine button click from global header."""
         in_idx = self._rack.selected_input()
         out_idx = self._rack.selected_output()
         if in_idx is not None and out_idx is not None:
@@ -344,7 +241,20 @@ class AudixMainWindow(QMainWindow):
             QMessageBox.warning(
                 self,
                 "Device Selection Required",
-                "Please ensure valid audio input and output devices are selected in the DSP Rack settings.",
+                "Please ensure valid audio input and output devices are selected in the DSP Core settings.",
+            )
+
+    def _on_restart_click(self) -> None:
+        """Handle Restart Engine button click from global header."""
+        in_idx = self._rack.selected_input()
+        out_idx = self._rack.selected_output()
+        if in_idx is not None and out_idx is not None:
+            self._start_engine(in_idx, out_idx)
+        else:
+            QMessageBox.warning(
+                self,
+                "Device Selection Required",
+                "Please ensure valid audio input and output devices are selected in the DSP Core settings.",
             )
 
     # ── Mute / Unmute Logic ───────────────────────────────────────────
@@ -418,21 +328,11 @@ class AudixMainWindow(QMainWindow):
     # ── Engine Lifecycle ──────────────────────────────────────────────
 
     def _set_engine_running_ui(self, running: bool) -> None:
-        """Update button label, icon, and styling based on engine running state."""
+        """Update dynamic engine controls based on engine running state."""
         if running:
-            self._start_btn.setText(" Restart Engine")
-            self._start_btn.setIcon(qta.icon("fa5s.redo-alt", color="#ffffff"))
-            self._start_btn.setObjectName("RestartButton")
-            self._start_btn.setAccessibleName("Restart Audio Engine")
-            self._start_btn.setToolTip("Restart real-time audio DSP engine")
+            self._engine_btn_stack.setCurrentIndex(1)
         else:
-            self._start_btn.setText(" Start Engine")
-            self._start_btn.setIcon(qta.icon("fa5s.play", color="#ffffff"))
-            self._start_btn.setObjectName("StartButton")
-            self._start_btn.setAccessibleName("Start Audio Engine")
-            self._start_btn.setToolTip("Start real-time audio DSP engine")
-        self._start_btn.style().unpolish(self._start_btn)
-        self._start_btn.style().polish(self._start_btn)
+            self._engine_btn_stack.setCurrentIndex(0)
 
     def _start_engine(self, input_dev: int, output_dev: int) -> None:
         """Create streams, build the engine, and start processing."""
@@ -518,20 +418,23 @@ class AudixMainWindow(QMainWindow):
     def quit_application(self) -> None:
         """Explicitly shut down the entire application from menu/tray."""
         self._is_quitting = True
+        self._cleanup_and_shutdown()
         self.close()
         app = QApplication.instance()
         if app is not None:
             app.quit()
 
     def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802
-        """Intercept window close: minimize to tray or perform full shutdown."""
+        """Intercept window close: minimize to tray or perform full graceful shutdown."""
         if self._is_quitting:
             self._cleanup_and_shutdown()
             event.accept()
             return
 
         close_to_tray = bool(self._bridge.get("ui", "close_to_tray", default=True))
-        if close_to_tray:
+        tray_available = self._tray_manager.is_available() if self._tray_manager is not None else False
+
+        if close_to_tray and tray_available:
             event.ignore()
             self.hide()
             self._tray_manager.update_window_state(False)
@@ -545,6 +448,9 @@ class AudixMainWindow(QMainWindow):
             self._is_quitting = True
             self._cleanup_and_shutdown()
             event.accept()
+            app = QApplication.instance()
+            if app is not None:
+                app.quit()
 
     def _cleanup_and_shutdown(self) -> None:
         """Perform orderly shutdown of background workers, audio threads, and config."""
@@ -553,6 +459,6 @@ class AudixMainWindow(QMainWindow):
         self._stop_engine()
         self._bg_audio.close()
         if self._tray_manager:
-            self._tray_manager.hide()
+            self._tray_manager.close()
         self._config.close()
 

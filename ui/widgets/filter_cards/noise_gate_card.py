@@ -15,7 +15,7 @@ class NoiseGateCard(BaseFilterCard):
             bridge,
             "Smart Noise Gate",
             "dsp.noise_gate",
-            description="Volume-threshold voice gate with hold timer",
+            description="Mute background noise below threshold",
             parent=parent,
         )
         self._add_slider("Threshold", "threshold_db", -80.0, 0.0, -40.0, 0.5, " dB", 1)

@@ -124,6 +124,16 @@ class TestConfigManagerPresetIntegration(unittest.TestCase):
         self.assertEqual(self.config.get_active_preset(), fallback)
         self.assertNotIn("Temporary Profile", self.config.list_presets())
 
+    def test_rename_preset(self) -> None:
+        self.config.create_preset("Old Profile")
+        self.assertEqual(self.config.get_active_preset(), "Old Profile")
+
+        renamed = self.config.rename_preset("Old Profile", "New Profile")
+        self.assertEqual(renamed, "New Profile")
+        self.assertEqual(self.config.get_active_preset(), "New Profile")
+        self.assertIn("New Profile", self.config.list_presets())
+        self.assertNotIn("Old Profile", self.config.list_presets())
+
 
 if __name__ == "__main__":
     unittest.main()

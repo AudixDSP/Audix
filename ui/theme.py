@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any
 from PyQt6.QtCore import Qt
-from PyQt6.QtGui import QGuiApplication
+from PyQt6.QtGui import QFont, QGuiApplication
 from PyQt6.QtWidgets import QApplication, QWidget
 
 THEME_DARK = "dark"
@@ -49,9 +49,6 @@ LIGHT_COLORS = {
     "slider_groove": "#d0d7de",
     "slider_handle": "#e94560",
 }
-
-# Alias for backwards compatibility
-COLORS = DARK_COLORS
 
 
 # ---------------------------------------------------------------------------
@@ -164,21 +161,51 @@ QPushButton:pressed {
     background-color: #161b22;
 }
 
-QPushButton#StartButton, QPushButton#RestartButton {
+QPushButton#StartButton {
     background-color: #238636;
     color: #ffffff;
     border: none;
     border-radius: 8px;
-    padding: 8px 20px;
+    padding: 8px 16px;
     font-weight: 700;
     font-size: 13px;
 }
 
-QPushButton#StartButton:hover  { background-color: #2ea043; }
-QPushButton#RestartButton      { background-color: #1f6feb; }
-QPushButton#RestartButton:hover { background-color: #388bfd; }
+QPushButton#StartButton:hover {
+    background-color: #2ea043;
+}
 
-QPushButton#SettingsButton, QPushButton#PresetActionButton {
+QPushButton#StopButton {
+    background-color: #da3633;
+    color: #ffffff;
+    border: none;
+    border-radius: 8px;
+    padding: 8px 14px;
+    font-weight: 700;
+    font-size: 13px;
+}
+
+QPushButton#StopButton:hover {
+    background-color: #f85149;
+}
+
+QPushButton#RestartButton {
+    background-color: #21262d;
+    color: #e6edf3;
+    border: 1px solid #30363d;
+    border-radius: 8px;
+    padding: 6px;
+    font-weight: 700;
+    font-size: 13px;
+}
+
+QPushButton#RestartButton:hover {
+    background-color: #30363d;
+    border-color: #58a6ff;
+    color: #58a6ff;
+}
+
+QPushButton#SettingsButton, QPushButton#PresetActionButton, QPushButton#PresetEditButton {
     background-color: #21262d;
     color: #e6edf3;
     border: 1px solid #30363d;
@@ -187,7 +214,7 @@ QPushButton#SettingsButton, QPushButton#PresetActionButton {
     font-size: 12px;
 }
 
-QPushButton#SettingsButton:hover, QPushButton#PresetActionButton:hover {
+QPushButton#SettingsButton:hover, QPushButton#PresetActionButton:hover, QPushButton#PresetEditButton:hover {
     background-color: #30363d;
     border-color: #e94560;
 }
@@ -251,9 +278,9 @@ QPushButton#HamburgerButton:hover {
     font-style: italic;
 }
 
-/* ── DSP Rack ─────────────────────────────────────────────────────────── */
+/* ── DSP Core ─────────────────────────────────────────────────────────── */
 
-#DSPRack {
+#DSPCore {
     background-color: #0d1117;
     border: none;
 }
@@ -660,21 +687,51 @@ QPushButton:pressed {
     background-color: #d0d7de;
 }
 
-QPushButton#StartButton, QPushButton#RestartButton {
+QPushButton#StartButton {
     background-color: #1f883d;
     color: #ffffff;
     border: none;
     border-radius: 8px;
-    padding: 8px 20px;
+    padding: 8px 16px;
     font-weight: 700;
     font-size: 13px;
 }
 
-QPushButton#StartButton:hover  { background-color: #2ea043; }
-QPushButton#RestartButton      { background-color: #0969da; }
-QPushButton#RestartButton:hover { background-color: #218bff; }
+QPushButton#StartButton:hover {
+    background-color: #2ea043;
+}
 
-QPushButton#SettingsButton, QPushButton#PresetActionButton {
+QPushButton#StopButton {
+    background-color: #cf222e;
+    color: #ffffff;
+    border: none;
+    border-radius: 8px;
+    padding: 8px 14px;
+    font-weight: 700;
+    font-size: 13px;
+}
+
+QPushButton#StopButton:hover {
+    background-color: #a40e26;
+}
+
+QPushButton#RestartButton {
+    background-color: #f6f8fa;
+    color: #1f2328;
+    border: 1px solid #d0d7de;
+    border-radius: 8px;
+    padding: 6px;
+    font-weight: 700;
+    font-size: 13px;
+}
+
+QPushButton#RestartButton:hover {
+    background-color: #eaeef2;
+    border-color: #0969da;
+    color: #0969da;
+}
+
+QPushButton#SettingsButton, QPushButton#PresetActionButton, QPushButton#PresetEditButton {
     background-color: #ffffff;
     color: #1f2328;
     border: 1px solid #d0d7de;
@@ -683,7 +740,7 @@ QPushButton#SettingsButton, QPushButton#PresetActionButton {
     font-size: 12px;
 }
 
-QPushButton#SettingsButton:hover, QPushButton#PresetActionButton:hover {
+QPushButton#SettingsButton:hover, QPushButton#PresetActionButton:hover, QPushButton#PresetEditButton:hover {
     background-color: #f0f2f5;
     border-color: #e94560;
 }
@@ -747,9 +804,9 @@ QPushButton#HamburgerButton:hover {
     font-style: italic;
 }
 
-/* ── DSP Rack ─────────────────────────────────────────────────────────── */
+/* ── DSP Core ─────────────────────────────────────────────────────────── */
 
-#DSPRack {
+#DSPCore {
     background-color: #f6f8fa;
     border: none;
 }
@@ -1076,8 +1133,11 @@ def get_theme_stylesheet(theme_mode: str = THEME_AUTO) -> str:
 def apply_theme(target: QWidget | QApplication | None = None, theme_mode: str = THEME_AUTO) -> str:
     """Apply the selected theme stylesheet to the target widget or application."""
     stylesheet = get_theme_stylesheet(theme_mode)
+    app = QApplication.instance()
+    if app is not None and app.font().pointSize() <= 0:
+        app.setFont(QFont("Segoe UI", 10))
     if target is None:
-        target = QApplication.instance()
+        target = app
     if target is not None:
         target.setStyleSheet(stylesheet)
     return THEME_DARK if stylesheet == DARK_STYLESHEET else THEME_LIGHT

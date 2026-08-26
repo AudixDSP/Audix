@@ -217,3 +217,20 @@ class PresetManager:
             path.unlink()
             return True
         return False
+
+    def rename_preset(self, old_name: str, new_name: str) -> str:
+        """Rename a preset file on disk."""
+        clean_old = sanitize_preset_name(old_name)
+        clean_new = sanitize_preset_name(new_name)
+        if clean_old == clean_new:
+            return clean_new
+        if not self.has_preset(clean_old):
+            raise FileNotFoundError(f"Preset '{clean_old}' not found.")
+        data = self.load_preset(clean_old)
+        data["name"] = clean_new
+        self.save_preset(clean_new, data, description=data.get("description", ""))
+        old_path = self._dir / f"{clean_old}.json"
+        if old_path.is_file():
+            old_path.unlink()
+        return clean_new
+

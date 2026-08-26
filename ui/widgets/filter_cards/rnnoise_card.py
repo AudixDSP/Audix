@@ -71,7 +71,7 @@ class RNNoiseCard(QFrame):
         title = QLabel("RNNoise — AI Denoiser")
         title.setObjectName("FilterTitle")
         title_col.addWidget(title)
-        desc = QLabel("Deep neural network noise suppression")
+        desc = QLabel("AI noise suppression")
         desc.setObjectName("FilterDescription")
         title_col.addWidget(desc)
 

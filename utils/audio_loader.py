@@ -49,3 +49,14 @@ def load_audio_file(path: Path, target_rate: int, channels: int, converter: str 
     multi = np.ascontiguousarray(multi, dtype=np.float32)
     mono = np.ascontiguousarray(multi.mean(axis=1), dtype=np.float32)
     return multi, mono
+
+
+def probe_audio_duration(path: Path) -> float:
+    """Read metadata header to retrieve duration in seconds without decoding audio."""
+    if not path.exists():
+        return 0.0
+    try:
+        info = sf.info(str(path))
+        return float(info.duration)
+    except Exception:
+        return 0.0

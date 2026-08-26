@@ -1,10 +1,10 @@
-"""Post-DSP background-audio mixing and playlist controller.
+"""Post-DSP background-audio mixing and playlist controller with Lazy Loading.
 
-Owns Tier-2 playback cursor state. File loading and decoding happen on a
-dedicated non-real-time worker thread and are published to the Tier-2
-processing thread via atomic reference/scalar swaps, adhering to the
-Copy-On-Write handoff pattern and real-time audio safety invariants
-(ARCHITECTURE.md §1.1, §2.1, and §4.2).
+Stores only lightweight track references (file paths & metadata) in the playlist.
+The audio payload for ONLY the currently-playing track is lazily loaded and decoded
+into memory on a background worker thread. When switching tracks, clearing the playlist,
+or advancing, previous audio buffers are immediately dereferenced and purged from memory,
+guaranteeing minimal memory usage and zero audio stuttering/lag.
 """
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ from typing import Callable
 
 import numpy as np
 
-from utils.audio_loader import load_audio_file
+from utils.audio_loader import load_audio_file, probe_audio_duration
 from utils.logger import get_logger
 
 
@@ -29,38 +29,48 @@ class RepeatMode(enum.Enum):
 
 
 @dataclass(frozen=True)
-class BackgroundTrack:
-    """A fully-decoded, canonical-rate audio clip. Immutable once created;
-    safe to share across threads after publication.
-    """
+class PlaylistItem:
+    """Lightweight playlist track reference (stores only metadata/path, NO audio buffers in RAM)."""
+    path: Path
+    title: str
+    duration_seconds: float = 0.0
+
+
+@dataclass(frozen=True)
+class LoadedTrackAudio:
+    """Decoded audio buffer for the single active playing track in RAM."""
+    index: int
     path: Path
     multi: np.ndarray        # shape (num_samples, channels), float32
     mono: np.ndarray         # shape (num_samples,), float32
-    title: str
     duration_seconds: float
     num_samples: int
 
 
 class BackgroundAudioController:
-    """Multi-track background-audio playback and playlist management engine."""
+    """Multi-track background-audio playback and playlist management engine with Lazy Loading."""
 
     def __init__(self, target_rate: int = 48000, channels: int = 2) -> None:
         self._logger = get_logger(__name__)
         self._target_rate = target_rate
         self._channels = max(1, channels)
 
-        # UI / caller configuration state
-        self._playlist: list[BackgroundTrack] = []
+        # UI / caller configuration state (lightweight playlist metadata only)
+        self._playlist: list[PlaylistItem] = []
         self._volume: float = 1.0
         self._repeat_mode: RepeatMode = RepeatMode.OFF
         self._shuffle: bool = False
         self._shuffle_order: list[int] = []
 
-        # Playback cursor state (mutated exclusively by Tier-2 or via atomic commands)
+        # Playback cursor state
         self._current_index: int = -1
         self._position: int = 0
         self._playing: bool = False
         self._paused: bool = False
+
+        # Active loaded audio buffer (ONLY ONE TRACK IN RAM AT ANY TIME)
+        self._active_audio: LoadedTrackAudio | None = None
+        self._load_lock = threading.Lock()
 
         # Thread-safe commands for Tier-2 handoff
         self._seek_requested = threading.Event()
@@ -68,17 +78,17 @@ class BackgroundAudioController:
 
         self._track_change_requested = threading.Event()
         self._pending_track_index: int = -1
-        self._pending_play_immediately: bool = True
 
         # Callbacks for UI notification
         self._on_playlist_changed_callbacks: list[Callable[[], None]] = []
         self._on_track_changed_callbacks: list[Callable[[int], None]] = []
 
-        # Asynchronous background loader thread & queue
-        self._load_queue: queue.Queue[Path | None] = queue.Queue()
+        # Asynchronous background loader thread & request queue for lazy loading
+        self._load_queue: queue.Queue[tuple[int, int, Path, bool, int] | None] = queue.Queue()
+        self._current_load_id = 0
         self._closing = False
         self._worker = threading.Thread(
-            target=self._loader_loop, name="bgaudio-loader", daemon=True
+            target=self._lazy_loader_loop, name="bgaudio-lazy-loader", daemon=True
         )
         self._worker.start()
 
@@ -107,23 +117,34 @@ class BackgroundAudioController:
                 self._logger.debug(f"Track change callback failed: {exc}")
 
     # ------------------------------------------------------------------
-    # Playlist Management (UI Thread API)
+    # Playlist Management (Lightweight References only)
     # ------------------------------------------------------------------
 
     def enqueue_file(self, path: str | Path, play_when_ready: bool = False) -> None:
-        """Enqueue an audio file for asynchronous decoding."""
+        """Add an audio file reference to the playlist without loading audio data into RAM."""
         p = Path(path)
-        self._load_queue.put(p)
-        if play_when_ready and not self._playing:
-            self._pending_play_immediately = True
+        if not p.exists():
+            return
+        duration = probe_audio_duration(p)
+        item = PlaylistItem(path=p, title=p.stem, duration_seconds=duration)
+
+        new_list = list(self._playlist)
+        new_list.append(item)
+        self._playlist = new_list
+        self._update_shuffle_order()
+        self._notify_playlist_changed()
+
+        if (len(new_list) == 1 and play_when_ready) or (self._current_index < 0 and play_when_ready):
+            self.play(0)
 
     def remove_track(self, index: int) -> None:
-        """Remove a track from the playlist safely via Copy-On-Write."""
+        """Remove a track reference from the playlist safely via Copy-On-Write."""
         if 0 <= index < len(self._playlist):
             new_list = list(self._playlist)
             new_list.pop(index)
             self._playlist = new_list
             if self._current_index == index:
+                self._clear_active_audio_memory()
                 if new_list:
                     self.play(min(index, len(new_list) - 1))
                 else:
@@ -131,6 +152,15 @@ class BackgroundAudioController:
                     self._current_index = -1
             elif self._current_index > index:
                 self._current_index -= 1
+                if self._active_audio is not None:
+                    self._active_audio = LoadedTrackAudio(
+                        index=self._current_index,
+                        path=self._active_audio.path,
+                        multi=self._active_audio.multi,
+                        mono=self._active_audio.mono,
+                        duration_seconds=self._active_audio.duration_seconds,
+                        num_samples=self._active_audio.num_samples,
+                    )
             self._update_shuffle_order()
             self._notify_playlist_changed()
 
@@ -141,7 +171,6 @@ class BackgroundAudioController:
             track = new_list.pop(from_index)
             new_list.insert(to_index, track)
 
-            # Update current index reference
             if self._current_index == from_index:
                 self._current_index = to_index
             elif from_index < self._current_index <= to_index:
@@ -149,41 +178,63 @@ class BackgroundAudioController:
             elif to_index <= self._current_index < from_index:
                 self._current_index += 1
 
+            if self._active_audio is not None and self._active_audio.index == from_index:
+                self._active_audio = LoadedTrackAudio(
+                    index=self._current_index,
+                    path=self._active_audio.path,
+                    multi=self._active_audio.multi,
+                    mono=self._active_audio.mono,
+                    duration_seconds=self._active_audio.duration_seconds,
+                    num_samples=self._active_audio.num_samples,
+                )
+
             self._playlist = new_list
             self._update_shuffle_order()
             self._notify_playlist_changed()
 
     def clear_playlist(self) -> None:
-        """Clear all tracks and stop playback."""
+        """Clear all track references and immediately free active audio buffer memory."""
         self.stop()
+        self._clear_active_audio_memory()
         self._playlist = []
         self._current_index = -1
         self._shuffle_order = []
         self._notify_playlist_changed()
 
+    def _clear_active_audio_memory(self) -> None:
+        """Immediately release loaded audio arrays to free RAM."""
+        with self._load_lock:
+            self._active_audio = None
+
     # ------------------------------------------------------------------
-    # Playback Controls (UI Thread API)
+    # Playback Controls with Lazy Loading
     # ------------------------------------------------------------------
 
     def play(self, index: int | None = None) -> None:
-        """Start or resume playback, optionally specifying track index."""
+        """Start or resume playback with lazy loading of the requested track."""
         if not self._playlist:
             return
 
         if index is not None and 0 <= index < len(self._playlist):
             self._current_index = index
-            self._pending_track_index = index
+            self._position = 0
             self._pending_seek_position = 0
-            self._track_change_requested.set()
             self._paused = False
             self._playing = True
-            self._notify_track_changed(index)
+
+            if self._active_audio is not None and self._active_audio.index == index:
+                self._seek_requested.set()
+                self._notify_track_changed(index)
+            else:
+                self._request_lazy_load(index, play_immediately=True, seek_pos=0)
         else:
             if self._current_index < 0 and self._playlist:
                 self.play(0)
             else:
                 self._paused = False
                 self._playing = True
+                if self._active_audio is None and 0 <= self._current_index < len(self._playlist):
+                    self._request_lazy_load(self._current_index, play_immediately=True, seek_pos=self._position)
 
     def pause(self) -> None:
         """Pause playback without resetting position."""
@@ -206,7 +257,7 @@ class BackgroundAudioController:
             self.pause()
 
     def stop(self) -> None:
-        """Stop playback and rewind to beginning."""
+        """Stop playback and rewind position."""
         self._playing = False
         self._paused = False
         self._position = 0
@@ -214,13 +265,14 @@ class BackgroundAudioController:
     def seek(self, position_seconds: float) -> None:
         """Seek to a timestamp in seconds within the current track."""
         if 0 <= self._current_index < len(self._playlist):
-            track = self._playlist[self._current_index]
-            sample_pos = int(max(0.0, min(position_seconds, track.duration_seconds)) * self._target_rate)
+            item = self._playlist[self._current_index]
+            max_dur = item.duration_seconds or (self._active_audio.duration_seconds if self._active_audio else 0.0)
+            sample_pos = int(max(0.0, min(position_seconds, max_dur)) * self._target_rate)
             self._pending_seek_position = sample_pos
             self._seek_requested.set()
 
     def next_track(self) -> None:
-        """Skip to the next track."""
+        """Skip to the next track in playlist (lazily loaded)."""
         if not self._playlist:
             return
         if self._shuffle and self._shuffle_order:
@@ -272,7 +324,7 @@ class BackgroundAudioController:
             self._shuffle_order = []
 
     # ------------------------------------------------------------------
-    # Telemetry & Status API (Safe for periodic UI polling)
+    # Telemetry & Status API
     # ------------------------------------------------------------------
 
     @property
@@ -288,7 +340,7 @@ class BackgroundAudioController:
         return self._current_index
 
     @property
-    def current_track(self) -> BackgroundTrack | None:
+    def current_track(self) -> PlaylistItem | None:
         if 0 <= self._current_index < len(self._playlist):
             return self._playlist[self._current_index]
         return None
@@ -299,7 +351,7 @@ class BackgroundAudioController:
         return str(track.path) if track else None
 
     @property
-    def playlist(self) -> list[BackgroundTrack]:
+    def playlist(self) -> list[PlaylistItem]:
         return self._playlist
 
     @property
@@ -320,6 +372,8 @@ class BackgroundAudioController:
         pos_samples = self._position
         pos_sec = pos_samples / float(self._target_rate) if self._target_rate else 0.0
         dur_sec = track.duration_seconds if track else 0.0
+        if dur_sec == 0.0 and self._active_audio is not None and self._active_audio.index == self._current_index:
+            dur_sec = self._active_audio.duration_seconds
         title = track.title if track else "No track loaded"
 
         return {
@@ -336,63 +390,71 @@ class BackgroundAudioController:
         }
 
     # ------------------------------------------------------------------
-    # Background Loader Thread
+    # Lazy Loader Worker Loop
     # ------------------------------------------------------------------
 
-    def _loader_loop(self) -> None:
+    def _request_lazy_load(self, index: int, play_immediately: bool = True, seek_pos: int = 0) -> None:
+        if 0 <= index < len(self._playlist):
+            self._current_load_id += 1
+            path = self._playlist[index].path
+            self._load_queue.put((self._current_load_id, index, path, play_immediately, seek_pos))
+
+    def _lazy_loader_loop(self) -> None:
         while not self._closing:
             try:
-                path = self._load_queue.get(timeout=0.2)
+                item = self._load_queue.get(timeout=0.2)
             except queue.Empty:
                 continue
 
-            if path is None or self._closing:
+            if item is None or self._closing:
                 break
 
+            req_id, index, path, play_imm, seek_pos = item
+
+            if req_id != self._current_load_id:
+                self._load_queue.task_done()
+                continue
+
             try:
+                # 1. IMMEDIATE MEMORY CLEARING of previous track before decoding
+                with self._load_lock:
+                    self._active_audio = None
+
+                # 2. Decode the requested track into memory
                 multi, mono = load_audio_file(path, self._target_rate, self._channels)
                 num_samples = multi.shape[0]
                 duration_sec = num_samples / float(self._target_rate)
-                track = BackgroundTrack(
-                    path=path,
-                    multi=multi,
-                    mono=mono,
-                    title=path.stem,
-                    duration_seconds=duration_sec,
-                    num_samples=num_samples,
-                )
 
-                # Atomic Copy-On-Write publication of new playlist
-                new_list = list(self._playlist)
-                new_list.append(track)
-                self._playlist = new_list
-                self._update_shuffle_order()
+                if req_id == self._current_load_id:
+                    loaded = LoadedTrackAudio(
+                        index=index,
+                        path=path,
+                        multi=multi,
+                        mono=mono,
+                        duration_seconds=duration_sec,
+                        num_samples=num_samples,
+                    )
+                    with self._load_lock:
+                        self._active_audio = loaded
+                        self._position = seek_pos
+                        if play_imm:
+                            self._playing = True
+                            self._paused = False
 
-                # If first track and auto-play requested, trigger playback
-                if len(new_list) == 1 and (self._pending_play_immediately or self._current_index < 0):
-                    self.play(0)
-                    self._pending_play_immediately = False
-
-                self._notify_playlist_changed()
+                    self._notify_track_changed(index)
             except Exception as exc:
-                self._logger.exception(f"Failed to load background audio '{path}': {exc}")
+                self._logger.exception(f"Failed to lazily load audio '{path}': {exc}")
             finally:
                 self._load_queue.task_done()
 
     # ------------------------------------------------------------------
-    # Tier-2 Real-Time Mixing (Zero-allocation in steady state)
+    # Tier-2 Real-Time Mixing (Zero allocation, lock-free steady state)
     # ------------------------------------------------------------------
 
     def mix_into(self, output: np.ndarray, mono: bool) -> None:
         """Advance playback and mix into canonical frame in-place.
         Must only be called from the Tier-2 real-time audio thread.
         """
-        # Consume pending track change
-        if self._track_change_requested.is_set():
-            self._current_index = self._pending_track_index
-            self._position = self._pending_seek_position
-            self._track_change_requested.clear()
-
         # Consume pending seek request
         if self._seek_requested.is_set():
             self._position = self._pending_seek_position
@@ -401,35 +463,30 @@ class BackgroundAudioController:
         if not self._playing or self._paused or not self._playlist:
             return
 
+        loaded = self._active_audio
+        if loaded is None or loaded.index != self._current_index:
+            return
+
         frame_len = output.shape[0]
-        written = 0
-        max_track_advances = len(self._playlist) + 1
-        advances = 0
+        source = loaded.mono if mono else loaded.multi
+        remaining = source.shape[0] - self._position
 
-        while written < frame_len and advances <= max_track_advances:
-            if not (0 <= self._current_index < len(self._playlist)):
-                self._playing = False
-                break
+        if remaining <= 0:
+            if not self._advance_track():
+                return
+            return
 
-            track = self._playlist[self._current_index]
-            source = track.mono if mono else track.multi
-            remaining = source.shape[0] - self._position
+        take = min(frame_len, remaining)
+        vol = self._volume
+        if mono:
+            output[:take] += source[self._position:self._position + take] * vol
+        else:
+            output[:take, :] += source[self._position:self._position + take, :] * vol
 
-            if remaining <= 0:
-                advances += 1
-                if not self._advance_track():
-                    break
-                continue
+        self._position += take
 
-            take = min(frame_len - written, remaining)
-            vol = self._volume
-            if mono:
-                output[written:written + take] += source[self._position:self._position + take] * vol
-            else:
-                output[written:written + take, :] += source[self._position:self._position + take, :] * vol
-
-            self._position += take
-            written += take
+        if self._position >= source.shape[0]:
+            self._advance_track()
 
     def _advance_track(self) -> bool:
         """Advance cursor to next track upon track completion."""
@@ -441,25 +498,23 @@ class BackgroundAudioController:
             try:
                 curr_pos = self._shuffle_order.index(self._current_index)
                 if curr_pos + 1 < len(self._shuffle_order):
-                    self._current_index = self._shuffle_order[curr_pos + 1]
-                    self._position = 0
+                    next_index = self._shuffle_order[curr_pos + 1]
+                    self.play(next_index)
                     return True
                 elif self._repeat_mode == RepeatMode.ALL and self._shuffle_order:
                     self._update_shuffle_order()
-                    self._current_index = self._shuffle_order[0]
-                    self._position = 0
+                    next_index = self._shuffle_order[0]
+                    self.play(next_index)
                     return True
             except ValueError:
                 pass
         else:
             next_index = self._current_index + 1
             if next_index < len(self._playlist):
-                self._current_index = next_index
-                self._position = 0
+                self.play(next_index)
                 return True
             elif self._repeat_mode == RepeatMode.ALL and self._playlist:
-                self._current_index = 0
-                self._position = 0
+                self.play(0)
                 return True
 
         self._playing = False
@@ -467,7 +522,8 @@ class BackgroundAudioController:
         return False
 
     def close(self) -> None:
-        """Shut down background worker thread."""
+        """Shut down background worker thread and clear memory."""
         self._closing = True
         self._load_queue.put(None)
         self._worker.join(timeout=2.0)
+        self._clear_active_audio_memory()

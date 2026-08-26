@@ -15,7 +15,7 @@ class DeEsserCard(BaseFilterCard):
             bridge,
             "De-Esser",
             "dsp.deesser",
-            description="Tame sibilance in the 5–8 kHz range",
+            description="Tame harsh sibilance",
             parent=parent,
         )
         self._add_slider("Low Freq", "low_hz", 1000.0, 10000.0, 5000.0, 100.0, " Hz", 0)

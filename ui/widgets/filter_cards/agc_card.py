@@ -15,7 +15,7 @@ class AGCCard(BaseFilterCard):
             bridge,
             "Auto Gain Control",
             "dsp.agc",
-            description="Automatic level normalisation",
+            description="Auto volume leveling",
             parent=parent,
         )
         self._add_slider("Target Level", "target_db", -40.0, 0.0, -12.0, 0.5, " dB", 1)
