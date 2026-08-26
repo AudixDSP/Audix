@@ -186,6 +186,10 @@ class AudioEngine:
                 self._output_resampler.reset()
                 self._mono_input_resampler.reset()
                 self._mono_output_resampler.reset()
+                # Reset all pipeline filter state (delay lines, history arrays,
+                # etc.) on the Tier-2 thread that owns them, per §4.1.
+                for pipeline in self._pipelines:
+                    pipeline.reset()
                 self._reset_requested.clear()
                 # Signal the output callback to perform its part of the reset.
                 self._reset_output_requested.set()
@@ -380,15 +384,13 @@ class AudioEngine:
         # Signal the processing and output-callback threads to reset their respective
         # owned state. This method is called from the UI/config thread and MUST NOT
         # directly mutate state owned by the processing thread or hardware callback
-        # thread, per ARCHITECTURE.md "Strict Unidirectional Thread Decoupling" invariant.
-        # The pipeline.reset() call is safe here because each filter holds an RLock.
-        for pipeline in self._pipelines:
-            pipeline.reset()
-        # Request the processing thread to reset its accumulator state.
+        # thread, per ARCHITECTURE.md §4.1 "Cross-Thread Reset Coordination".
+        # Pipeline resets are deferred to the Tier-2 processing thread's reset block
+        # inside _processing_loop(), ensuring filter memory (_z1, _z2, _gain, etc.)
+        # is only ever mutated by its owning thread at safe frame boundaries.
         self._reset_requested.set()
-        # The processing thread will set _reset_output_requested after it finishes,
-        # and the output callback will clear both flags when done.
-
+        # The processing thread will reset pipelines, accumulators, and resamplers,
+        # then set _reset_output_requested. The output callback clears both flags.
 
     def toggle_feature(self, path: str) -> None:
         """Toggle a UI-exposed boolean setting and publish it to DSP immediately."""

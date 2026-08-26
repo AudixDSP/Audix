@@ -152,15 +152,16 @@ class BackgroundAudioController:
                     self._current_index = -1
             elif self._current_index > index:
                 self._current_index -= 1
-                if self._active_audio is not None:
-                    self._active_audio = LoadedTrackAudio(
-                        index=self._current_index,
-                        path=self._active_audio.path,
-                        multi=self._active_audio.multi,
-                        mono=self._active_audio.mono,
-                        duration_seconds=self._active_audio.duration_seconds,
-                        num_samples=self._active_audio.num_samples,
-                    )
+                with self._load_lock:
+                    if self._active_audio is not None:
+                        self._active_audio = LoadedTrackAudio(
+                            index=self._current_index,
+                            path=self._active_audio.path,
+                            multi=self._active_audio.multi,
+                            mono=self._active_audio.mono,
+                            duration_seconds=self._active_audio.duration_seconds,
+                            num_samples=self._active_audio.num_samples,
+                        )
             self._update_shuffle_order()
             self._notify_playlist_changed()
 
@@ -178,15 +179,16 @@ class BackgroundAudioController:
             elif to_index <= self._current_index < from_index:
                 self._current_index += 1
 
-            if self._active_audio is not None and self._active_audio.index == from_index:
-                self._active_audio = LoadedTrackAudio(
-                    index=self._current_index,
-                    path=self._active_audio.path,
-                    multi=self._active_audio.multi,
-                    mono=self._active_audio.mono,
-                    duration_seconds=self._active_audio.duration_seconds,
-                    num_samples=self._active_audio.num_samples,
-                )
+            with self._load_lock:
+                if self._active_audio is not None and self._active_audio.index == from_index:
+                    self._active_audio = LoadedTrackAudio(
+                        index=self._current_index,
+                        path=self._active_audio.path,
+                        multi=self._active_audio.multi,
+                        mono=self._active_audio.mono,
+                        duration_seconds=self._active_audio.duration_seconds,
+                        num_samples=self._active_audio.num_samples,
+                    )
 
             self._playlist = new_list
             self._update_shuffle_order()

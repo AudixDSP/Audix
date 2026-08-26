@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any
 
 import qtawesome as qta
-from PyQt6.QtCore import QPoint, QSize, Qt, QTimer
+from PyQt6.QtCore import QObject, QPoint, QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QCursor, QDragEnterEvent, QDropEvent, QIcon
 from PyQt6.QtWidgets import (
     QFileDialog,
@@ -26,6 +26,32 @@ from PyQt6.QtWidgets import (
 from core.background_audio import BackgroundAudioController, RepeatMode
 from ui.config_bridge import ConfigBridge
 from ui.widgets.param_slider import ParamSlider
+
+
+class BackgroundAudioBridge(QObject):
+    """Thread-safe bridge that re-emits raw Python callbacks as queued Qt signals.
+
+    The BackgroundAudioController fires its callbacks from the Tier-2 audio
+    thread or the lazy-loader worker thread.  Qt strictly forbids mutating GUI
+    elements from non-main threads.  This bridge subscribes to those raw
+    callbacks and emits Qt signals which, when connected across threads, use a
+    QueuedConnection by default — marshalling the call safely onto the main
+    event-loop thread.
+    """
+
+    track_changed = pyqtSignal(int)
+    playlist_changed = pyqtSignal()
+
+    def __init__(self, controller: BackgroundAudioController, parent: QObject | None = None) -> None:
+        super().__init__(parent)
+        controller.subscribe_track_changed(self._on_track_changed)
+        controller.subscribe_playlist_changed(self._on_playlist_changed)
+
+    def _on_track_changed(self, index: int) -> None:
+        self.track_changed.emit(index)
+
+    def _on_playlist_changed(self) -> None:
+        self.playlist_changed.emit()
 
 
 def format_time(seconds: float) -> str:
@@ -94,9 +120,12 @@ class MediaPlayerPanel(QWidget):
 
         self._setup_ui()
 
-        # Connect callbacks
-        self._controller.subscribe_playlist_changed(self._on_playlist_changed)
-        self._controller.subscribe_track_changed(self._on_track_changed)
+        # Thread-safe callback bridge: raw Python callbacks from the controller
+        # fire on non-GUI threads.  BackgroundAudioBridge re-emits them as Qt
+        # signals, which use QueuedConnection across threads by default.
+        self._audio_bridge = BackgroundAudioBridge(controller, parent=self)
+        self._audio_bridge.playlist_changed.connect(self._on_playlist_changed)
+        self._audio_bridge.track_changed.connect(self._on_track_changed)
         self._bridge.config_changed.connect(self._on_config_changed)
 
         # Periodic UI update timer for seek bar & time readout
