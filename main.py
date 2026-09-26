@@ -32,6 +32,7 @@ def main() -> None:
     app = QApplication(sys.argv)
     app.setFont(QFont("Segoe UI", 10))
     app.setQuitOnLastWindowClosed(False)
+    app.aboutToQuit.connect(config.close)
 
     window = AudixMainWindow(config, device_manager)
 

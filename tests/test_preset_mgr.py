@@ -134,6 +134,26 @@ class TestConfigManagerPresetIntegration(unittest.TestCase):
         self.assertIn("New Profile", self.config.list_presets())
         self.assertNotIn("Old Profile", self.config.list_presets())
 
+    def test_user_overrides_persist_across_load(self) -> None:
+        """Verify that user tweaks saved in config.json are not clobbered by presets on load."""
+        # 1. User selects Gaming preset and customizes a DSP cutoff
+        self.config.apply_preset("Gaming")
+        self.config.set("dsp.highpass.cutoff_hz", 175.0)
+        self.config.set("device.saved_input_name", "HyperX Mic")
+
+        # 2. Flush and close
+        self.config.close()
+
+        # 3. Reload config from disk via ConfigManager.load()
+        reloaded = ConfigManager.load(path=self.config_path, preset_mgr=self.preset_mgr)
+        try:
+            self.assertEqual(reloaded.get_active_preset(), "Gaming")
+            # Must retain user override (175.0), not the stock Gaming preset template
+            self.assertEqual(reloaded.get("dsp", "highpass", "cutoff_hz"), 175.0)
+            self.assertEqual(reloaded.get("device", "saved_input_name"), "HyperX Mic")
+        finally:
+            reloaded.close()
+
 
 if __name__ == "__main__":
     unittest.main()

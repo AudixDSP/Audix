@@ -82,17 +82,33 @@ class ConfigManager:
             if not isinstance(candidate, dict):
                 raise ValueError(f"User configuration must be an object: {path}")
             overrides = candidate
-        settings = _merge(defaults, overrides)
+
+        settings = copy.deepcopy(defaults)
+        active_preset = overrides.get("active_preset", defaults.get("active_preset", "Default"))
+        if preset_mgr.has_preset(active_preset):
+            try:
+                preset_data = preset_mgr.load_preset(active_preset)
+                if "dsp" in preset_data:
+                    settings["dsp"] = copy.deepcopy(preset_data["dsp"])
+                if "engine" in preset_data:
+                    for k, v in preset_data["engine"].items():
+                        settings["engine"][k] = v
+                if "sidetone" in preset_data:
+                    for k, v in preset_data["sidetone"].items():
+                        settings["sidetone"][k] = v
+                settings["active_preset"] = active_preset
+            except Exception:
+                pass
+
+        # Merge user overrides on top so custom adjustments take precedence and persist
+        settings = _merge(settings, overrides)
         cls._validate(settings)
         instance = cls(settings, path, preset_mgr=preset_mgr)
 
-        # Apply saved active preset if available
-        active_preset = settings.get("active_preset", "Default")
-        if preset_mgr.has_preset(active_preset):
-            try:
-                instance._apply_preset_internal(active_preset, notify=False)
-            except Exception:
-                pass
+        # Ensure initial config file exists on disk if not already present
+        if not path.exists():
+            instance._enqueue_persist(("write", copy.deepcopy(settings)))
+
         return instance
 
     @staticmethod
