@@ -211,5 +211,55 @@ class TestDSPJITWarmUp(unittest.TestCase):
         config.close()
 
 
+class TestDSPPipelineExecution(unittest.TestCase):
+    """Verify DSPPipeline frame execution, VAD gate muting, and reconfiguration."""
+
+    def test_pipeline_vad_gate_zeros_frame_in_place(self) -> None:
+        """When speech probability falls below vad_threshold, pipeline zeros buffer in-place."""
+        mock_filter = MagicMock()
+        mock_filter.enabled = True
+        mock_filter.reports_vad = True
+        # Return processed audio + speech probability 0.2 (below threshold 0.5)
+        audio = np.ones((480, 1), dtype=np.float32) * 0.8
+        mock_filter.process.return_value = (audio, 0.2)
+
+        pipeline = DSPPipeline([mock_filter], enabled=True, vad_gate_enabled=True, vad_threshold=0.5)
+        frame = np.ones((480, 1), dtype=np.float32) * 0.8
+        result, prob = pipeline.process(frame, apply_vad_gate=True)
+
+        self.assertEqual(prob, 0.2)
+        # Should be muted in-place to 0.0
+        np.testing.assert_allclose(result, 0.0)
+
+    def test_pipeline_vad_gate_passes_when_probability_above_threshold(self) -> None:
+        """When speech probability is above vad_threshold, audio passes unmuted."""
+        mock_filter = MagicMock()
+        mock_filter.enabled = True
+        mock_filter.reports_vad = True
+        audio = np.ones((480, 1), dtype=np.float32) * 0.8
+        mock_filter.process.return_value = (audio, 0.9)
+
+        pipeline = DSPPipeline([mock_filter], enabled=True, vad_gate_enabled=True, vad_threshold=0.5)
+        frame = np.ones((480, 1), dtype=np.float32) * 0.8
+        result, prob = pipeline.process(frame, apply_vad_gate=True)
+
+        self.assertEqual(prob, 0.9)
+        np.testing.assert_allclose(result, 0.8)
+
+    def test_pipeline_reconfigure_and_reset(self) -> None:
+        """Verify dynamic parameter updating and state reset across child filters."""
+        mock_filter = MagicMock()
+        pipeline = DSPPipeline([mock_filter], enabled=True, vad_gate_enabled=False, vad_threshold=0.5)
+
+        pipeline.configure("dsp.vad_gate_enabled", True)
+        self.assertTrue(pipeline.vad_gate_enabled)
+
+        pipeline.configure("dsp.vad_threshold", 0.75)
+        self.assertEqual(pipeline.vad_threshold, 0.75)
+
+        pipeline.reset()
+        mock_filter.reset.assert_called_once()
+
+
 if __name__ == "__main__":
     unittest.main()

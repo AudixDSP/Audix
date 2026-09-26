@@ -66,5 +66,41 @@ class TestEngineStreamManagement(unittest.TestCase):
         self.assertTrue(self.engine._reset_requested.is_set())
 
 
+from core.buffer import BoundedFrameQueue
+import numpy as np
+
+
+class TestBoundedFrameQueue(unittest.TestCase):
+    """Verify lock-free SPSC ring buffer for audio frames."""
+
+    def test_buffer_write_and_read(self) -> None:
+        queue = BoundedFrameQueue(capacity=4, frame_shape=(480, 1), dtype=np.float32)
+
+        # Write slot
+        slot = queue.reserve_write()
+        self.assertEqual(slot.shape, (480, 1))
+        slot.fill(0.75)
+        committed = queue.commit_write(480)
+        self.assertTrue(committed)
+
+        # Read slot
+        read_slot, valid_rows = queue.get_nowait()
+        self.assertEqual(valid_rows, 480)
+        np.testing.assert_allclose(read_slot, 0.75)
+
+    def test_buffer_capacity_exhaustion(self) -> None:
+        queue = BoundedFrameQueue(capacity=2, frame_shape=(480, 1), dtype=np.float32)
+
+        # Fill to capacity
+        for val in [1.0, 2.0]:
+            slot = queue.reserve_write()
+            slot.fill(val)
+            queue.commit_write(480)
+
+        # Next reserve should return empty slot (queue full)
+        full_slot = queue.reserve_write()
+        self.assertEqual(full_slot.shape[0], 0)
+
+
 if __name__ == "__main__":
     unittest.main()

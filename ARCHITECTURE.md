@@ -212,6 +212,7 @@ A DSP module is approved for integration into the Audix framework only if it sat
 * Fully lock-free operation during parameter updates and state updates.
 * Execution within optimized/compiled native execution contexts free of runtime interpreter blocking.
 * **Bit-Exact Pass-Through Verification in Bypass State:** When disabled or in bypass state, the filter node must perform a bit-exact identity pass-through of IEEE 754 floating-point samples (via direct buffer pointer swap or zero-copy buffer transfer) without applying numerical arithmetic transformations that could introduce floating-point noise or FMA drift.
+* **JIT Kernel Pre-compilation & Warm-up:** Any native or JIT-accelerated processing kernels (e.g. Numba, Cython, or ahead-of-time compiled C/C++ routines) must provide an idempotent pre-compilation routine (`warm_up()`). This ensures that compilation latency occurs exclusively during pipeline assembly (§11 step 3) outside the real-time audio thread, preventing first-frame stalls, underflows, or audio clicks when filters are first engaged. Post warm-up, all filter internal state variables (gains, RMS histories, delay lines) must remain clean and pristine.
 
 * **Third-Party Plugin Nodes (VST3, etc.):** External plugin formats 
   are integrated as ordinary filter nodes conforming to the same 
@@ -282,3 +283,13 @@ processing loop:
 (resumed) | Failed (retries exhausted, user notified)`
 
 * **Input Device Recovery (`core/device_monitor.py`):** Runs on a dedicated daemon monitor thread. Failure detection combines PortAudio's public `finished_callback` registration with secondary `stream.active`/`stream.closed` polling. Upon failure, the monitor enters `Lost` followed by `Reconnecting`, iterating candidate clean devices and the configured host API default without blocking Tier-1 callbacks or the Tier-2 processing loop. On reconnection, `engine.replace_input_stream()` activates the replacement stream and executes a coordinated accumulator and filter reset per §4.1. If the original hardware endpoint reappears, the monitor automatically restores the primary stream.
+
+---
+
+## 12. Testing Invariant
+
+Automated tests verify only business logic (DSP mathematical filters, gain ramping, thread concurrency, and hardware fault recovery), data integrity (preset and configuration persistence), and pipeline stability; testing presentation layouts, static text, or cosmetic UI state is strictly prohibited.
+
+
+
+
