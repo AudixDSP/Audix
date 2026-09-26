@@ -117,7 +117,27 @@ class SmartNoiseGate(PreallocatedFrameFilter):
         else:
             return
 
-        self._params = _create_noise_gate_params(enabled, settings_dict, self.sample_rate)
+        new_params = _create_noise_gate_params(enabled, settings_dict, self.sample_rate)
+        if new_params.enabled != params.enabled:
+            self.reset()
+        self._params = new_params
+
+    def warm_up(self) -> None:
+        """Warm up Numba JIT kernel ahead of time with zeroed buffers."""
+        dummy = np.zeros((self.frame_samples, self.channels), dtype=np.float32)
+        _noise_gate_frame(
+            dummy,
+            self._output,
+            self._gain,
+            self._hold,
+            self._rms_squared,
+            np.float32(self._params.threshold),
+            np.float32(self._params.floor_gain),
+            np.float32(self._params.attack),
+            np.float32(self._params.release),
+            np.int32(self._params.hold_samples),
+        )
+        self.reset()
 
     def process(self, frame, far_end_ref=None):
         params = self._params

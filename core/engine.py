@@ -115,6 +115,7 @@ class AudioEngine:
                     self._sidetone_monitor.disable()
             for pipeline in self._pipelines:
                 pipeline.configure(path, value)
+            self.reset_state()
             return
         if path == "engine.input_gain":
             self.input_gain = value
@@ -394,7 +395,11 @@ class AudioEngine:
         # then set _reset_output_requested. The output callback clears both flags.
 
     def toggle_feature(self, path: str) -> None:
-        """Toggle a UI-exposed boolean setting and publish it to DSP immediately."""
+        """Toggle a UI-exposed boolean setting and publish it to DSP immediately.
+        
+        Note: Used by the legacy CLI interface. GUI toggle actions mutate settings
+        via ConfigBridge -> ConfigManager.set() -> _apply_config_change().
+        """
         keys = path.split(".")
         self._config.set(path, not self._config.get(*keys))
         if path == "dsp.rnnoise_enabled":
@@ -451,6 +456,7 @@ class AudioEngine:
     def stop(self) -> None:
         self.running.clear()
         self.worker.join(timeout=2.0)
+        self._config.unsubscribe(self._apply_config_change)
         if self._input_stream is not None:
             try:
                 self._input_stream.stop()

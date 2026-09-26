@@ -49,6 +49,22 @@ class TestEngineStreamManagement(unittest.TestCase):
         mock_stream.close.assert_called()
         self.assertIsNone(self.engine.input_stream)
 
+    def test_stop_unsubscribes_from_config_listeners(self):
+        initial_listeners = len(self.config._listeners)
+        engine2 = AudioEngine(self.stream_config, self.config)
+        self.assertEqual(len(self.config._listeners), initial_listeners + 1)
+        engine2.stop()
+        self.assertEqual(len(self.config._listeners), initial_listeners)
+
+    def test_factory_reset_and_preset_change_reset_engine_state(self):
+        self.engine._reset_requested.clear()
+        self.config.factory_reset()
+        self.assertTrue(self.engine._reset_requested.is_set())
+
+        self.engine._reset_requested.clear()
+        self.config.apply_preset("Default")
+        self.assertTrue(self.engine._reset_requested.is_set())
+
 
 if __name__ == "__main__":
     unittest.main()

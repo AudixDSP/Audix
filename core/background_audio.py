@@ -59,6 +59,7 @@ class BackgroundAudioController:
         # UI / caller configuration state (lightweight playlist metadata only)
         self._playlist: list[PlaylistItem] = []
         self._volume: float = 1.0
+        self._last_volume: float = 1.0
         self._repeat_mode: RepeatMode = RepeatMode.OFF
         self._shuffle: bool = False
         self._shuffle_order: list[int] = []
@@ -265,6 +266,7 @@ class BackgroundAudioController:
         self._playing = False
         self._paused = False
         self._position = 0
+        self._last_volume = self._volume
 
     def seek(self, position_seconds: float) -> None:
         """Seek to a timestamp in seconds within the current track."""
@@ -318,7 +320,7 @@ class BackgroundAudioController:
         self._update_shuffle_order()
 
     def set_volume(self, volume: float) -> None:
-        self._volume = max(0.0, float(volume))
+        self._volume = max(0.0, min(2.0, float(volume)))
 
     def _update_shuffle_order(self) -> None:
         if self._playlist:
@@ -482,10 +484,19 @@ class BackgroundAudioController:
 
         take = min(frame_len, remaining)
         vol = self._volume
-        if mono:
-            output[:take] += source[self._position:self._position + take] * vol
+        if vol != self._last_volume and take > 1:
+            ramp = np.linspace(self._last_volume, vol, take, dtype=np.float32)
+            if mono:
+                output[:take] += source[self._position:self._position + take] * ramp
+            else:
+                output[:take, :] += source[self._position:self._position + take, :] * ramp[:, np.newaxis]
+            self._last_volume = vol
         else:
-            output[:take, :] += source[self._position:self._position + take, :] * vol
+            if mono:
+                output[:take] += source[self._position:self._position + take] * vol
+            else:
+                output[:take, :] += source[self._position:self._position + take, :] * vol
+            self._last_volume = vol
 
         self._position += take
 

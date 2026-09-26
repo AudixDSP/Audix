@@ -116,6 +116,8 @@ class RNNoiseFilter(BaseFilter):
                 self.enabled = False
                 return
 
+        if new_enabled != self.enabled:
+            self.reset()
         self.enabled = new_enabled
 
     def reset(self) -> None:

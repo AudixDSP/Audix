@@ -90,7 +90,26 @@ class HighPassFilter(PreallocatedFrameFilter):
         else:
             return
 
-        self._params = _create_highpass_params(enabled, cutoff_hz, q, self.sample_rate)
+        new_params = _create_highpass_params(enabled, cutoff_hz, q, self.sample_rate)
+        if new_params.enabled != params.enabled:
+            self.reset()
+        self._params = new_params
+
+    def warm_up(self) -> None:
+        """Warm up Numba JIT kernel ahead of time with zeroed buffers."""
+        dummy = np.zeros((self.frame_samples, self.channels), dtype=np.float32)
+        _highpass_frame(
+            dummy,
+            self._output,
+            self._z1,
+            self._z2,
+            np.float32(self._params.b0),
+            np.float32(self._params.b1),
+            np.float32(self._params.b2),
+            np.float32(self._params.a1),
+            np.float32(self._params.a2),
+        )
+        self.reset()
 
     def process(self, frame, far_end_ref=None):
         params = self._params

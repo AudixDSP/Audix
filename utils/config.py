@@ -116,6 +116,12 @@ class ConfigManager:
     def subscribe(self, listener: Callable[[str, Any], None]) -> None:
         self._listeners.append(listener)
 
+    def unsubscribe(self, listener: Callable[[str, Any], None]) -> None:
+        try:
+            self._listeners.remove(listener)
+        except ValueError:
+            pass
+
     def set(self, path: str, value: Any) -> None:
         """Apply a runtime setting immediately and schedule a durable write."""
         keys = path.split(".")

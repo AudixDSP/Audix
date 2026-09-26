@@ -33,6 +33,9 @@ class BaseFilter(ABC):
     def configure(self, path: str, value) -> None:
         """Apply a non-real-time parameter mutation."""
 
+    def warm_up(self) -> None:
+        """Warm up execution kernels if needed."""
+
 
 class PreallocatedFrameFilter(BaseFilter):
     """Common fixed-frame storage for filters that support mono or N channels."""

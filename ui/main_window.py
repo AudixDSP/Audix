@@ -291,7 +291,10 @@ class AudixMainWindow(QMainWindow):
             apply_theme(self, THEME_AUTO)
 
     def _on_config_changed(self, path: str, value: Any) -> None:
-        if path == "ui.theme":
+        if path == "":
+            if self._engine is not None:
+                self._engine.reset_state()
+        elif path == "ui.theme":
             self._theme_mode = str(value)
             apply_theme(self, self._theme_mode)
         elif path == "ui.mute_hotkey":
@@ -343,6 +346,9 @@ class AudixMainWindow(QMainWindow):
 
             # Pass the persistent BackgroundAudioController to the engine
             self._engine = AudioEngine(sc, self._config, background_audio=self._bg_audio)
+
+            if self._config.get("sidetone", "enabled"):
+                self._engine.sidetone_monitor.enable(self._config.get("sidetone", "device_index"))
 
             self._monitor = InputDeviceMonitor(
                 self._dm,

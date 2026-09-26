@@ -32,6 +32,9 @@ class DSPPipeline:
             Compressor(frame_samples, channels, sample_rate, settings("compressor")),
             SoftLimiter(frame_samples, channels, sample_rate, settings("limiter")),
         ]
+        for audio_filter in filters:
+            if hasattr(audio_filter, "warm_up"):
+                audio_filter.warm_up()
         return cls(filters, True, config.get("dsp", "vad_gate_enabled"), config.get("dsp", "vad_threshold"))
 
     def configure(self, path: str, value) -> None:

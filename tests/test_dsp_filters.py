@@ -1,0 +1,215 @@
+"""Unit tests for DSP filters state lifecycles, configuration toggles, and JIT warm-up."""
+import unittest
+from unittest.mock import MagicMock, patch
+import numpy as np
+
+from dsp.filters import (
+    AutoGainControl,
+    Compressor,
+    DeEsser,
+    HighPassFilter,
+    SmartNoiseGate,
+    SoftLimiter,
+    TransientRemoval,
+)
+from dsp.filters.rnnoise import RNNoiseFilter
+from dsp.pipeline import DSPPipeline
+from utils.config import ConfigManager
+
+
+class TestDSPFilterStateLifecycle(unittest.TestCase):
+    """Verify that filters reset internal state upon enable/disable configuration toggles."""
+
+    def test_agc_reset_on_toggle(self) -> None:
+        settings = {
+            "enabled": True,
+            "target_db": -16.0,
+            "max_gain_db": 12.0,
+            "attack_ms": 10.0,
+            "release_ms": 200.0,
+            "noise_gate_floor_db": -80.0,
+        }
+        agc = AutoGainControl(480, 1, 48000, settings)
+        loud = np.ones((480, 1), dtype=np.float32) * 0.9
+        for _ in range(5):
+            agc.process(loud)
+        self.assertNotEqual(agc._gain[0], 1.0)
+        self.assertGreater(agc._rms_squared[0], 0.0)
+
+        agc.configure("dsp.agc.enabled", False)
+        self.assertEqual(agc._gain[0], 1.0)
+        self.assertEqual(agc._rms_squared[0], 0.0)
+
+        agc._gain.fill(0.2)
+        agc._rms_squared.fill(0.5)
+        agc.configure("dsp.agc.enabled", True)
+        self.assertEqual(agc._gain[0], 1.0)
+        self.assertEqual(agc._rms_squared[0], 0.0)
+
+    def test_compressor_reset_on_toggle(self) -> None:
+        settings = {
+            "enabled": True,
+            "threshold_db": -20.0,
+            "ratio": 4.0,
+            "knee_width_db": 6.0,
+            "makeup_gain_db": 0.0,
+            "attack_ms": 5.0,
+            "release_ms": 50.0,
+            "rms_window_ms": 10.0,
+        }
+        comp = Compressor(480, 1, 48000, settings)
+        loud = np.ones((480, 1), dtype=np.float32) * 0.9
+        for _ in range(5):
+            comp.process(loud)
+        self.assertNotEqual(comp._gain[0], 1.0)
+
+        comp.configure("dsp.compressor.enabled", False)
+        self.assertEqual(comp._gain[0], 1.0)
+        self.assertEqual(comp._rms_squared[0], 0.0)
+
+    def test_limiter_reset_on_toggle(self) -> None:
+        settings = {"enabled": True, "threshold": 0.5, "release_ms": 20.0}
+        lim = SoftLimiter(480, 1, 48000, settings)
+        loud = np.ones((480, 1), dtype=np.float32) * 0.9
+        lim.process(loud)
+        self.assertLess(lim._gain[0], 1.0)
+
+        lim.configure("dsp.limiter.enabled", False)
+        self.assertEqual(lim._gain[0], 1.0)
+
+    def test_noise_gate_reset_on_toggle(self) -> None:
+        settings = {
+            "enabled": True,
+            "threshold_db": -40.0,
+            "floor_db": -60.0,
+            "attack_ms": 5.0,
+            "hold_ms": 50.0,
+            "release_ms": 100.0,
+        }
+        gate = SmartNoiseGate(480, 1, 48000, settings)
+        loud = np.ones((480, 1), dtype=np.float32) * 0.8
+        gate.process(loud)
+        self.assertGreater(gate._hold[0], 0)
+
+        gate.configure("dsp.noise_gate.enabled", False)
+        self.assertEqual(gate._hold[0], 0)
+        self.assertEqual(gate._rms_squared[0], 0.0)
+        self.assertEqual(gate._gain[0], gate._params.floor_gain)
+
+    def test_deesser_reset_on_toggle(self) -> None:
+        settings = {
+            "enabled": True,
+            "low_hz": 4000.0,
+            "high_hz": 9000.0,
+            "threshold_db": -30.0,
+            "ratio": 3.0,
+            "attack_ms": 2.0,
+            "release_ms": 50.0,
+        }
+        de = DeEsser(480, 1, 48000, settings)
+        de._z1.fill(0.5)
+        de._z2.fill(0.3)
+        de._band_power.fill(0.7)
+        de._gain.fill(0.2)
+
+        de.configure("dsp.deesser.enabled", False)
+        self.assertEqual(de._z1[0], 0.0)
+        self.assertEqual(de._z2[0], 0.0)
+        self.assertEqual(de._band_power[0], 0.0)
+        self.assertEqual(de._gain[0], 1.0)
+
+    def test_highpass_reset_on_toggle(self) -> None:
+        settings = {"enabled": True, "cutoff_hz": 80.0, "q": 0.707}
+        hp = HighPassFilter(480, 1, 48000, settings)
+        hp._z1.fill(0.5)
+        hp._z2.fill(0.5)
+
+        hp.configure("dsp.highpass.enabled", False)
+        self.assertEqual(hp._z1[0], 0.0)
+        self.assertEqual(hp._z2[0], 0.0)
+
+    def test_transient_removal_reset_on_toggle(self) -> None:
+        settings = {
+            "enabled": True,
+            "attack_ms": 1.0,
+            "release_ms": 20.0,
+            "threshold_ratio": 2.5,
+            "rms_window_ms": 10.0,
+            "max_attenuation_db": 18.0,
+        }
+        tr = TransientRemoval(480, 1, 48000, settings)
+        tr._gain.fill(0.3)
+        tr._rms_squared.fill(0.8)
+
+        tr.configure("dsp.transient_removal.enabled", False)
+        self.assertEqual(tr._gain[0], 1.0)
+        self.assertEqual(tr._rms_squared[0], 0.0)
+
+    def test_rnnoise_reset_on_toggle(self) -> None:
+        rnnoise = RNNoiseFilter(480, enabled=False)
+        rnnoise._loaded = True
+        rnnoise.reset = MagicMock()
+
+        rnnoise.configure("dsp.rnnoise_enabled", True)
+        rnnoise.reset.assert_called_once()
+
+
+class TestDSPJITWarmUp(unittest.TestCase):
+    """Verify pre-compilation (warm-up) of Numba JIT kernels."""
+
+    def test_filters_warm_up_leaves_clean_state(self) -> None:
+        settings_map = {
+            HighPassFilter: {"enabled": False, "cutoff_hz": 80.0, "q": 0.707},
+            TransientRemoval: {
+                "enabled": False, "attack_ms": 1.0, "release_ms": 20.0,
+                "threshold_ratio": 2.5, "rms_window_ms": 10.0, "max_attenuation_db": 18.0
+            },
+            SmartNoiseGate: {
+                "enabled": False, "threshold_db": -40.0, "floor_db": -60.0,
+                "attack_ms": 5.0, "hold_ms": 50.0, "release_ms": 100.0
+            },
+            DeEsser: {
+                "enabled": False, "low_hz": 4000.0, "high_hz": 9000.0,
+                "threshold_db": -30.0, "ratio": 3.0, "attack_ms": 2.0, "release_ms": 50.0
+            },
+            AutoGainControl: {
+                "enabled": False, "target_db": -16.0, "max_gain_db": 12.0,
+                "attack_ms": 10.0, "release_ms": 200.0, "noise_gate_floor_db": -80.0
+            },
+            Compressor: {
+                "enabled": False, "threshold_db": -20.0, "ratio": 4.0, "knee_width_db": 6.0,
+                "makeup_gain_db": 0.0, "attack_ms": 5.0, "release_ms": 50.0, "rms_window_ms": 10.0
+            },
+            SoftLimiter: {"enabled": False, "threshold": 0.9, "release_ms": 20.0},
+        }
+
+        for filter_cls, settings in settings_map.items():
+            flt = filter_cls(480, 1, 48000, settings)
+            self.assertTrue(hasattr(flt, "warm_up"), f"{filter_cls.__name__} missing warm_up")
+            flt.warm_up()
+            if hasattr(flt, "_gain"):
+                if filter_cls is SmartNoiseGate:
+                    self.assertEqual(flt._gain[0], flt._params.floor_gain)
+                else:
+                    self.assertEqual(flt._gain[0], 1.0)
+            if hasattr(flt, "_rms_squared"):
+                self.assertEqual(flt._rms_squared[0], 0.0)
+            if hasattr(flt, "_z1"):
+                self.assertEqual(flt._z1[0], 0.0)
+
+    def test_pipeline_create_standard_calls_warm_up(self) -> None:
+        config = ConfigManager.load()
+        config.factory_reset()
+        mock_rnnoise = MagicMock(spec=RNNoiseFilter)
+        mock_rnnoise.reports_vad = True
+        mock_rnnoise.enabled = False
+
+        with patch.object(AutoGainControl, "warm_up") as mock_warmup:
+            _ = DSPPipeline.create_standard(1, 48000, 480, config, mock_rnnoise)
+            mock_warmup.assert_called_once()
+
+        config.close()
+
+
+if __name__ == "__main__":
+    unittest.main()
