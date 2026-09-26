@@ -210,7 +210,7 @@ class AudixMainWindow(QMainWindow):
         # Global hotkey manager
         self._hotkey_manager = HotkeyManager(self)
         self._hotkey_manager.hotkey_triggered.connect(self.toggle_mic_mute)
-        initial_hotkey = str(self._bridge.get("ui", "mute_hotkey", default="ctrl+shift+m"))
+        initial_hotkey = str(self._bridge.get("ui", "mute_hotkey", default="ctrl+shift+tab+m"))
         self._hotkey_manager.register_hotkey(initial_hotkey)
 
         # ── Listener for Config and System Theme Changes ──────────────

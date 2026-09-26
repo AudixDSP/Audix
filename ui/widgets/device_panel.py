@@ -100,7 +100,7 @@ class AudioDevicesCard(QFrame):
         self._gain = ParamSlider(
             "Input Gain",
             bridge.get("engine", "input_gain_min", default=0.0),
-            bridge.get("engine", "input_gain_max", default=4.0),
+            bridge.get("engine", "input_gain_max", default=10.0),
             bridge.get("engine", "input_gain", default=1.0),
             step=0.1,
             suffix="×",

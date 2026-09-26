@@ -68,6 +68,18 @@ class TestBackgroundAudioController(unittest.TestCase):
         self.controller.set_volume(0.75)
         self.assertEqual(self.controller.volume, 0.75)
 
+    def test_low_volume_mixing(self) -> None:
+        """Verify that faint 1% (0.01) volume works smoothly without clipping or distortion."""
+        self.controller.set_volume(0.01)
+        output = np.zeros(480, dtype=np.float32)
+        self.controller.mix_into(output, mono=True)
+        self.assertEqual(self.controller.volume, 0.01)
+
+        # Steady state should be exactly 0.01
+        output2 = np.zeros(480, dtype=np.float32)
+        self.controller.mix_into(output2, mono=True)
+        np.testing.assert_allclose(output2, 0.01, rtol=1e-5, atol=1e-5)
+
 
 if __name__ == "__main__":
     unittest.main()

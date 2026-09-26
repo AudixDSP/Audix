@@ -341,9 +341,10 @@ class MediaPlayerPanel(QWidget):
             0.0,
             1.0,
             self._bridge.get("background_audio", "volume", default=1.0),
-            step=0.05,
-            suffix="×",
+            step=0.01,
+            suffix="%",
             decimals=2,
+            display_as_percent=True,
         )
         self._vol_slider.setAccessibleName("Background Audio Volume Slider")
         self._vol_slider.setMinimumWidth(220)

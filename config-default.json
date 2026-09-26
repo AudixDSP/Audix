@@ -38,6 +38,6 @@
     "theme": "auto",
     "close_to_tray": true,
     "start_minimized_to_tray": false,
-    "mute_hotkey": "ctrl+shift+m"
+    "mute_hotkey": "ctrl+shift+tab+m"
   }
 }

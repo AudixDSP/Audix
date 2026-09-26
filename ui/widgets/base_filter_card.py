@@ -180,11 +180,22 @@ class BaseFilterCard(QFrame):
         step: float = 0.1,
         suffix: str = "",
         decimals: int = 1,
+        single_step: float | None = None,
+        display_as_percent: bool = False,
     ) -> ParamSlider:
         """Create a ``ParamSlider``, add it to the card body, and wire it to
         ``ConfigManager`` via the bridge."""
         slider = ParamSlider(
-            label, min_val, max_val, default, step, suffix, decimals, self._body
+            label,
+            min_val,
+            max_val,
+            default,
+            step=step,
+            suffix=suffix,
+            decimals=decimals,
+            parent=self._body,
+            single_step=single_step,
+            display_as_percent=display_as_percent,
         )
         self._body_layout.addWidget(slider)
         self._sliders[param_name] = slider

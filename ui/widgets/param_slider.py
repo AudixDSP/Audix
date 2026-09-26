@@ -1,14 +1,69 @@
-"""Reusable labelled parameter slider with float precision and touch-friendly sizing."""
+"""Reusable labelled parameter slider with float precision, numeric-only value input, and configurable steps."""
 from __future__ import annotations
 
-from PyQt6.QtCore import Qt, pyqtSignal
-from PyQt6.QtWidgets import QHBoxLayout, QLabel, QSlider, QSizePolicy, QWidget
+from PyQt6.QtCore import QRegularExpression, Qt, pyqtSignal
+from PyQt6.QtGui import QKeyEvent, QRegularExpressionValidator
+from PyQt6.QtWidgets import (
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QSizePolicy,
+    QSlider,
+    QWidget,
+)
+
+
+class ValueBox(QLineEdit):
+    """Editable numeric value box that strictly accepts numbers and supports Up/Down arrow tweaking."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setFixedWidth(58)
+        self.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+
+        # Strictly allow numbers only (optional leading minus, digits, optional decimal point, digits)
+        regex = QRegularExpression(r"^-?\d*\.?\d*$")
+        self.setValidator(QRegularExpressionValidator(regex, self))
+
+        self.setStyleSheet(
+            """
+            QLineEdit {
+                background-color: #161b22;
+                color: #e6edf3;
+                font-size: 12px;
+                font-weight: 600;
+                border: 1px solid #30363d;
+                border-radius: 4px;
+                padding: 1px 4px;
+            }
+            QLineEdit:hover {
+                border: 1px solid #8b949e;
+            }
+            QLineEdit:focus {
+                border: 1px solid #58a6ff;
+                background-color: #0d1117;
+                color: #ffffff;
+            }
+            """
+        )
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802
+        if event.key() == Qt.Key.Key_Up:
+            parent = self.parentWidget()
+            if isinstance(parent, ParamSlider):
+                parent.step_up()
+                return
+        elif event.key() == Qt.Key.Key_Down:
+            parent = self.parentWidget()
+            if isinstance(parent, ParamSlider):
+                parent.step_down()
+                return
+        super().keyPressEvent(event)
 
 
 class ParamSlider(QWidget):
-    """Horizontal slider with a name label on the left and a value readout on
-    the right.  Internally maps a continuous float range to integer QSlider
-    ticks so that Qt's built-in keyboard / mouse interaction works as expected.
+    """Horizontal slider with a parameter label on the left, an expanding slider in the center,
+    and a numeric-only editable input box + separate unit label on the right.
 
     Parameters
     ----------
@@ -21,9 +76,16 @@ class ParamSlider(QWidget):
     step : float
         Smallest increment the user can select.
     suffix : str
-        Unit string appended to the numeric readout (e.g. ``" dB"``).
+        Unit string shown in a separate unit label beside the value box (e.g. ``"dB"``).
     decimals : int
-        Number of decimal places in the readout and the internal scale factor.
+        Number of decimal places in the numeric readout and the internal scale factor.
+    parent : QWidget | None
+        Parent widget.
+    single_step : float | None
+        Step increment for arrow keys in value units. If None, defaults to 1 tick.
+    display_as_percent : bool
+        If True, displays value scaled 0 to 100 in the UI (for true percentage parameters like volume),
+        while maintaining underlying normalized value range (e.g. 0.0 to 1.0).
     """
 
     value_changed = pyqtSignal(float)
@@ -38,45 +100,72 @@ class ParamSlider(QWidget):
         suffix: str = "",
         decimals: int = 1,
         parent: QWidget | None = None,
+        single_step: float | None = None,
+        display_as_percent: bool = False,
     ) -> None:
         super().__init__(parent)
-        self._min = min_val
-        self._max = max_val
-        self._step = step
+        self._min = float(min_val)
+        self._max = float(max_val)
+        self._step = float(step)
         self._suffix = suffix
         self._decimals = decimals
+        self._display_as_percent = display_as_percent
+        self._display_decimals = max(0, decimals - 2) if display_as_percent else decimals
         self._updating = False  # guard against re-entrant emission
 
         self._scale = 10 ** decimals  # float → int mapping factor
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 2, 0, 2)
+        layout.setSpacing(6)
 
         self._label = QLabel(label)
-        self._label.setFixedWidth(140)
+        self._label.setFixedWidth(135)
         self._label.setStyleSheet("color: #8b949e; font-size: 12px;")
         layout.addWidget(self._label)
 
         self._slider = QSlider(Qt.Orientation.Horizontal)
-        self._slider.setMinimum(int(min_val * self._scale))
-        self._slider.setMaximum(int(max_val * self._scale))
-        self._slider.setSingleStep(max(1, int(step * self._scale)))
-        self._slider.setPageStep(max(1, int(step * self._scale * 10)))
-        self._slider.setValue(int(default * self._scale))
+        self._slider.setMinimum(int(round(self._min * self._scale)))
+        self._slider.setMaximum(int(round(self._max * self._scale)))
+        self._slider.setAccessibleName(f"{label} Slider")
+
+        if single_step is not None:
+            self.set_single_step(single_step)
+        else:
+            self._single_step = None
+            self._slider.setSingleStep(1)
+            self._slider.setPageStep(max(10, int(round(step * self._scale * 10))))
+
+        self._slider.setValue(int(round(default * self._scale)))
         self._slider.setMinimumHeight(44)
         self._slider.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         layout.addWidget(self._slider)
 
-        self._value_label = QLabel()
-        self._value_label.setFixedWidth(75)
-        self._value_label.setAlignment(
-            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
-        )
-        self._value_label.setStyleSheet("color: #e6edf3; font-size: 12px; font-weight: bold;")
-        layout.addWidget(self._value_label)
+        # Right-side container for numeric input box + separate unit label
+        val_row = QHBoxLayout()
+        val_row.setContentsMargins(0, 0, 0, 0)
+        val_row.setSpacing(4)
+
+        self._value_box = ValueBox(self)
+        self._value_box.setAccessibleName(f"{label} Value")
+        self._value_label = self._value_box  # alias for backwards compatibility
+        val_row.addWidget(self._value_box)
+
+        trimmed_suffix = self._suffix.strip()
+        self._unit_label = QLabel(trimmed_suffix)
+        self._unit_label.setObjectName("ParamUnit")
+        self._unit_label.setStyleSheet("color: #8b949e; font-size: 11px; font-weight: 500;")
+        self._unit_label.setFixedWidth(28)
+        self._unit_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        if not trimmed_suffix:
+            self._unit_label.setVisible(False)
+        val_row.addWidget(self._unit_label)
+
+        layout.addLayout(val_row)
 
         self._update_readout(default)
         self._slider.valueChanged.connect(self._on_slider_changed)
+        self._value_box.editingFinished.connect(self._on_text_edited)
 
     # -- internal -----------------------------------------------------------
 
@@ -88,16 +177,80 @@ class ParamSlider(QWidget):
         self.value_changed.emit(value)
 
     def _update_readout(self, value: float) -> None:
-        self._value_label.setText(f"{value:.{self._decimals}f}{self._suffix}")
+        if self._display_as_percent:
+            span = self._max - self._min
+            pct = ((value - self._min) / span * 100.0) if span > 0 else 0.0
+            text = f"{pct:.{self._display_decimals}f}"
+        else:
+            text = f"{value:.{self._decimals}f}"
+        self._value_box.setText(text)
+
+    def _parse_input_text(self, text: str) -> float | None:
+        text = text.strip()
+        if not text:
+            return None
+        try:
+            val = float(text)
+        except ValueError:
+            return None
+
+        if self._display_as_percent:
+            span = self._max - self._min
+            if span <= 0:
+                return self._min
+            return self._min + (val / 100.0) * span
+        return val
+
+    def _on_text_edited(self) -> None:
+        parsed = self._parse_input_text(self._value_box.text())
+        if parsed is None:
+            self._update_readout(self.value())
+            return
+        clamped = max(self._min, min(self._max, parsed))
+        int_val = int(round(clamped * self._scale))
+        if self._slider.value() == int_val:
+            self._update_readout(clamped)
+        else:
+            self._slider.setValue(int_val)
 
     # -- public API ---------------------------------------------------------
+
+    def step_up(self) -> None:
+        """Step the slider up by singleStep."""
+        step = self._slider.singleStep()
+        self._slider.setValue(min(self._slider.maximum(), self._slider.value() + step))
+
+    def step_down(self) -> None:
+        """Step the slider down by singleStep."""
+        step = self._slider.singleStep()
+        self._slider.setValue(max(self._slider.minimum(), self._slider.value() - step))
+
+    def set_single_step(self, step: float) -> None:
+        """Set the arrow-key increment in value units."""
+        self._single_step = float(step)
+        ticks = max(1, int(round(step * self._scale)))
+        self._slider.setSingleStep(ticks)
+        self._slider.setPageStep(max(1, ticks * 10))
+
+    def single_step(self) -> float:
+        """Return the arrow-key increment in value units."""
+        if self._single_step is not None:
+            return self._single_step
+        return self._slider.singleStep() / self._scale
+
+    def set_suffix(self, suffix: str) -> None:
+        """Update suffix string and unit label visibility."""
+        self._suffix = suffix
+        trimmed = suffix.strip()
+        self._unit_label.setText(trimmed)
+        self._unit_label.setVisible(bool(trimmed))
 
     def set_value(self, value: float) -> None:
         """Set the slider position programmatically **without** emitting
         ``value_changed`` (avoids circular config→widget→config loops)."""
         self._updating = True
         clamped = max(self._min, min(self._max, value))
-        self._slider.setValue(int(clamped * self._scale))
+        self._slider.setValue(int(round(clamped * self._scale)))
         self._update_readout(clamped)
         self._updating = False
 

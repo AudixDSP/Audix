@@ -115,7 +115,15 @@ class RNNoiseCard(QFrame):
         body_layout.addLayout(vad_row)
 
         self._vad_threshold = ParamSlider(
-            "VAD Threshold", 0.0, 1.0, 0.3, 0.01, "", 2, parent=self._body
+            "VAD Threshold",
+            0.0,
+            1.0,
+            0.3,
+            step=0.01,
+            suffix="",
+            decimals=2,
+            parent=self._body,
+            display_as_percent=False,
         )
         self._vad_threshold.setAccessibleName("VAD Threshold Slider")
         body_layout.addWidget(self._vad_threshold)

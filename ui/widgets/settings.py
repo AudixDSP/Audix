@@ -368,7 +368,7 @@ class SettingsPanel(QWidget):
 
         self._hotkey_edit = QLineEdit()
         self._hotkey_edit.setMinimumHeight(30)
-        self._hotkey_edit.setPlaceholderText("e.g. ctrl+shift+m")
+        self._hotkey_edit.setPlaceholderText("e.g. ctrl+shift+tab+m")
         self._hotkey_edit.setAccessibleName("Microphone Mute Hotkey")
         self._hotkey_edit.setToolTip("Global keyboard hotkey to mute/unmute microphone input")
         self._hotkey_edit.editingFinished.connect(self._on_hotkey_edited)
@@ -455,7 +455,7 @@ class SettingsPanel(QWidget):
         self._shutdown_timeout_spin.setValue(int(self._bridge.get("persistence", "shutdown_timeout_ms", default=2000)))
 
         # Hotkeys
-        self._hotkey_edit.setText(str(self._bridge.get("ui", "mute_hotkey", default="ctrl+shift+m")))
+        self._hotkey_edit.setText(str(self._bridge.get("ui", "mute_hotkey", default="ctrl+shift+tab+m")))
 
         self._is_loading = False
 
