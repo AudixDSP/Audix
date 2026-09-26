@@ -157,6 +157,10 @@ QPushButton:hover {
     border-color: #8b949e;
 }
 
+QPushButton:focus {
+    border-color: #58a6ff;
+}
+
 QPushButton:pressed {
     background-color: #161b22;
 }
@@ -234,6 +238,21 @@ QPushButton#HamburgerButton:hover {
     border-color: #e94560;
 }
 
+QToolButton#ChevronButton {
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    padding: 0px;
+}
+
+QToolButton#ChevronButton:hover {
+    background-color: #21262d;
+}
+
+QToolButton#ChevronButton:focus {
+    border: 2px solid #58a6ff;
+}
+
 /* ── Sidebar ──────────────────────────────────────────────────────────── */
 
 #Sidebar {
@@ -303,11 +322,17 @@ QPushButton#HamburgerButton:hover {
 
 #CardHeader {
     background-color: transparent;
+    border: 2px solid transparent;
     border-radius: 6px;
 }
 
 #CardHeader:hover {
     background-color: rgba(255, 255, 255, 0.04);
+}
+
+#CardHeader:focus {
+    background-color: rgba(255, 255, 255, 0.06);
+    border: 2px solid #58a6ff;
 }
 
 #ChevronIcon {
@@ -397,6 +422,10 @@ QSlider::handle:horizontal:hover {
     height: 20px;
     margin: -8px 0;
     border-radius: 10px;
+}
+
+QSlider::handle:horizontal:focus {
+    border: 2px solid #58a6ff;
 }
 
 QSlider::sub-page:horizontal {
@@ -683,6 +712,10 @@ QPushButton:hover {
     border-color: #8c959f;
 }
 
+QPushButton:focus {
+    border-color: #0969da;
+}
+
 QPushButton:pressed {
     background-color: #d0d7de;
 }
@@ -760,6 +793,21 @@ QPushButton#HamburgerButton:hover {
     border-color: #e94560;
 }
 
+QToolButton#ChevronButton {
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    padding: 0px;
+}
+
+QToolButton#ChevronButton:hover {
+    background-color: #eaeef2;
+}
+
+QToolButton#ChevronButton:focus {
+    border: 2px solid #0969da;
+}
+
 /* ── Sidebar ──────────────────────────────────────────────────────────── */
 
 #Sidebar {
@@ -829,11 +877,17 @@ QPushButton#HamburgerButton:hover {
 
 #CardHeader {
     background-color: transparent;
+    border: 2px solid transparent;
     border-radius: 6px;
 }
 
 #CardHeader:hover {
     background-color: rgba(0, 0, 0, 0.03);
+}
+
+#CardHeader:focus {
+    background-color: rgba(0, 0, 0, 0.05);
+    border: 2px solid #0969da;
 }
 
 #ChevronIcon {
@@ -923,6 +977,10 @@ QSlider::handle:horizontal:hover {
     height: 20px;
     margin: -8px 0;
     border-radius: 10px;
+}
+
+QSlider::handle:horizontal:focus {
+    border: 2px solid #0969da;
 }
 
 QSlider::sub-page:horizontal {
@@ -1130,9 +1188,46 @@ def get_theme_stylesheet(theme_mode: str = THEME_AUTO) -> str:
         return DARK_STYLESHEET if is_system_dark() else LIGHT_STYLESHEET
 
 
-def apply_theme(target: QWidget | QApplication | None = None, theme_mode: str = THEME_AUTO) -> str:
+# Appended to stylesheet when show_focus_indicator is False — removes all focus borders/outlines.
+_NO_FOCUS_QSS = """
+* { outline: none; }
+*:focus { outline: none; }
+QPushButton:focus { border-color: #30363d; }
+QComboBox:focus { border-color: #30363d; }
+QLineEdit:focus { border-color: #30363d; }
+QSpinBox:focus { border-color: #30363d; }
+QCheckBox:focus { outline: none; }
+QSlider:focus { outline: none; }
+#CardHeader:focus {
+    border: 2px solid transparent;
+    background-color: transparent;
+}
+QToolButton#ChevronButton:focus {
+    border-color: #30363d;
+}
+"""
+
+# Appended when screen_reader_mode is True — ensures UIA-compatible role exposure.
+_SCREEN_READER_QSS = """
+QGroupBox { border: 1px solid rgba(255,255,255,0.08); }
+"""
+
+
+def apply_theme(
+    target: QWidget | QApplication | None = None,
+    theme_mode: str = THEME_AUTO,
+    show_focus_indicator: bool = False,
+    screen_reader_mode: bool = False,
+) -> str:
     """Apply the selected theme stylesheet to the target widget or application."""
+    from ui.widgets.toggle_switch import ToggleSwitch
+
+    ToggleSwitch.show_focus_indicator = bool(show_focus_indicator)
     stylesheet = get_theme_stylesheet(theme_mode)
+    if not show_focus_indicator:
+        stylesheet += _NO_FOCUS_QSS
+    if screen_reader_mode:
+        stylesheet += _SCREEN_READER_QSS
     app = QApplication.instance()
     if app is not None and app.font().pointSize() <= 0:
         app.setFont(QFont("Segoe UI", 10))
@@ -1140,4 +1235,4 @@ def apply_theme(target: QWidget | QApplication | None = None, theme_mode: str = 
         target = app
     if target is not None:
         target.setStyleSheet(stylesheet)
-    return THEME_DARK if stylesheet == DARK_STYLESHEET else THEME_LIGHT
+    return THEME_DARK if get_theme_stylesheet(theme_mode) == DARK_STYLESHEET else THEME_LIGHT

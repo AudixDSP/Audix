@@ -282,7 +282,6 @@ class MediaPlayerPanel(QWidget):
         self._repeat_btn.setIcon(qta.icon("fa5s.redo", color="#e6edf3"))
         self._repeat_btn.setIconSize(QSize(13, 13))
         self._repeat_btn.setAccessibleName("Toggle Repeat Mode")
-        self._repeat_btn.setToolTip("Repeat Mode: Off / All / One")
         self._repeat_btn.clicked.connect(self._on_toggle_repeat)
         controls_row.addWidget(self._repeat_btn)
 
@@ -292,7 +291,6 @@ class MediaPlayerPanel(QWidget):
         self._shuffle_btn.setIcon(qta.icon("fa5s.random", color="#e6edf3"))
         self._shuffle_btn.setIconSize(QSize(13, 13))
         self._shuffle_btn.setAccessibleName("Toggle Shuffle Mode")
-        self._shuffle_btn.setToolTip("Toggle Shuffle Mode")
         self._shuffle_btn.clicked.connect(self._on_toggle_shuffle)
         controls_row.addWidget(self._shuffle_btn)
 
@@ -305,7 +303,6 @@ class MediaPlayerPanel(QWidget):
         self._prev_btn.setIconSize(QSize(13, 13))
         self._prev_btn.setFixedSize(36, 36)
         self._prev_btn.setAccessibleName("Previous Track")
-        self._prev_btn.setToolTip("Previous Track")
         self._prev_btn.clicked.connect(self._controller.previous_track)
         controls_row.addWidget(self._prev_btn)
 
@@ -315,8 +312,7 @@ class MediaPlayerPanel(QWidget):
         self._play_btn.setIcon(qta.icon("fa5s.play", color="#ffffff"))
         self._play_btn.setIconSize(QSize(16, 16))
         self._play_btn.setFixedSize(46, 38)
-        self._play_btn.setAccessibleName("Play / Pause")
-        self._play_btn.setToolTip("Play / Pause")
+        self._play_btn.setAccessibleName("Play Pause")
         self._play_btn.clicked.connect(self._on_play_clicked)
         controls_row.addWidget(self._play_btn)
 
@@ -327,7 +323,6 @@ class MediaPlayerPanel(QWidget):
         self._next_btn.setIconSize(QSize(13, 13))
         self._next_btn.setFixedSize(36, 36)
         self._next_btn.setAccessibleName("Next Track")
-        self._next_btn.setToolTip("Next Track")
         self._next_btn.clicked.connect(self._controller.next_track)
         controls_row.addWidget(self._next_btn)
 
@@ -506,7 +501,6 @@ class MediaPlayerPanel(QWidget):
 
             # Title
             title_item = QTableWidgetItem(track.title)
-            title_item.setToolTip(str(track.path))
             title_item.setFlags(title_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
             self._table.setItem(i, 2, title_item)
 

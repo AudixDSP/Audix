@@ -88,7 +88,6 @@ class PresetManagerDialog(QDialog):
         self._apply_btn.setIcon(qta.icon("fa5s.check", color="#2ea043"))
         self._apply_btn.setIconSize(QSize(13, 13))
         self._apply_btn.setAccessibleName("Apply Selected Preset")
-        self._apply_btn.setToolTip("Activate selected preset configuration")
         self._apply_btn.clicked.connect(self._on_apply_clicked)
         btn_col.addWidget(self._apply_btn)
 
@@ -97,7 +96,6 @@ class PresetManagerDialog(QDialog):
         self._save_btn.setIcon(qta.icon("fa5s.save", color="#e6edf3"))
         self._save_btn.setIconSize(QSize(13, 13))
         self._save_btn.setAccessibleName("Save to Selected Preset")
-        self._save_btn.setToolTip("Overwrite selected preset with current live settings")
         self._save_btn.clicked.connect(self._on_save_clicked)
         btn_col.addWidget(self._save_btn)
 
@@ -106,7 +104,6 @@ class PresetManagerDialog(QDialog):
         self._new_btn.setIcon(qta.icon("fa5s.plus", color="#e6edf3"))
         self._new_btn.setIconSize(QSize(13, 13))
         self._new_btn.setAccessibleName("Create New Preset")
-        self._new_btn.setToolTip("Create a new preset profile from current settings")
         self._new_btn.clicked.connect(self._on_new_clicked)
         btn_col.addWidget(self._new_btn)
 
@@ -115,7 +112,6 @@ class PresetManagerDialog(QDialog):
         self._rename_btn.setIcon(qta.icon("fa5s.edit", color="#e6edf3"))
         self._rename_btn.setIconSize(QSize(13, 13))
         self._rename_btn.setAccessibleName("Rename Selected Preset")
-        self._rename_btn.setToolTip("Rename the selected preset profile")
         self._rename_btn.clicked.connect(self._on_rename_clicked)
         btn_col.addWidget(self._rename_btn)
 
@@ -124,7 +120,6 @@ class PresetManagerDialog(QDialog):
         self._delete_btn.setIcon(qta.icon("fa5s.trash-alt", color="#e94560"))
         self._delete_btn.setIconSize(QSize(13, 13))
         self._delete_btn.setAccessibleName("Delete Selected Preset")
-        self._delete_btn.setToolTip("Permanently delete selected preset profile")
         self._delete_btn.clicked.connect(self._on_delete_clicked)
         btn_col.addWidget(self._delete_btn)
 
@@ -157,10 +152,8 @@ class PresetManagerDialog(QDialog):
             item.setData(Qt.ItemDataRole.UserRole, name)
             if is_active:
                 item.setIcon(qta.icon("fa5s.check-circle", color="#2ea043"))
-                item.setToolTip(f"'{name}' is the active audio profile")
             else:
                 item.setIcon(qta.icon("fa5s.file-audio", color="#8b949e"))
-                item.setToolTip(f"Preset profile: {name}")
             self._preset_list.addItem(item)
 
             if selected_text and name == selected_text:

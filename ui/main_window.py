@@ -29,6 +29,7 @@ from core.background_audio import BackgroundAudioController
 from core.device_mgr import AudioDeviceManager
 from core.device_monitor import InputDeviceMonitor
 from core.engine import AudioEngine
+from ui.accessibility import AccessibilityManager, announce
 from ui.config_bridge import ConfigBridge
 from ui.hotkey_manager import HotkeyManager
 from ui.theme import THEME_AUTO, apply_theme
@@ -79,7 +80,9 @@ class AudixMainWindow(QMainWindow):
 
         # ── Setup Theme ───────────────────────────────────────────────
         self._theme_mode = str(self._bridge.get("ui", "theme", default=THEME_AUTO))
-        apply_theme(self, self._theme_mode)
+        self._show_focus_indicator = bool(self._bridge.get("ui", "accessibility", "show_focus_indicator", default=False))
+        self._screen_reader_mode = bool(self._bridge.get("ui", "accessibility", "screen_reader_mode", default=False))
+        apply_theme(self, self._theme_mode, self._show_focus_indicator, self._screen_reader_mode)
 
         # ── Central Layout ────────────────────────────────────────────
         central = QWidget()
@@ -92,7 +95,6 @@ class AudixMainWindow(QMainWindow):
         header_bar = QFrame()
         header_bar.setObjectName("TopBar")
         header_bar.setFixedHeight(54)
-        header_bar.setAccessibleName("Application Header")
         header_lay = QHBoxLayout(header_bar)
         header_lay.setContentsMargins(20, 8, 20, 8)
         header_lay.setSpacing(14)
@@ -105,14 +107,10 @@ class AudixMainWindow(QMainWindow):
         # Centering stretch
         header_lay.addStretch(1)
 
-        # 2. Right: Status Label + Dynamic Engine Controls (Fixed Width: 150px)
+        # 2. Right: Dynamic Engine Controls (Fixed Width: 150px)
         status_box = QHBoxLayout()
         status_box.setSpacing(12)
-        self._status = QLabel("Engine: Stopped")
-        self._status.setObjectName("StatusLabel")
-        self._status.setStyleSheet("color: #8b949e; font-weight: 600; font-size: 12px;")
-        self._status.setAccessibleName("Engine Status")
-        status_box.addWidget(self._status)
+        self._status = QLabel()  # Internal state tracking without visual/accessibility clutter
 
         # Engine controls container (Fixed width 150px to prevent layout shift)
         self._engine_btn_stack = QStackedWidget()
@@ -125,7 +123,6 @@ class AudixMainWindow(QMainWindow):
         self._start_btn.setIcon(qta.icon("fa5s.play", color="#ffffff"))
         self._start_btn.setIconSize(QSize(13, 13))
         self._start_btn.setAccessibleName("Start Audio Engine")
-        self._start_btn.setToolTip("Start real-time audio DSP engine")
         self._start_btn.setFixedSize(150, 34)
         self._start_btn.clicked.connect(self._on_start_click)
         self._engine_btn_stack.addWidget(self._start_btn)
@@ -141,7 +138,6 @@ class AudixMainWindow(QMainWindow):
         self._stop_btn.setIcon(qta.icon("fa5s.stop", color="#ffffff"))
         self._stop_btn.setIconSize(QSize(12, 12))
         self._stop_btn.setAccessibleName("Stop Audio Engine")
-        self._stop_btn.setToolTip("Stop real-time audio DSP engine")
         self._stop_btn.setFixedSize(110, 34)
         self._stop_btn.clicked.connect(self._stop_engine)
         running_lay.addWidget(self._stop_btn)
@@ -151,7 +147,6 @@ class AudixMainWindow(QMainWindow):
         self._restart_btn.setIcon(qta.icon("fa5s.redo-alt", color="#58a6ff"))
         self._restart_btn.setIconSize(QSize(13, 13))
         self._restart_btn.setAccessibleName("Restart Audio Engine")
-        self._restart_btn.setToolTip("Restart real-time audio DSP engine")
         self._restart_btn.setFixedSize(34, 34)
         self._restart_btn.clicked.connect(self._on_restart_click)
         running_lay.addWidget(self._restart_btn)
@@ -213,6 +208,9 @@ class AudixMainWindow(QMainWindow):
         initial_hotkey = str(self._bridge.get("ui", "mute_hotkey", default="ctrl+shift+tab+m"))
         self._hotkey_manager.register_hotkey(initial_hotkey)
 
+        # Accessibility Manager (handles global tooltip filtering and screen reader optimizations)
+        self._accessibility_mgr = AccessibilityManager(self._bridge, self)
+
         # ── Listener for Config and System Theme Changes ──────────────
         self._bridge.config_changed.connect(self._on_config_changed)
         app = QGuiApplication.instance()
@@ -265,13 +263,17 @@ class AudixMainWindow(QMainWindow):
         if current_gain > 0.0:
             self._pre_mute_gain = current_gain
             self._bridge.set("engine.input_gain", 0.0)
-            self._tray_manager.show_message("Audix", "Microphone Muted")
+            announce("Microphone Turned Off", self)
+            if self._bridge.get("ui", "notifications", "mic_mute_toggle", default=False):
+                self._tray_manager.show_message("Audix", "Microphone Muted")
         else:
             restore_gain = getattr(self, "_pre_mute_gain", 1.0)
             if restore_gain <= 0.0:
                 restore_gain = 1.0
             self._bridge.set("engine.input_gain", restore_gain)
-            self._tray_manager.show_message("Audix", f"Microphone Unmuted ({restore_gain:.1f}x)")
+            announce("Microphone Turned On", self)
+            if self._bridge.get("ui", "notifications", "mic_mute_toggle", default=False):
+                self._tray_manager.show_message("Audix", f"Microphone Unmuted ({restore_gain:.1f}x)")
 
     # ── Settings ──────────────────────────────────────────────────────
 
@@ -296,7 +298,13 @@ class AudixMainWindow(QMainWindow):
                 self._engine.reset_state()
         elif path == "ui.theme":
             self._theme_mode = str(value)
-            apply_theme(self, self._theme_mode)
+            apply_theme(self, self._theme_mode, self._show_focus_indicator, self._screen_reader_mode)
+        elif path == "ui.accessibility.show_focus_indicator":
+            self._show_focus_indicator = bool(value)
+            apply_theme(self, self._theme_mode, self._show_focus_indicator, self._screen_reader_mode)
+        elif path == "ui.accessibility.screen_reader_mode":
+            self._screen_reader_mode = bool(value)
+            apply_theme(self, self._theme_mode, self._show_focus_indicator, self._screen_reader_mode)
         elif path == "ui.mute_hotkey":
             self._hotkey_manager.register_hotkey(str(value))
         elif path == "engine.input_gain":
@@ -445,10 +453,11 @@ class AudixMainWindow(QMainWindow):
             self._tray_manager.update_window_state(False)
             if not self._has_shown_tray_hint:
                 self._has_shown_tray_hint = True
-                self._tray_manager.show_message(
-                    "Audix",
-                    "Audix is running in the background. Click the tray icon to open.",
-                )
+                if self._bridge.get("ui", "notifications", "tray_minimize", default=False):
+                    self._tray_manager.show_message(
+                        "Audix",
+                        "Audix is running in the background. Click the tray icon to open.",
+                    )
         else:
             self._is_quitting = True
             self._cleanup_and_shutdown()

@@ -12,6 +12,8 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from ui.accessibility import announce
+
 
 class ValueBox(QLineEdit):
     """Editable numeric value box that strictly accepts numbers and supports Up/Down arrow tweaking."""
@@ -20,6 +22,11 @@ class ValueBox(QLineEdit):
         super().__init__(parent)
         self.setFixedWidth(58)
         self.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+
+        # Hide from accessibility tree so NVDA doesn't read text changes;
+        # slider value is announced explicitly via announce().
+        self.setAccessibleName("")
+        self.setAccessibleDescription("")
 
         # Strictly allow numbers only (optional leading minus, digits, optional decimal point, digits)
         regex = QRegularExpression(r"^-?\d*\.?\d*$")
@@ -59,6 +66,34 @@ class ValueBox(QLineEdit):
                 parent.step_down()
                 return
         super().keyPressEvent(event)
+
+
+class AccessibleSlider(QSlider):
+    """Custom slider that reserves Up / Down arrow keys for navigating between options,
+    while Left / Right arrow keys adjust the parameter value."""
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802
+        if event.key() == Qt.Key.Key_Down:
+            card = self._find_card()
+            if card and hasattr(card, "navigate_option_down"):
+                if card.navigate_option_down(self):
+                    event.accept()
+                    return
+        elif event.key() == Qt.Key.Key_Up:
+            card = self._find_card()
+            if card and hasattr(card, "navigate_option_up"):
+                if card.navigate_option_up(self):
+                    event.accept()
+                    return
+        super().keyPressEvent(event)
+
+    def _find_card(self) -> QWidget | None:
+        w = self.parentWidget()
+        while w is not None:
+            if hasattr(w, "navigate_option_down"):
+                return w
+            w = w.parentWidget()
+        return None
 
 
 class ParamSlider(QWidget):
@@ -124,10 +159,10 @@ class ParamSlider(QWidget):
         self._label.setStyleSheet("color: #8b949e; font-size: 12px;")
         layout.addWidget(self._label)
 
-        self._slider = QSlider(Qt.Orientation.Horizontal)
+        self._slider = AccessibleSlider(Qt.Orientation.Horizontal)
         self._slider.setMinimum(int(round(self._min * self._scale)))
         self._slider.setMaximum(int(round(self._max * self._scale)))
-        self._slider.setAccessibleName(f"{label} Slider")
+        self._slider.setAccessibleName(label)
 
         if single_step is not None:
             self.set_single_step(single_step)
@@ -163,9 +198,19 @@ class ParamSlider(QWidget):
 
         layout.addLayout(val_row)
 
+        QWidget.setTabOrder(self._slider, self._value_box)
+
         self._update_readout(default)
         self._slider.valueChanged.connect(self._on_slider_changed)
         self._value_box.editingFinished.connect(self._on_text_edited)
+
+    @property
+    def slider_widget(self) -> QSlider:
+        return self._slider
+
+    @property
+    def value_box_widget(self) -> ValueBox:
+        return self._value_box
 
     # -- internal -----------------------------------------------------------
 
@@ -176,7 +221,7 @@ class ParamSlider(QWidget):
         self._update_readout(value)
         self.value_changed.emit(value)
 
-    def _update_readout(self, value: float) -> None:
+    def _update_readout(self, value: float) -> str:
         if self._display_as_percent:
             span = self._max - self._min
             pct = ((value - self._min) / span * 100.0) if span > 0 else 0.0
@@ -184,6 +229,8 @@ class ParamSlider(QWidget):
         else:
             text = f"{value:.{self._decimals}f}"
         self._value_box.setText(text)
+        self._slider.setAccessibleDescription(text)
+        return text
 
     def _parse_input_text(self, text: str) -> float | None:
         text = text.strip()

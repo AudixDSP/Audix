@@ -10,12 +10,12 @@ from PyQt6.QtCore import (
     pyqtProperty,
     pyqtSignal,
 )
-from PyQt6.QtGui import QBrush, QColor, QPainter
+from PyQt6.QtGui import QBrush, QColor, QKeyEvent, QPainter, QPen
 from PyQt6.QtWidgets import QAbstractButton, QSizePolicy
 
 
 class ToggleSwitch(QAbstractButton):
-    """A pill-shaped animated toggle (≥ 52 × 28 px, well above 44 px target)."""
+    """A pill-shaped animated toggle (≥ 52 × 28 px, accessible with keyboard and screen readers)."""
 
     toggled_signal = pyqtSignal(bool)
 
@@ -31,7 +31,7 @@ class ToggleSwitch(QAbstractButton):
     def __init__(self, parent=None, *, checked: bool = False) -> None:
         super().__init__(parent)
         self.setCheckable(True)
-        self.setChecked(checked)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
 
         self._pos: float = 1.0 if checked else 0.0
 
@@ -41,6 +41,13 @@ class ToggleSwitch(QAbstractButton):
 
         self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.clicked.connect(self._on_clicked)
+        self.setChecked(checked)
+        self._update_accessibility_state()
+
+    # -- Accessibility ------------------------------------------------------
+
+    def _update_accessibility_state(self) -> None:
+        self.setAccessibleDescription("On" if self.isChecked() else "Off")
 
     # -- Qt property for animation ------------------------------------------
 
@@ -63,7 +70,14 @@ class ToggleSwitch(QAbstractButton):
 
     # -- interaction --------------------------------------------------------
 
+    def setChecked(self, checked: bool) -> None:  # noqa: N802
+        super().setChecked(checked)
+        self._pos = 1.0 if checked else 0.0
+        self._update_accessibility_state()
+        self.update()
+
     def _on_clicked(self) -> None:
+        self._update_accessibility_state()
         self._animate(self.isChecked())
         self.toggled_signal.emit(self.isChecked())
 
@@ -76,10 +90,39 @@ class ToggleSwitch(QAbstractButton):
     def set_checked_no_signal(self, checked: bool) -> None:
         """Update the visual state without emitting ``toggled_signal``."""
         self.blockSignals(True)
-        self.setChecked(checked)
+        super().setChecked(checked)
         self.blockSignals(False)
         self._pos = 1.0 if checked else 0.0
+        self._update_accessibility_state()
         self.update()
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
+            self.toggle()
+            self._on_clicked()
+            event.accept()
+            return
+        elif event.key() == Qt.Key.Key_Down:
+            card = self._find_card()
+            if card and hasattr(card, "navigate_option_down"):
+                if card.navigate_option_down(self):
+                    event.accept()
+                    return
+        elif event.key() == Qt.Key.Key_Up:
+            card = self._find_card()
+            if card and hasattr(card, "navigate_option_up"):
+                if card.navigate_option_up(self):
+                    event.accept()
+                    return
+        super().keyPressEvent(event)
+
+    def _find_card(self) -> QWidget | None:
+        w = self.parentWidget()
+        while w is not None:
+            if hasattr(w, "navigate_option_down"):
+                return w
+            w = w.parentWidget()
+        return None
 
     # -- painting -----------------------------------------------------------
 
@@ -97,6 +140,17 @@ class ToggleSwitch(QAbstractButton):
         p.setBrush(QBrush(QColor(r, g, b)))
         p.drawRoundedRect(QRectF(0, 0, self._TRACK_W, self._TRACK_H),
                           self._TRACK_H / 2, self._TRACK_H / 2)
+
+        # High-contrast focus outline when keyboard-focused (if enabled)
+        if self.hasFocus() and getattr(ToggleSwitch, "show_focus_indicator", False):
+            p.setPen(QPen(QColor("#58a6ff"), 2))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRoundedRect(
+                QRectF(1, 1, self._TRACK_W - 2, self._TRACK_H - 2),
+                (self._TRACK_H - 2) / 2,
+                (self._TRACK_H - 2) / 2,
+            )
+            p.setPen(Qt.PenStyle.NoPen)
 
         # Handle
         x = self._MARGIN + t * (self._TRACK_W - self._HANDLE_D - 2 * self._MARGIN)

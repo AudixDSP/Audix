@@ -37,7 +37,6 @@ class RoutingSidebar(QWidget):
         self._is_collapsed = False
         self.setObjectName("Sidebar")
         self.setFixedWidth(self.EXPANDED_WIDTH)
-        self.setAccessibleName("Sidebar Navigation")
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(8, 12, 8, 12)
@@ -55,7 +54,6 @@ class RoutingSidebar(QWidget):
         self._hamburger_btn.setIconSize(QSize(16, 16))
         self._hamburger_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self._hamburger_btn.setAccessibleName("Toggle Sidebar Navigation")
-        self._hamburger_btn.setToolTip("Toggle Sidebar (Ctrl+B)")
         self._hamburger_btn.clicked.connect(self.toggle_collapse)
         top_row.addWidget(self._hamburger_btn)
 
@@ -85,7 +83,6 @@ class RoutingSidebar(QWidget):
                 f"  {item_data.title}",
             )
             item.setSizeHint(QSize(0, 42))
-            item.setToolTip(item_data.tooltip)
             self._primary_nav.addItem(item)
 
         self._primary_nav.setCurrentRow(0)

@@ -39,7 +39,8 @@ class AudioDevicesCard(QFrame):
     ) -> None:
         super().__init__(parent)
         self.setObjectName("FilterCard")
-        self.setAccessibleName("Audio Devices Card")
+        if bridge.get("ui", "accessibility", "announce_containers", default=False):
+            self.setAccessibleName("Audio Devices Card")
         self._dm = device_manager
         self._bridge = bridge
         self._inputs: dict[int, str] = {}
@@ -76,7 +77,6 @@ class AudioDevicesCard(QFrame):
         self._in_combo = QComboBox()
         self._in_combo.setMinimumHeight(30)
         self._in_combo.setAccessibleName("Input Audio Device")
-        self._in_combo.setToolTip("Select primary microphone or audio input hardware endpoint")
         self._in_combo.currentIndexChanged.connect(self._on_input_device_changed)
         in_col.addWidget(self._in_combo)
         card_lay.addLayout(in_col)
@@ -91,7 +91,6 @@ class AudioDevicesCard(QFrame):
         self._out_combo = QComboBox()
         self._out_combo.setMinimumHeight(30)
         self._out_combo.setAccessibleName("Output Audio Device")
-        self._out_combo.setToolTip("Select primary playback headphones, speakers, or virtual cable")
         self._out_combo.currentIndexChanged.connect(self._on_output_device_changed)
         out_col.addWidget(self._out_combo)
         card_lay.addLayout(out_col)
@@ -198,6 +197,8 @@ class AudioDevicesCard(QFrame):
             self.refresh_devices()
         elif path == "engine.input_gain":
             self._gain.set_value(float(value))
+        elif path == "ui.accessibility.announce_containers":
+            self.setAccessibleName("Audio Devices Card" if bool(value) else "")
         elif path == "":
             try:
                 self._gain.set_value(float(value["engine"]["input_gain"]))
@@ -221,7 +222,8 @@ class ControlsAndPresetsCard(QFrame):
     ) -> None:
         super().__init__(parent)
         self.setObjectName("FilterCard")
-        self.setAccessibleName("Controls and Presets Card")
+        if bridge.get("ui", "accessibility", "announce_containers", default=False):
+            self.setAccessibleName("Controls and Presets Card")
         self._bridge = bridge
 
         card_lay = QVBoxLayout(self)
@@ -258,7 +260,6 @@ class ControlsAndPresetsCard(QFrame):
         self._preset_combo.setObjectName("PresetCombo")
         self._preset_combo.setMinimumHeight(30)
         self._preset_combo.setAccessibleName("Active Preset Profile")
-        self._preset_combo.setToolTip("Select active DSP configuration preset")
         self._preset_combo.currentIndexChanged.connect(self._on_preset_changed)
         preset_row.addWidget(self._preset_combo, stretch=1)
 
@@ -268,7 +269,6 @@ class ControlsAndPresetsCard(QFrame):
         self._edit_btn.setIconSize(QSize(13, 13))
         self._edit_btn.setMinimumHeight(30)
         self._edit_btn.setAccessibleName("Manage Presets")
-        self._edit_btn.setToolTip("Open preset manager to create, rename, save, or delete profiles")
         self._edit_btn.clicked.connect(self._on_edit_presets_clicked)
         preset_row.addWidget(self._edit_btn)
 
@@ -290,8 +290,7 @@ class ControlsAndPresetsCard(QFrame):
         mono_row.addStretch()
 
         self._mono_toggle = ToggleSwitch(checked=bool(bridge.get("engine", "force_mono", default=False)))
-        self._mono_toggle.setAccessibleName("Force Mono Input Toggle")
-        self._mono_toggle.setToolTip("Toggle mono mixing for multi-channel inputs")
+        self._mono_toggle.setAccessibleName("Force Mono Input")
         self._mono_toggle.toggled_signal.connect(
             lambda v: self._bridge.set("engine.force_mono", v)
         )
@@ -313,8 +312,7 @@ class ControlsAndPresetsCard(QFrame):
         st_row.addStretch()
 
         self._sidetone_toggle = ToggleSwitch(checked=bool(bridge.get("sidetone", "enabled", default=False)))
-        self._sidetone_toggle.setAccessibleName("Sidetone Mic Monitor Toggle")
-        self._sidetone_toggle.setToolTip("Enable zero-latency microphone monitoring into headphones")
+        self._sidetone_toggle.setAccessibleName("Mic Sidetone Monitor")
         self._sidetone_toggle.toggled_signal.connect(
             lambda v: self._bridge.set("sidetone.enabled", v)
         )
@@ -356,6 +354,8 @@ class ControlsAndPresetsCard(QFrame):
             self._sidetone_toggle.set_checked_no_signal(bool(value))
         elif path == "active_preset":
             self._populate_presets()
+        elif path == "ui.accessibility.announce_containers":
+            self.setAccessibleName("Controls and Presets Card" if bool(value) else "")
         elif path == "":
             try:
                 self._mono_toggle.set_checked_no_signal(bool(value["engine"]["force_mono"]))

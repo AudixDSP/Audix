@@ -126,6 +126,13 @@ class SettingsPanel(QWidget):
             "Shortcuts",
         )
 
+        # 5. Accessibility Tab
+        self._tabs.addTab(
+            self._create_accessibility_tab(),
+            qta.icon("fa5s.universal-access", color="#e6edf3"),
+            "Accessibility",
+        )
+
         main_layout.addWidget(self._tabs)
 
         # ── Bottom Action Toolbar ─────────────────────────────────────
@@ -136,7 +143,6 @@ class SettingsPanel(QWidget):
         self._reset_btn.setIcon(qta.icon("fa5s.undo-alt", color="#e6edf3"))
         self._reset_btn.setIconSize(QSize(13, 13))
         self._reset_btn.setAccessibleName("Restore Default Settings")
-        self._reset_btn.setToolTip("Reset all application settings back to factory defaults")
         self._reset_btn.clicked.connect(self._on_restore_defaults)
         btn_row.addWidget(self._reset_btn)
 
@@ -164,7 +170,6 @@ class SettingsPanel(QWidget):
         self._host_api_combo = QComboBox()
         self._host_api_combo.setMinimumHeight(30)
         self._host_api_combo.setAccessibleName("Host Audio API")
-        self._host_api_combo.setToolTip("Select audio driver host API (WASAPI, MME, DirectSound)")
         self._populate_host_apis()
         self._host_api_combo.currentIndexChanged.connect(self._on_host_api_changed)
         driver_lay.addRow("Host Audio API:", self._host_api_combo)
@@ -175,7 +180,6 @@ class SettingsPanel(QWidget):
         self._failover_poll_spin.setSuffix(" ms")
         self._failover_poll_spin.setMinimumHeight(30)
         self._failover_poll_spin.setAccessibleName("Failover Poll Interval")
-        self._failover_poll_spin.setToolTip("Polling frequency to detect disconnected audio endpoints and recover")
         self._failover_poll_spin.valueChanged.connect(
             lambda v: self._bridge.set("device.failover_poll_ms", int(v))
         )
@@ -192,7 +196,6 @@ class SettingsPanel(QWidget):
         self._queue_capacity_combo = QComboBox()
         self._queue_capacity_combo.setMinimumHeight(30)
         self._queue_capacity_combo.setAccessibleName("Queue Buffer Capacity")
-        self._queue_capacity_combo.setToolTip("Queue frame capacity between capture and playback worker threads")
         for cap in (16, 32, 64, 128, 256):
             self._queue_capacity_combo.addItem(f"{cap} frames ({cap * 10} ms)", cap)
         self._queue_capacity_combo.currentIndexChanged.connect(self._on_queue_capacity_changed)
@@ -201,7 +204,6 @@ class SettingsPanel(QWidget):
         self._resampler_combo = QComboBox()
         self._resampler_combo.setMinimumHeight(30)
         self._resampler_combo.setAccessibleName("Resampling Quality Mode")
-        self._resampler_combo.setToolTip("libsamplerate converter algorithm for non-48kHz input sources")
         self._resampler_combo.addItem("Sinc Fastest (Balanced, recommended)", "sinc_fastest")
         self._resampler_combo.addItem("Sinc Medium (High quality)", "sinc_medium")
         self._resampler_combo.addItem("Sinc Best (Mastering quality, higher CPU)", "sinc_best")
@@ -213,7 +215,6 @@ class SettingsPanel(QWidget):
         self._stream_latency_combo = QComboBox()
         self._stream_latency_combo.setMinimumHeight(30)
         self._stream_latency_combo.setAccessibleName("Stream Latency Mode")
-        self._stream_latency_combo.setToolTip("PortAudio hardware stream latency buffer mode")
         self._stream_latency_combo.addItem("Low Latency (Interactive, default)", "low")
         self._stream_latency_combo.addItem("High Latency (Safe / High Buffer)", "high")
         self._stream_latency_combo.currentIndexChanged.connect(self._on_stream_latency_changed)
@@ -225,7 +226,6 @@ class SettingsPanel(QWidget):
         self._worker_timeout_spin.setSuffix(" ms")
         self._worker_timeout_spin.setMinimumHeight(30)
         self._worker_timeout_spin.setAccessibleName("Worker Poll Timeout")
-        self._worker_timeout_spin.setToolTip("Maximum idle timeout for background audio worker threads")
         self._worker_timeout_spin.valueChanged.connect(
             lambda v: self._bridge.set("audio.worker_poll_timeout_ms", int(v))
         )
@@ -270,7 +270,6 @@ class SettingsPanel(QWidget):
         self._theme_combo = QComboBox()
         self._theme_combo.setMinimumHeight(30)
         self._theme_combo.setAccessibleName("Theme Mode")
-        self._theme_combo.setToolTip("Select application UI appearance theme")
         self._theme_combo.addItem("Auto (Sync with OS)", THEME_AUTO)
         self._theme_combo.addItem("Dark Mode (Default)", THEME_DARK)
         self._theme_combo.addItem("Light Mode", THEME_LIGHT)
@@ -311,6 +310,28 @@ class SettingsPanel(QWidget):
 
         layout.addWidget(tray_group)
 
+        # System Notifications Group
+        notif_group = QGroupBox("System Notifications")
+        notif_lay = QVBoxLayout(notif_group)
+        notif_lay.setContentsMargins(14, 14, 14, 14)
+        notif_lay.setSpacing(10)
+
+        self._notif_tray_cb = QCheckBox("Show balloon notification when minimizing to system tray")
+        self._notif_tray_cb.setAccessibleName("Tray Minimize Notification")
+        self._notif_tray_cb.toggled.connect(
+            lambda checked: self._bridge.set("ui.notifications.tray_minimize", checked)
+        )
+        notif_lay.addWidget(self._notif_tray_cb)
+
+        self._notif_mic_cb = QCheckBox("Show balloon notification when toggling microphone mute")
+        self._notif_mic_cb.setAccessibleName("Microphone Mute Notification")
+        self._notif_mic_cb.toggled.connect(
+            lambda checked: self._bridge.set("ui.notifications.mic_mute_toggle", checked)
+        )
+        notif_lay.addWidget(self._notif_mic_cb)
+
+        layout.addWidget(notif_group)
+
         # Persistence & Storage Group
         storage_group = QGroupBox("Persistence & Storage Locations")
         storage_lay = QFormLayout(storage_group)
@@ -323,7 +344,6 @@ class SettingsPanel(QWidget):
         self._shutdown_timeout_spin.setSuffix(" ms")
         self._shutdown_timeout_spin.setMinimumHeight(30)
         self._shutdown_timeout_spin.setAccessibleName("Shutdown Timeout")
-        self._shutdown_timeout_spin.setToolTip("Maximum timeout allowed to flush pending disk writes on shutdown")
         self._shutdown_timeout_spin.valueChanged.connect(
             lambda v: self._bridge.set("persistence.shutdown_timeout_ms", int(v))
         )
@@ -370,7 +390,6 @@ class SettingsPanel(QWidget):
         self._hotkey_edit.setMinimumHeight(30)
         self._hotkey_edit.setPlaceholderText("e.g. ctrl+shift+tab+m")
         self._hotkey_edit.setAccessibleName("Microphone Mute Hotkey")
-        self._hotkey_edit.setToolTip("Global keyboard hotkey to mute/unmute microphone input")
         self._hotkey_edit.editingFinished.connect(self._on_hotkey_edited)
         hk_lay.addRow("Toggle Mic Mute:", self._hotkey_edit)
 
@@ -394,6 +413,94 @@ class SettingsPanel(QWidget):
         hint_lay.addWidget(hint_text, stretch=1)
         layout.addWidget(hint_frame)
 
+        layout.addStretch()
+        return tab
+
+    # ── Tab 5: Accessibility ──────────────────────────────────────────
+
+    def _create_accessibility_tab(self) -> QWidget:
+        tab = QWidget()
+        layout = QVBoxLayout(tab)
+        layout.setContentsMargins(16, 16, 16, 16)
+        layout.setSpacing(14)
+
+        # 1. Screen Reader Verbosity
+        group_sr = QGroupBox("Screen Reader & Verbosity")
+        lay_sr = QVBoxLayout(group_sr)
+        lay_sr.setContentsMargins(14, 14, 14, 14)
+        lay_sr.setSpacing(10)
+
+        # 1.1 Announce Tooltips Checkbox
+        self._announce_tooltips_cb = QCheckBox("Read tooltips with screen reader (Announce Tooltips)")
+        self._announce_tooltips_cb.setAccessibleName("Announce Tooltips")
+        self._announce_tooltips_cb.toggled.connect(self._on_announce_tooltips_toggled)
+        lay_sr.addWidget(self._announce_tooltips_cb)
+
+        tt_desc = QLabel("When disabled, mouse hover tooltips are silenced to prevent interruption during screen reader mouse review.")
+        tt_desc.setStyleSheet("color: #8b949e; font-size: 11px; margin-left: 24px;")
+        lay_sr.addWidget(tt_desc)
+
+        # 1.2 Announce Containers Checkbox
+        self._announce_containers_cb = QCheckBox("Announce card and section groupings (Announce Containers)")
+        self._announce_containers_cb.setAccessibleName("Announce Card and Section Containers")
+        self._announce_containers_cb.toggled.connect(self._on_announce_containers_toggled)
+        lay_sr.addWidget(self._announce_containers_cb)
+
+        ac_desc = QLabel("When disabled, background card frames are silent, preventing repetitive grouping and section chatter.")
+        ac_desc.setStyleSheet("color: #8b949e; font-size: 11px; margin-left: 24px;")
+        lay_sr.addWidget(ac_desc)
+
+        # 1.3 Verbose Descriptions Checkbox
+        self._verbose_desc_cb = QCheckBox("Speak detailed descriptions when navigating controls")
+        self._verbose_desc_cb.setAccessibleName("Verbose Descriptions")
+        self._verbose_desc_cb.toggled.connect(self._on_verbose_desc_toggled)
+        lay_sr.addWidget(self._verbose_desc_cb)
+
+        vd_desc = QLabel("When disabled, screen readers announce only control names and states without reciting paragraphs.")
+        vd_desc.setStyleSheet("color: #8b949e; font-size: 11px; margin-left: 24px;")
+        lay_sr.addWidget(vd_desc)
+
+        layout.addWidget(group_sr)
+
+        # 2. Visual Aids & Keyboard Navigation
+        group_kb = QGroupBox("Visual Aids & Keyboard Navigation")
+        lay_kb = QVBoxLayout(group_kb)
+        lay_kb.setContentsMargins(14, 14, 14, 14)
+        lay_kb.setSpacing(10)
+
+        self._screen_reader_mode_cb = QCheckBox("Screen reader compatibility mode")
+        self._screen_reader_mode_cb.setAccessibleName("Screen Reader Compatibility Mode")
+        self._screen_reader_mode_cb.toggled.connect(self._on_screen_reader_mode_toggled)
+        lay_kb.addWidget(self._screen_reader_mode_cb)
+
+        srm_desc = QLabel("Enables UIA-compatible accessibility roles for full screen reader support (NVDA, JAWS, Narrator).")
+        srm_desc.setStyleSheet("color: #8b949e; font-size: 11px; margin-left: 24px;")
+        lay_kb.addWidget(srm_desc)
+
+        self._show_focus_indicator_cb = QCheckBox("Show keyboard focus indicator")
+        self._show_focus_indicator_cb.setAccessibleName("Show Focus Indicator")
+        self._show_focus_indicator_cb.toggled.connect(self._on_show_focus_indicator_toggled)
+        lay_kb.addWidget(self._show_focus_indicator_cb)
+
+        fi_desc = QLabel("Shows a visible border around the currently focused control when navigating with the keyboard.")
+        fi_desc.setStyleSheet("color: #8b949e; font-size: 11px; margin-left: 24px;")
+        lay_kb.addWidget(fi_desc)
+
+        self._high_contrast_focus_cb = QCheckBox("High-contrast keyboard focus indicators")
+        self._high_contrast_focus_cb.setAccessibleName("High Contrast Focus Indicators")
+        self._high_contrast_focus_cb.toggled.connect(self._on_high_contrast_focus_toggled)
+        lay_kb.addWidget(self._high_contrast_focus_cb)
+
+        foc_desc = QLabel("Highlights focused controls with a prominent high-contrast border for keyboard navigation.")
+        foc_desc.setStyleSheet("color: #8b949e; font-size: 11px; margin-left: 24px;")
+        lay_kb.addWidget(foc_desc)
+
+        self._btn_apply_profile = QPushButton("Apply Recommended Screen Reader Profile")
+        self._btn_apply_profile.setAccessibleName("Apply Recommended Screen Reader Profile")
+        self._btn_apply_profile.clicked.connect(self._on_apply_recommended_profile)
+        lay_kb.addWidget(self._btn_apply_profile)
+
+        layout.addWidget(group_kb)
         layout.addStretch()
         return tab
 
@@ -449,17 +556,78 @@ class SettingsPanel(QWidget):
         if idx >= 0:
             self._theme_combo.setCurrentIndex(idx)
 
-        # Behavior
+        # Behavior & Notifications
         self._close_to_tray_cb.setChecked(bool(self._bridge.get("ui", "close_to_tray", default=True)))
         self._start_minimized_cb.setChecked(bool(self._bridge.get("ui", "start_minimized_to_tray", default=False)))
+        self._notif_tray_cb.setChecked(bool(self._bridge.get("ui", "notifications", "tray_minimize", default=False)))
+        self._notif_mic_cb.setChecked(bool(self._bridge.get("ui", "notifications", "mic_mute_toggle", default=False)))
         self._shutdown_timeout_spin.setValue(int(self._bridge.get("persistence", "shutdown_timeout_ms", default=2000)))
 
         # Hotkeys
         self._hotkey_edit.setText(str(self._bridge.get("ui", "mute_hotkey", default="ctrl+shift+tab+m")))
 
+        # Accessibility
+        self._announce_tooltips_cb.setChecked(
+            bool(self._bridge.get("ui", "accessibility", "announce_tooltips", default=False))
+        )
+        self._announce_containers_cb.setChecked(
+            bool(self._bridge.get("ui", "accessibility", "announce_containers", default=False))
+        )
+        self._verbose_desc_cb.setChecked(
+            bool(self._bridge.get("ui", "accessibility", "verbose_descriptions", default=False))
+        )
+        self._high_contrast_focus_cb.setChecked(
+            bool(self._bridge.get("ui", "accessibility", "high_contrast_focus", default=True))
+        )
+        self._screen_reader_mode_cb.setChecked(
+            bool(self._bridge.get("ui", "accessibility", "screen_reader_mode", default=False))
+        )
+        self._show_focus_indicator_cb.setChecked(
+            bool(self._bridge.get("ui", "accessibility", "show_focus_indicator", default=False))
+        )
+
         self._is_loading = False
 
     # ── Signal Handlers ───────────────────────────────────────────────
+
+    def _on_announce_tooltips_toggled(self, checked: bool) -> None:
+        if self._is_loading:
+            return
+        self._bridge.set("ui.accessibility.announce_tooltips", checked)
+
+    def _on_announce_containers_toggled(self, checked: bool) -> None:
+        if self._is_loading:
+            return
+        self._bridge.set("ui.accessibility.announce_containers", checked)
+
+    def _on_verbose_desc_toggled(self, checked: bool) -> None:
+        if self._is_loading:
+            return
+        self._bridge.set("ui.accessibility.verbose_descriptions", checked)
+
+    def _on_high_contrast_focus_toggled(self, checked: bool) -> None:
+        if self._is_loading:
+            return
+        self._bridge.set("ui.accessibility.high_contrast_focus", checked)
+
+    def _on_screen_reader_mode_toggled(self, checked: bool) -> None:
+        if self._is_loading:
+            return
+        self._bridge.set("ui.accessibility.screen_reader_mode", checked)
+
+    def _on_show_focus_indicator_toggled(self, checked: bool) -> None:
+        if self._is_loading:
+            return
+        self._bridge.set("ui.accessibility.show_focus_indicator", checked)
+
+    def _on_apply_recommended_profile(self) -> None:
+        self._bridge.set("ui.accessibility.announce_tooltips", False)
+        self._bridge.set("ui.accessibility.announce_containers", False)
+        self._bridge.set("ui.accessibility.verbose_descriptions", False)
+        self._bridge.set("ui.accessibility.high_contrast_focus", False)
+        self._bridge.set("ui.accessibility.show_focus_indicator", False)
+        self._bridge.set("ui.accessibility.screen_reader_mode", True)
+        self._load_from_config()
 
     def _on_host_api_changed(self) -> None:
         if self._is_loading:
@@ -539,6 +707,38 @@ class SettingsPanel(QWidget):
                 self._is_loading = True
                 self._theme_combo.setCurrentIndex(idx)
                 self._is_loading = False
+        elif path == "ui.accessibility.announce_tooltips":
+            self._is_loading = True
+            self._announce_tooltips_cb.setChecked(bool(value))
+            self._is_loading = False
+        elif path == "ui.accessibility.announce_containers":
+            self._is_loading = True
+            self._announce_containers_cb.setChecked(bool(value))
+            self._is_loading = False
+        elif path == "ui.accessibility.verbose_descriptions":
+            self._is_loading = True
+            self._verbose_desc_cb.setChecked(bool(value))
+            self._is_loading = False
+        elif path == "ui.accessibility.high_contrast_focus":
+            self._is_loading = True
+            self._high_contrast_focus_cb.setChecked(bool(value))
+            self._is_loading = False
+        elif path == "ui.accessibility.screen_reader_mode":
+            self._is_loading = True
+            self._screen_reader_mode_cb.setChecked(bool(value))
+            self._is_loading = False
+        elif path == "ui.accessibility.show_focus_indicator":
+            self._is_loading = True
+            self._show_focus_indicator_cb.setChecked(bool(value))
+            self._is_loading = False
+        elif path == "ui.notifications.tray_minimize":
+            self._is_loading = True
+            self._notif_tray_cb.setChecked(bool(value))
+            self._is_loading = False
+        elif path == "ui.notifications.mic_mute_toggle":
+            self._is_loading = True
+            self._notif_mic_cb.setChecked(bool(value))
+            self._is_loading = False
 
 
 class SettingsDialog(QDialog):

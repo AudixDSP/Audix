@@ -21,6 +21,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from ui.accessibility import announce
 from ui.config_bridge import ConfigBridge
 from ui.widgets.base_filter_card import CardHeaderWidget
 from ui.widgets.param_slider import ParamSlider
@@ -41,9 +42,9 @@ class RNNoiseCard(QFrame):
         self._is_expanded = initially_expanded
 
         self.setObjectName("FilterCard")
-        self.setAccessibleName("RNNoise AI Denoiser Filter Card")
         self.setFrameShape(QFrame.Shape.StyledPanel)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        self._update_container_accessibility()
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(12, 10, 12, 10)
@@ -51,8 +52,6 @@ class RNNoiseCard(QFrame):
 
         # ── 1. Clickable Header Row ───────────────────────────────────
         self._header = CardHeaderWidget(self)
-        self._header.setAccessibleName("RNNoise AI Denoiser Header")
-        self._header.setToolTip(f"Click to {'collapse' if self._is_expanded else 'expand'} RNNoise AI Denoiser settings")
         header_layout = QHBoxLayout(self._header)
         header_layout.setContentsMargins(8, 6, 8, 6)
         header_layout.setSpacing(12)
@@ -80,12 +79,13 @@ class RNNoiseCard(QFrame):
 
         self._toggle = ToggleSwitch()
         self._toggle.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        self._toggle.setAccessibleName("Enable RNNoise AI Denoiser")
-        self._toggle.setToolTip("Toggle RNNoise AI Denoiser on/off")
+        self._toggle.setAccessibleName("RNNoise AI Denoiser")
         header_layout.addWidget(self._toggle)
 
         self._header.clicked.connect(self.toggle_expanded)
         layout.addWidget(self._header)
+        QWidget.setTabOrder(self._header, self._toggle)
+        self._update_header_accessibility()
 
         # ── 2. Separator Line ─────────────────────────────────────────
         self._sep = QFrame()
@@ -109,8 +109,7 @@ class RNNoiseCard(QFrame):
         vad_row.addWidget(vad_label)
         vad_row.addStretch()
         self._vad_toggle = ToggleSwitch()
-        self._vad_toggle.setAccessibleName("Enable VAD Voice Gate")
-        self._vad_toggle.setToolTip("Toggle Voice Activity Detection (VAD) Gate on/off")
+        self._vad_toggle.setAccessibleName("VAD Voice Gate")
         vad_row.addWidget(self._vad_toggle)
         body_layout.addLayout(vad_row)
 
@@ -125,10 +124,13 @@ class RNNoiseCard(QFrame):
             parent=self._body,
             display_as_percent=False,
         )
-        self._vad_threshold.setAccessibleName("VAD Threshold Slider")
         body_layout.addWidget(self._vad_threshold)
 
         layout.addWidget(self._body)
+
+        # Explicit sequential tab order
+        QWidget.setTabOrder(self._toggle, self._vad_toggle)
+        QWidget.setTabOrder(self._vad_toggle, self._vad_threshold.slider_widget)
 
         # ── Wiring ────────────────────────────────────────────────────
         self._toggle.toggled_signal.connect(self._on_rnnoise_toggle)
@@ -138,6 +140,115 @@ class RNNoiseCard(QFrame):
 
         self._load_initial()
 
+    # -- Accessibility Helpers & Focus Navigation ----------------------------
+
+    def _update_container_accessibility(self) -> None:
+        announce = bool(self._bridge.get("ui", "accessibility", "announce_containers", default=False))
+        self.setAccessibleName("RNNoise AI Denoiser Filter Card" if announce else "")
+
+    def _update_header_accessibility(self) -> None:
+        self._header.setAccessibleName("RNNoise AI Denoiser")
+        self._header.setAccessibleDescription("Expanded" if self._is_expanded else "Collapsed")
+
+    def get_focusable_options(self) -> list[QWidget]:
+        """Return list of child option widgets inside this card for arrow key navigation."""
+        options = []
+        if hasattr(self, "_vad_toggle") and self._vad_toggle.isVisible():
+            options.append(self._vad_toggle)
+        if hasattr(self, "_vad_threshold") and self._vad_threshold.isVisible():
+            options.append(self._vad_threshold.slider_widget)
+        return options
+
+    def focus_first_option(self) -> bool:
+        """Focus the first option inside this card."""
+        options = self.get_focusable_options()
+        if options:
+            options[0].setFocus(Qt.FocusReason.OtherFocusReason)
+            return True
+        return False
+
+    def focus_last_option(self) -> bool:
+        """Focus the last option inside this card."""
+        options = self.get_focusable_options()
+        if options:
+            options[-1].setFocus(Qt.FocusReason.OtherFocusReason)
+            return True
+        return False
+
+    def navigate_option_down(self, current_widget: QWidget) -> bool:
+        """Navigate focus downward within the card or to the next card header."""
+        options = self.get_focusable_options()
+        if current_widget in options:
+            idx = options.index(current_widget)
+            if idx + 1 < len(options):
+                options[idx + 1].setFocus(Qt.FocusReason.OtherFocusReason)
+                return True
+            else:
+                self.focus_next_card()
+                return True
+        elif current_widget == self._toggle:
+            if self._is_expanded and options:
+                options[0].setFocus(Qt.FocusReason.OtherFocusReason)
+                return True
+            else:
+                self.focus_next_card()
+                return True
+        return False
+
+    def navigate_option_up(self, current_widget: QWidget) -> bool:
+        """Navigate focus upward within the card or back to the card header."""
+        options = self.get_focusable_options()
+        if current_widget in options:
+            idx = options.index(current_widget)
+            if idx - 1 >= 0:
+                options[idx - 1].setFocus(Qt.FocusReason.OtherFocusReason)
+                return True
+            else:
+                self._header.setFocus(Qt.FocusReason.OtherFocusReason)
+                return True
+        elif current_widget == self._toggle:
+            self._header.setFocus(Qt.FocusReason.OtherFocusReason)
+            return True
+        return False
+
+    def focus_next_card(self) -> None:
+        """Move keyboard focus to the next card header in the rack."""
+        parent = self.parentWidget()
+        if parent:
+            cards = []
+            if parent.layout() is not None:
+                for i in range(parent.layout().count()):
+                    w = parent.layout().itemAt(i).widget()
+                    if w is not None and hasattr(w, "_header"):
+                        cards.append(w)
+            if not cards:
+                cards = [c for c in parent.findChildren(QWidget) if hasattr(c, "_header") and c.parent() == parent]
+            if self in cards:
+                idx = cards.index(self)
+                if idx + 1 < len(cards):
+                    cards[idx + 1]._header.setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def focus_prev_card(self) -> None:
+        """Move keyboard focus to the previous card header (or its last option if expanded)."""
+        parent = self.parentWidget()
+        if parent:
+            cards = []
+            if parent.layout() is not None:
+                for i in range(parent.layout().count()):
+                    w = parent.layout().itemAt(i).widget()
+                    if w is not None and hasattr(w, "_header"):
+                        cards.append(w)
+            if not cards:
+                cards = [c for c in parent.findChildren(QWidget) if hasattr(c, "_header") and c.parent() == parent]
+            if self in cards:
+                idx = cards.index(self)
+                if idx - 1 >= 0:
+                    prev_card = cards[idx - 1]
+                    if getattr(prev_card, "is_expanded", False) and hasattr(prev_card, "focus_last_option"):
+                        if prev_card.focus_last_option():
+                            return
+                    prev_card._header.setFocus(Qt.FocusReason.OtherFocusReason)
+
     # -- Accordion Expansion ------------------------------------------------
 
     def _update_chevron(self) -> None:
@@ -146,11 +257,12 @@ class RNNoiseCard(QFrame):
 
     def toggle_expanded(self) -> None:
         self.set_expanded(not self._is_expanded)
+        announce("Expanded" if self._is_expanded else "Collapsed", self._header)
 
     def set_expanded(self, expanded: bool) -> None:
         self._is_expanded = expanded
         self._update_chevron()
-        self._header.setToolTip(f"Click to {'collapse' if self._is_expanded else 'expand'} RNNoise AI Denoiser settings")
+        self._update_header_accessibility()
         self._sep.setVisible(self._is_expanded)
         self._body.setVisible(self._is_expanded)
 
@@ -174,6 +286,7 @@ class RNNoiseCard(QFrame):
     def _on_config_changed(self, path: str, value: Any) -> None:
         if path == "":
             self._handle_full_reset(value)
+            self._update_container_accessibility()
             return
         if path == "dsp.rnnoise_enabled":
             self._toggle.set_checked_no_signal(bool(value))
@@ -181,6 +294,8 @@ class RNNoiseCard(QFrame):
             self._vad_toggle.set_checked_no_signal(bool(value))
         elif path == "dsp.vad_threshold":
             self._vad_threshold.set_value(float(value))
+        elif path == "ui.accessibility.announce_containers":
+            self._update_container_accessibility()
 
     def _handle_full_reset(self, snapshot: dict) -> None:
         try:
