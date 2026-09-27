@@ -35,6 +35,7 @@ from PyQt6.QtWidgets import (
 )
 
 from core.device_mgr import AudioDeviceManager
+from ui.accessibility import announce
 from ui.config_bridge import ConfigBridge
 from ui.theme import THEME_AUTO, THEME_DARK, THEME_LIGHT, apply_theme
 
@@ -52,6 +53,7 @@ class SettingsPanel(QWidget):
         self._bridge = bridge
         self._dm = device_manager
         self._is_loading = False
+        self._pending_changes: dict[str, Any] = {}
 
         self.setObjectName("SettingsPanel")
         self.setAccessibleName("Application Settings Panel")
@@ -138,7 +140,9 @@ class SettingsPanel(QWidget):
         # ── Bottom Action Toolbar ─────────────────────────────────────
         btn_row = QHBoxLayout()
         btn_row.setContentsMargins(0, 6, 0, 0)
-        self._reset_btn = QPushButton(" Restore All Settings to Defaults")
+        btn_row.setSpacing(10)
+
+        self._reset_btn = QPushButton(" Restore Defaults")
         self._reset_btn.setObjectName("SettingsButton")
         self._reset_btn.setIcon(qta.icon("fa5s.undo-alt", color="#e6edf3"))
         self._reset_btn.setIconSize(QSize(13, 13))
@@ -147,6 +151,25 @@ class SettingsPanel(QWidget):
         btn_row.addWidget(self._reset_btn)
 
         btn_row.addStretch()
+
+        self._discard_btn = QPushButton(" Discard")
+        self._discard_btn.setObjectName("SettingsButton")
+        self._discard_btn.setIcon(qta.icon("fa5s.times", color="#e6edf3"))
+        self._discard_btn.setIconSize(QSize(13, 13))
+        self._discard_btn.setAccessibleName("Discard")
+        self._discard_btn.setEnabled(False)
+        self._discard_btn.clicked.connect(self._on_discard_clicked)
+        btn_row.addWidget(self._discard_btn)
+
+        self._save_btn = QPushButton(" Save")
+        self._save_btn.setObjectName("SettingsPrimaryButton")
+        self._save_btn.setIcon(qta.icon("fa5s.check", color="#ffffff"))
+        self._save_btn.setIconSize(QSize(13, 13))
+        self._save_btn.setAccessibleName("Save")
+        self._save_btn.setEnabled(False)
+        self._save_btn.clicked.connect(self._on_save_clicked)
+        btn_row.addWidget(self._save_btn)
+
         main_layout.addLayout(btn_row)
 
         main_layout.addStretch()
@@ -180,9 +203,7 @@ class SettingsPanel(QWidget):
         self._failover_poll_spin.setSuffix(" ms")
         self._failover_poll_spin.setMinimumHeight(30)
         self._failover_poll_spin.setAccessibleName("Failover Poll Interval")
-        self._failover_poll_spin.valueChanged.connect(
-            lambda v: self._bridge.set("device.failover_poll_ms", int(v))
-        )
+        self._failover_poll_spin.valueChanged.connect(self._on_failover_poll_changed)
         driver_lay.addRow("Failover Poll Interval:", self._failover_poll_spin)
 
         layout.addWidget(driver_group)
@@ -226,9 +247,7 @@ class SettingsPanel(QWidget):
         self._worker_timeout_spin.setSuffix(" ms")
         self._worker_timeout_spin.setMinimumHeight(30)
         self._worker_timeout_spin.setAccessibleName("Worker Poll Timeout")
-        self._worker_timeout_spin.valueChanged.connect(
-            lambda v: self._bridge.set("audio.worker_poll_timeout_ms", int(v))
-        )
+        self._worker_timeout_spin.valueChanged.connect(self._on_worker_timeout_changed)
         buffer_lay.addRow("Worker Poll Timeout:", self._worker_timeout_spin)
 
         layout.addWidget(buffer_group)
@@ -296,16 +315,12 @@ class SettingsPanel(QWidget):
 
         self._close_to_tray_cb = QCheckBox("Minimize to system tray when closing window (X)")
         self._close_to_tray_cb.setAccessibleName("Close to System Tray")
-        self._close_to_tray_cb.toggled.connect(
-            lambda checked: self._bridge.set("ui.close_to_tray", checked)
-        )
+        self._close_to_tray_cb.toggled.connect(self._on_close_to_tray_toggled)
         tray_lay.addWidget(self._close_to_tray_cb)
 
         self._start_minimized_cb = QCheckBox("Start Audix minimized to system tray on launch")
         self._start_minimized_cb.setAccessibleName("Start Minimized")
-        self._start_minimized_cb.toggled.connect(
-            lambda checked: self._bridge.set("ui.start_minimized_to_tray", checked)
-        )
+        self._start_minimized_cb.toggled.connect(self._on_start_minimized_toggled)
         tray_lay.addWidget(self._start_minimized_cb)
 
         layout.addWidget(tray_group)
@@ -318,16 +333,12 @@ class SettingsPanel(QWidget):
 
         self._notif_tray_cb = QCheckBox("Show balloon notification when minimizing to system tray")
         self._notif_tray_cb.setAccessibleName("Tray Minimize Notification")
-        self._notif_tray_cb.toggled.connect(
-            lambda checked: self._bridge.set("ui.notifications.tray_minimize", checked)
-        )
+        self._notif_tray_cb.toggled.connect(self._on_notif_tray_toggled)
         notif_lay.addWidget(self._notif_tray_cb)
 
         self._notif_mic_cb = QCheckBox("Show balloon notification when toggling microphone mute")
         self._notif_mic_cb.setAccessibleName("Microphone Mute Notification")
-        self._notif_mic_cb.toggled.connect(
-            lambda checked: self._bridge.set("ui.notifications.mic_mute_toggle", checked)
-        )
+        self._notif_mic_cb.toggled.connect(self._on_notif_mic_toggled)
         notif_lay.addWidget(self._notif_mic_cb)
 
         layout.addWidget(notif_group)
@@ -344,9 +355,7 @@ class SettingsPanel(QWidget):
         self._shutdown_timeout_spin.setSuffix(" ms")
         self._shutdown_timeout_spin.setMinimumHeight(30)
         self._shutdown_timeout_spin.setAccessibleName("Shutdown Timeout")
-        self._shutdown_timeout_spin.valueChanged.connect(
-            lambda v: self._bridge.set("persistence.shutdown_timeout_ms", int(v))
-        )
+        self._shutdown_timeout_spin.valueChanged.connect(self._on_shutdown_timeout_changed)
         storage_lay.addRow("Shutdown Flush Timeout:", self._shutdown_timeout_spin)
 
         # Quick Explorer Shortcuts
@@ -390,7 +399,7 @@ class SettingsPanel(QWidget):
         self._hotkey_edit.setMinimumHeight(30)
         self._hotkey_edit.setPlaceholderText("e.g. ctrl+shift+tab+m")
         self._hotkey_edit.setAccessibleName("Microphone Mute Hotkey")
-        self._hotkey_edit.editingFinished.connect(self._on_hotkey_edited)
+        self._hotkey_edit.textChanged.connect(self._on_hotkey_changed)
         hk_lay.addRow("Toggle Mic Mute:", self._hotkey_edit)
 
         layout.addWidget(hk_group)
@@ -518,6 +527,8 @@ class SettingsPanel(QWidget):
     def _load_from_config(self) -> None:
         """Load current settings into the dialog controls without triggering write signals."""
         self._is_loading = True
+        self._pending_changes.clear()
+        self._update_dirty_ui()
 
         # Host API
         current_api = str(self._bridge.get("device", "host_api_name", default="WASAPI"))
@@ -588,91 +599,182 @@ class SettingsPanel(QWidget):
 
         self._is_loading = False
 
-    # ── Signal Handlers ───────────────────────────────────────────────
+    # ── Change Tracking & Save / Discard ──────────────────────────────
 
-    def _on_announce_tooltips_toggled(self, checked: bool) -> None:
+    def _mark_dirty(self, path: str, new_val: Any, orig_val: Any) -> None:
+        """Track staged changes comparing with persisted configuration values."""
         if self._is_loading:
             return
-        self._bridge.set("ui.accessibility.announce_tooltips", checked)
+        if new_val == orig_val:
+            self._pending_changes.pop(path, None)
+        else:
+            self._pending_changes[path] = new_val
+        self._update_dirty_ui()
 
-    def _on_announce_containers_toggled(self, checked: bool) -> None:
-        if self._is_loading:
+    def _update_dirty_ui(self) -> None:
+        """Enable or disable Save and Discard buttons based on staged changes."""
+        has_changes = bool(self._pending_changes)
+        if hasattr(self, "_save_btn"):
+            self._save_btn.setEnabled(has_changes)
+        if hasattr(self, "_discard_btn"):
+            self._discard_btn.setEnabled(has_changes)
+
+    def _on_save_clicked(self) -> None:
+        """Apply all pending changes to the live config bridge and persist."""
+        if not self._pending_changes:
             return
-        self._bridge.set("ui.accessibility.announce_containers", checked)
+        changes_to_apply = dict(self._pending_changes)
+        self._pending_changes.clear()
+        self._update_dirty_ui()
 
-    def _on_verbose_desc_toggled(self, checked: bool) -> None:
-        if self._is_loading:
-            return
-        self._bridge.set("ui.accessibility.verbose_descriptions", checked)
+        for path, val in changes_to_apply.items():
+            self._bridge.set(path, val)
 
-    def _on_high_contrast_focus_toggled(self, checked: bool) -> None:
-        if self._is_loading:
-            return
-        self._bridge.set("ui.accessibility.high_contrast_focus", checked)
-
-    def _on_screen_reader_mode_toggled(self, checked: bool) -> None:
-        if self._is_loading:
-            return
-        self._bridge.set("ui.accessibility.screen_reader_mode", checked)
-
-    def _on_show_focus_indicator_toggled(self, checked: bool) -> None:
-        if self._is_loading:
-            return
-        self._bridge.set("ui.accessibility.show_focus_indicator", checked)
-
-    def _on_apply_recommended_profile(self) -> None:
-        self._bridge.set("ui.accessibility.announce_tooltips", False)
-        self._bridge.set("ui.accessibility.announce_containers", False)
-        self._bridge.set("ui.accessibility.verbose_descriptions", False)
-        self._bridge.set("ui.accessibility.high_contrast_focus", False)
-        self._bridge.set("ui.accessibility.show_focus_indicator", False)
-        self._bridge.set("ui.accessibility.screen_reader_mode", True)
-        self._load_from_config()
-
-    def _on_host_api_changed(self) -> None:
-        if self._is_loading:
-            return
-        selected_api = self._host_api_combo.currentText()
-        if selected_api:
-            self._bridge.set("device.host_api_name", selected_api)
-
-    def _on_queue_capacity_changed(self) -> None:
-        if self._is_loading:
-            return
-        cap = self._queue_capacity_combo.currentData()
-        if cap is not None:
-            self._bridge.set("audio.queue_capacity", int(cap))
-
-    def _on_resampler_changed(self) -> None:
-        if self._is_loading:
-            return
-        res = self._resampler_combo.currentData()
-        if res:
-            self._bridge.set("audio.resampler_converter", str(res))
-
-    def _on_stream_latency_changed(self) -> None:
-        if self._is_loading:
-            return
-        lat = self._stream_latency_combo.currentData()
-        if lat:
-            self._bridge.set("audio.stream_latency", str(lat))
-
-    def _on_theme_changed(self) -> None:
-        if self._is_loading:
-            return
-        mode = self._theme_combo.currentData()
-        if mode:
-            self._bridge.set("ui.theme", str(mode))
+        # If theme was among the saved changes, ensure top-level window updates immediately
+        if "ui.theme" in changes_to_apply:
             top_level = self.window()
             if top_level is not None:
-                apply_theme(top_level, str(mode))
+                apply_theme(top_level, str(changes_to_apply["ui.theme"]))
 
-    def _on_hotkey_edited(self) -> None:
-        if self._is_loading:
+        announce("Settings saved successfully", self)
+
+    def _on_discard_clicked(self) -> None:
+        """Revert all uncommitted controls back to persisted config values."""
+        if not self._pending_changes:
             return
-        text = self._hotkey_edit.text().strip().lower()
-        if text:
-            self._bridge.set("ui.mute_hotkey", text)
+        self._pending_changes.clear()
+        self._load_from_config()
+        announce("Settings changes discarded", self)
+
+    # ── Signal Handlers ───────────────────────────────────────────────
+
+    def _on_host_api_changed(self) -> None:
+        orig = str(self._bridge.get("device", "host_api_name", default="WASAPI"))
+        selected = self._host_api_combo.currentText()
+        self._mark_dirty("device.host_api_name", selected, orig)
+
+    def _on_failover_poll_changed(self, val: int) -> None:
+        orig = int(self._bridge.get("device", "failover_poll_ms", default=1000))
+        self._mark_dirty("device.failover_poll_ms", int(val), orig)
+
+    def _on_queue_capacity_changed(self) -> None:
+        orig = int(self._bridge.get("audio", "queue_capacity", default=64))
+        val = self._queue_capacity_combo.currentData()
+        if val is not None:
+            self._mark_dirty("audio.queue_capacity", int(val), orig)
+
+    def _on_resampler_changed(self) -> None:
+        orig = str(self._bridge.get("audio", "resampler_converter", default="sinc_fastest"))
+        val = self._resampler_combo.currentData()
+        if val is not None:
+            self._mark_dirty("audio.resampler_converter", str(val), orig)
+
+    def _on_stream_latency_changed(self) -> None:
+        orig = str(self._bridge.get("audio", "stream_latency", default="low"))
+        val = self._stream_latency_combo.currentData()
+        if val is not None:
+            self._mark_dirty("audio.stream_latency", str(val), orig)
+
+    def _on_worker_timeout_changed(self, val: int) -> None:
+        orig = int(self._bridge.get("audio", "worker_poll_timeout_ms", default=100))
+        self._mark_dirty("audio.worker_poll_timeout_ms", int(val), orig)
+
+    def _on_theme_changed(self) -> None:
+        orig = str(self._bridge.get("ui", "theme", default=THEME_AUTO)).lower()
+        val = self._theme_combo.currentData()
+        if val is not None:
+            self._mark_dirty("ui.theme", str(val), orig)
+
+    def _on_close_to_tray_toggled(self, checked: bool) -> None:
+        orig = bool(self._bridge.get("ui", "close_to_tray", default=True))
+        self._mark_dirty("ui.close_to_tray", bool(checked), orig)
+
+    def _on_start_minimized_toggled(self, checked: bool) -> None:
+        orig = bool(self._bridge.get("ui", "start_minimized_to_tray", default=False))
+        self._mark_dirty("ui.start_minimized_to_tray", bool(checked), orig)
+
+    def _on_notif_tray_toggled(self, checked: bool) -> None:
+        orig = bool(self._bridge.get("ui", "notifications", "tray_minimize", default=False))
+        self._mark_dirty("ui.notifications.tray_minimize", bool(checked), orig)
+
+    def _on_notif_mic_toggled(self, checked: bool) -> None:
+        orig = bool(self._bridge.get("ui", "notifications", "mic_mute_toggle", default=False))
+        self._mark_dirty("ui.notifications.mic_mute_toggle", bool(checked), orig)
+
+    def _on_shutdown_timeout_changed(self, val: int) -> None:
+        orig = int(self._bridge.get("persistence", "shutdown_timeout_ms", default=2000))
+        self._mark_dirty("persistence.shutdown_timeout_ms", int(val), orig)
+
+    def _on_hotkey_changed(self, text: str) -> None:
+        orig = str(self._bridge.get("ui", "mute_hotkey", default="ctrl+shift+tab+m")).strip().lower()
+        clean = text.strip().lower()
+        self._mark_dirty("ui.mute_hotkey", clean, orig)
+
+    def _on_announce_tooltips_toggled(self, checked: bool) -> None:
+        orig = bool(self._bridge.get("ui", "accessibility", "announce_tooltips", default=False))
+        self._mark_dirty("ui.accessibility.announce_tooltips", bool(checked), orig)
+
+    def _on_announce_containers_toggled(self, checked: bool) -> None:
+        orig = bool(self._bridge.get("ui", "accessibility", "announce_containers", default=False))
+        self._mark_dirty("ui.accessibility.announce_containers", bool(checked), orig)
+
+    def _on_verbose_desc_toggled(self, checked: bool) -> None:
+        orig = bool(self._bridge.get("ui", "accessibility", "verbose_descriptions", default=False))
+        self._mark_dirty("ui.accessibility.verbose_descriptions", bool(checked), orig)
+
+    def _on_high_contrast_focus_toggled(self, checked: bool) -> None:
+        orig = bool(self._bridge.get("ui", "accessibility", "high_contrast_focus", default=True))
+        self._mark_dirty("ui.accessibility.high_contrast_focus", bool(checked), orig)
+
+    def _on_screen_reader_mode_toggled(self, checked: bool) -> None:
+        orig = bool(self._bridge.get("ui", "accessibility", "screen_reader_mode", default=False))
+        self._mark_dirty("ui.accessibility.screen_reader_mode", bool(checked), orig)
+
+    def _on_show_focus_indicator_toggled(self, checked: bool) -> None:
+        orig = bool(self._bridge.get("ui", "accessibility", "show_focus_indicator", default=False))
+        self._mark_dirty("ui.accessibility.show_focus_indicator", bool(checked), orig)
+
+    def _on_apply_recommended_profile(self) -> None:
+        self._is_loading = True
+        self._announce_tooltips_cb.setChecked(False)
+        self._announce_containers_cb.setChecked(False)
+        self._verbose_desc_cb.setChecked(False)
+        self._high_contrast_focus_cb.setChecked(False)
+        self._show_focus_indicator_cb.setChecked(False)
+        self._screen_reader_mode_cb.setChecked(True)
+        self._is_loading = False
+
+        self._mark_dirty(
+            "ui.accessibility.announce_tooltips",
+            False,
+            bool(self._bridge.get("ui", "accessibility", "announce_tooltips", default=False)),
+        )
+        self._mark_dirty(
+            "ui.accessibility.announce_containers",
+            False,
+            bool(self._bridge.get("ui", "accessibility", "announce_containers", default=False)),
+        )
+        self._mark_dirty(
+            "ui.accessibility.verbose_descriptions",
+            False,
+            bool(self._bridge.get("ui", "accessibility", "verbose_descriptions", default=False)),
+        )
+        self._mark_dirty(
+            "ui.accessibility.high_contrast_focus",
+            False,
+            bool(self._bridge.get("ui", "accessibility", "high_contrast_focus", default=True)),
+        )
+        self._mark_dirty(
+            "ui.accessibility.show_focus_indicator",
+            False,
+            bool(self._bridge.get("ui", "accessibility", "show_focus_indicator", default=False)),
+        )
+        self._mark_dirty(
+            "ui.accessibility.screen_reader_mode",
+            True,
+            bool(self._bridge.get("ui", "accessibility", "screen_reader_mode", default=False)),
+        )
+        announce("Recommended screen reader profile staged for saving", self)
 
     def _on_restore_defaults(self) -> None:
         reply = QMessageBox.question(
@@ -683,8 +785,10 @@ class SettingsPanel(QWidget):
             QMessageBox.StandardButton.No,
         )
         if reply == QMessageBox.StandardButton.Yes:
+            self._pending_changes.clear()
             self._bridge._config.factory_reset()
             self._load_from_config()
+            announce("Settings restored to factory defaults", self)
 
     def _on_open_config_dir(self) -> None:
         cfg_path = self._bridge._config.path.parent
@@ -698,47 +802,54 @@ class SettingsPanel(QWidget):
 
     def _on_config_changed(self, path: str, value: Any) -> None:
         if path == "":
+            self._pending_changes.clear()
             self._load_from_config()
             return
-        if path == "ui.theme":
-            mode = str(value).lower()
-            idx = self._theme_combo.findData(mode)
-            if idx >= 0 and self._theme_combo.currentIndex() != idx:
+        # If external config change occurred for a key not in pending changes, sync control
+        if path not in self._pending_changes:
+            if path == "ui.theme":
+                mode = str(value).lower()
+                idx = self._theme_combo.findData(mode)
+                if idx >= 0 and self._theme_combo.currentIndex() != idx:
+                    self._is_loading = True
+                    self._theme_combo.setCurrentIndex(idx)
+                    self._is_loading = False
+            elif path == "ui.accessibility.announce_tooltips":
                 self._is_loading = True
-                self._theme_combo.setCurrentIndex(idx)
+                self._announce_tooltips_cb.setChecked(bool(value))
                 self._is_loading = False
-        elif path == "ui.accessibility.announce_tooltips":
-            self._is_loading = True
-            self._announce_tooltips_cb.setChecked(bool(value))
-            self._is_loading = False
-        elif path == "ui.accessibility.announce_containers":
-            self._is_loading = True
-            self._announce_containers_cb.setChecked(bool(value))
-            self._is_loading = False
-        elif path == "ui.accessibility.verbose_descriptions":
-            self._is_loading = True
-            self._verbose_desc_cb.setChecked(bool(value))
-            self._is_loading = False
-        elif path == "ui.accessibility.high_contrast_focus":
-            self._is_loading = True
-            self._high_contrast_focus_cb.setChecked(bool(value))
-            self._is_loading = False
-        elif path == "ui.accessibility.screen_reader_mode":
-            self._is_loading = True
-            self._screen_reader_mode_cb.setChecked(bool(value))
-            self._is_loading = False
-        elif path == "ui.accessibility.show_focus_indicator":
-            self._is_loading = True
-            self._show_focus_indicator_cb.setChecked(bool(value))
-            self._is_loading = False
-        elif path == "ui.notifications.tray_minimize":
-            self._is_loading = True
-            self._notif_tray_cb.setChecked(bool(value))
-            self._is_loading = False
-        elif path == "ui.notifications.mic_mute_toggle":
-            self._is_loading = True
-            self._notif_mic_cb.setChecked(bool(value))
-            self._is_loading = False
+            elif path == "ui.accessibility.announce_containers":
+                self._is_loading = True
+                self._announce_containers_cb.setChecked(bool(value))
+                self._is_loading = False
+            elif path == "ui.accessibility.verbose_descriptions":
+                self._is_loading = True
+                self._verbose_desc_cb.setChecked(bool(value))
+                self._is_loading = False
+            elif path == "ui.accessibility.high_contrast_focus":
+                self._is_loading = True
+                self._high_contrast_focus_cb.setChecked(bool(value))
+                self._is_loading = False
+            elif path == "ui.accessibility.screen_reader_mode":
+                self._is_loading = True
+                self._screen_reader_mode_cb.setChecked(bool(value))
+                self._is_loading = False
+            elif path == "ui.accessibility.show_focus_indicator":
+                self._is_loading = True
+                self._show_focus_indicator_cb.setChecked(bool(value))
+                self._is_loading = False
+            elif path == "ui.notifications.tray_minimize":
+                self._is_loading = True
+                self._notif_tray_cb.setChecked(bool(value))
+                self._is_loading = False
+            elif path == "ui.notifications.mic_mute_toggle":
+                self._is_loading = True
+                self._notif_mic_cb.setChecked(bool(value))
+                self._is_loading = False
+            elif path == "ui.mute_hotkey":
+                self._is_loading = True
+                self._hotkey_edit.setText(str(value))
+                self._is_loading = False
 
 
 class SettingsDialog(QDialog):

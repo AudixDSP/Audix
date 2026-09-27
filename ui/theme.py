@@ -223,6 +223,27 @@ QPushButton#SettingsButton:hover, QPushButton#PresetActionButton:hover, QPushBut
     border-color: #e94560;
 }
 
+QPushButton#SettingsPrimaryButton {
+    background-color: #e94560;
+    color: #ffffff;
+    border: 1px solid #e94560;
+    border-radius: 6px;
+    padding: 5px 14px;
+    font-size: 12px;
+    font-weight: 700;
+}
+
+QPushButton#SettingsPrimaryButton:hover {
+    background-color: #ff5270;
+    border-color: #ff5270;
+}
+
+QPushButton#SettingsButton:disabled, QPushButton#SettingsPrimaryButton:disabled {
+    background-color: #161b22;
+    color: #484f58;
+    border-color: #21262d;
+}
+
 QPushButton#HamburgerButton {
     background-color: transparent;
     color: #e6edf3;
@@ -776,6 +797,27 @@ QPushButton#SettingsButton, QPushButton#PresetActionButton, QPushButton#PresetEd
 QPushButton#SettingsButton:hover, QPushButton#PresetActionButton:hover, QPushButton#PresetEditButton:hover {
     background-color: #f0f2f5;
     border-color: #e94560;
+}
+
+QPushButton#SettingsPrimaryButton {
+    background-color: #e94560;
+    color: #ffffff;
+    border: 1px solid #e94560;
+    border-radius: 6px;
+    padding: 5px 14px;
+    font-size: 12px;
+    font-weight: 700;
+}
+
+QPushButton#SettingsPrimaryButton:hover {
+    background-color: #d13650;
+    border-color: #d13650;
+}
+
+QPushButton#SettingsButton:disabled, QPushButton#SettingsPrimaryButton:disabled {
+    background-color: #f6f8fa;
+    color: #8c959f;
+    border-color: #d0d7de;
 }
 
 QPushButton#HamburgerButton {
