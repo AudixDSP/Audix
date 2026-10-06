@@ -26,7 +26,7 @@ class HotkeyManager(QObject):
         self._hotkey_hook = None
 
     def register_hotkey(self, hotkey_str: str) -> bool:
-        """Register or replace a global hotkey string (e.g. 'ctrl+shift+tab+m')."""
+        """Register or replace a global hotkey string (e.g. 'ctrl+shift+alt+m')."""
         self.unregister_hotkey()
 
         if not hotkey_str or not hotkey_str.strip():

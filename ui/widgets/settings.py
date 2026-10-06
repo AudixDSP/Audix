@@ -388,7 +388,7 @@ class SettingsPanel(QWidget):
         hk_lay.setSpacing(10)
 
         self._hotkey_edit = QLineEdit()
-        self._hotkey_edit.setPlaceholderText("e.g. ctrl+shift+tab+m")
+        self._hotkey_edit.setPlaceholderText("e.g. ctrl+shift+alt+m")
         self._hotkey_edit.setAccessibleName("Microphone Mute Hotkey")
         self._hotkey_edit.textChanged.connect(self._on_hotkey_changed)
         hk_lay.addRow("Toggle Mic Mute:", self._hotkey_edit)
@@ -566,7 +566,7 @@ class SettingsPanel(QWidget):
         self._shutdown_timeout_spin.setValue(int(self._bridge.get("persistence", "shutdown_timeout_ms", default=2000)))
 
         # Hotkeys
-        self._hotkey_edit.setText(str(self._bridge.get("ui", "mute_hotkey", default="ctrl+shift+tab+m")))
+        self._hotkey_edit.setText(str(self._bridge.get("ui", "mute_hotkey", default="ctrl+shift+alt+m")))
 
         # Accessibility
         self._announce_tooltips_cb.setChecked(
@@ -697,7 +697,7 @@ class SettingsPanel(QWidget):
         self._mark_dirty("persistence.shutdown_timeout_ms", int(val), orig)
 
     def _on_hotkey_changed(self, text: str) -> None:
-        orig = str(self._bridge.get("ui", "mute_hotkey", default="ctrl+shift+tab+m")).strip().lower()
+        orig = str(self._bridge.get("ui", "mute_hotkey", default="ctrl+shift+alt+m")).strip().lower()
         clean = text.strip().lower()
         self._mark_dirty("ui.mute_hotkey", clean, orig)
 

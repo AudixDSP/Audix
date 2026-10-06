@@ -13,6 +13,7 @@ import itertools
 import queue
 import random
 import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -51,7 +52,13 @@ class LoadedTrackAudio:
 class BackgroundAudioController:
     """Multi-track background-audio playback and playlist management engine with Lazy Loading."""
 
-    def __init__(self, target_rate: int = 48000, channels: int = 2) -> None:
+    def __init__(
+        self,
+        target_rate: int = 48000,
+        channels: int = 2,
+        config=None,
+        device_manager=None,
+    ) -> None:
         self._logger = get_logger(__name__)
         self._target_rate = target_rate
         self._channels = max(1, channels)
@@ -73,6 +80,24 @@ class BackgroundAudioController:
         # Active loaded audio buffer (ONLY ONE TRACK IN RAM AT ANY TIME)
         self._active_audio: LoadedTrackAudio | None = None
         self._load_lock = threading.Lock()
+
+        # Engine activity tracking
+        self._last_mix_time: float = 0.0
+
+        # Local audio monitor stream
+        self._monitor = None
+        try:
+            from core.media_monitor import MediaMonitor
+
+            self._monitor = MediaMonitor(
+                device_manager=device_manager,
+                config=config,
+                controller=self,
+                target_rate=self._target_rate,
+                channels=self._channels,
+            )
+        except Exception as exc:
+            self._logger.debug(f"MediaMonitor initialization deferred or failed: {exc}")
 
         # Thread-safe commands for Tier-2 handoff
         self._seek_requested = threading.Event()
@@ -393,7 +418,94 @@ class BackgroundAudioController:
             "is_shuffle": self._shuffle,
             "playlist_count": len(self._playlist),
             "volume": self._volume,
+            "monitor_enabled": self.monitor_enabled,
+            "monitor_volume": self.monitor_volume,
         }
+
+    # ------------------------------------------------------------------
+    # Local Media Monitoring API
+    # ------------------------------------------------------------------
+
+    @property
+    def monitor(self):
+        return self._monitor
+
+    @property
+    def monitor_enabled(self) -> bool:
+        return self._monitor.is_enabled if self._monitor is not None else False
+
+    @property
+    def monitor_volume(self) -> float:
+        return self._monitor.volume if self._monitor is not None else 1.0
+
+    def set_monitor_enabled(self, enabled: bool, device_index: int | None = None) -> None:
+        if self._monitor is not None:
+            if enabled:
+                self._monitor.enable(device_index)
+            else:
+                self._monitor.disable()
+
+    def set_monitor_volume(self, volume: float) -> None:
+        if self._monitor is not None:
+            self._monitor.volume = volume
+
+    def set_monitor_device(self, device_index: int | None) -> None:
+        if self._monitor is not None:
+            self._monitor.set_device(device_index)
+
+    def attach_monitor(self, config=None, device_manager=None) -> None:
+        if self._monitor is None:
+            try:
+                from core.media_monitor import MediaMonitor
+
+                self._monitor = MediaMonitor(
+                    device_manager=device_manager,
+                    config=config,
+                    controller=self,
+                    target_rate=self._target_rate,
+                    channels=self._channels,
+                )
+            except Exception as exc:
+                self._logger.warning(f"Failed to initialize MediaMonitor: {exc}")
+        else:
+            if config is not None:
+                self._monitor.set_config(config)
+            if device_manager is not None:
+                self._monitor.set_device_manager(device_manager)
+
+    @property
+    def is_active_in_engine(self) -> bool:
+        """Returns True if the audio engine Tier-2 processing loop is actively mixing."""
+        return (time.monotonic() - self._last_mix_time) < 0.25
+
+    def get_monitor_chunk(self, frame_len: int) -> np.ndarray | None:
+        """Fetch audio chunk for standalone local monitoring when engine is not running."""
+        if self._seek_requested.is_set():
+            self._position = self._pending_seek_position
+            self._seek_requested.clear()
+
+        if not self._playing or self._paused or not self._playlist:
+            return None
+
+        loaded = self._active_audio
+        if loaded is None or loaded.index != self._current_index:
+            return None
+
+        source = loaded.multi
+        remaining = source.shape[0] - self._position
+        if remaining <= 0:
+            if not self._advance_track():
+                return None
+            return None
+
+        take = min(frame_len, remaining)
+        chunk = source[self._position:self._position + take]
+        self._position += take
+
+        if self._position >= source.shape[0]:
+            self._advance_track()
+
+        return chunk
 
     # ------------------------------------------------------------------
     # Lazy Loader Worker Loop
@@ -461,6 +573,8 @@ class BackgroundAudioController:
         """Advance playback and mix into canonical frame in-place.
         Must only be called from the Tier-2 real-time audio thread.
         """
+        self._last_mix_time = time.monotonic()
+
         # Consume pending seek request
         if self._seek_requested.is_set():
             self._position = self._pending_seek_position
@@ -497,6 +611,11 @@ class BackgroundAudioController:
             else:
                 output[:take, :] += source[self._position:self._position + take, :] * vol
             self._last_volume = vol
+
+        # Push to local media monitor if enabled (providing stereo fidelity)
+        if self._monitor is not None and self._monitor.is_enabled:
+            monitor_chunk = loaded.multi[self._position:self._position + take]
+            self._monitor.push_frame(monitor_chunk)
 
         self._position += take
 
@@ -537,8 +656,11 @@ class BackgroundAudioController:
         return False
 
     def close(self) -> None:
-        """Shut down background worker thread and clear memory."""
+        """Shut down background worker thread, close monitor stream, and clear memory."""
         self._closing = True
         self._load_queue.put(None)
         self._worker.join(timeout=2.0)
+        if self._monitor is not None:
+            self._monitor.close()
+            self._monitor = None
         self._clear_active_audio_memory()

@@ -26,6 +26,7 @@ from PyQt6.QtWidgets import (
 from core.background_audio import BackgroundAudioController, RepeatMode
 from ui.config_bridge import ConfigBridge
 from ui.widgets.param_slider import ParamSlider
+from ui.widgets.toggle_switch import ToggleSwitch
 
 
 class BackgroundAudioBridge(QObject):
@@ -328,26 +329,78 @@ class MediaPlayerPanel(QWidget):
 
         controls_row.addStretch()
 
-        # Background Audio Volume Slider
-        vol_col = QVBoxLayout()
-        vol_col.setSpacing(2)
+        # Audio Volume & Routing Section (Stream Mix + Local Monitoring)
+        audio_routing_layout = QHBoxLayout()
+        audio_routing_layout.setSpacing(14)
+
+        # 1. Stream Mix Volume Column
+        mix_col = QVBoxLayout()
+        mix_col.setSpacing(4)
+        mix_header = QHBoxLayout()
+        mix_header.setSpacing(6)
+        mix_lbl = QLabel("STREAM MIX")
+        mix_lbl.setStyleSheet("color: #8b949e; font-size: 11px; font-weight: 700; letter-spacing: 0.5px;")
+        mix_header.addWidget(mix_lbl)
+        mix_header.addStretch()
+        mix_col.addLayout(mix_header)
+
         self._vol_slider = ParamSlider(
-            "BG Mix Volume",
+            "Mix Vol",
             0.0,
-            1.0,
+            2.0,
             self._bridge.get("background_audio", "volume", default=1.0),
             step=0.01,
             suffix="%",
             decimals=2,
             display_as_percent=True,
         )
-        self._vol_slider.setAccessibleName("Background Audio Volume Slider")
+        self._vol_slider.setAccessibleName("Mix Volume")
         self._vol_slider.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         self._vol_slider.value_changed.connect(
             lambda v: self._bridge.set("background_audio.volume", v)
         )
-        vol_col.addWidget(self._vol_slider)
-        controls_row.addLayout(vol_col)
+        mix_col.addWidget(self._vol_slider)
+        audio_routing_layout.addLayout(mix_col)
+
+        # 2. Local Media Monitor Column (Toggle + Volume Slider)
+        mon_col = QVBoxLayout()
+        mon_col.setSpacing(4)
+        mon_header = QHBoxLayout()
+        mon_header.setSpacing(8)
+        mon_lbl = QLabel("LOCAL MONITOR")
+        mon_lbl.setStyleSheet("color: #8b949e; font-size: 11px; font-weight: 700; letter-spacing: 0.5px;")
+        mon_header.addWidget(mon_lbl)
+        mon_header.addStretch()
+
+        is_mon_enabled = bool(self._bridge.get("background_audio", "monitor_enabled", default=False))
+        self._monitor_toggle = ToggleSwitch(checked=is_mon_enabled)
+        self._monitor_toggle.setAccessibleName("Local Media Monitor Toggle")
+        self._monitor_toggle.toggled_signal.connect(self._on_monitor_toggled)
+        mon_header.addWidget(self._monitor_toggle)
+        mon_col.addLayout(mon_header)
+
+        mon_vol = float(self._bridge.get("background_audio", "monitor_volume", default=1.0))
+        self._monitor_vol_slider = ParamSlider(
+            "Monitor Vol",
+            0.0,
+            2.0,
+            mon_vol,
+            step=0.01,
+            suffix="%",
+            decimals=2,
+            display_as_percent=True,
+        )
+        self._monitor_vol_slider.setAccessibleName("Monitor Volume")
+        self._monitor_vol_slider.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        self._monitor_vol_slider.setEnabled(is_mon_enabled)
+        self._monitor_vol_slider.value_changed.connect(
+            lambda v: self._bridge.set("background_audio.monitor_volume", v)
+        )
+        self._monitor_toggle.toggled_signal.connect(self._monitor_vol_slider.setEnabled)
+        mon_col.addWidget(self._monitor_vol_slider)
+        audio_routing_layout.addLayout(mon_col)
+
+        controls_row.addLayout(audio_routing_layout)
 
         card_layout.addLayout(controls_row)
         main_layout.addWidget(self._now_playing_card)
@@ -513,14 +566,36 @@ class MediaPlayerPanel(QWidget):
         if 0 <= curr_idx < len(playlist):
             self._table.setCurrentCell(curr_idx, 2)
 
+    def _on_monitor_toggled(self, checked: bool) -> None:
+        self._bridge.set("background_audio.monitor_enabled", checked)
+
     def _on_config_changed(self, path: str, value: Any) -> None:
         if path == "background_audio.volume":
             self._vol_slider.set_value(float(value))
             self._controller.set_volume(float(value))
+        elif path == "background_audio.monitor_volume":
+            self._monitor_vol_slider.set_value(float(value))
+            self._controller.set_monitor_volume(float(value))
+        elif path == "background_audio.monitor_enabled":
+            checked = bool(value)
+            self._monitor_toggle.set_checked_no_signal(checked)
+            self._monitor_vol_slider.setEnabled(checked)
+            self._controller.set_monitor_enabled(checked)
         elif path == "":
             try:
-                vol = float(value["background_audio"]["volume"])
-                self._vol_slider.set_value(vol)
-                self._controller.set_volume(vol)
+                bg = value["background_audio"]
+                if "volume" in bg:
+                    vol = float(bg["volume"])
+                    self._vol_slider.set_value(vol)
+                    self._controller.set_volume(vol)
+                if "monitor_volume" in bg:
+                    mvol = float(bg["monitor_volume"])
+                    self._monitor_vol_slider.set_value(mvol)
+                    self._controller.set_monitor_volume(mvol)
+                if "monitor_enabled" in bg:
+                    menabled = bool(bg["monitor_enabled"])
+                    self._monitor_toggle.set_checked_no_signal(menabled)
+                    self._monitor_vol_slider.setEnabled(menabled)
+                    self._controller.set_monitor_enabled(menabled)
             except (KeyError, TypeError):
                 pass

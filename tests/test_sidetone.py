@@ -236,6 +236,24 @@ class TestSidetoneEngineIntegration(unittest.TestCase):
 
                 mock_engine.sidetone_monitor.enable.assert_called_once_with(2)
 
+    def test_sidetone_volume_config_and_output_callback(self):
+        # Configure volume
+        self.config.set("sidetone.volume", 0.6)
+        self.assertAlmostEqual(self.engine.sidetone_monitor.volume, 0.6)
+
+        # Mock queue with 1.0 samples
+        mock_queue = MagicMock()
+        mock_queue.empty.return_value = False
+        sample_frame = np.ones((480, 2), dtype=np.float32)
+        mock_queue.reserve_read.return_value = (sample_frame, 480)
+        self.engine.sidetone_monitor._queue = mock_queue
+
+        outdata = np.zeros((480, 2), dtype=np.float32)
+        self.engine.sidetone_monitor._output_callback(outdata, 480, None, None)
+
+        # Output should be scaled by volume (1.0 * 0.6 = 0.6)
+        np.testing.assert_allclose(outdata, 0.6, rtol=1e-5)
+
 
 if __name__ == "__main__":
     unittest.main()

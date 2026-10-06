@@ -58,9 +58,20 @@ class AudixMainWindow(QMainWindow):
         self._bridge = ConfigBridge(config)
 
         # Background Audio & Playlist Controller (persists across engine restarts)
-        self._bg_audio = BackgroundAudioController(target_rate=48000, channels=2)
+        self._bg_audio = BackgroundAudioController(
+            target_rate=48000,
+            channels=2,
+            config=self._config,
+            device_manager=self._dm,
+        )
         initial_bg_vol = float(self._bridge.get("background_audio", "volume", default=1.0))
         self._bg_audio.set_volume(initial_bg_vol)
+        initial_mon_vol = float(self._bridge.get("background_audio", "monitor_volume", default=1.0))
+        self._bg_audio.set_monitor_volume(initial_mon_vol)
+        if self._bridge.get("background_audio", "monitor_enabled", default=False):
+            self._bg_audio.set_monitor_enabled(
+                True, self._bridge.get("background_audio", "monitor_device_index", default=None)
+            )
 
         # Lifecycle & state flags
         self._is_quitting = False
@@ -207,7 +218,7 @@ class AudixMainWindow(QMainWindow):
         # Global hotkey manager
         self._hotkey_manager = HotkeyManager(self)
         self._hotkey_manager.hotkey_triggered.connect(self.toggle_mic_mute)
-        initial_hotkey = str(self._bridge.get("ui", "mute_hotkey", default="ctrl+shift+tab+m"))
+        initial_hotkey = str(self._bridge.get("ui", "mute_hotkey", default="ctrl+shift+alt+m"))
         self._hotkey_manager.register_hotkey(initial_hotkey)
 
         # Accessibility Manager (handles global tooltip filtering and screen reader optimizations)
@@ -271,6 +282,7 @@ class AudixMainWindow(QMainWindow):
         if current_gain > 0.0:
             self._pre_mute_gain = current_gain
             self._bridge.set("engine.input_gain", 0.0)
+            self._bridge.set("engine.output_gain", 0.0)
             announce("Microphone Turned Off", self)
             if self._bridge.get("ui", "notifications", "mic_mute_toggle", default=False):
                 self._tray_manager.show_message("Audix", "Microphone Muted")
@@ -279,6 +291,7 @@ class AudixMainWindow(QMainWindow):
             if restore_gain <= 0.0:
                 restore_gain = 1.0
             self._bridge.set("engine.input_gain", restore_gain)
+            self._bridge.set("engine.output_gain", restore_gain)
             announce("Microphone Turned On", self)
             if self._bridge.get("ui", "notifications", "mic_mute_toggle", default=False):
                 self._tray_manager.show_message("Audix", f"Microphone Unmuted ({restore_gain:.1f}x)")
@@ -325,6 +338,17 @@ class AudixMainWindow(QMainWindow):
                 self._pre_mute_gain = float(value)
         elif path == "background_audio.volume":
             self._bg_audio.set_volume(float(value))
+        elif path == "background_audio.monitor_volume":
+            self._bg_audio.set_monitor_volume(float(value))
+        elif path == "background_audio.monitor_enabled":
+            if value:
+                self._bg_audio.set_monitor_enabled(
+                    True, self._bridge.get("background_audio", "monitor_device_index", default=None)
+                )
+            else:
+                self._bg_audio.set_monitor_enabled(False)
+        elif path == "background_audio.monitor_device_index":
+            self._bg_audio.set_monitor_device(value)
 
     # ── Window Visibility & System Tray Handling ──────────────────────
 

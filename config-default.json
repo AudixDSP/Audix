@@ -11,7 +11,12 @@
     "output_clip_min": -1.0,
     "output_clip_max": 1.0
   },
-  "background_audio": {"volume": 1.0},
+  "background_audio": {
+    "volume": 1.0,
+    "monitor_enabled": false,
+    "monitor_volume": 1.0,
+    "monitor_device_index": null
+  },
   "device": {
     "host_api_name": "WASAPI",
     "failover_poll_ms": 1000,
@@ -30,15 +35,36 @@
     "agc": {"enabled": false, "target_db": -12.0, "max_gain_db": 12.0, "attack_ms": 10.0, "release_ms": 200.0},
     "limiter": {"enabled": false, "threshold": 0.95, "release_ms": 50.0}
   },
-  "engine": {"force_mono": false, "input_gain": 1.0, "input_gain_step": 1.0, "input_gain_min": 0.0, "input_gain_max": 10.0},
+  "engine": {
+    "force_mono": false,
+    "raw_input_gain": 1.0,
+    "raw_input_gain_step": 0.01,
+    "raw_input_gain_min": 0.0,
+    "raw_input_gain_max": 2.0,
+    "output_gain": 1.0,
+    "output_gain_step": 0.01,
+    "output_gain_min": 0.0,
+    "output_gain_max": 2.0,
+    "input_gain": 1.0,
+    "input_gain_step": 0.01,
+    "input_gain_min": 0.0,
+    "input_gain_max": 2.0
+  },
   "persistence": {"shutdown_timeout_ms": 2000},
-  "sidetone": {"enabled": false, "device_index": null},
+  "sidetone": {
+    "enabled": false,
+    "device_index": null,
+    "volume": 1.0,
+    "volume_step": 0.01,
+    "volume_min": 0.0,
+    "volume_max": 2.0
+  },
   "ui": {
     "clear_screen": true,
     "theme": "auto",
     "close_to_tray": true,
     "start_minimized_to_tray": false,
-    "mute_hotkey": "ctrl+shift+tab+m",
+    "mute_hotkey": "ctrl+shift+alt+m",
     "notifications": {
       "tray_minimize": false,
       "mic_mute_toggle": false

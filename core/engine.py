@@ -31,24 +31,40 @@ class AudioEngine:
         self._worker_poll_timeout = config.get("audio", "worker_poll_timeout_ms") / 1000
         self._clip_min = config.get("audio", "output_clip_min")
         self._clip_max = config.get("audio", "output_clip_max")
-        self.input_gain = self.last_input_gain = config.get("engine", "input_gain")
+        self.raw_input_gain = self.last_raw_input_gain = float(config.get("engine", "raw_input_gain", default=1.0))
+        self.input_gain = self.last_input_gain = float(config.get("engine", "input_gain", default=1.0))
+        self.output_gain = self.input_gain
         self.force_mono = config.get("engine", "force_mono")
         # Pre-allocated ramp scratch space for canonical Tier-2 frames.
         self._frame_ramp_positions = np.arange(self._frame_samples, dtype=np.float32)
+        self._raw_input_gain_ramp = np.empty((self._frame_samples,), dtype=np.float32)
         self._input_gain_ramp = np.empty((self._frame_samples,), dtype=np.float32)
         # Each channel has independent RNNoise state; each pipeline remains an extensible chain.
         self._pipelines = [DSPPipeline.create_standard(
             1, self._target_rate, self._frame_samples, config,
             RNNoiseFilter(self._frame_samples, config.get("dsp", "rnnoise_enabled"))
         ) for _ in range(max(1, self.channels))]
+        self._device_manager = AudioDeviceManager(config)
+        self._sidetone_monitor = SidetoneMonitor(self._device_manager, config)
         self._owns_background_audio = (background_audio is None)
         if background_audio is not None:
             self._background_audio = background_audio
+            self._background_audio.attach_monitor(config=config, device_manager=self._device_manager)
         else:
-            self._background_audio = BackgroundAudioController(self._target_rate, max(1, self.channels))
-        self._background_audio.set_volume(config.get("background_audio", "volume"))
-        self._device_manager = AudioDeviceManager(config)
-        self._sidetone_monitor = SidetoneMonitor(self._device_manager, config)
+            self._background_audio = BackgroundAudioController(
+                self._target_rate,
+                max(1, self.channels),
+                config=config,
+                device_manager=self._device_manager,
+            )
+        self._background_audio.set_volume(config.get("background_audio", "volume", default=1.0))
+        if config.get("background_audio", "monitor_enabled", default=False):
+            self._background_audio.set_monitor_enabled(
+                True, config.get("background_audio", "monitor_device_index", default=None)
+            )
+        self._background_audio.set_monitor_volume(
+            config.get("background_audio", "monitor_volume", default=1.0)
+        )
         converter = config.get("audio", "resampler_converter")
         self._input_resampler = StreamingResampler(self.channels or 1, converter)
         self._output_resampler = StreamingResampler(self.channels or 1, converter)
@@ -100,15 +116,30 @@ class AudioEngine:
         """Copy UI mutations into callback/DSP-owned scalar state without I/O."""
         if path == "":
             if isinstance(value, dict) and "engine" in value:
-                self.input_gain = value["engine"].get("input_gain", self.input_gain)
+                self.raw_input_gain = float(value["engine"].get("raw_input_gain", self.raw_input_gain))
+                self.input_gain = float(value["engine"].get("input_gain", self.input_gain))
+                self.output_gain = float(value["engine"].get("output_gain", self.input_gain))
                 previous_force_mono = self.force_mono
                 self.force_mono = value["engine"].get("force_mono", self.force_mono)
                 if self.force_mono != previous_force_mono:
                     self.reset_state()
             if isinstance(value, dict) and "background_audio" in value:
-                self._background_audio.set_volume(value["background_audio"].get("volume", 1.0))
+                bg_val = value["background_audio"]
+                if "volume" in bg_val:
+                    self._background_audio.set_volume(bg_val["volume"])
+                if "monitor_volume" in bg_val:
+                    self._background_audio.set_monitor_volume(float(bg_val["monitor_volume"]))
+                if "monitor_enabled" in bg_val:
+                    if bg_val["monitor_enabled"]:
+                        self._background_audio.set_monitor_enabled(
+                            True, bg_val.get("monitor_device_index")
+                        )
+                    else:
+                        self._background_audio.set_monitor_enabled(False)
             if isinstance(value, dict) and "sidetone" in value:
                 sidetone_conf = value["sidetone"]
+                if "volume" in sidetone_conf:
+                    self._sidetone_monitor.volume = float(sidetone_conf["volume"])
                 if sidetone_conf.get("enabled", False):
                     self._sidetone_monitor.enable(sidetone_conf.get("device_index"))
                 else:
@@ -117,13 +148,27 @@ class AudioEngine:
                 pipeline.configure(path, value)
             self.reset_state()
             return
-        if path == "engine.input_gain":
-            self.input_gain = value
+        if path in ("engine.input_gain", "engine.output_gain"):
+            self.input_gain = float(value)
+            self.output_gain = float(value)
+        elif path == "engine.raw_input_gain":
+            self.raw_input_gain = float(value)
         elif path == "engine.force_mono":
             self.force_mono = value
             self.reset_state()
         elif path == "background_audio.volume":
             self._background_audio.set_volume(value)
+        elif path == "background_audio.monitor_enabled":
+            if value:
+                self._background_audio.set_monitor_enabled(
+                    True, self._config.get("background_audio", "monitor_device_index", default=None)
+                )
+            else:
+                self._background_audio.set_monitor_enabled(False)
+        elif path == "background_audio.monitor_volume":
+            self._background_audio.set_monitor_volume(float(value))
+        elif path == "background_audio.monitor_device_index":
+            self._background_audio.set_monitor_device(value)
         elif path == "sidetone.enabled":
             if value:
                 self._sidetone_monitor.enable(self._config.get("sidetone", "device_index"))
@@ -131,6 +176,8 @@ class AudioEngine:
                 self._sidetone_monitor.disable()
         elif path == "sidetone.device_index":
             self._sidetone_monitor.set_device(value)
+        elif path == "sidetone.volume":
+            self._sidetone_monitor.volume = float(value)
         elif path.startswith("dsp."):
             for pipeline in self._pipelines:
                 pipeline.configure(path, value)
@@ -217,6 +264,23 @@ class AudioEngine:
             reserved[:count, :] = 0.0
             self.output_queue.commit_write(count)
 
+    def _apply_raw_input_gain(self, frame: np.ndarray, mono: bool) -> None:
+        gain = self.raw_input_gain
+        if self.last_raw_input_gain != gain:
+            if self._frame_samples > 1:
+                ramp = self._raw_input_gain_ramp
+                np.multiply(self._frame_ramp_positions, (gain - self.last_raw_input_gain) / (self._frame_samples - 1), out=ramp)
+                np.add(ramp, self.last_raw_input_gain, out=ramp)
+                if mono:
+                    frame *= ramp
+                else:
+                    frame *= ramp[:, np.newaxis]
+            else:
+                frame *= gain
+            self.last_raw_input_gain = gain
+        elif gain != 1.0:
+            frame *= gain
+
     def _apply_input_gain(self, processed: np.ndarray, mono: bool) -> None:
         gain = self.input_gain
         if self.last_input_gain != gain:
@@ -250,8 +314,16 @@ class AudioEngine:
         return self._pipelines[0].vad_threshold
 
     @property
+    def raw_input_gain_step(self) -> float:
+        return self._config.get("engine", "raw_input_gain_step", default=0.01)
+
+    @property
+    def output_gain_step(self) -> float:
+        return self._config.get("engine", "output_gain_step", default=0.01)
+
+    @property
     def input_gain_step(self) -> float:
-        return self._config.get("engine", "input_gain_step")
+        return self._config.get("engine", "input_gain_step", default=0.01)
 
     def _process_mono(self, chunk: np.ndarray, chunk_rows: int) -> None:
         if self.input_channels == 1:
@@ -291,6 +363,7 @@ class AudioEngine:
                 np.copyto(self._mono_frame[first_copy:], self._mono_accum[:self._frame_samples - first_copy])
 
             np.nan_to_num(self._mono_frame, copy=False, nan=0.0, posinf=0.0, neginf=0.0)
+            self._apply_raw_input_gain(self._mono_frame, mono=True)
             processed, _ = self._pipelines[0].process(self._mono_frame)
             self._apply_input_gain(processed, mono=True)
             self._background_audio.mix_into(processed, mono=True)
@@ -345,6 +418,7 @@ class AudioEngine:
                 np.copyto(self._multi_frame[first_copy:], self._multi_accum[:self._frame_samples - first_copy, :])
 
             np.nan_to_num(self._multi_frame, copy=False, nan=0.0, posinf=0.0, neginf=0.0)
+            self._apply_raw_input_gain(self._multi_frame, mono=False)
             processed = self._multi_processed
             probability_sum, probability_count = 0.0, 0
             for channel in range(self.channels):
@@ -405,12 +479,23 @@ class AudioEngine:
         if path == "dsp.rnnoise_enabled":
             self.reset_state()
 
+    def adjust_raw_input_gain(self, delta: float) -> None:
+        min_val = self._config.get("engine", "raw_input_gain_min", default=0.0)
+        max_val = self._config.get("engine", "raw_input_gain_max", default=2.0)
+        self.raw_input_gain = min(max_val, max(min_val, self.raw_input_gain + delta))
+        self._config.set("engine.raw_input_gain", self.raw_input_gain)
+
     def adjust_input_gain(self, delta: float) -> None:
         self.input_gain = min(
-            self._config.get("engine", "input_gain_max"),
-            max(self._config.get("engine", "input_gain_min"), self.input_gain + delta),
+            self._config.get("engine", "input_gain_max", default=2.0),
+            max(self._config.get("engine", "input_gain_min", default=0.0), self.input_gain + delta),
         )
+        self.output_gain = self.input_gain
         self._config.set("engine.input_gain", self.input_gain)
+        self._config.set("engine.output_gain", self.output_gain)
+
+    def adjust_output_gain(self, delta: float) -> None:
+        self.adjust_input_gain(delta)
 
     def load_background_audio(self, path: str) -> None:
         """Queue a background-music file for asynchronous decode and

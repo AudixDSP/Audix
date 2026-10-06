@@ -162,6 +162,8 @@ class ParamSlider(QWidget):
         display_as_percent: bool = False,
     ) -> None:
         super().__init__(parent)
+        super().setAccessibleName("")
+        super().setAccessibleDescription("")
         self._min = float(min_val)
         self._max = float(max_val)
         self._step = float(step)
@@ -181,6 +183,8 @@ class ParamSlider(QWidget):
         fm = self.fontMetrics()
         min_label_w = max(90, fm.horizontalAdvance("M" * 12))
         self._label = QLabel(label)
+        self._label.setAccessibleName("")
+        self._label.setAccessibleDescription("")
         self._label.setMinimumWidth(min_label_w)
         self._label.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         self._label.setStyleSheet("color: #8b949e; font-size: 12px;")
@@ -208,7 +212,8 @@ class ParamSlider(QWidget):
         val_row.setSpacing(4)
 
         self._value_box = ValueBox(self)
-        self._value_box.setAccessibleName(f"{label} Value")
+        self._value_box.setAccessibleName("")
+        self._value_box.setAccessibleDescription("")
         self._value_label = self._value_box  # alias for backwards compatibility
         val_row.addWidget(self._value_box)
 
@@ -218,6 +223,8 @@ class ParamSlider(QWidget):
         self._unit_label.setStyleSheet("color: #8b949e; font-size: 11px; font-weight: 500;")
         self._unit_label.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
         self._unit_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        self._unit_label.setAccessibleName("")
+        self._unit_label.setAccessibleDescription("")
         if not trimmed_suffix:
             self._unit_label.setVisible(False)
         val_row.addWidget(self._unit_label)
@@ -229,6 +236,20 @@ class ParamSlider(QWidget):
         self._update_readout(default)
         self._slider.valueChanged.connect(self._on_slider_changed)
         self._value_box.editingFinished.connect(self._on_text_edited)
+
+    def setAccessibleName(self, name: str) -> None:  # noqa: N802
+        super().setAccessibleName("")
+        self._slider.setAccessibleName(name)
+
+    def accessibleName(self) -> str:  # noqa: N802
+        return ""
+
+    def setAccessibleDescription(self, desc: str) -> None:  # noqa: N802
+        super().setAccessibleDescription("")
+        self._slider.setAccessibleDescription(desc)
+
+    def accessibleDescription(self) -> str:  # noqa: N802
+        return ""
 
     @property
     def slider_widget(self) -> QSlider:
@@ -249,13 +270,15 @@ class ParamSlider(QWidget):
 
     def _update_readout(self, value: float) -> str:
         if self._display_as_percent:
-            span = self._max - self._min
-            pct = ((value - self._min) / span * 100.0) if span > 0 else 0.0
+            pct = value * 100.0
             text = f"{pct:.{self._display_decimals}f}"
+            self._value_box.setText(text)
+            self._slider.setAccessibleDescription(f"{text}%")
         else:
             text = f"{value:.{self._decimals}f}"
-        self._value_box.setText(text)
-        self._slider.setAccessibleDescription(text)
+            self._value_box.setText(text)
+            unit = f" {self._suffix.strip()}" if self._suffix.strip() else ""
+            self._slider.setAccessibleDescription(f"{text}{unit}")
         return text
 
     def _parse_input_text(self, text: str) -> float | None:
@@ -268,10 +291,7 @@ class ParamSlider(QWidget):
             return None
 
         if self._display_as_percent:
-            span = self._max - self._min
-            if span <= 0:
-                return self._min
-            return self._min + (val / 100.0) * span
+            return val / 100.0
         return val
 
     def _on_text_edited(self) -> None:

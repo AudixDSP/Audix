@@ -68,7 +68,7 @@ class AudioDevicesCard(QFrame):
         header_row.addStretch()
         card_lay.addLayout(header_row)
 
-        # ── 1. Input Device Selection ─────────────────────────────────
+        # ── 1. Input Device Selection & Input Gain ────────────────────
         in_col = QVBoxLayout()
         in_col.setSpacing(4)
         in_lbl = QLabel("Input Device")
@@ -79,9 +79,25 @@ class AudioDevicesCard(QFrame):
         self._in_combo.setAccessibleName("Input Audio Device")
         self._in_combo.currentIndexChanged.connect(self._on_input_device_changed)
         in_col.addWidget(self._in_combo)
+
+        self._raw_gain = ParamSlider(
+            "Input Vol",
+            bridge.get("engine", "raw_input_gain_min", default=0.0),
+            bridge.get("engine", "raw_input_gain_max", default=2.0),
+            bridge.get("engine", "raw_input_gain", default=1.0),
+            step=0.01,
+            suffix="%",
+            decimals=2,
+            display_as_percent=True,
+        )
+        self._raw_gain.setAccessibleName("Input Volume")
+        self._raw_gain.value_changed.connect(
+            lambda v: self._bridge.set("engine.raw_input_gain", v)
+        )
+        in_col.addWidget(self._raw_gain)
         card_lay.addLayout(in_col)
 
-        # ── 2. Output Device Selection ────────────────────────────────
+        # ── 2. Output Device Selection & Output Gain ──────────────────
         out_col = QVBoxLayout()
         out_col.setSpacing(4)
         out_lbl = QLabel("Output Device")
@@ -92,23 +108,22 @@ class AudioDevicesCard(QFrame):
         self._out_combo.setAccessibleName("Output Audio Device")
         self._out_combo.currentIndexChanged.connect(self._on_output_device_changed)
         out_col.addWidget(self._out_combo)
-        card_lay.addLayout(out_col)
 
-        # ── 3. Input Gain Slider ──────────────────────────────────────
-        self._gain = ParamSlider(
-            "Input Gain",
-            bridge.get("engine", "input_gain_min", default=0.0),
-            bridge.get("engine", "input_gain_max", default=10.0),
-            bridge.get("engine", "input_gain", default=1.0),
-            step=0.1,
-            suffix="×",
-            decimals=1,
+        self._out_gain = ParamSlider(
+            "Output Vol",
+            bridge.get("engine", "output_gain_min", default=bridge.get("engine", "input_gain_min", default=0.0)),
+            bridge.get("engine", "output_gain_max", default=bridge.get("engine", "input_gain_max", default=2.0)),
+            bridge.get("engine", "output_gain", default=bridge.get("engine", "input_gain", default=1.0)),
+            step=0.01,
+            suffix="%",
+            decimals=2,
+            display_as_percent=True,
         )
-        self._gain.setAccessibleName("Input Gain Slider")
-        self._gain.value_changed.connect(
-            lambda v: self._bridge.set("engine.input_gain", v)
-        )
-        card_lay.addWidget(self._gain)
+        self._out_gain.setAccessibleName("Output Volume")
+        self._out_gain.value_changed.connect(self._on_output_gain_changed)
+        out_col.addWidget(self._out_gain)
+        self._gain = self._out_gain  # alias for backwards compatibility
+        card_lay.addLayout(out_col)
 
         card_lay.addStretch()
 
@@ -191,16 +206,27 @@ class AudioDevicesCard(QFrame):
         if dev_idx is not None:
             self.device_changed.emit(dev_idx)
 
+    def _on_output_gain_changed(self, v: float) -> None:
+        self._bridge.set("engine.output_gain", v)
+        self._bridge.set("engine.input_gain", v)
+
     def _on_config_changed(self, path: str, value: Any) -> None:
         if path == "device.host_api_name":
             self.refresh_devices()
-        elif path == "engine.input_gain":
-            self._gain.set_value(float(value))
+        elif path == "engine.raw_input_gain":
+            self._raw_gain.set_value(float(value))
+        elif path in ("engine.output_gain", "engine.input_gain"):
+            self._out_gain.set_value(float(value))
         elif path == "ui.accessibility.announce_containers":
             self.setAccessibleName("Audio Devices Card" if bool(value) else "")
         elif path == "":
             try:
-                self._gain.set_value(float(value["engine"]["input_gain"]))
+                if "raw_input_gain" in value["engine"]:
+                    self._raw_gain.set_value(float(value["engine"]["raw_input_gain"]))
+                if "output_gain" in value["engine"]:
+                    self._out_gain.set_value(float(value["engine"]["output_gain"]))
+                elif "input_gain" in value["engine"]:
+                    self._out_gain.set_value(float(value["engine"]["input_gain"]))
             except (KeyError, TypeError):
                 pass
 
@@ -308,13 +334,33 @@ class ControlsAndPresetsCard(QFrame):
         st_row.addLayout(st_col)
         st_row.addStretch()
 
-        self._sidetone_toggle = ToggleSwitch(checked=bool(bridge.get("sidetone", "enabled", default=False)))
+        st_enabled = bool(bridge.get("sidetone", "enabled", default=False))
+        self._sidetone_toggle = ToggleSwitch(checked=st_enabled)
         self._sidetone_toggle.setAccessibleName("Mic Sidetone Monitor")
         self._sidetone_toggle.toggled_signal.connect(
             lambda v: self._bridge.set("sidetone.enabled", v)
         )
         st_row.addWidget(self._sidetone_toggle)
         card_lay.addLayout(st_row)
+
+        # ── 4. Sidetone Volume Slider ─────────────────────────────────
+        self._sidetone_volume = ParamSlider(
+            "Sidetone Vol",
+            bridge.get("sidetone", "volume_min", default=0.0),
+            bridge.get("sidetone", "volume_max", default=2.0),
+            bridge.get("sidetone", "volume", default=1.0),
+            step=0.01,
+            suffix="%",
+            decimals=2,
+            display_as_percent=True,
+        )
+        self._sidetone_volume.setAccessibleName("Sidetone Volume")
+        self._sidetone_volume.setEnabled(st_enabled)
+        self._sidetone_volume.value_changed.connect(
+            lambda v: self._bridge.set("sidetone.volume", v)
+        )
+        self._sidetone_toggle.toggled_signal.connect(self._sidetone_volume.setEnabled)
+        card_lay.addWidget(self._sidetone_volume)
 
         card_lay.addStretch()
 
@@ -348,7 +394,11 @@ class ControlsAndPresetsCard(QFrame):
         if path == "engine.force_mono":
             self._mono_toggle.set_checked_no_signal(bool(value))
         elif path == "sidetone.enabled":
-            self._sidetone_toggle.set_checked_no_signal(bool(value))
+            st_on = bool(value)
+            self._sidetone_toggle.set_checked_no_signal(st_on)
+            self._sidetone_volume.setEnabled(st_on)
+        elif path == "sidetone.volume":
+            self._sidetone_volume.set_value(float(value))
         elif path == "active_preset":
             self._populate_presets()
         elif path == "ui.accessibility.announce_containers":
@@ -356,7 +406,11 @@ class ControlsAndPresetsCard(QFrame):
         elif path == "":
             try:
                 self._mono_toggle.set_checked_no_signal(bool(value["engine"]["force_mono"]))
-                self._sidetone_toggle.set_checked_no_signal(bool(value["sidetone"]["enabled"]))
+                st_on = bool(value["sidetone"]["enabled"])
+                self._sidetone_toggle.set_checked_no_signal(st_on)
+                self._sidetone_volume.setEnabled(st_on)
+                if "volume" in value["sidetone"]:
+                    self._sidetone_volume.set_value(float(value["sidetone"]["volume"]))
             except (KeyError, TypeError):
                 pass
             self._populate_presets()

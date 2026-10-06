@@ -28,7 +28,7 @@ class TestInputGain(unittest.TestCase):
 
     def test_input_gain_initial_value_and_step(self):
         self.assertEqual(self.engine.input_gain, 1.0)
-        self.assertEqual(self.engine.input_gain_step, 1.0)
+        self.assertEqual(self.engine.input_gain_step, 0.01)
 
     def test_adjust_input_gain(self):
         self.engine.adjust_input_gain(1.0)
@@ -37,7 +37,7 @@ class TestInputGain(unittest.TestCase):
 
         # Test clamping at max
         self.engine.adjust_input_gain(20.0)
-        self.assertEqual(self.engine.input_gain, 10.0)
+        self.assertEqual(self.engine.input_gain, 2.0)
 
         # Test clamping at min
         self.engine.adjust_input_gain(-50.0)
@@ -156,6 +156,50 @@ class TestInputGain(unittest.TestCase):
 
         # Should be clipped to 1.0 (output_clip_max) without applying gain scaling in Tier-1
         np.testing.assert_allclose(outdata, 1.0, rtol=1e-5)
+
+    def test_raw_input_gain_applied_before_dsp_pipeline(self):
+        self.engine.raw_input_gain = 2.5
+        self.engine.last_raw_input_gain = 2.5
+
+        pipeline_input_frames = []
+
+        def mock_process(frame, apply_vad_gate=True):
+            pipeline_input_frames.append(frame.copy())
+            return frame.copy(), None
+
+        self.engine._pipelines[0].process = MagicMock(side_effect=mock_process)
+
+        # Feed 0.2 amplitude raw mono chunk
+        chunk = np.ones((480, 1), dtype=np.float32) * 0.2
+        self.engine._process_mono(chunk, 480)
+
+        self.assertEqual(len(pipeline_input_frames), 1)
+        # Raw input 0.2 scaled by raw_input_gain 2.5 should arrive at pipeline as 0.5
+        np.testing.assert_allclose(pipeline_input_frames[0], 0.5, rtol=1e-5)
+
+    def test_adjust_raw_input_gain(self):
+        self.engine.adjust_raw_input_gain(0.5)
+        self.assertEqual(self.engine.raw_input_gain, 1.5)
+        self.assertEqual(self.config.get("engine", "raw_input_gain"), 1.5)
+
+        # Clamping at max
+        self.engine.adjust_raw_input_gain(20.0)
+        self.assertEqual(self.engine.raw_input_gain, 2.0)
+
+        # Clamping at min
+        self.engine.adjust_raw_input_gain(-50.0)
+        self.assertEqual(self.engine.raw_input_gain, 0.0)
+
+    def test_raw_input_gain_ramp_on_change(self):
+        self.engine.last_raw_input_gain = 1.0
+        self.engine.raw_input_gain = 3.0
+
+        buffer = np.ones(480, dtype=np.float32)
+        self.engine._apply_raw_input_gain(buffer, mono=True)
+
+        self.assertAlmostEqual(buffer[0], 1.0, places=4)
+        self.assertAlmostEqual(buffer[-1], 3.0, places=4)
+        self.assertEqual(self.engine.last_raw_input_gain, 3.0)
 
 
 if __name__ == "__main__":

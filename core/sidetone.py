@@ -46,6 +46,7 @@ class SidetoneMonitor:
         self._enabled = False
         self._active_device_index: int | None = None
         self._active_device_name: str | None = None
+        self._volume: float = float(config.get("sidetone", "volume", default=1.0))
 
         # Stream & processing components
         self._stream: sd.OutputStream | None = None
@@ -90,6 +91,14 @@ class SidetoneMonitor:
     @property
     def active_device_name(self) -> str | None:
         return self._active_device_name
+
+    @property
+    def volume(self) -> float:
+        return self._volume
+
+    @volume.setter
+    def volume(self, val: float) -> None:
+        self._volume = max(0.0, float(val))
 
     def enable(self, device_index: int | None = None) -> None:
         """Enable sidetone output on the specified or default device."""
@@ -322,7 +331,12 @@ class SidetoneMonitor:
                     break
             available = self._pending_length - self._pending_offset
             count = min(frames - offset, available)
-            outdata[offset:offset + count] = self._pending_output[self._pending_offset:self._pending_offset + count]
+            if self._volume != 1.0:
+                outdata[offset:offset + count] = (
+                    self._pending_output[self._pending_offset:self._pending_offset + count] * self._volume
+                )
+            else:
+                outdata[offset:offset + count] = self._pending_output[self._pending_offset:self._pending_offset + count]
             self._pending_offset += count
             offset += count
 
