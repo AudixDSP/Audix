@@ -1,18 +1,30 @@
-"""Abstract base class for Windows 11-style collapsible DSP filter rack cards (Accordion).
+"""Windows 11-style clean collapsible DSP filter rack cards (Accordion).
 
-Every concrete filter card (high-pass, compressor, …) inherits from
-``BaseFilterCard`` and declares its parameter sliders via ``_add_slider``.
-The card header is always visible and clickable to expand / collapse the
-underlying parameter container.
+Provides a minimal, fast, and accessible card container for DSP filters
+without layout jumping, lag, or visual clutter.
 """
 from __future__ import annotations
 
 from typing import Any
-import qtawesome as qta
-from PyQt6.QtCore import QSize, Qt
-from PyQt6.QtGui import QCursor, QKeyEvent, QPainter
+from PyQt6.QtCore import (
+    QEasingCurve,
+    QParallelAnimationGroup,
+    QPropertyAnimation,
+    QSize,
+    Qt,
+    pyqtProperty,
+)
+from PyQt6.QtGui import (
+    QColor,
+    QCursor,
+    QKeyEvent,
+    QPainter,
+    QPainterPath,
+    QPen,
+)
 from PyQt6.QtWidgets import (
     QAbstractButton,
+    QAbstractScrollArea,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -21,6 +33,7 @@ from PyQt6.QtWidgets import (
     QStyleOption,
     QVBoxLayout,
     QWidget,
+    QWIDGETSIZE_MAX,
 )
 
 from ui.accessibility import announce
@@ -29,21 +42,59 @@ from ui.widgets.param_slider import ParamSlider
 from ui.widgets.toggle_switch import ToggleSwitch
 
 
-class CardHeaderWidget(QAbstractButton):
-    """Clickable and keyboard-accessible accordion header button.
+class RotatingChevron(QWidget):
+    """Modern vector chevron icon with smooth rotation property animation."""
 
-    - Up / Down: Navigates focus between filter cards.
-    - Right: Expands the card body (announces 'باز شد').
-    - Left: Collapses the card body (announces 'جمع شد').
-    - Space / Enter: Toggles expansion.
-    - Tab: Moves focus into the card's controls (toggle switch, sliders).
-    """
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._angle: float = 0.0  # 0.0 = pointing right (collapsed), 90.0 = pointing down (expanded)
+        self._color = QColor("#8b949e")
+        self.setObjectName("ChevronIcon")
+        self.setFixedSize(16, 16)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+
+    @pyqtProperty(float)
+    def angle(self) -> float:
+        return self._angle
+
+    @angle.setter
+    def angle(self, val: float) -> None:
+        self._angle = val
+        self.update()
+
+    def set_angle(self, angle: float) -> None:
+        self._angle = angle
+        self.update()
+
+    def set_color(self, color: QColor) -> None:
+        self._color = color
+        self.update()
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.translate(8.0, 8.0)
+        painter.rotate(self._angle)
+
+        pen = QPen(self._color, 1.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+        painter.setPen(pen)
+
+        path = QPainterPath()
+        path.moveTo(-2.5, -4.5)
+        path.lineTo(2.0, 0.0)
+        path.lineTo(-2.5, 4.5)
+        painter.drawPath(path)
+
+
+class CardHeaderWidget(QAbstractButton):
+    """Clickable and keyboard-accessible accordion header button."""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("CardHeader")
         self.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
 
     def paintEvent(self, event) -> None:  # noqa: N802
         opt = QStyleOption()
@@ -56,13 +107,11 @@ class CardHeaderWidget(QAbstractButton):
         if event.key() == Qt.Key.Key_Right:
             if hasattr(card, "set_expanded"):
                 card.set_expanded(True)
-            announce("Expanded", self)
             event.accept()
             return
         elif event.key() == Qt.Key.Key_Left:
             if hasattr(card, "set_expanded"):
                 card.set_expanded(False)
-            announce("Collapsed", self)
             event.accept()
             return
         elif event.key() in (Qt.Key.Key_Space, Qt.Key.Key_Return, Qt.Key.Key_Enter):
@@ -71,7 +120,7 @@ class CardHeaderWidget(QAbstractButton):
                 event.accept()
                 return
         elif event.key() == Qt.Key.Key_Down:
-            if hasattr(card, "focus_first_option") and card.is_expanded:
+            if getattr(card, "is_expanded", False) and hasattr(card, "focus_first_option"):
                 if card.focus_first_option():
                     event.accept()
                     return
@@ -84,15 +133,37 @@ class CardHeaderWidget(QAbstractButton):
                 card.focus_prev_card()
                 event.accept()
                 return
+        elif event.key() == Qt.Key.Key_Home:
+            parent = card.parentWidget() if card else None
+            if parent:
+                cards = []
+                if parent.layout() is not None:
+                    for i in range(parent.layout().count()):
+                        w = parent.layout().itemAt(i).widget()
+                        if w is not None and hasattr(w, "_header"):
+                            cards.append(w)
+                if cards:
+                    cards[0]._header.setFocus(Qt.FocusReason.TabFocusReason)
+                    event.accept()
+                    return
+        elif event.key() == Qt.Key.Key_End:
+            parent = card.parentWidget() if card else None
+            if parent:
+                cards = []
+                if parent.layout() is not None:
+                    for i in range(parent.layout().count()):
+                        w = parent.layout().itemAt(i).widget()
+                        if w is not None and hasattr(w, "_header"):
+                            cards.append(w)
+                if cards:
+                    cards[-1]._header.setFocus(Qt.FocusReason.TabFocusReason)
+                    event.accept()
+                    return
         super().keyPressEvent(event)
 
 
 class BaseFilterCard(QFrame):
-    """Visual Windows 11-style accordion rack-card frame for a DSP filter.
-
-    The header contains a chevron indicator, title, description, and an
-    enable/disable toggle. Clicking the header expands or collapses the body.
-    """
+    """Minimal, clean Windows 11-style accordion rack-card frame for a DSP filter."""
 
     def __init__(
         self,
@@ -102,23 +173,27 @@ class BaseFilterCard(QFrame):
         description: str = "",
         parent: QWidget | None = None,
         initially_expanded: bool = False,
+        enable_config_key: str | None = None,
     ) -> None:
         super().__init__(parent)
         self._bridge = bridge
         self._config_prefix = config_prefix
+        self._enable_key = enable_config_key or f"{config_prefix}.enabled"
         self._title = title
         self._description = description
         self._sliders: dict[str, ParamSlider] = {}
         self._is_expanded = initially_expanded
+        self._anim_group: QParallelAnimationGroup | None = None
 
         self.setObjectName("FilterCard")
         self.setFrameShape(QFrame.Shape.StyledPanel)
-        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
         self._update_container_accessibility()
 
         self._main_layout = QVBoxLayout(self)
         self._main_layout.setContentsMargins(12, 10, 12, 10)
-        self._main_layout.setSpacing(6)
+        self._main_layout.setSpacing(0)
+        self._main_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
 
         # ── 1. Clickable Header Row ───────────────────────────────────
         self._header = CardHeaderWidget(self)
@@ -126,13 +201,10 @@ class BaseFilterCard(QFrame):
         header_layout.setContentsMargins(8, 6, 8, 6)
         header_layout.setSpacing(12)
 
-        # Chevron indicator
-        self._chevron = QLabel()
-        self._chevron.setObjectName("ChevronIcon")
-        self._chevron.setFixedWidth(16)
-        self._chevron.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._update_chevron()
-        header_layout.addWidget(self._chevron)
+        # Rotating chevron indicator (vertically centered in header)
+        self._chevron = RotatingChevron(self._header)
+        self._chevron.set_angle(90.0 if self._is_expanded else 0.0)
+        header_layout.addWidget(self._chevron, alignment=Qt.AlignmentFlag.AlignVCenter)
 
         # Title and Subtitle Column
         title_col = QVBoxLayout()
@@ -143,14 +215,14 @@ class BaseFilterCard(QFrame):
         title_col.addWidget(self._title_label)
 
         if description:
-            desc = QLabel(description)
-            desc.setObjectName("FilterDescription")
-            title_col.addWidget(desc)
+            self._desc_label = QLabel(description)
+            self._desc_label.setObjectName("FilterDescription")
+            title_col.addWidget(self._desc_label)
 
         header_layout.addLayout(title_col)
         header_layout.addStretch()
 
-        # Toggle Switch (clean standard accessible control)
+        # Toggle Switch
         self._toggle = ToggleSwitch()
         self._toggle.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self._toggle.setAccessibleName(title)
@@ -161,21 +233,37 @@ class BaseFilterCard(QFrame):
         QWidget.setTabOrder(self._header, self._toggle)
         self._update_header_accessibility()
 
-        # ── 2. Separator Line ─────────────────────────────────────────
+        # ── 2. Content Wrapper (Zero-Jump container for separator + body) ─
+        self._content_wrapper = QWidget(self)
+        self._content_wrapper.setObjectName("CardContentWrapper")
+        wrapper_layout = QVBoxLayout(self._content_wrapper)
+        wrapper_layout.setContentsMargins(0, 0, 0, 0)
+        wrapper_layout.setSpacing(6)
+
         self._sep = QFrame()
         self._sep.setFrameShape(QFrame.Shape.HLine)
         self._sep.setObjectName("CardSeparator")
-        self._sep.setVisible(self._is_expanded)
-        self._main_layout.addWidget(self._sep)
+        wrapper_layout.addWidget(self._sep)
 
-        # ── 3. Collapsible Body Container ─────────────────────────────
         self._body = QWidget()
         self._body.setObjectName("CardBody")
         self._body_layout = QVBoxLayout(self._body)
         self._body_layout.setContentsMargins(8, 6, 8, 4)
         self._body_layout.setSpacing(6)
-        self._body.setVisible(self._is_expanded)
-        self._main_layout.addWidget(self._body)
+        wrapper_layout.addWidget(self._body)
+
+        self._main_layout.addWidget(self._content_wrapper)
+
+        if not self._is_expanded:
+            self._content_wrapper.setMaximumHeight(0)
+            self._content_wrapper.setVisible(False)
+            self._sep.setVisible(False)
+            self._body.setVisible(False)
+        else:
+            self._content_wrapper.setMaximumHeight(QWIDGETSIZE_MAX)
+            self._content_wrapper.setVisible(True)
+            self._sep.setVisible(True)
+            self._body.setVisible(True)
 
         # ── Wiring ────────────────────────────────────────────────────
         self._toggle.toggled_signal.connect(self._on_toggle)
@@ -203,7 +291,7 @@ class BaseFilterCard(QFrame):
         """Focus the first option inside this card."""
         options = self.get_focusable_options()
         if options:
-            options[0].setFocus(Qt.FocusReason.OtherFocusReason)
+            options[0].setFocus(Qt.FocusReason.TabFocusReason)
             return True
         return False
 
@@ -211,7 +299,7 @@ class BaseFilterCard(QFrame):
         """Focus the last option inside this card."""
         options = self.get_focusable_options()
         if options:
-            options[-1].setFocus(Qt.FocusReason.OtherFocusReason)
+            options[-1].setFocus(Qt.FocusReason.TabFocusReason)
             return True
         return False
 
@@ -221,14 +309,14 @@ class BaseFilterCard(QFrame):
         if current_widget in options:
             idx = options.index(current_widget)
             if idx + 1 < len(options):
-                options[idx + 1].setFocus(Qt.FocusReason.OtherFocusReason)
+                options[idx + 1].setFocus(Qt.FocusReason.TabFocusReason)
                 return True
             else:
                 self.focus_next_card()
                 return True
         elif current_widget == self._toggle:
             if self._is_expanded and options:
-                options[0].setFocus(Qt.FocusReason.OtherFocusReason)
+                options[0].setFocus(Qt.FocusReason.TabFocusReason)
                 return True
             else:
                 self.focus_next_card()
@@ -241,13 +329,13 @@ class BaseFilterCard(QFrame):
         if current_widget in options:
             idx = options.index(current_widget)
             if idx - 1 >= 0:
-                options[idx - 1].setFocus(Qt.FocusReason.OtherFocusReason)
+                options[idx - 1].setFocus(Qt.FocusReason.TabFocusReason)
                 return True
             else:
-                self._header.setFocus(Qt.FocusReason.OtherFocusReason)
+                self._header.setFocus(Qt.FocusReason.TabFocusReason)
                 return True
         elif current_widget == self._toggle:
-            self._header.setFocus(Qt.FocusReason.OtherFocusReason)
+            self._header.setFocus(Qt.FocusReason.TabFocusReason)
             return True
         return False
 
@@ -266,10 +354,10 @@ class BaseFilterCard(QFrame):
             if self in cards:
                 idx = cards.index(self)
                 if idx + 1 < len(cards):
-                    cards[idx + 1]._header.setFocus(Qt.FocusReason.OtherFocusReason)
+                    cards[idx + 1]._header.setFocus(Qt.FocusReason.TabFocusReason)
 
     def focus_prev_card(self) -> None:
-        """Move keyboard focus to the previous card header (or its last option if expanded)."""
+        """Move keyboard focus to the previous card header in the rack."""
         parent = self.parentWidget()
         if parent:
             cards = []
@@ -283,30 +371,126 @@ class BaseFilterCard(QFrame):
             if self in cards:
                 idx = cards.index(self)
                 if idx - 1 >= 0:
-                    prev_card = cards[idx - 1]
-                    if getattr(prev_card, "is_expanded", False) and hasattr(prev_card, "focus_last_option"):
-                        if prev_card.focus_last_option():
-                            return
-                    prev_card._header.setFocus(Qt.FocusReason.OtherFocusReason)
+                    cards[idx - 1]._header.setFocus(Qt.FocusReason.TabFocusReason)
 
     # -- Accordion Expansion ------------------------------------------------
 
-    def _update_chevron(self) -> None:
-        icon_name = "fa5s.chevron-down" if self._is_expanded else "fa5s.chevron-right"
-        self._chevron.setPixmap(qta.icon(icon_name, color="#8b949e").pixmap(QSize(11, 11)))
+    @pyqtProperty(int)
+    def body_height(self) -> int:
+        return self._content_wrapper.maximumHeight()
+
+    @body_height.setter
+    def body_height(self, h: int) -> None:
+        self._content_wrapper.setMaximumHeight(h)
+        self._sync_parent_container()
 
     def toggle_expanded(self) -> None:
         """Toggle between expanded and collapsed states."""
         self.set_expanded(not self._is_expanded)
+
+    def set_expanded(self, expanded: bool, animated: bool = True) -> None:
+        """Set expansion state with smooth height animation and chevron rotation."""
+        if self._is_expanded == expanded:
+            return
+        self._is_expanded = expanded
+        self._update_header_accessibility()
         announce("Expanded" if self._is_expanded else "Collapsed", self._header)
 
-    def set_expanded(self, expanded: bool) -> None:
-        """Set expansion state explicitly."""
-        self._is_expanded = expanded
-        self._update_chevron()
-        self._update_header_accessibility()
-        self._sep.setVisible(self._is_expanded)
-        self._body.setVisible(self._is_expanded)
+        target_angle = 90.0 if self._is_expanded else 0.0
+
+        if not animated:
+            if self._anim_group is not None and self._anim_group.state() == QParallelAnimationGroup.State.Running:
+                self._anim_group.stop()
+            self._chevron.set_angle(target_angle)
+            self._sep.setVisible(self._is_expanded)
+            self._body.setVisible(self._is_expanded)
+            self._content_wrapper.setVisible(self._is_expanded)
+            if self._is_expanded:
+                self._content_wrapper.setMaximumHeight(QWIDGETSIZE_MAX)
+            else:
+                self._content_wrapper.setMaximumHeight(0)
+            self._sync_parent_container()
+            return
+
+        if self._anim_group is not None and self._anim_group.state() == QParallelAnimationGroup.State.Running:
+            self._anim_group.stop()
+
+        self._anim_group = QParallelAnimationGroup(self)
+
+        # 1. Rotating Chevron Animation (0° right -> 90° down)
+        anim_chevron = QPropertyAnimation(self._chevron, b"angle", self)
+        anim_chevron.setDuration(130)
+        anim_chevron.setStartValue(self._chevron.angle)
+        anim_chevron.setEndValue(target_angle)
+        anim_chevron.setEasingCurve(QEasingCurve.Type.OutQuad)
+        self._anim_group.addAnimation(anim_chevron)
+
+        # 2. Content Wrapper Height Expansion / Collapse Animation
+        if self._is_expanded:
+            self._sep.setVisible(True)
+            self._body.setVisible(True)
+            self._content_wrapper.setVisible(True)
+            target_h = self._content_wrapper.layout().sizeHint().height()
+            if target_h <= 0:
+                target_h = self._content_wrapper.sizeHint().height()
+
+            anim_body = QPropertyAnimation(self, b"body_height", self)
+            anim_body.setDuration(130)
+            anim_body.setStartValue(self._content_wrapper.height() if self._content_wrapper.height() > 0 else 0)
+            anim_body.setEndValue(target_h)
+            anim_body.setEasingCurve(QEasingCurve.Type.OutQuad)
+            self._anim_group.addAnimation(anim_body)
+
+            def _on_expand_finished():
+                if self._is_expanded:
+                    self._content_wrapper.setMaximumHeight(QWIDGETSIZE_MAX)
+                    self._sync_parent_container()
+
+            self._anim_group.finished.connect(_on_expand_finished)
+        else:
+            current_h = self._content_wrapper.height()
+            anim_body = QPropertyAnimation(self, b"body_height", self)
+            anim_body.setDuration(130)
+            anim_body.setStartValue(current_h)
+            anim_body.setEndValue(0)
+            anim_body.setEasingCurve(QEasingCurve.Type.OutQuad)
+            self._anim_group.addAnimation(anim_body)
+
+            def _on_collapse_finished():
+                if not self._is_expanded:
+                    self._content_wrapper.setVisible(False)
+                    self._sep.setVisible(False)
+                    self._body.setVisible(False)
+                    self._sync_parent_container()
+
+            self._anim_group.finished.connect(_on_collapse_finished)
+
+        self._anim_group.start()
+
+    def _sync_parent_container(self) -> None:
+        """Synchronize parent container geometry immediately to prevent
+        QVBoxLayout from compressing upper widgets during the layout pass."""
+        parent = self.parentWidget()
+        if parent is None:
+            return
+        layout = parent.layout()
+        if layout is None:
+            return
+
+        self.updateGeometry()
+        if self._main_layout is not None:
+            self._main_layout.activate()
+
+        scroll_area = parent.parentWidget()
+        while scroll_area is not None and not isinstance(scroll_area, QAbstractScrollArea):
+            scroll_area = scroll_area.parentWidget()
+
+        viewport_h = scroll_area.viewport().height() if scroll_area is not None else 0
+        target_h = max(layout.sizeHint().height(), viewport_h)
+
+        if parent.height() != target_h:
+            parent.resize(parent.width(), target_h)
+            layout.activate()
 
     @property
     def is_expanded(self) -> bool:
@@ -315,7 +499,7 @@ class BaseFilterCard(QFrame):
     # -- Toggle dispatch ----------------------------------------------------
 
     def _on_toggle(self, enabled: bool) -> None:
-        self._bridge.set(f"{self._config_prefix}.enabled", enabled)
+        self._bridge.set(self._enable_key, enabled)
 
     # -- Slider helpers -----------------------------------------------------
 
@@ -368,7 +552,7 @@ class BaseFilterCard(QFrame):
             self._handle_full_reset(value)
             self._update_container_accessibility()
             return
-        if path == f"{self._config_prefix}.enabled":
+        if path == self._enable_key:
             self._toggle.set_checked_no_signal(bool(value))
             return
         if path == "ui.accessibility.announce_containers":
@@ -382,11 +566,18 @@ class BaseFilterCard(QFrame):
 
     def _handle_full_reset(self, snapshot: dict) -> None:
         try:
+            enable_keys = self._enable_key.split(".")
+            sec = snapshot
+            for k in enable_keys:
+                sec = sec[k]
+            self._toggle.set_checked_no_signal(bool(sec))
+        except (KeyError, TypeError):
+            pass
+
+        try:
             section = snapshot
             for key in self._config_prefix.split("."):
                 section = section[key]
-            if "enabled" in section:
-                self._toggle.set_checked_no_signal(bool(section["enabled"]))
             for param_name, slider in self._sliders.items():
                 if param_name in section:
                     slider.set_value(float(section[param_name]))
@@ -398,8 +589,10 @@ class BaseFilterCard(QFrame):
     def load_initial_state(self) -> None:
         """Read current config values into widgets."""
         try:
+            enable_keys = self._enable_key.split(".")
+            self._toggle.set_checked_no_signal(bool(self._bridge.get(*enable_keys, default=False)))
+
             keys = self._config_prefix.split(".")
-            self._toggle.set_checked_no_signal(bool(self._bridge.get(*keys, "enabled", default=False)))
             for param_name, slider in self._sliders.items():
                 val = self._bridge.get(*keys, param_name, default=None)
                 if val is not None:

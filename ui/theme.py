@@ -341,6 +341,11 @@ QToolButton#ChevronButton:focus {
     border-color: #484f58;
 }
 
+#FilterCard[active="true"] {
+    border-left: 3px solid #2ea043;
+    border-color: rgba(46, 160, 67, 0.45);
+}
+
 #CardHeader {
     background-color: transparent;
     border: 2px solid transparent;
@@ -915,6 +920,11 @@ QToolButton#ChevronButton:focus {
 
 #FilterCard:hover {
     border-color: #8c959f;
+}
+
+#FilterCard[active="true"] {
+    border-left: 3px solid #1f883d;
+    border-color: rgba(31, 136, 61, 0.45);
 }
 
 #CardHeader {

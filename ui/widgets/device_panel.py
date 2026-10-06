@@ -15,6 +15,7 @@ from PyQt6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QPushButton,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -75,7 +76,6 @@ class AudioDevicesCard(QFrame):
         in_col.addWidget(in_lbl)
 
         self._in_combo = QComboBox()
-        self._in_combo.setMinimumHeight(30)
         self._in_combo.setAccessibleName("Input Audio Device")
         self._in_combo.currentIndexChanged.connect(self._on_input_device_changed)
         in_col.addWidget(self._in_combo)
@@ -89,7 +89,6 @@ class AudioDevicesCard(QFrame):
         out_col.addWidget(out_lbl)
 
         self._out_combo = QComboBox()
-        self._out_combo.setMinimumHeight(30)
         self._out_combo.setAccessibleName("Output Audio Device")
         self._out_combo.currentIndexChanged.connect(self._on_output_device_changed)
         out_col.addWidget(self._out_combo)
@@ -258,7 +257,6 @@ class ControlsAndPresetsCard(QFrame):
 
         self._preset_combo = QComboBox()
         self._preset_combo.setObjectName("PresetCombo")
-        self._preset_combo.setMinimumHeight(30)
         self._preset_combo.setAccessibleName("Active Preset Profile")
         self._preset_combo.currentIndexChanged.connect(self._on_preset_changed)
         preset_row.addWidget(self._preset_combo, stretch=1)
@@ -267,7 +265,6 @@ class ControlsAndPresetsCard(QFrame):
         self._edit_btn.setObjectName("PresetEditButton")
         self._edit_btn.setIcon(qta.icon("fa5s.edit", color="#e6edf3"))
         self._edit_btn.setIconSize(QSize(13, 13))
-        self._edit_btn.setMinimumHeight(30)
         self._edit_btn.setAccessibleName("Manage Presets")
         self._edit_btn.clicked.connect(self._on_edit_presets_clicked)
         preset_row.addWidget(self._edit_btn)
@@ -378,6 +375,7 @@ class DeviceSettingsPanel(QWidget):
     ) -> None:
         super().__init__(parent)
         self.setObjectName("DeviceSettingsPanel")
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(12)

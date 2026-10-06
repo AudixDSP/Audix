@@ -1,15 +1,25 @@
-"""Hamburger sidebar navigation with collapsible icon-only and expanded modes."""
+"""Hamburger sidebar navigation with smooth width animation, tooltips, and active indicator."""
 from __future__ import annotations
 
 import qtawesome as qta
-from PyQt6.QtCore import QSize, Qt, pyqtSignal
-from PyQt6.QtGui import QCursor
+from PyQt6.QtCore import (
+    QEasingCurve,
+    QPropertyAnimation,
+    QRectF,
+    QSize,
+    Qt,
+    pyqtProperty,
+    pyqtSignal,
+)
+from PyQt6.QtGui import QBrush, QColor, QCursor, QPainter
 from PyQt6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QListWidget,
     QListWidgetItem,
     QPushButton,
+    QStyle,
+    QStyledItemDelegate,
     QVBoxLayout,
     QWidget,
 )
@@ -23,8 +33,46 @@ class NavigationItem:
         self.page_index = page_index
 
 
+class NavItemDelegate(QStyledItemDelegate):
+    """Modern delegate rendering a rounded selection background and a vertical accent pill."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._accent_color = QColor("#e94560")
+        self._selected_bg = QColor(28, 35, 51)
+        self._hover_bg = QColor(33, 38, 45)
+
+    def paint(self, painter: QPainter, option, index) -> None:  # noqa: N802
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        rect = option.rect.toRectF()
+        is_selected = bool(option.state & QStyle.StateFlag.State_Selected)
+        is_hover = bool(option.state & QStyle.StateFlag.State_MouseOver)
+
+        # Draw rounded background
+        inner_rect = rect.adjusted(4.0, 2.0, -4.0, -2.0)
+        if is_selected:
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QBrush(self._selected_bg))
+            painter.drawRoundedRect(inner_rect, 6.0, 6.0)
+
+            # Draw left vertical accent pill (Windows 11 Fluent indicator)
+            pill_rect = QRectF(inner_rect.left() + 2.0, inner_rect.top() + 6.0, 3.0, inner_rect.height() - 12.0)
+            painter.setBrush(QBrush(self._accent_color))
+            painter.drawRoundedRect(pill_rect, 1.5, 1.5)
+        elif is_hover:
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QBrush(self._hover_bg))
+            painter.drawRoundedRect(inner_rect, 6.0, 6.0)
+
+        # Draw icon & text using standard style
+        super().paint(painter, option, index)
+        painter.restore()
+
+
 class RoutingSidebar(QWidget):
-    """Modern collapsible sidebar with hamburger toggle button and navigation items."""
+    """Modern collapsible sidebar with smooth width animation, tooltips, and fluent active indicator."""
 
     page_changed = pyqtSignal(int)  # 0: DSP Core, 1: Media Player, 2: Settings
     bus_selected = pyqtSignal(str)
@@ -35,8 +83,14 @@ class RoutingSidebar(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._is_collapsed = False
+        self._width = self.EXPANDED_WIDTH
         self.setObjectName("Sidebar")
         self.setFixedWidth(self.EXPANDED_WIDTH)
+
+        # Fast, snappy width animation
+        self._anim = QPropertyAnimation(self, b"sidebar_width", self)
+        self._anim.setDuration(120)
+        self._anim.setEasingCurve(QEasingCurve.Type.OutQuad)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(8, 12, 8, 12)
@@ -49,11 +103,12 @@ class RoutingSidebar(QWidget):
 
         self._hamburger_btn = QPushButton()
         self._hamburger_btn.setObjectName("HamburgerButton")
-        self._hamburger_btn.setFixedSize(36, 36)
+        self._hamburger_btn.setMinimumSize(36, 36)
         self._hamburger_btn.setIcon(qta.icon("fa5s.bars", color="#e6edf3"))
         self._hamburger_btn.setIconSize(QSize(16, 16))
         self._hamburger_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self._hamburger_btn.setAccessibleName("Toggle Sidebar Navigation")
+        self._hamburger_btn.setToolTip("Expand / Collapse Sidebar")
         self._hamburger_btn.clicked.connect(self.toggle_collapse)
         top_row.addWidget(self._hamburger_btn)
 
@@ -70,9 +125,10 @@ class RoutingSidebar(QWidget):
         self._primary_nav.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self._primary_nav.setIconSize(QSize(18, 18))
         self._primary_nav.setAccessibleName("Main Navigation Pages")
+        self._primary_nav.setItemDelegate(NavItemDelegate(self))
 
         self._primary_items = [
-            NavigationItem("fa5s.wave-square", "DSP Core", "Audio DSP Core", page_index=0),
+            NavigationItem("fa5s.wave-square", "DSP Core", "Audio DSP Core & Filters", page_index=0),
             NavigationItem("fa5s.music", "Media Player", "Background Audio & Playlist", page_index=1),
             NavigationItem("fa5s.cog", "Settings", "Audio Engine & Application Settings", page_index=2),
         ]
@@ -80,9 +136,10 @@ class RoutingSidebar(QWidget):
         for item_data in self._primary_items:
             item = QListWidgetItem(
                 qta.icon(item_data.icon_name, color="#e6edf3"),
-                f"  {item_data.title}",
+                f"   {item_data.title}",
             )
             item.setSizeHint(QSize(0, 42))
+            item.setToolTip(item_data.tooltip)
             self._primary_nav.addItem(item)
 
         self._primary_nav.setCurrentRow(0)
@@ -91,21 +148,39 @@ class RoutingSidebar(QWidget):
 
         layout.addStretch()
 
-    # -- Toggle Collapse / Expand -------------------------------------------
+    # -- Qt property for smooth width animation ----------------------------
+
+    @pyqtProperty(int)
+    def sidebar_width(self) -> int:
+        return self._width
+
+    @sidebar_width.setter
+    def sidebar_width(self, w: int) -> None:
+        self._width = w
+        self.setFixedWidth(w)
+
+    # -- Toggle Collapse / Expand with Animation ---------------------------
 
     def toggle_collapse(self) -> None:
-        """Toggle between expanded and icon-only modes."""
+        """Toggle between expanded and icon-only modes with smooth animation."""
         self.set_collapsed(not self._is_collapsed)
 
-    def set_collapsed(self, collapsed: bool) -> None:
-        """Set collapsed state and update item labels."""
+    def set_collapsed(self, collapsed: bool, animate: bool = True) -> None:
+        """Set collapsed state and animate width."""
         self._is_collapsed = collapsed
-        width = self.COLLAPSED_WIDTH if collapsed else self.EXPANDED_WIDTH
-        self.setFixedWidth(width)
+        target_width = self.COLLAPSED_WIDTH if collapsed else self.EXPANDED_WIDTH
+
+        if animate:
+            self._anim.stop()
+            self._anim.setStartValue(self.width())
+            self._anim.setEndValue(target_width)
+            self._anim.start()
+        else:
+            self.sidebar_width = target_width
 
         self._brand_label.setVisible(not collapsed)
 
-        # Update primary navigation items text
+        # Update primary navigation items text and tooltips
         for i, item_data in enumerate(self._primary_items):
             item = self._primary_nav.item(i)
             item.setIcon(qta.icon(item_data.icon_name, color="#e6edf3"))
@@ -113,7 +188,7 @@ class RoutingSidebar(QWidget):
                 item.setText("")
                 item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             else:
-                item.setText(f"  {item_data.title}")
+                item.setText(f"   {item_data.title}")
                 item.setTextAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
 
     @property
@@ -134,5 +209,3 @@ class RoutingSidebar(QWidget):
             if item_data.page_index == page_index:
                 self._primary_nav.setCurrentRow(i)
                 break
-
-

@@ -1,7 +1,20 @@
 """Reusable presentation widgets and observer abstractions."""
 
+from .animated_stack import AnimatedStackedWidget
+from .base_filter_card import BaseFilterCard
 from .media_player import MediaPlayerPanel
+from .param_slider import ParamSlider
 from .settings import SettingsDialog, SettingsPanel
+from .sidebar import RoutingSidebar
+from .toggle_switch import ToggleSwitch
 
-__all__ = ["MediaPlayerPanel", "SettingsDialog", "SettingsPanel"]
-
+__all__ = [
+    "AnimatedStackedWidget",
+    "BaseFilterCard",
+    "MediaPlayerPanel",
+    "ParamSlider",
+    "RoutingSidebar",
+    "SettingsDialog",
+    "SettingsPanel",
+    "ToggleSwitch",
+]

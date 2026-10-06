@@ -20,6 +20,7 @@ from PyQt6.QtWidgets import (
     QMainWindow,
     QMessageBox,
     QPushButton,
+    QSizePolicy,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
@@ -34,6 +35,7 @@ from ui.config_bridge import ConfigBridge
 from ui.hotkey_manager import HotkeyManager
 from ui.theme import THEME_AUTO, apply_theme
 from ui.tray_manager import TrayManager
+from ui.widgets.animated_stack import AnimatedStackedWidget
 from ui.widgets.dsp_rack import DSPCore
 from ui.widgets.media_player import MediaPlayerPanel
 from ui.widgets.settings import SettingsDialog, SettingsPanel
@@ -75,7 +77,7 @@ class AudixMainWindow(QMainWindow):
         self._settings_dialog: SettingsDialog | None = None
 
         self.setWindowTitle("Audix \u2014 Real-Time Audio DSP")
-        self.setMinimumSize(QSize(1100, 700))
+        self.setMinimumSize(QSize(860, 560))
         self.resize(1280, 800)
 
         # ── Setup Theme ───────────────────────────────────────────────
@@ -94,7 +96,7 @@ class AudixMainWindow(QMainWindow):
         # ── Global Permanent Header Bar ───────────────────────────────
         header_bar = QFrame()
         header_bar.setObjectName("TopBar")
-        header_bar.setFixedHeight(54)
+        header_bar.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         header_lay = QHBoxLayout(header_bar)
         header_lay.setContentsMargins(20, 8, 20, 8)
         header_lay.setSpacing(14)
@@ -107,27 +109,27 @@ class AudixMainWindow(QMainWindow):
         # Centering stretch
         header_lay.addStretch(1)
 
-        # 2. Right: Dynamic Engine Controls (Fixed Width: 150px)
+        # 2. Right: Dynamic Engine Controls
         status_box = QHBoxLayout()
-        status_box.setSpacing(12)
+        status_box.setSpacing(10)
         self._status = QLabel()  # Internal state tracking without visual/accessibility clutter
 
-        # Engine controls container (Fixed width 150px to prevent layout shift)
+        # Engine controls container
         self._engine_btn_stack = QStackedWidget()
-        self._engine_btn_stack.setFixedSize(150, 34)
+        self._engine_btn_stack.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
         self._engine_btn_stack.setContentsMargins(0, 0, 0, 0)
 
-        # Page 0: Stopped State (Single Start Engine button: 150px)
+        # Page 0: Stopped State (Single Start Engine button)
         self._start_btn = QPushButton(" Start Engine")
         self._start_btn.setObjectName("StartButton")
         self._start_btn.setIcon(qta.icon("fa5s.play", color="#ffffff"))
         self._start_btn.setIconSize(QSize(13, 13))
         self._start_btn.setAccessibleName("Start Audio Engine")
-        self._start_btn.setFixedSize(150, 34)
+        self._start_btn.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
         self._start_btn.clicked.connect(self._on_start_click)
         self._engine_btn_stack.addWidget(self._start_btn)
 
-        # Page 1: Running State (Larger Red Stop button 110px + Restart icon button 34px + spacing 6px = 150px)
+        # Page 1: Running State (Stop button + Restart icon button)
         running_widget = QWidget()
         running_lay = QHBoxLayout(running_widget)
         running_lay.setContentsMargins(0, 0, 0, 0)
@@ -138,7 +140,7 @@ class AudixMainWindow(QMainWindow):
         self._stop_btn.setIcon(qta.icon("fa5s.stop", color="#ffffff"))
         self._stop_btn.setIconSize(QSize(12, 12))
         self._stop_btn.setAccessibleName("Stop Audio Engine")
-        self._stop_btn.setFixedSize(110, 34)
+        self._stop_btn.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
         self._stop_btn.clicked.connect(self._stop_engine)
         running_lay.addWidget(self._stop_btn)
 
@@ -147,7 +149,7 @@ class AudixMainWindow(QMainWindow):
         self._restart_btn.setIcon(qta.icon("fa5s.redo-alt", color="#58a6ff"))
         self._restart_btn.setIconSize(QSize(13, 13))
         self._restart_btn.setAccessibleName("Restart Audio Engine")
-        self._restart_btn.setFixedSize(34, 34)
+        self._restart_btn.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
         self._restart_btn.clicked.connect(self._on_restart_click)
         running_lay.addWidget(self._restart_btn)
 
@@ -172,7 +174,7 @@ class AudixMainWindow(QMainWindow):
         content.addWidget(self._sidebar)
 
         # 2. Stacked Content Views (0: DSP Rack, 1: Media Player, 2: Settings)
-        self._stack = QStackedWidget()
+        self._stack = AnimatedStackedWidget()
         self._stack.setObjectName("ContentStack")
 
         # Page 0: DSP Core (contains Input/Output settings cards & filter chain)
@@ -220,12 +222,18 @@ class AudixMainWindow(QMainWindow):
     # ── Navigation & Page Switching ───────────────────────────────────
 
     def _on_navigation_page_changed(self, page_index: int) -> None:
-        """Switch stacked central content view between DSP Core, Media Player, and Settings."""
-        self._stack.setCurrentIndex(page_index)
+        """Switch stacked central content view with smooth cross-fade animation."""
+        if hasattr(self._stack, "slide_to_index"):
+            self._stack.slide_to_index(page_index)
+        else:
+            self._stack.setCurrentIndex(page_index)
 
     def _on_bus_selected(self, bus_name: str) -> None:
         """Handle routing bus item selection."""
-        self._stack.setCurrentIndex(0)
+        if hasattr(self._stack, "slide_to_index"):
+            self._stack.slide_to_index(0)
+        else:
+            self._stack.setCurrentIndex(0)
 
     # ── Engine Start / Restart Click ──────────────────────────────────
 
@@ -284,7 +292,10 @@ class AudixMainWindow(QMainWindow):
             self.activateWindow()
             self.raise_()
         self._sidebar.select_page(2)
-        self._stack.setCurrentIndex(2)
+        if hasattr(self._stack, "slide_to_index"):
+            self._stack.slide_to_index(2)
+        else:
+            self._stack.setCurrentIndex(2)
 
     # ── Theming & Config Changes ──────────────────────────────────────
 
@@ -397,6 +408,7 @@ class AudixMainWindow(QMainWindow):
 
     def _stop_engine(self) -> None:
         """Tear down the running engine and release all associated resources."""
+
         if self._monitor:
             try:
                 self._monitor.stop()

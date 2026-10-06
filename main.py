@@ -24,12 +24,21 @@ def main() -> None:
     device_manager = AudioDeviceManager(config)
 
     # --- GUI mode ----------------------------------------------------------
+    from PyQt6.QtCore import Qt
     from PyQt6.QtGui import QFont
     from PyQt6.QtWidgets import QApplication
 
     from ui.main_window import AudixMainWindow
 
+    # Ensure smooth crisp rendering on high-DPI Windows displays
+    if hasattr(Qt, "HighDpiScaleFactorRoundingPolicy"):
+        QApplication.setHighDpiScaleFactorRoundingPolicy(
+            Qt.HighDpiScaleFactorRoundingPolicy.PassThrough
+        )
+
     app = QApplication(sys.argv)
+    app.setApplicationName("Audix")
+    app.setApplicationDisplayName("Audix — Real-Time Audio DSP")
     app.setFont(QFont("Segoe UI", 10))
     app.setQuitOnLastWindowClosed(False)
     app.aboutToQuit.connect(config.close)

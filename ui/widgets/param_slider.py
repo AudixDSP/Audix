@@ -20,7 +20,10 @@ class ValueBox(QLineEdit):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setFixedWidth(58)
+        fm = self.fontMetrics()
+        min_w = fm.horizontalAdvance("-000.00") + 14
+        self.setMinimumWidth(min_w)
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         self.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
 
         # Hide from accessibility tree so NVDA doesn't read text changes;
@@ -95,6 +98,26 @@ class AccessibleSlider(QSlider):
             w = w.parentWidget()
         return None
 
+    def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802
+        parent = self.parentWidget()
+        if isinstance(parent, ParamSlider):
+            parent.reset_to_default()
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
+
+    def wheelEvent(self, event) -> None:  # noqa: N802
+        delta = event.angleDelta().y()
+        parent = self.parentWidget()
+        if isinstance(parent, ParamSlider):
+            if delta > 0:
+                parent.step_up()
+            elif delta < 0:
+                parent.step_down()
+            event.accept()
+            return
+        super().wheelEvent(event)
+
 
 class ParamSlider(QWidget):
     """Horizontal slider with a parameter label on the left, an expanding slider in the center,
@@ -144,6 +167,7 @@ class ParamSlider(QWidget):
         self._step = float(step)
         self._suffix = suffix
         self._decimals = decimals
+        self._default = float(default)
         self._display_as_percent = display_as_percent
         self._display_decimals = max(0, decimals - 2) if display_as_percent else decimals
         self._updating = False  # guard against re-entrant emission
@@ -154,8 +178,11 @@ class ParamSlider(QWidget):
         layout.setContentsMargins(0, 2, 0, 2)
         layout.setSpacing(6)
 
+        fm = self.fontMetrics()
+        min_label_w = max(90, fm.horizontalAdvance("M" * 12))
         self._label = QLabel(label)
-        self._label.setFixedWidth(135)
+        self._label.setMinimumWidth(min_label_w)
+        self._label.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         self._label.setStyleSheet("color: #8b949e; font-size: 12px;")
         layout.addWidget(self._label)
 
@@ -172,7 +199,6 @@ class ParamSlider(QWidget):
             self._slider.setPageStep(max(10, int(round(step * self._scale * 10))))
 
         self._slider.setValue(int(round(default * self._scale)))
-        self._slider.setMinimumHeight(44)
         self._slider.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         layout.addWidget(self._slider)
 
@@ -190,7 +216,7 @@ class ParamSlider(QWidget):
         self._unit_label = QLabel(trimmed_suffix)
         self._unit_label.setObjectName("ParamUnit")
         self._unit_label.setStyleSheet("color: #8b949e; font-size: 11px; font-weight: 500;")
-        self._unit_label.setFixedWidth(28)
+        self._unit_label.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
         self._unit_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         if not trimmed_suffix:
             self._unit_label.setVisible(False)
@@ -261,6 +287,15 @@ class ParamSlider(QWidget):
             self._slider.setValue(int_val)
 
     # -- public API ---------------------------------------------------------
+
+    def reset_to_default(self) -> None:
+        """Reset parameter slider to its default value and notify listeners."""
+        clamped = max(self._min, min(self._max, self._default))
+        self._updating = False
+        int_val = int(round(clamped * self._scale))
+        self._slider.setValue(int_val)
+        self._update_readout(clamped)
+        self.value_changed.emit(clamped)
 
     def step_up(self) -> None:
         """Step the slider up by singleStep."""

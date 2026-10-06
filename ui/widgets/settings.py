@@ -191,7 +191,6 @@ class SettingsPanel(QWidget):
         driver_lay.setSpacing(10)
 
         self._host_api_combo = QComboBox()
-        self._host_api_combo.setMinimumHeight(30)
         self._host_api_combo.setAccessibleName("Host Audio API")
         self._populate_host_apis()
         self._host_api_combo.currentIndexChanged.connect(self._on_host_api_changed)
@@ -201,7 +200,6 @@ class SettingsPanel(QWidget):
         self._failover_poll_spin.setRange(200, 5000)
         self._failover_poll_spin.setSingleStep(100)
         self._failover_poll_spin.setSuffix(" ms")
-        self._failover_poll_spin.setMinimumHeight(30)
         self._failover_poll_spin.setAccessibleName("Failover Poll Interval")
         self._failover_poll_spin.valueChanged.connect(self._on_failover_poll_changed)
         driver_lay.addRow("Failover Poll Interval:", self._failover_poll_spin)
@@ -215,7 +213,6 @@ class SettingsPanel(QWidget):
         buffer_lay.setSpacing(10)
 
         self._queue_capacity_combo = QComboBox()
-        self._queue_capacity_combo.setMinimumHeight(30)
         self._queue_capacity_combo.setAccessibleName("Queue Buffer Capacity")
         for cap in (16, 32, 64, 128, 256):
             self._queue_capacity_combo.addItem(f"{cap} frames ({cap * 10} ms)", cap)
@@ -223,7 +220,6 @@ class SettingsPanel(QWidget):
         buffer_lay.addRow("Queue Buffer Depth:", self._queue_capacity_combo)
 
         self._resampler_combo = QComboBox()
-        self._resampler_combo.setMinimumHeight(30)
         self._resampler_combo.setAccessibleName("Resampling Quality Mode")
         self._resampler_combo.addItem("Sinc Fastest (Balanced, recommended)", "sinc_fastest")
         self._resampler_combo.addItem("Sinc Medium (High quality)", "sinc_medium")
@@ -234,7 +230,6 @@ class SettingsPanel(QWidget):
         buffer_lay.addRow("Resampling Algorithm:", self._resampler_combo)
 
         self._stream_latency_combo = QComboBox()
-        self._stream_latency_combo.setMinimumHeight(30)
         self._stream_latency_combo.setAccessibleName("Stream Latency Mode")
         self._stream_latency_combo.addItem("Low Latency (Interactive, default)", "low")
         self._stream_latency_combo.addItem("High Latency (Safe / High Buffer)", "high")
@@ -245,7 +240,6 @@ class SettingsPanel(QWidget):
         self._worker_timeout_spin.setRange(10, 500)
         self._worker_timeout_spin.setSingleStep(10)
         self._worker_timeout_spin.setSuffix(" ms")
-        self._worker_timeout_spin.setMinimumHeight(30)
         self._worker_timeout_spin.setAccessibleName("Worker Poll Timeout")
         self._worker_timeout_spin.valueChanged.connect(self._on_worker_timeout_changed)
         buffer_lay.addRow("Worker Poll Timeout:", self._worker_timeout_spin)
@@ -287,7 +281,6 @@ class SettingsPanel(QWidget):
         theme_lay.setSpacing(10)
 
         self._theme_combo = QComboBox()
-        self._theme_combo.setMinimumHeight(30)
         self._theme_combo.setAccessibleName("Theme Mode")
         self._theme_combo.addItem("Auto (Sync with OS)", THEME_AUTO)
         self._theme_combo.addItem("Dark Mode (Default)", THEME_DARK)
@@ -353,7 +346,6 @@ class SettingsPanel(QWidget):
         self._shutdown_timeout_spin.setRange(500, 5000)
         self._shutdown_timeout_spin.setSingleStep(250)
         self._shutdown_timeout_spin.setSuffix(" ms")
-        self._shutdown_timeout_spin.setMinimumHeight(30)
         self._shutdown_timeout_spin.setAccessibleName("Shutdown Timeout")
         self._shutdown_timeout_spin.valueChanged.connect(self._on_shutdown_timeout_changed)
         storage_lay.addRow("Shutdown Flush Timeout:", self._shutdown_timeout_spin)
@@ -396,7 +388,6 @@ class SettingsPanel(QWidget):
         hk_lay.setSpacing(10)
 
         self._hotkey_edit = QLineEdit()
-        self._hotkey_edit.setMinimumHeight(30)
         self._hotkey_edit.setPlaceholderText("e.g. ctrl+shift+tab+m")
         self._hotkey_edit.setAccessibleName("Microphone Mute Hotkey")
         self._hotkey_edit.textChanged.connect(self._on_hotkey_changed)

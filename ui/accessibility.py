@@ -11,6 +11,33 @@ if TYPE_CHECKING:
 
 
 _speaker = None
+_screen_reader_enabled = False
+
+
+def is_screen_reader_enabled() -> bool:
+    if _screen_reader_enabled:
+        return True
+    try:
+        pv = wintypes.BOOL()
+        if ctypes.windll.user32.SystemParametersInfoW(70, 0, byref(pv), 0):
+            if bool(pv.value):
+                return True
+    except Exception:
+        pass
+    try:
+        spk = _get_speaker()
+        if spk is not None:
+            for out in getattr(spk, "outputs", []):
+                if getattr(out, "name", "").lower() != "sapi5" and getattr(out, "is_active", lambda: False)():
+                    return True
+    except Exception:
+        pass
+    return False
+
+
+def set_screen_reader_enabled(enabled: bool) -> None:
+    global _screen_reader_enabled
+    _screen_reader_enabled = bool(enabled)
 
 
 def _get_speaker():
@@ -26,7 +53,7 @@ def _get_speaker():
 
 def announce(text: str, widget: QWidget | None = None) -> None:
     """Announce text immediately to the screen reader in English."""
-    if not text:
+    if not text or not is_screen_reader_enabled():
         return
 
     # 1. Direct screen reader speech engine (NVDA, JAWS, Narrator/SAPI)
@@ -125,6 +152,7 @@ class AccessibilityManager(QObject):
         self._screen_reader_mode = bool(
             bridge.get("ui", "accessibility", "screen_reader_mode", default=False)
         )
+        set_screen_reader_enabled(self._screen_reader_mode)
         self._show_focus_indicator = bool(
             bridge.get("ui", "accessibility", "show_focus_indicator", default=False)
         )
@@ -215,6 +243,7 @@ class AccessibilityManager(QObject):
             self.accessibility_changed.emit()
         elif path == "ui.accessibility.screen_reader_mode":
             self._screen_reader_mode = bool(value)
+            set_screen_reader_enabled(self._screen_reader_mode)
             self.accessibility_changed.emit()
         elif path == "ui.accessibility.show_focus_indicator":
             self._show_focus_indicator = bool(value)
@@ -227,5 +256,6 @@ class AccessibilityManager(QObject):
                 self._verbose_descriptions = bool(acc.get("verbose_descriptions", False))
                 self._high_contrast_focus = bool(acc.get("high_contrast_focus", True))
                 self._screen_reader_mode = bool(acc.get("screen_reader_mode", False))
+                set_screen_reader_enabled(self._screen_reader_mode)
                 self._show_focus_indicator = bool(acc.get("show_focus_indicator", False))
                 self.accessibility_changed.emit()
