@@ -19,9 +19,16 @@ from utils.resampler import StreamingResampler
 class AudioEngine:
     """Owns audio transport; DSP remains isolated in :class:`DSPPipeline`."""
 
-    def __init__(self, stream_config: dict, config, background_audio: BackgroundAudioController | None = None) -> None:
+    def __init__(
+        self,
+        stream_config: dict,
+        config,
+        background_audio: BackgroundAudioController | None = None,
+        vst3_manager=None,
+    ) -> None:
         self._logger = get_logger(__name__)
         self._config = config
+        self._vst3_manager = vst3_manager
         self.input_channels, self.output_channels = stream_config["in_channels"], stream_config["out_channels"]
         self.channels = min(self.input_channels, self.output_channels)
         self.input_rate, self.output_rate = float(stream_config["input_rate"]), float(stream_config["output_rate"])
@@ -40,10 +47,19 @@ class AudioEngine:
         self._raw_input_gain_ramp = np.empty((self._frame_samples,), dtype=np.float32)
         self._input_gain_ramp = np.empty((self._frame_samples,), dtype=np.float32)
         # Each channel has independent RNNoise state; each pipeline remains an extensible chain.
-        self._pipelines = [DSPPipeline.create_standard(
-            1, self._target_rate, self._frame_samples, config,
-            RNNoiseFilter(self._frame_samples, config.get("dsp", "rnnoise_enabled"))
-        ) for _ in range(max(1, self.channels))]
+        self._pipelines = [
+            DSPPipeline.create_standard(
+                1,
+                self._target_rate,
+                self._frame_samples,
+                config,
+                RNNoiseFilter(self._frame_samples, config.get("dsp", "rnnoise_enabled")),
+                vst3_filter=self._vst3_manager.create_filter(channel=ch, frame_samples=self._frame_samples, sample_rate=self._target_rate)
+                if self._vst3_manager
+                else None,
+            )
+            for ch in range(max(1, self.channels))
+        ]
         self._device_manager = AudioDeviceManager(config)
         self._sidetone_monitor = SidetoneMonitor(self._device_manager, config)
         self._owns_background_audio = (background_audio is None)

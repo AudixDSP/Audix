@@ -273,12 +273,9 @@ class ParamSlider(QWidget):
             pct = value * 100.0
             text = f"{pct:.{self._display_decimals}f}"
             self._value_box.setText(text)
-            self._slider.setAccessibleDescription(f"{text}%")
         else:
             text = f"{value:.{self._decimals}f}"
             self._value_box.setText(text)
-            unit = f" {self._suffix.strip()}" if self._suffix.strip() else ""
-            self._slider.setAccessibleDescription(f"{text}{unit}")
         return text
 
     def _parse_input_text(self, text: str) -> float | None:

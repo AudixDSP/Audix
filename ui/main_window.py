@@ -30,6 +30,7 @@ from core.background_audio import BackgroundAudioController
 from core.device_mgr import AudioDeviceManager
 from core.device_monitor import InputDeviceMonitor
 from core.engine import AudioEngine
+from core.vst3_manager import VST3Manager
 from ui.accessibility import AccessibilityManager, announce
 from ui.config_bridge import ConfigBridge
 from ui.hotkey_manager import HotkeyManager
@@ -40,6 +41,7 @@ from ui.widgets.dsp_rack import DSPCore
 from ui.widgets.media_player import MediaPlayerPanel
 from ui.widgets.settings import SettingsDialog, SettingsPanel
 from ui.widgets.sidebar import RoutingSidebar
+from ui.widgets.vst3_panel import VST3Panel
 from utils.config import ConfigManager
 
 
@@ -79,6 +81,9 @@ class AudixMainWindow(QMainWindow):
         self._pre_mute_gain = float(self._bridge.get("engine", "input_gain", default=1.0))
         if self._pre_mute_gain <= 0.0:
             self._pre_mute_gain = 1.0
+
+        # Persistent VST3 Rack & Plugin Manager
+        self._vst3_manager = VST3Manager(self._config)
 
         # Engine / stream lifecycle state
         self._engine: AudioEngine | None = None
@@ -184,19 +189,28 @@ class AudixMainWindow(QMainWindow):
         self._sidebar.bus_selected.connect(self._on_bus_selected)
         content.addWidget(self._sidebar)
 
-        # 2. Stacked Content Views (0: DSP Rack, 1: Media Player, 2: Settings)
+        # 2. Stacked Content Views (0: DSP Rack, 1: VST3 Host, 2: Media Player, 3: Settings)
         self._stack = AnimatedStackedWidget()
         self._stack.setObjectName("ContentStack")
 
         # Page 0: DSP Core (contains Input/Output settings cards & filter chain)
-        self._rack = DSPCore(self._bridge, self._dm)
+        self._rack = DSPCore(
+            self._bridge,
+            self._dm,
+            vst3_manager=self._vst3_manager,
+            on_open_vst3=lambda: self._sidebar.select_page(1),
+        )
         self._stack.addWidget(self._rack)
 
-        # Page 1: Media Player Panel
+        # Page 1: VST3 Host Panel
+        self._vst3_panel = VST3Panel(self._bridge, self._vst3_manager)
+        self._stack.addWidget(self._vst3_panel)
+
+        # Page 2: Media Player Panel
         self._media_player = MediaPlayerPanel(self._bridge, self._bg_audio)
         self._stack.addWidget(self._media_player)
 
-        # Page 2: Settings Panel
+        # Page 3: Settings Panel
         self._settings_panel = SettingsPanel(self._bridge, self._dm)
         self._stack.addWidget(self._settings_panel)
 
@@ -304,11 +318,11 @@ class AudixMainWindow(QMainWindow):
             self.showNormal()
             self.activateWindow()
             self.raise_()
-        self._sidebar.select_page(2)
+        self._sidebar.select_page(3)
         if hasattr(self._stack, "slide_to_index"):
-            self._stack.slide_to_index(2)
+            self._stack.slide_to_index(3)
         else:
-            self._stack.setCurrentIndex(2)
+            self._stack.setCurrentIndex(3)
 
     # ── Theming & Config Changes ──────────────────────────────────────
 
@@ -387,8 +401,13 @@ class AudixMainWindow(QMainWindow):
             frame_ms = self._config.get("audio", "frame_ms")
             sc = self._dm.get_stream_config(input_dev, output_dev, frame_ms)
 
-            # Pass the persistent BackgroundAudioController to the engine
-            self._engine = AudioEngine(sc, self._config, background_audio=self._bg_audio)
+            # Pass the persistent BackgroundAudioController and VST3Manager to the engine
+            self._engine = AudioEngine(
+                sc,
+                self._config,
+                background_audio=self._bg_audio,
+                vst3_manager=self.__dict__.get("_vst3_manager", None),
+            )
 
             if self._config.get("sidetone", "enabled"):
                 self._engine.sidetone_monitor.enable(self._config.get("sidetone", "device_index"))
@@ -508,6 +527,8 @@ class AudixMainWindow(QMainWindow):
             self._hotkey_manager.close()
         self._stop_engine()
         self._bg_audio.close()
+        if "_vst3_manager" in self.__dict__ and self._vst3_manager:
+            self._vst3_manager.close_plugin_editor()
         if self._tray_manager:
             self._tray_manager.close()
         self._config.close()

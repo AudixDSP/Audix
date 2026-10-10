@@ -76,6 +76,7 @@ Audio data propagates sequentially through a unidirectional processing pipeline:
   ├── Transient Removal
   ├── Voice Activity Detection & Smart Noise Gate
   ├── Deep Noise Suppression
+  ├── VST3 Plugin Host Rack
   ├── De-Esser / Equalization
   ├── Automatic Gain Control (AGC)
   ├── Dynamic Range Compressor

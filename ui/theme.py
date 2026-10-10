@@ -346,6 +346,21 @@ QToolButton#ChevronButton:focus {
     border-color: rgba(46, 160, 67, 0.45);
 }
 
+#VST3Card {
+    background-color: #161b22;
+    border: 1px solid #30363d;
+    border-radius: 8px;
+}
+
+#VST3Card:hover {
+    border-color: #484f58;
+}
+
+#VST3Card[active="true"] {
+    border-left: 3px solid #e94560;
+    border-color: rgba(233, 69, 96, 0.45);
+}
+
 #CardHeader {
     background-color: transparent;
     border: 2px solid transparent;
@@ -925,6 +940,21 @@ QToolButton#ChevronButton:focus {
 #FilterCard[active="true"] {
     border-left: 3px solid #1f883d;
     border-color: rgba(31, 136, 61, 0.45);
+}
+
+#VST3Card {
+    background-color: #ffffff;
+    border: 1px solid #d0d7de;
+    border-radius: 8px;
+}
+
+#VST3Card:hover {
+    border-color: #8c959f;
+}
+
+#VST3Card[active="true"] {
+    border-left: 3px solid #e94560;
+    border-color: rgba(233, 69, 96, 0.45);
 }
 
 #CardHeader {

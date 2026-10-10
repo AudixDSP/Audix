@@ -16,6 +16,7 @@ from ui.widgets.filter_cards import (
     NoiseGateCard,
     RNNoiseCard,
     TransientRemovalCard,
+    VST3HostCard,
 )
 
 
@@ -34,6 +35,7 @@ class DSPCore(QScrollArea):
         TransientRemovalCard,
         NoiseGateCard,
         RNNoiseCard,
+        VST3HostCard,
         DeEsserCard,
         AGCCard,
         CompressorCard,
@@ -45,6 +47,8 @@ class DSPCore(QScrollArea):
         bridge: ConfigBridge,
         device_manager: AudioDeviceManager | None = None,
         parent: QWidget | None = None,
+        vst3_manager=None,
+        on_open_vst3=None,
     ) -> None:
         super().__init__(parent)
         self.setObjectName("DSPCore")
@@ -68,12 +72,23 @@ class DSPCore(QScrollArea):
             layout.addWidget(self._device_settings)
 
         # ── 2. Filter Cards Chain ──────────────────────────────────────
-        self._cards = [cls(bridge) for cls in self._CARD_CLASSES]
-        for card in self._cards:
+        self._cards = []
+        for cls in self._CARD_CLASSES:
+            if cls is VST3HostCard:
+                card = cls(bridge, vst3_manager=vst3_manager, on_open_vst3=on_open_vst3)
+            else:
+                card = cls(bridge)
+            self._cards.append(card)
             layout.addWidget(card)
 
         layout.addStretch()
         self.setWidget(container)
+
+    def set_vst3_manager(self, vst3_manager, on_open_vst3=None) -> None:
+        """Inject or update VST3Manager reference on the embedded VST3HostCard."""
+        for card in self._cards:
+            if isinstance(card, VST3HostCard):
+                card.set_vst3_manager(vst3_manager, on_open_vst3)
 
     @property
     def device_settings(self) -> DeviceSettingsPanel | None:

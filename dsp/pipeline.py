@@ -4,7 +4,16 @@ from __future__ import annotations
 import numpy as np
 
 from dsp.base_filter import BaseFilter
-from dsp.filters import AutoGainControl, Compressor, DeEsser, HighPassFilter, SmartNoiseGate, SoftLimiter, TransientRemoval
+from dsp.filters import (
+    AutoGainControl,
+    Compressor,
+    DeEsser,
+    HighPassFilter,
+    SmartNoiseGate,
+    SoftLimiter,
+    TransientRemoval,
+    VST3HostFilter,
+)
 
 
 class DSPPipeline:
@@ -17,16 +26,29 @@ class DSPPipeline:
         self.vad_threshold = vad_threshold
 
     @classmethod
-    def create_standard(cls, channels: int, sample_rate: int, frame_samples: int, config, rnnoise: BaseFilter) -> "DSPPipeline":
+    def create_standard(
+        cls,
+        channels: int,
+        sample_rate: int,
+        frame_samples: int,
+        config,
+        rnnoise: BaseFilter,
+        vst3_filter: BaseFilter | None = None,
+    ) -> "DSPPipeline":
         """Create the fixed post-mixer chain; RNNoise stays in its existing slot."""
         def settings(name: str):
-            return config.get("dsp", name)
+            return config.get("dsp", name) if config else {}
+
+        if vst3_filter is None:
+            vst3_settings = settings("vst3") if config else {}
+            vst3_filter = VST3HostFilter(frame_samples, channels, sample_rate, vst3_settings)
 
         filters: list[BaseFilter] = [
             HighPassFilter(frame_samples, channels, sample_rate, settings("highpass")),
             TransientRemoval(frame_samples, channels, sample_rate, settings("transient_removal")),
             SmartNoiseGate(frame_samples, channels, sample_rate, settings("noise_gate")),
             rnnoise,
+            vst3_filter,
             DeEsser(frame_samples, channels, sample_rate, settings("deesser")),
             AutoGainControl(frame_samples, channels, sample_rate, settings("agc")),
             Compressor(frame_samples, channels, sample_rate, settings("compressor")),

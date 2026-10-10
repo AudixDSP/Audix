@@ -89,7 +89,7 @@ class ConfigManager:
             try:
                 preset_data = preset_mgr.load_preset(active_preset)
                 if "dsp" in preset_data:
-                    settings["dsp"] = copy.deepcopy(preset_data["dsp"])
+                    settings["dsp"] = _merge(settings["dsp"], preset_data["dsp"])
                 if "engine" in preset_data:
                     for k, v in preset_data["engine"].items():
                         settings["engine"][k] = v
@@ -144,6 +144,8 @@ class ConfigManager:
         with self._lock:
             target = self._settings
             for key in keys[:-1]:
+                if key not in target or not isinstance(target[key], dict):
+                    target[key] = {}
                 target = target[key]
             target[keys[-1]] = value
             snapshot = copy.deepcopy(self._settings)

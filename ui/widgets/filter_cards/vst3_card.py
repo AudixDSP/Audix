@@ -1,0 +1,181 @@
+"""VST3 Plugin Rack card for the main DSP Core view (Windows 11-style accordion)."""
+from __future__ import annotations
+
+from typing import Any, Callable
+
+import qtawesome as qta
+from PyQt6.QtCore import QSize, Qt
+from PyQt6.QtGui import QCursor
+from PyQt6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget
+
+from core.vst3_manager import VST3Manager
+from ui.accessibility import announce
+from ui.config_bridge import ConfigBridge
+from ui.widgets.base_filter_card import BaseFilterCard
+from ui.widgets.param_slider import ParamSlider
+
+
+class VST3HostCard(BaseFilterCard):
+    """Main DSP Core card for VST3 effects rack: Master Bypass, active count, and fast navigation."""
+
+    def __init__(
+        self,
+        bridge: ConfigBridge,
+        parent: QWidget | None = None,
+        vst3_manager: VST3Manager | None = None,
+        on_open_vst3: Callable[[], None] | None = None,
+        initially_expanded: bool = False,
+    ) -> None:
+        self._vst3_manager = vst3_manager
+        self._on_open_vst3 = on_open_vst3
+
+        super().__init__(
+            bridge,
+            "VST3 Effects Rack",
+            "dsp.vst3",
+            description="Custom plugin effects",
+            parent=parent,
+            initially_expanded=initially_expanded,
+            enable_config_key="dsp.vst3.enabled",
+        )
+
+        # ── Status and Summary Row in Card Body ───────────────────────
+        status_box = QHBoxLayout()
+        status_box.setSpacing(8)
+
+        self._status_icon = QLabel()
+        self._status_icon.setFixedSize(16, 16)
+        status_box.addWidget(self._status_icon)
+
+        self._status_label = QLabel()
+        self._status_label.setStyleSheet("font-size: 12px; font-weight: 600;")
+        status_box.addWidget(self._status_label)
+        status_box.addStretch()
+
+        self._body_layout.addLayout(status_box)
+
+        # ── Master Dry / Wet Slider ───────────────────────────────────
+        self._dry_wet_slider = ParamSlider(
+            "Blend",
+            0.0,
+            1.0,
+            default=1.0,
+            step=0.01,
+            suffix="%",
+            decimals=2,
+            parent=self._body,
+            display_as_percent=True,
+        )
+        self._dry_wet_slider.value_changed.connect(self._on_dry_wet_changed)
+        self._body_layout.addWidget(self._dry_wet_slider)
+        self._sliders["dry_wet"] = self._dry_wet_slider
+
+        # ── Quick Navigation Action Row ───────────────────────────────
+        nav_row = QHBoxLayout()
+        nav_row.setContentsMargins(0, 4, 0, 0)
+        nav_row.setSpacing(8)
+
+        self._manage_btn = QPushButton("  Manage VST3 Rack")
+        self._open_btn = self._manage_btn
+        self._manage_btn.setObjectName("SettingsPrimaryButton")
+        self._manage_btn.setIcon(qta.icon("fa5s.sliders-h", color="#ffffff"))
+        self._manage_btn.setIconSize(QSize(12, 12))
+        self._manage_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self._manage_btn.setAccessibleName("Manage VST3 Rack")
+        self._manage_btn.clicked.connect(self._navigate_to_vst3_rack)
+        nav_row.addWidget(self._manage_btn)
+        nav_row.addStretch()
+
+        self._body_layout.addLayout(nav_row)
+
+        # Manager change subscriptions
+        if self._vst3_manager:
+            self._vst3_manager.subscribe_changes(self._on_manager_changed)
+
+        self._refresh_status()
+
+    def set_vst3_manager(
+        self,
+        vst3_manager: VST3Manager | None,
+        on_open_vst3: Callable[[], None] | None = None,
+    ) -> None:
+        """Update or inject the VST3Manager reference post-construction."""
+        if self._vst3_manager and self._vst3_manager is not vst3_manager:
+            self._vst3_manager.unsubscribe_changes(self._on_manager_changed)
+        self._vst3_manager = vst3_manager
+        if on_open_vst3 is not None:
+            self._on_open_vst3 = on_open_vst3
+        if self._vst3_manager:
+            self._vst3_manager.subscribe_changes(self._on_manager_changed)
+        self._refresh_status()
+
+    def _on_toggle(self, enabled: bool) -> None:
+        """Handle master enable/bypass toggle."""
+        super()._on_toggle(enabled)
+        if self._vst3_manager:
+            self._vst3_manager.set_master_enabled(enabled)
+        self._refresh_status()
+
+    def _on_dry_wet_changed(self, value: float) -> None:
+        self._bridge.set("dsp.vst3.dry_wet", value)
+        if self._vst3_manager:
+            self._vst3_manager.set_master_dry_wet(value)
+
+    def _on_manager_changed(self) -> None:
+        self._refresh_status()
+
+    def _refresh_status(self) -> None:
+        """Update the visual status badge, plugin count, and icon."""
+        master_enabled = bool(self._bridge.get("dsp", "vst3", "enabled", default=False))
+        if self._vst3_manager:
+            master_enabled = self._vst3_manager.master_enabled
+            items = self._vst3_manager.items
+            total = len(items)
+            active = len([p for p in items if p.enabled])
+        else:
+            total = 0
+            active = 0
+
+        self._toggle.set_checked_no_signal(master_enabled)
+        initial_dw = float(self._bridge.get("dsp", "vst3", "dry_wet", default=1.0))
+        self._dry_wet_slider.set_value(initial_dw)
+
+        if not master_enabled:
+            self._status_icon.setPixmap(qta.icon("fa5s.pause-circle", color="#8b949e").pixmap(14, 14))
+            self._status_label.setText(f"Bypassed ({total} plugin{'s' if total != 1 else ''} loaded)")
+            self._status_label.setStyleSheet("color: #8b949e; font-size: 12px; font-weight: 600;")
+        elif total == 0:
+            self._status_icon.setPixmap(qta.icon("fa5s.circle", color="#484f58").pixmap(12, 12))
+            self._status_label.setText("No plugins loaded in rack")
+            self._status_label.setStyleSheet("color: #8b949e; font-size: 12px; font-weight: 600;")
+        else:
+            self._status_icon.setPixmap(qta.icon("fa5s.check-circle", color="#2ea043").pixmap(14, 14))
+            self._status_label.setText(f"Active ({active} of {total} plugin{'s' if total != 1 else ''} processing)")
+            self._status_label.setStyleSheet("color: #2ea043; font-size: 12px; font-weight: 600;")
+
+    def _navigate_to_vst3_rack(self) -> None:
+        """Switch directly to the VST3 Host page in the sidebar and stack."""
+        announce("Navigating to VST3 Host tab")
+        if self._on_open_vst3:
+            self._on_open_vst3()
+            return
+
+        # Fallback: navigate via top-level window sidebar if available
+        win = self.window()
+        if hasattr(win, "_sidebar") and hasattr(win._sidebar, "select_page"):
+            win._sidebar.select_page(1)
+        elif hasattr(win, "_stack") and hasattr(win._stack, "slide_to_index"):
+            win._stack.slide_to_index(1)
+
+    def _on_config_changed(self, path: str, value: Any) -> None:
+        super()._on_config_changed(path, value)
+        if path in ("dsp.vst3.enabled", "dsp.vst3.dry_wet", "dsp.vst3", ""):
+            self._refresh_status()
+
+    def get_focusable_options(self) -> list[QWidget]:
+        options = []
+        if hasattr(self, "_dry_wet_slider") and self._dry_wet_slider.isVisible():
+            options.append(self._dry_wet_slider.slider_widget)
+        if hasattr(self, "_manage_btn") and self._manage_btn.isVisible():
+            options.append(self._manage_btn)
+        return options

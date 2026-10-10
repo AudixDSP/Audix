@@ -8,5 +8,17 @@ from .highpass import HighPassFilter
 from .limiter import SoftLimiter
 from .noise_gate import SmartNoiseGate
 from .transient_removal import TransientRemoval
+from .vst3_host import VST3HostFilter, VST3PluginInstance
 
-__all__ = ["RNNoiseFilter", "HighPassFilter", "TransientRemoval", "SmartNoiseGate", "DeEsser", "Compressor", "AutoGainControl", "SoftLimiter"]
+__all__ = [
+    "RNNoiseFilter",
+    "HighPassFilter",
+    "TransientRemoval",
+    "SmartNoiseGate",
+    "DeEsser",
+    "Compressor",
+    "AutoGainControl",
+    "SoftLimiter",
+    "VST3HostFilter",
+    "VST3PluginInstance",
+]
