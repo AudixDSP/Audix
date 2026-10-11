@@ -23,6 +23,7 @@ from dsp.filters.ir_convolution import (
     get_user_ir_profiles_dir,
     list_available_ir_profiles,
     resolve_ir_path,
+    validate_ir_file,
 )
 from ui.accessibility import install_combo_navigation_filter
 from ui.config_bridge import ConfigBridge
@@ -76,6 +77,11 @@ class IRConvolutionCard(BaseFilterCard):
         profile_row.addWidget(self._manage_btn)
 
         self._body_layout.addLayout(profile_row)
+
+        self._status_label = QLabel(self._body)
+        self._status_label.setStyleSheet("color: #8b949e; font-size: 11px;")
+        self._status_label.setVisible(False)
+        self._body_layout.addWidget(self._status_label)
 
         # ── Mix Slider (Dry / Wet 0% - 100%) ───────────────────────────
         # Dynamically fetch backend/core configured default via bridge
@@ -157,6 +163,39 @@ class IRConvolutionCard(BaseFilterCard):
         self._profile_combo.setCurrentIndex(selected_idx)
         self._profile_combo.blockSignals(False)
         self._updating_controls = False
+        self._update_status_ui(current_file)
+
+    def _update_status_ui(self, current_file: str) -> None:
+        """Update status line and tooltip based on selected IR profile state."""
+        if not hasattr(self, "_status_label"):
+            return
+
+        if not current_file:
+            self._status_label.setText("No IR profile selected (bypassed)")
+            self._status_label.setStyleSheet("color: #8b949e; font-size: 11px;")
+            self._status_label.setVisible(True)
+            self._profile_combo.setToolTip("No impulse response selected")
+            return
+
+        resolved = resolve_ir_path(current_file)
+        if resolved is None or not resolved.is_file():
+            self._status_label.setText("Error: IR file not found")
+            self._status_label.setStyleSheet("color: #f85149; font-size: 11px;")
+            self._status_label.setVisible(True)
+            self._profile_combo.setToolTip(f"IR file not found: {current_file}")
+            return
+
+        valid, err_msg = validate_ir_file(resolved)
+        if not valid:
+            self._status_label.setText(f"Error: {err_msg}")
+            self._status_label.setStyleSheet("color: #f85149; font-size: 11px;")
+            self._status_label.setVisible(True)
+            self._profile_combo.setToolTip(f"Invalid IR: {err_msg}")
+            return
+
+        self._status_label.setText("")
+        self._status_label.setVisible(False)
+        self._profile_combo.setToolTip(f"Active IR: {resolved.name}")
 
     def _on_combo_index_changed(self, index: int) -> None:
         if self._updating_controls or index < 0:

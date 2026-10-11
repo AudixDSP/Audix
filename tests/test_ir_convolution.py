@@ -384,6 +384,58 @@ class TestIRConvolutionFilter(unittest.TestCase):
         expected_offline = np.convolve(full_signal, ir_norm)[: len(full_signal)]
         np.testing.assert_allclose(streaming_out, expected_offline, atol=1e-4)
 
+    def test_status_and_last_error_lifecycle(self):
+        """Verify status property states (disabled, no_ir, ready, error) and last_error."""
+        # 1. Disabled
+        flt = IRConvolutionFilter(
+            480, 1, 48000,
+            settings={"enabled": False, "mix": 1.0, "ir_file": self.test_wav_name}
+        )
+        self.assertEqual(flt.status, "disabled")
+        self.assertIsNone(flt.last_error)
+
+        # 2. Enabled but no IR file
+        flt.configure("dsp.ir_convolution.enabled", True)
+        flt.configure("dsp.ir_convolution.ir_file", "")
+        self.assertEqual(flt.status, "no_ir")
+        self.assertIsNone(flt.last_error)
+
+        # 3. Ready
+        flt.configure("dsp.ir_convolution.ir_file", self.test_wav_name)
+        self.assertEqual(flt.status, "ready")
+        self.assertIsNone(flt.last_error)
+
+        # 4. Missing file -> error
+        flt.configure("dsp.ir_convolution.ir_file", "totally_missing_ir.wav")
+        self.assertEqual(flt.status, "error")
+        self.assertIsNotNone(flt.last_error)
+        self.assertIn("not found or invalid", flt.last_error)
+
+    def test_audio_thread_runtime_error_fallback(self):
+        """Verify audio thread falls back to dry copy on process exception without throwing."""
+        from unittest.mock import MagicMock
+        flt = IRConvolutionFilter(
+            480, 1, 48000,
+            settings={"enabled": True, "mix": 1.0, "ir_file": self.test_wav_name}
+        )
+        self.assertEqual(flt.status, "ready")
+
+        # Mock pedalboard convolution process to raise RuntimeError
+        mock_conv = MagicMock()
+        mock_conv.process.side_effect = RuntimeError("JUCE internal crash")
+        from dsp.filters.ir_convolution import _IRAsset
+        flt._asset = _IRAsset(conv=mock_conv, wet_gain=1.0, loaded_file="mock.wav", error=None)
+
+        rng = np.random.RandomState(42)
+        frame = rng.randn(480).astype(np.float32)
+        frame_copy = frame.copy()
+
+        # Should fall back safely to dry frame
+        out, vad = flt.process(frame)
+        np.testing.assert_array_equal(out, frame_copy)
+        self.assertEqual(flt.status, "error")
+        self.assertIn("JUCE internal crash", flt.last_error or "")
+
 
 
 class TestIRAssetDiscoveryAndResolution(unittest.TestCase):
