@@ -291,6 +291,16 @@ class VST3Panel(QWidget):
         self._add_btn.clicked.connect(self._on_add_plugin_clicked)
         action_row.addWidget(self._add_btn)
 
+        # Manage Library Button
+        self._manage_btn = QPushButton("  Manage Library")
+        self._manage_btn.setObjectName("SettingsButton")
+        self._manage_btn.setIcon(qta.icon("fa5s.sliders-h", color="#e6edf3"))
+        self._manage_btn.setIconSize(QSize(13, 13))
+        self._manage_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self._manage_btn.setAccessibleName("Manage VST3 library")
+        self._manage_btn.clicked.connect(self._on_manage_library_clicked)
+        action_row.addWidget(self._manage_btn)
+
         # Scan System Button
         self._scan_btn = QPushButton("  Scan System")
         self._scan_btn.setObjectName("SettingsButton")
@@ -390,16 +400,39 @@ class VST3Panel(QWidget):
     def _on_master_dry_wet_changed(self, value: float) -> None:
         self._manager.set_master_dry_wet(value)
 
+    def _on_manage_library_clicked(self) -> None:
+        """Open the VST3 Manager modal dialog to import, rename, delete, and add plugins."""
+        from ui.widgets.vst3_dialog import VST3ManagerDialog
+
+        dlg = VST3ManagerDialog(self._manager, self._bridge, parent=self)
+        dlg.exec()
+
     def _on_add_plugin_clicked(self) -> None:
         """Open file dialog to pick a .vst3 file or bundle directory."""
+        user_dir = self._manager.get_user_vst3_dir(create=True)
+        start_dir = str(user_dir) if user_dir.is_dir() else ""
         path, _ = QFileDialog.getOpenFileName(
             self,
             "Select VST3 Plugin",
-            "",
+            start_dir,
             "VST3 Plugins (*.vst3);;All Files (*.*)",
         )
         if not path:
             return
+
+        source_path = Path(path).resolve()
+        valid, err = self._manager.validate_vst3_path(source_path)
+        if not valid:
+            QMessageBox.critical(self, "Invalid VST3 Plugin", f"The selected file is not a valid VST3 plugin:\n\n{err}")
+            return
+
+        # If external plugin, import a managed copy into user VST3 storage so Audix owns its copy
+        if not self._manager.is_user_vst3(source_path) and not self._manager.is_bundled_vst3(source_path):
+            try:
+                imported_path = self._manager.import_vst3(source_path, overwrite=True)
+                path = str(imported_path)
+            except Exception:
+                pass
 
         self._load_path(path)
 

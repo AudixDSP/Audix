@@ -15,11 +15,16 @@ from core.vst3_manager import (
     VST3Item,
     VST3Manager,
     delete_user_vst3,
+    get_bundled_vst3_dir,
     get_user_vst3_dir,
     get_vst3_search_paths,
     import_vst3,
+    is_bundled_vst3,
     is_user_vst3,
+    list_available_vst3_plugins,
+    rename_user_vst3,
     resolve_vst3_path,
+    sanitize_vst3_name,
     validate_vst3_path,
 )
 from utils.config import ConfigManager
@@ -332,6 +337,89 @@ class TestVST3Manager(unittest.TestCase):
 
                     self.assertTrue(delete_user_vst3("BundlePlugin.vst3"))
                     self.assertFalse(dest_bundle.exists())
+
+    def test_get_bundled_vst3_dir_and_is_bundled(self) -> None:
+        bundled = get_bundled_vst3_dir()
+        self.assertIsInstance(bundled, Path)
+        self.assertTrue(bundled.name.endswith("vst3"))
+
+        with tempfile.TemporaryDirectory() as bundled_tmp:
+            bundled_dir = Path(bundled_tmp)
+            with patch("core.vst3_manager.get_bundled_vst3_dir", return_value=bundled_dir), \
+                 patch("core.vst3_manager.get_vst3_search_paths", return_value=[bundled_dir]):
+                test_file = bundled_dir / "FactoryChorus.vst3"
+                test_file.touch()
+                self.assertTrue(is_bundled_vst3(test_file))
+                self.assertTrue(is_bundled_vst3("FactoryChorus.vst3"))
+                self.assertFalse(is_user_vst3(test_file))
+
+    def test_sanitize_vst3_name(self) -> None:
+        self.assertEqual(sanitize_vst3_name('My:Cool/Plugin*Name?'), "MyCoolPluginName")
+        self.assertEqual(sanitize_vst3_name('   Extra   Spaces   '), "Extra Spaces")
+        self.assertEqual(sanitize_vst3_name(''), "Untitled Plugin")
+        self.assertEqual(sanitize_vst3_name(':::***???'), "Untitled Plugin")
+
+    def test_rename_user_vst3(self) -> None:
+        with tempfile.TemporaryDirectory() as user_tmp:
+            user_dir = Path(user_tmp)
+            with patch("core.vst3_manager.get_user_vst3_dir", return_value=user_dir), \
+                 patch("core.vst3_manager.get_vst3_search_paths", return_value=[user_dir]):
+                plugin_file = user_dir / "OldName.vst3"
+                plugin_file.write_text("vst3_data")
+
+                renamed = rename_user_vst3(plugin_file, "NewName")
+                self.assertEqual(renamed.name, "NewName.vst3")
+                self.assertTrue(renamed.exists())
+                self.assertFalse(plugin_file.exists())
+
+                # Cannot rename to existing name
+                collision = user_dir / "Another.vst3"
+                collision.write_text("data")
+                with self.assertRaises(FileExistsError):
+                    rename_user_vst3(renamed, "Another")
+
+                # Cannot rename non-user plugin
+                with tempfile.TemporaryDirectory() as ext_tmp:
+                    ext_file = Path(ext_tmp) / "External.vst3"
+                    ext_file.write_text("ext")
+                    with self.assertRaises(PermissionError):
+                        rename_user_vst3(ext_file, "RenamedExternal")
+
+    def test_list_available_vst3_plugins(self) -> None:
+        with tempfile.TemporaryDirectory() as user_tmp, \
+             tempfile.TemporaryDirectory() as bundled_tmp, \
+             tempfile.TemporaryDirectory() as sys_tmp:
+            u_dir = Path(user_tmp)
+            b_dir = Path(bundled_tmp)
+            s_dir = Path(sys_tmp)
+
+            (u_dir / "UserPlugin.vst3").touch()
+            (b_dir / "FactoryPlugin.vst3").touch()
+            (s_dir / "SystemPlugin.vst3").touch()
+
+            with patch("core.vst3_manager.get_user_vst3_dir", return_value=u_dir), \
+                 patch("core.vst3_manager.get_bundled_vst3_dir", return_value=b_dir), \
+                 patch("core.vst3_manager.get_vst3_search_paths", return_value=[u_dir, b_dir, s_dir]):
+
+                plugins = list_available_vst3_plugins()
+                names = [p["stem"] for p in plugins]
+                self.assertIn("UserPlugin", names)
+                self.assertIn("FactoryPlugin", names)
+                self.assertIn("SystemPlugin", names)
+
+                for p in plugins:
+                    if p["stem"] == "UserPlugin":
+                        self.assertTrue(p["is_user"])
+                        self.assertFalse(p["is_bundled"])
+                        self.assertFalse(p["is_system"])
+                    elif p["stem"] == "FactoryPlugin":
+                        self.assertFalse(p["is_user"])
+                        self.assertTrue(p["is_bundled"])
+                        self.assertFalse(p["is_system"])
+                    elif p["stem"] == "SystemPlugin":
+                        self.assertFalse(p["is_user"])
+                        self.assertFalse(p["is_bundled"])
+                        self.assertTrue(p["is_system"])
 
     def test_rack_persistence_in_config(self) -> None:
         dummy = DummyPlugin()

@@ -48,6 +48,18 @@ class VST3Item:
     has_editor: bool = False
 
 
+def get_bundled_vst3_dir() -> Path:
+    """Return the bundled read-only assets directory containing default VST3 plugins."""
+    from utils.config import bundled_root
+
+    return bundled_root() / "assets" / "vst3"
+
+
+def get_vst3_dir() -> Path:
+    """Return the read-only bundled directory containing VST3 plugins (side-effect free)."""
+    return get_bundled_vst3_dir()
+
+
 def get_user_vst3_dir(create: bool = False) -> Path:
     """Return the user-writable application VST3 plugins directory in app data.
 
@@ -63,8 +75,11 @@ def get_user_vst3_dir(create: bool = False) -> Path:
 
 
 def get_vst3_search_paths() -> list[Path]:
-    """Return search paths for VST3 plugins across user storage and standard OS locations."""
-    search_dirs: list[Path] = [get_user_vst3_dir(create=False)]
+    """Return search paths for VST3 plugins across user storage, bundled assets, and OS locations."""
+    search_dirs: list[Path] = [
+        get_user_vst3_dir(create=False),
+        get_bundled_vst3_dir(),
+    ]
     os_name = platform.system().lower()
 
     if os_name == "windows":
@@ -159,6 +174,15 @@ def validate_vst3_path(path_or_name: str | Path | None) -> tuple[bool, str | Non
     return True, None
 
 
+def sanitize_vst3_name(name: str) -> str:
+    """Strip illegal characters and normalize name for filesystem storage."""
+    import re
+
+    clean = re.sub(r'[\\/*?:"<>|]', "", name)
+    clean = re.sub(r"\s+", " ", clean).strip()
+    return clean if clean else "Untitled Plugin"
+
+
 def import_vst3(source_path: str | Path, overwrite: bool = False) -> Path:
     """Import a VST3 plugin file or bundle directory into the user VST3 storage directory."""
     src = Path(source_path)
@@ -168,8 +192,14 @@ def import_vst3(source_path: str | Path, overwrite: bool = False) -> Path:
     if src.suffix.lower() != ".vst3":
         raise ValueError(f"Source file must have .vst3 extension: {src.name}")
 
+    clean_stem = sanitize_vst3_name(src.stem)
+    dest_name = clean_stem + ".vst3"
+
     dest_dir = get_user_vst3_dir(create=True)
-    dest_path = dest_dir / src.name
+    dest_path = dest_dir / dest_name
+
+    if src.resolve() == dest_path.resolve():
+        return dest_path
 
     if dest_path.exists():
         if not overwrite:
@@ -202,6 +232,42 @@ def is_user_vst3(path_or_name: str | Path | None) -> bool:
         return False
 
 
+def is_bundled_vst3(path_or_name: str | Path | None) -> bool:
+    """Return True if path_or_name resolves to a plugin in the bundled assets directory."""
+    if not path_or_name:
+        return False
+    resolved = resolve_vst3_path(path_or_name)
+    if resolved is None:
+        return False
+    bundled_dir = get_bundled_vst3_dir().resolve()
+    try:
+        resolved.resolve().relative_to(bundled_dir)
+        return True
+    except ValueError:
+        return False
+
+
+def rename_user_vst3(path_or_name: str | Path, new_name: str) -> Path:
+    """Rename a user-imported VST3 file or bundle in user storage."""
+    if not is_user_vst3(path_or_name):
+        raise PermissionError(f"Cannot rename non-user plugin: {path_or_name}")
+
+    resolved = resolve_vst3_path(path_or_name)
+    if resolved is None or not resolved.exists():
+        raise FileNotFoundError(f"Plugin file not found: {path_or_name}")
+
+    clean = sanitize_vst3_name(new_name)
+    if not clean.lower().endswith(".vst3"):
+        clean += ".vst3"
+
+    target = resolved.parent / clean
+    if target.exists() and target.resolve() != resolved.resolve():
+        raise FileExistsError(f"A plugin named '{clean}' already exists in user storage")
+
+    resolved.rename(target)
+    return target
+
+
 def delete_user_vst3(path_or_name: str | Path) -> bool:
     """Delete a user-managed VST3 file or bundle from user storage. Built-in/system plugins cannot be deleted."""
     if not is_user_vst3(path_or_name):
@@ -216,6 +282,37 @@ def delete_user_vst3(path_or_name: str | Path) -> bool:
     return True
 
 
+def list_available_vst3_plugins() -> list[dict[str, Any]]:
+    """Return metadata for all discovered VST3 plugins across user, bundled, and system paths.
+
+    Returns a list of dicts with keys:
+      'name': str,
+      'stem': str,
+      'path': Path,
+      'is_user': bool,
+      'is_bundled': bool,
+      'is_system': bool,
+    """
+    found_paths = VST3Manager.scan_standard_paths()
+    plugins: list[dict[str, Any]] = []
+
+    for p in found_paths:
+        stem = p.stem
+        user_owned = is_user_vst3(p)
+        bundled = is_bundled_vst3(p)
+        system_owned = not user_owned and not bundled
+
+        plugins.append({
+            "name": p.name,
+            "stem": stem,
+            "path": p,
+            "is_user": user_owned,
+            "is_bundled": bundled,
+            "is_system": system_owned,
+        })
+    return plugins
+
+
 class VST3Manager:
     """Manages VST3 plugin lifecycle, asynchronous loading, and filter synchronization.
 
@@ -226,13 +323,19 @@ class VST3Manager:
     - §10: Dependencies for optional VST3 hosting are resolved lazily on demand.
     """
 
+    get_bundled_vst3_dir = staticmethod(get_bundled_vst3_dir)
+    get_vst3_dir = staticmethod(get_vst3_dir)
     get_user_vst3_dir = staticmethod(get_user_vst3_dir)
     get_vst3_search_paths = staticmethod(get_vst3_search_paths)
     resolve_vst3_path = staticmethod(resolve_vst3_path)
     validate_vst3_path = staticmethod(validate_vst3_path)
     import_vst3 = staticmethod(import_vst3)
     is_user_vst3 = staticmethod(is_user_vst3)
+    is_bundled_vst3 = staticmethod(is_bundled_vst3)
+    sanitize_vst3_name = staticmethod(sanitize_vst3_name)
+    rename_user_vst3 = staticmethod(rename_user_vst3)
     delete_user_vst3 = staticmethod(delete_user_vst3)
+    list_available_vst3_plugins = staticmethod(list_available_vst3_plugins)
 
     def __init__(self, config=None) -> None:
         self._logger = get_logger(__name__)
