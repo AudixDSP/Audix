@@ -15,29 +15,29 @@ from PyQt6.QtWidgets import (
 from ui.accessibility import announce
 
 
-class ValueBox(QLineEdit):
-    """Editable numeric value box that strictly accepts numbers and supports Up/Down arrow tweaking."""
+class ValueBox(QLabel):
+    """Read-only parameter value readout badge beside the slider."""
+
+    editingFinished = pyqtSignal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
+        self.setObjectName("ParamValueReadout")
         fm = self.fontMetrics()
         min_w = fm.horizontalAdvance("-0000.00") + 16
         self.setMinimumWidth(min_w)
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         self.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
 
-        # Hide from accessibility tree so NVDA doesn't read text changes;
-        # slider value is announced explicitly via announce().
+        # Hide from accessibility tree so NVDA doesn't read redundant text changes;
+        # slider value is announced explicitly via the slider itself.
         self.setAccessibleName("")
         self.setAccessibleDescription("")
 
-        # Strictly allow numbers only (optional leading minus, digits, optional decimal point, digits)
-        regex = QRegularExpression(r"^-?\d*\.?\d*$")
-        self.setValidator(QRegularExpressionValidator(regex, self))
-
         self.setStyleSheet(
             """
-            QLineEdit {
+            QLabel#ParamValueReadout {
                 background-color: #161b22;
                 color: #e6edf3;
                 font-size: 12px;
@@ -46,29 +46,14 @@ class ValueBox(QLineEdit):
                 border-radius: 4px;
                 padding: 1px 4px;
             }
-            QLineEdit:hover {
-                border: 1px solid #8b949e;
-            }
-            QLineEdit:focus {
-                border: 1px solid #58a6ff;
-                background-color: #0d1117;
-                color: #ffffff;
-            }
             """
         )
 
-    def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802
-        if event.key() == Qt.Key.Key_Up:
-            parent = self.parentWidget()
-            if isinstance(parent, ParamSlider):
-                parent.step_up()
-                return
-        elif event.key() == Qt.Key.Key_Down:
-            parent = self.parentWidget()
-            if isinstance(parent, ParamSlider):
-                parent.step_down()
-                return
-        super().keyPressEvent(event)
+    def setReadOnly(self, _ro: bool) -> None:  # noqa: N802
+        pass
+
+    def wheelEvent(self, event) -> None:  # noqa: N802
+        event.ignore()
 
 
 class AccessibleSlider(QSlider):
@@ -107,16 +92,7 @@ class AccessibleSlider(QSlider):
         super().mouseDoubleClickEvent(event)
 
     def wheelEvent(self, event) -> None:  # noqa: N802
-        delta = event.angleDelta().y()
-        parent = self.parentWidget()
-        if isinstance(parent, ParamSlider):
-            if delta > 0:
-                parent.step_up()
-            elif delta < 0:
-                parent.step_down()
-            event.accept()
-            return
-        super().wheelEvent(event)
+        event.ignore()
 
 
 class ParamSlider(QWidget):
@@ -147,6 +123,9 @@ class ParamSlider(QWidget):
     """
 
     value_changed = pyqtSignal(float)
+
+    def wheelEvent(self, event) -> None:  # noqa: N802
+        event.ignore()
 
     def __init__(
         self,
@@ -227,11 +206,8 @@ class ParamSlider(QWidget):
 
         layout.addLayout(val_row)
 
-        QWidget.setTabOrder(self._slider, self._value_box)
-
         self._update_readout(default)
         self._slider.valueChanged.connect(self._on_slider_changed)
-        self._value_box.editingFinished.connect(self._on_text_edited)
 
     def setAccessibleName(self, name: str) -> None:  # noqa: N802
         super().setAccessibleName("")
@@ -342,7 +318,7 @@ class ParamSlider(QWidget):
 
     def set_value(self, value: float) -> None:
         """Set the slider position programmatically **without** emitting
-        ``value_changed`` (avoids circular config→widget→config loops)."""
+        ``value_changed`` (avoids circular config -> widget -> config loops)."""
         self._updating = True
         clamped = max(self._min, min(self._max, value))
         self._slider.setValue(int(round(clamped * self._scale)))

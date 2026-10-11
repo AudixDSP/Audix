@@ -35,7 +35,7 @@ from PyQt6.QtWidgets import (
 )
 
 from core.device_mgr import AudioDeviceManager
-from ui.accessibility import announce
+from ui.accessibility import announce, block_wheel_scroll, install_combo_navigation_filter
 from ui.config_bridge import ConfigBridge
 from ui.theme import THEME_AUTO, THEME_DARK, THEME_LIGHT, apply_theme
 
@@ -192,6 +192,7 @@ class SettingsPanel(QWidget):
 
         self._host_api_combo = QComboBox()
         self._host_api_combo.setAccessibleName("Host Audio API")
+        install_combo_navigation_filter(self._host_api_combo)
         self._populate_host_apis()
         self._host_api_combo.currentIndexChanged.connect(self._on_host_api_changed)
         driver_lay.addRow("Host Audio API:", self._host_api_combo)
@@ -201,6 +202,7 @@ class SettingsPanel(QWidget):
         self._failover_poll_spin.setSingleStep(100)
         self._failover_poll_spin.setSuffix(" ms")
         self._failover_poll_spin.setAccessibleName("Failover Poll Interval")
+        block_wheel_scroll(self._failover_poll_spin)
         self._failover_poll_spin.valueChanged.connect(self._on_failover_poll_changed)
         driver_lay.addRow("Failover Poll Interval:", self._failover_poll_spin)
 
@@ -214,6 +216,7 @@ class SettingsPanel(QWidget):
 
         self._queue_capacity_combo = QComboBox()
         self._queue_capacity_combo.setAccessibleName("Queue Buffer Capacity")
+        install_combo_navigation_filter(self._queue_capacity_combo)
         for cap in (16, 32, 64, 128, 256):
             self._queue_capacity_combo.addItem(f"{cap} frames ({cap * 10} ms)", cap)
         self._queue_capacity_combo.currentIndexChanged.connect(self._on_queue_capacity_changed)
@@ -221,6 +224,7 @@ class SettingsPanel(QWidget):
 
         self._resampler_combo = QComboBox()
         self._resampler_combo.setAccessibleName("Resampling Quality Mode")
+        install_combo_navigation_filter(self._resampler_combo)
         self._resampler_combo.addItem("Sinc Fastest (Balanced, recommended)", "sinc_fastest")
         self._resampler_combo.addItem("Sinc Medium (High quality)", "sinc_medium")
         self._resampler_combo.addItem("Sinc Best (Mastering quality, higher CPU)", "sinc_best")
@@ -231,6 +235,7 @@ class SettingsPanel(QWidget):
 
         self._stream_latency_combo = QComboBox()
         self._stream_latency_combo.setAccessibleName("Stream Latency Mode")
+        install_combo_navigation_filter(self._stream_latency_combo)
         self._stream_latency_combo.addItem("Low Latency (Interactive, default)", "low")
         self._stream_latency_combo.addItem("High Latency (Safe / High Buffer)", "high")
         self._stream_latency_combo.currentIndexChanged.connect(self._on_stream_latency_changed)
@@ -241,6 +246,7 @@ class SettingsPanel(QWidget):
         self._worker_timeout_spin.setSingleStep(10)
         self._worker_timeout_spin.setSuffix(" ms")
         self._worker_timeout_spin.setAccessibleName("Worker Poll Timeout")
+        block_wheel_scroll(self._worker_timeout_spin)
         self._worker_timeout_spin.valueChanged.connect(self._on_worker_timeout_changed)
         buffer_lay.addRow("Worker Poll Timeout:", self._worker_timeout_spin)
 
@@ -282,6 +288,7 @@ class SettingsPanel(QWidget):
 
         self._theme_combo = QComboBox()
         self._theme_combo.setAccessibleName("Theme Mode")
+        install_combo_navigation_filter(self._theme_combo)
         self._theme_combo.addItem("Auto (Sync with OS)", THEME_AUTO)
         self._theme_combo.addItem("Dark Mode (Default)", THEME_DARK)
         self._theme_combo.addItem("Light Mode", THEME_LIGHT)
@@ -347,6 +354,7 @@ class SettingsPanel(QWidget):
         self._shutdown_timeout_spin.setSingleStep(250)
         self._shutdown_timeout_spin.setSuffix(" ms")
         self._shutdown_timeout_spin.setAccessibleName("Shutdown Timeout")
+        block_wheel_scroll(self._shutdown_timeout_spin)
         self._shutdown_timeout_spin.valueChanged.connect(self._on_shutdown_timeout_changed)
         storage_lay.addRow("Shutdown Flush Timeout:", self._shutdown_timeout_spin)
 

@@ -63,7 +63,6 @@ class RNNoiseCard(BaseFilterCard):
         # Explicit sequential tab order
         QWidget.setTabOrder(self._toggle, self._vad_toggle)
         QWidget.setTabOrder(self._vad_toggle, self._vad_threshold.slider_widget)
-        QWidget.setTabOrder(self._vad_threshold.slider_widget, self._vad_threshold.value_box_widget)
 
         # Wiring
         self._vad_toggle.toggled_signal.connect(self._on_vad_toggle)

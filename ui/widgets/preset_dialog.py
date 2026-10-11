@@ -62,10 +62,6 @@ class PresetManagerDialog(QDialog):
 
         layout.addLayout(header_row)
 
-        desc_lbl = QLabel("Create, rename, or manage DSP configuration profiles.")
-        desc_lbl.setStyleSheet("color: #8b949e; font-size: 12px;")
-        layout.addWidget(desc_lbl)
-
         # ── Main Content Area: List + Action Buttons ──────────────────
         content_row = QHBoxLayout()
         content_row.setSpacing(12)
@@ -74,7 +70,7 @@ class PresetManagerDialog(QDialog):
         self._preset_list = QListWidget()
         self._preset_list.setObjectName("PresetListWidget")
         self._preset_list.setSelectionMode(QListWidget.SelectionMode.SingleSelection)
-        self._preset_list.setAccessibleName("Available Presets List")
+        self._preset_list.setAccessibleName("Available Presets")
         self._preset_list.itemSelectionChanged.connect(self._on_selection_changed)
         self._preset_list.itemDoubleClicked.connect(self._on_apply_clicked)
         content_row.addWidget(self._preset_list, stretch=1)
@@ -87,7 +83,6 @@ class PresetManagerDialog(QDialog):
         self._apply_btn.setObjectName("SettingsButton")
         self._apply_btn.setIcon(qta.icon("fa5s.check", color="#2ea043"))
         self._apply_btn.setIconSize(QSize(13, 13))
-        self._apply_btn.setAccessibleName("Apply Selected Preset")
         self._apply_btn.clicked.connect(self._on_apply_clicked)
         btn_col.addWidget(self._apply_btn)
 
@@ -95,7 +90,6 @@ class PresetManagerDialog(QDialog):
         self._save_btn.setObjectName("SettingsButton")
         self._save_btn.setIcon(qta.icon("fa5s.save", color="#e6edf3"))
         self._save_btn.setIconSize(QSize(13, 13))
-        self._save_btn.setAccessibleName("Save to Selected Preset")
         self._save_btn.clicked.connect(self._on_save_clicked)
         btn_col.addWidget(self._save_btn)
 
@@ -103,7 +97,6 @@ class PresetManagerDialog(QDialog):
         self._new_btn.setObjectName("SettingsButton")
         self._new_btn.setIcon(qta.icon("fa5s.plus", color="#e6edf3"))
         self._new_btn.setIconSize(QSize(13, 13))
-        self._new_btn.setAccessibleName("Create New Preset")
         self._new_btn.clicked.connect(self._on_new_clicked)
         btn_col.addWidget(self._new_btn)
 
@@ -111,7 +104,6 @@ class PresetManagerDialog(QDialog):
         self._rename_btn.setObjectName("SettingsButton")
         self._rename_btn.setIcon(qta.icon("fa5s.edit", color="#e6edf3"))
         self._rename_btn.setIconSize(QSize(13, 13))
-        self._rename_btn.setAccessibleName("Rename Selected Preset")
         self._rename_btn.clicked.connect(self._on_rename_clicked)
         btn_col.addWidget(self._rename_btn)
 
@@ -119,7 +111,6 @@ class PresetManagerDialog(QDialog):
         self._delete_btn.setObjectName("SettingsButton")
         self._delete_btn.setIcon(qta.icon("fa5s.trash-alt", color="#e94560"))
         self._delete_btn.setIconSize(QSize(13, 13))
-        self._delete_btn.setAccessibleName("Delete Selected Preset")
         self._delete_btn.clicked.connect(self._on_delete_clicked)
         btn_col.addWidget(self._delete_btn)
 

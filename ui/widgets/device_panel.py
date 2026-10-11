@@ -21,6 +21,7 @@ from PyQt6.QtWidgets import (
 )
 
 from core.device_mgr import AudioDeviceManager
+from ui.accessibility import exec_modal_with_dimmer, install_combo_navigation_filter
 from ui.config_bridge import ConfigBridge
 from ui.widgets.param_slider import ParamSlider
 from ui.widgets.preset_dialog import PresetManagerDialog
@@ -77,6 +78,7 @@ class AudioDevicesCard(QFrame):
 
         self._in_combo = QComboBox()
         self._in_combo.setAccessibleName("Input Audio Device")
+        install_combo_navigation_filter(self._in_combo)
         self._in_combo.currentIndexChanged.connect(self._on_input_device_changed)
         in_col.addWidget(self._in_combo)
 
@@ -106,6 +108,7 @@ class AudioDevicesCard(QFrame):
 
         self._out_combo = QComboBox()
         self._out_combo.setAccessibleName("Output Audio Device")
+        install_combo_navigation_filter(self._out_combo)
         self._out_combo.currentIndexChanged.connect(self._on_output_device_changed)
         out_col.addWidget(self._out_combo)
 
@@ -284,6 +287,7 @@ class ControlsAndPresetsCard(QFrame):
         self._preset_combo = QComboBox()
         self._preset_combo.setObjectName("PresetCombo")
         self._preset_combo.setAccessibleName("Active Preset Profile")
+        install_combo_navigation_filter(self._preset_combo)
         self._preset_combo.currentIndexChanged.connect(self._on_preset_changed)
         preset_row.addWidget(self._preset_combo, stretch=1)
 
@@ -388,7 +392,7 @@ class ControlsAndPresetsCard(QFrame):
 
     def _on_edit_presets_clicked(self) -> None:
         dialog = PresetManagerDialog(self._bridge, self.window())
-        dialog.exec()
+        exec_modal_with_dimmer(dialog, self.window())
 
     def _on_config_changed(self, path: str, value: Any) -> None:
         if path == "engine.force_mono":

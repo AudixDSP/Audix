@@ -509,7 +509,7 @@ class BaseFilterCard(QFrame):
         param_name: str,
         min_val: float,
         max_val: float,
-        default: float,
+        default: float = 0.0,
         step: float = 0.1,
         suffix: str = "",
         decimals: int = 1,
@@ -517,12 +517,16 @@ class BaseFilterCard(QFrame):
         display_as_percent: bool = False,
     ) -> ParamSlider:
         """Create a ``ParamSlider``, add it to the card body, and wire it to
-        ``ConfigManager`` via the bridge."""
+        ``ConfigManager`` via the bridge. Initial values are fetched dynamically from the backend bridge."""
+        config_keys = self._config_prefix.split(".")
+        backend_val = self._bridge.get(*config_keys, param_name, default=default)
+        initial_val = float(backend_val if backend_val is not None else default)
+
         slider = ParamSlider(
             label,
             min_val,
             max_val,
-            default,
+            initial_val,
             step=step,
             suffix=suffix,
             decimals=decimals,
@@ -541,7 +545,7 @@ class BaseFilterCard(QFrame):
             QWidget.setTabOrder(self._toggle, slider.slider_widget)
         else:
             prev_slider = sliders_list[-2]
-            QWidget.setTabOrder(prev_slider.value_box_widget, slider.slider_widget)
+            QWidget.setTabOrder(prev_slider.slider_widget, slider.slider_widget)
 
         return slider
 

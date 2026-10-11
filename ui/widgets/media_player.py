@@ -24,6 +24,7 @@ from PyQt6.QtWidgets import (
 )
 
 from core.background_audio import BackgroundAudioController, RepeatMode
+from ui.accessibility import block_wheel_scroll
 from ui.config_bridge import ConfigBridge
 from ui.widgets.param_slider import ParamSlider
 from ui.widgets.toggle_switch import ToggleSwitch
@@ -264,6 +265,7 @@ class MediaPlayerPanel(QWidget):
         self._seek_slider.setRange(0, 1000)
         self._seek_slider.setValue(0)
         self._seek_slider.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        block_wheel_scroll(self._seek_slider)
         self._seek_slider.sliderPressed.connect(self._on_seek_pressed)
         self._seek_slider.sliderReleased.connect(self._on_seek_released)
         seek_row.addWidget(self._seek_slider, stretch=1)
