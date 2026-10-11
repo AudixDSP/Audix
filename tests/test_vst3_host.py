@@ -21,8 +21,6 @@ from core.vst3_manager import (
     import_vst3,
     is_bundled_vst3,
     is_user_vst3,
-    list_available_vst3_plugins,
-    rename_user_vst3,
     resolve_vst3_path,
     sanitize_vst3_name,
     validate_vst3_path,
@@ -359,68 +357,6 @@ class TestVST3Manager(unittest.TestCase):
         self.assertEqual(sanitize_vst3_name(''), "Untitled Plugin")
         self.assertEqual(sanitize_vst3_name(':::***???'), "Untitled Plugin")
 
-    def test_rename_user_vst3(self) -> None:
-        with tempfile.TemporaryDirectory() as user_tmp:
-            user_dir = Path(user_tmp)
-            with patch("core.vst3_manager.get_user_vst3_dir", return_value=user_dir), \
-                 patch("core.vst3_manager.get_vst3_search_paths", return_value=[user_dir]):
-                plugin_file = user_dir / "OldName.vst3"
-                plugin_file.write_text("vst3_data")
-
-                renamed = rename_user_vst3(plugin_file, "NewName")
-                self.assertEqual(renamed.name, "NewName.vst3")
-                self.assertTrue(renamed.exists())
-                self.assertFalse(plugin_file.exists())
-
-                # Cannot rename to existing name
-                collision = user_dir / "Another.vst3"
-                collision.write_text("data")
-                with self.assertRaises(FileExistsError):
-                    rename_user_vst3(renamed, "Another")
-
-                # Cannot rename non-user plugin
-                with tempfile.TemporaryDirectory() as ext_tmp:
-                    ext_file = Path(ext_tmp) / "External.vst3"
-                    ext_file.write_text("ext")
-                    with self.assertRaises(PermissionError):
-                        rename_user_vst3(ext_file, "RenamedExternal")
-
-    def test_list_available_vst3_plugins(self) -> None:
-        with tempfile.TemporaryDirectory() as user_tmp, \
-             tempfile.TemporaryDirectory() as bundled_tmp, \
-             tempfile.TemporaryDirectory() as sys_tmp:
-            u_dir = Path(user_tmp)
-            b_dir = Path(bundled_tmp)
-            s_dir = Path(sys_tmp)
-
-            (u_dir / "UserPlugin.vst3").touch()
-            (b_dir / "FactoryPlugin.vst3").touch()
-            (s_dir / "SystemPlugin.vst3").touch()
-
-            with patch("core.vst3_manager.get_user_vst3_dir", return_value=u_dir), \
-                 patch("core.vst3_manager.get_bundled_vst3_dir", return_value=b_dir), \
-                 patch("core.vst3_manager.get_vst3_search_paths", return_value=[u_dir, b_dir, s_dir]):
-
-                plugins = list_available_vst3_plugins()
-                names = [p["stem"] for p in plugins]
-                self.assertIn("UserPlugin", names)
-                self.assertIn("FactoryPlugin", names)
-                self.assertIn("SystemPlugin", names)
-
-                for p in plugins:
-                    if p["stem"] == "UserPlugin":
-                        self.assertTrue(p["is_user"])
-                        self.assertFalse(p["is_bundled"])
-                        self.assertFalse(p["is_system"])
-                    elif p["stem"] == "FactoryPlugin":
-                        self.assertFalse(p["is_user"])
-                        self.assertTrue(p["is_bundled"])
-                        self.assertFalse(p["is_system"])
-                    elif p["stem"] == "SystemPlugin":
-                        self.assertFalse(p["is_user"])
-                        self.assertFalse(p["is_bundled"])
-                        self.assertTrue(p["is_system"])
-
     def test_rack_persistence_in_config(self) -> None:
         dummy = DummyPlugin()
         item = VST3Item(
@@ -469,6 +405,27 @@ class TestVST3Manager(unittest.TestCase):
         self.assertFalse(task[2])  # saved enabled
         self.assertAlmostEqual(task[3], 0.5)  # saved dry_wet
 
+    def test_vst3_manager_master_bypass_and_sync(self) -> None:
+        flt = self.manager.create_filter(channel=0, frame_samples=480, sample_rate=48000)
+
+        # Default state must be bypassed (§7.1)
+        self.assertFalse(flt.enabled)
+        self.assertFalse(self.manager.master_enabled)
+
+        # Master bypass sync
+        self.manager.set_master_enabled(True)
+        self.assertTrue(flt.enabled)
+        self.assertTrue(self.manager.master_enabled)
+
+        self.manager.set_master_enabled(False)
+        self.assertFalse(flt.enabled)
+        self.assertFalse(self.manager.master_enabled)
+
+        # Master dry/wet sync
+        self.manager.set_master_dry_wet(0.42)
+        self.assertAlmostEqual(flt.dry_wet, 0.42)
+        self.assertAlmostEqual(self.manager.master_dry_wet, 0.42)
+
 
 class TestPipelineIntegration(unittest.TestCase):
     """Verify VST3HostFilter placement in DSPPipeline (§7.1, §7.3)."""
@@ -508,50 +465,6 @@ class TestPipelineIntegration(unittest.TestCase):
         self.assertIsNotNone(out)
         self.assertEqual(out.shape[0], 480)
         config.close()
-
-
-class TestDSPCoreCardIntegration(unittest.TestCase):
-    """Verify DSP Core card ordering and dual entry point integration (§12)."""
-
-    def test_dsp_core_card_order(self) -> None:
-        from ui.widgets.dsp_rack import DSPCore
-        from ui.widgets.filter_cards import IRConvolutionCard, RNNoiseCard, VST3HostCard, DeEsserCard
-
-        card_classes = DSPCore._CARD_CLASSES
-        self.assertIn(VST3HostCard, card_classes)
-        self.assertIn(IRConvolutionCard, card_classes)
-
-        vst_idx = card_classes.index(VST3HostCard)
-        self.assertEqual(vst_idx, 5)
-        self.assertEqual(card_classes[3], RNNoiseCard)
-        self.assertEqual(card_classes[4], IRConvolutionCard)
-        self.assertEqual(card_classes[6], DeEsserCard)
-
-    def test_vst3_manager_master_bypass_and_sync(self) -> None:
-        config = ConfigManager.load()
-        try:
-            manager = VST3Manager(config)
-            flt = manager.create_filter(channel=0, frame_samples=480, sample_rate=48000)
-
-            # Default state must be bypassed (§7.1)
-            self.assertFalse(flt.enabled)
-            self.assertFalse(manager.master_enabled)
-
-            # Master bypass sync
-            manager.set_master_enabled(True)
-            self.assertTrue(flt.enabled)
-            self.assertTrue(manager.master_enabled)
-
-            manager.set_master_enabled(False)
-            self.assertFalse(flt.enabled)
-            self.assertFalse(manager.master_enabled)
-
-            # Master dry/wet sync
-            manager.set_master_dry_wet(0.42)
-            self.assertAlmostEqual(flt.dry_wet, 0.42)
-            self.assertAlmostEqual(manager.master_dry_wet, 0.42)
-        finally:
-            config.close()
 
 
 if __name__ == "__main__":

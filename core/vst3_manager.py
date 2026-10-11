@@ -247,27 +247,6 @@ def is_bundled_vst3(path_or_name: str | Path | None) -> bool:
         return False
 
 
-def rename_user_vst3(path_or_name: str | Path, new_name: str) -> Path:
-    """Rename a user-imported VST3 file or bundle in user storage."""
-    if not is_user_vst3(path_or_name):
-        raise PermissionError(f"Cannot rename non-user plugin: {path_or_name}")
-
-    resolved = resolve_vst3_path(path_or_name)
-    if resolved is None or not resolved.exists():
-        raise FileNotFoundError(f"Plugin file not found: {path_or_name}")
-
-    clean = sanitize_vst3_name(new_name)
-    if not clean.lower().endswith(".vst3"):
-        clean += ".vst3"
-
-    target = resolved.parent / clean
-    if target.exists() and target.resolve() != resolved.resolve():
-        raise FileExistsError(f"A plugin named '{clean}' already exists in user storage")
-
-    resolved.rename(target)
-    return target
-
-
 def delete_user_vst3(path_or_name: str | Path) -> bool:
     """Delete a user-managed VST3 file or bundle from user storage. Built-in/system plugins cannot be deleted."""
     if not is_user_vst3(path_or_name):
@@ -280,37 +259,6 @@ def delete_user_vst3(path_or_name: str | Path) -> bool:
     else:
         resolved.unlink()
     return True
-
-
-def list_available_vst3_plugins() -> list[dict[str, Any]]:
-    """Return metadata for all discovered VST3 plugins across user, bundled, and system paths.
-
-    Returns a list of dicts with keys:
-      'name': str,
-      'stem': str,
-      'path': Path,
-      'is_user': bool,
-      'is_bundled': bool,
-      'is_system': bool,
-    """
-    found_paths = VST3Manager.scan_standard_paths()
-    plugins: list[dict[str, Any]] = []
-
-    for p in found_paths:
-        stem = p.stem
-        user_owned = is_user_vst3(p)
-        bundled = is_bundled_vst3(p)
-        system_owned = not user_owned and not bundled
-
-        plugins.append({
-            "name": p.name,
-            "stem": stem,
-            "path": p,
-            "is_user": user_owned,
-            "is_bundled": bundled,
-            "is_system": system_owned,
-        })
-    return plugins
 
 
 class VST3Manager:
@@ -333,9 +281,7 @@ class VST3Manager:
     is_user_vst3 = staticmethod(is_user_vst3)
     is_bundled_vst3 = staticmethod(is_bundled_vst3)
     sanitize_vst3_name = staticmethod(sanitize_vst3_name)
-    rename_user_vst3 = staticmethod(rename_user_vst3)
     delete_user_vst3 = staticmethod(delete_user_vst3)
-    list_available_vst3_plugins = staticmethod(list_available_vst3_plugins)
 
     def __init__(self, config=None) -> None:
         self._logger = get_logger(__name__)

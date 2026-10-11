@@ -291,16 +291,6 @@ class VST3Panel(QWidget):
         self._add_btn.clicked.connect(self._on_add_plugin_clicked)
         action_row.addWidget(self._add_btn)
 
-        # Manage Library Button
-        self._manage_btn = QPushButton("  Manage Library")
-        self._manage_btn.setObjectName("SettingsButton")
-        self._manage_btn.setIcon(qta.icon("fa5s.sliders-h", color="#e6edf3"))
-        self._manage_btn.setIconSize(QSize(13, 13))
-        self._manage_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        self._manage_btn.setAccessibleName("Manage VST3 library")
-        self._manage_btn.clicked.connect(self._on_manage_library_clicked)
-        action_row.addWidget(self._manage_btn)
-
         # Scan System Button
         self._scan_btn = QPushButton("  Scan System")
         self._scan_btn.setObjectName("SettingsButton")
@@ -399,13 +389,6 @@ class VST3Panel(QWidget):
 
     def _on_master_dry_wet_changed(self, value: float) -> None:
         self._manager.set_master_dry_wet(value)
-
-    def _on_manage_library_clicked(self) -> None:
-        """Open the VST3 Manager modal dialog to import, rename, delete, and add plugins."""
-        from ui.widgets.vst3_dialog import VST3ManagerDialog
-
-        dlg = VST3ManagerDialog(self._manager, self._bridge, parent=self)
-        dlg.exec()
 
     def _on_add_plugin_clicked(self) -> None:
         """Open file dialog to pick a .vst3 file or bundle directory."""
