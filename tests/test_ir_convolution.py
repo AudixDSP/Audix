@@ -493,6 +493,89 @@ class TestIRAssetDiscoveryAndResolution(unittest.TestCase):
         self.assertIsNone(resolve_ir_path(""))
         self.assertIsNone(resolve_ir_path(None))
 
+    def test_get_ir_profiles_dir_side_effect_free(self):
+        """Bundled profiles dir helper must be read-only without mkdir side-effect."""
+        from dsp.filters.ir_convolution import get_bundled_ir_profiles_dir
+        self.assertEqual(get_ir_profiles_dir(), get_bundled_ir_profiles_dir())
+
+    def test_resolve_ir_path_precedence(self):
+        """Verify resolution precedence: absolute -> user dir -> bundled dir -> stem match."""
+        import soundfile as sf
+        import tempfile
+        from dsp.filters.ir_convolution import get_user_ir_profiles_dir
+
+        user_dir = get_user_ir_profiles_dir()
+        bundled_dir = get_ir_profiles_dir()
+
+        # Create colliding file in both user and bundled directories
+        fname = "collision_test.wav"
+        user_file = user_dir / fname
+        bundled_file = bundled_dir / fname
+
+        imp_user = np.ones((480, 1), dtype=np.float32) * 0.5
+        imp_bundled = np.ones((480, 1), dtype=np.float32) * 0.25
+
+        sf.write(str(user_file), imp_user, 48000, subtype="FLOAT")
+        sf.write(str(bundled_file), imp_bundled, 48000, subtype="FLOAT")
+        self.addCleanup(lambda: user_file.unlink(missing_ok=True))
+        self.addCleanup(lambda: bundled_file.unlink(missing_ok=True))
+
+        # 1. Bare filename collision -> user dir wins over bundled dir
+        resolved = resolve_ir_path(fname)
+        self.assertEqual(resolved, user_file.resolve())
+
+        # 2. Case-insensitive stem match -> user dir wins over bundled dir
+        resolved_stem = resolve_ir_path("COLLISION_TEST")
+        self.assertEqual(resolved_stem, user_file.resolve())
+
+        # 3. Absolute path wins over user/bundled
+        with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
+            tmp_path = Path(tmp.name).resolve()
+        sf.write(str(tmp_path), imp_user, 48000, subtype="FLOAT")
+        self.addCleanup(lambda: tmp_path.unlink(missing_ok=True))
+
+        resolved_abs = resolve_ir_path(os.fspath(tmp_path))
+        self.assertEqual(resolved_abs, tmp_path)
+
+        # 4. Backward compatibility: assets/ir_profiles/<name>
+        res_compat = resolve_ir_path(f"assets/ir_profiles/{fname}")
+        self.assertIsNotNone(res_compat)
+        self.assertTrue(res_compat.is_file())
+
+    def test_is_user_profile(self):
+        """Verify is_user_profile identifies user vs bundled/external profiles."""
+        import tempfile
+        import soundfile as sf
+        from dsp.filters.ir_convolution import get_user_ir_profiles_dir, is_user_profile
+
+        user_dir = get_user_ir_profiles_dir()
+        bundled_dir = get_ir_profiles_dir()
+
+        user_file = user_dir / "user_only.wav"
+        bundled_file = bundled_dir / "bundled_only.wav"
+        imp = np.zeros((480, 1), dtype=np.float32)
+        imp[0, 0] = 1.0
+
+        sf.write(str(user_file), imp, 48000, subtype="FLOAT")
+        sf.write(str(bundled_file), imp, 48000, subtype="FLOAT")
+        self.addCleanup(lambda: user_file.unlink(missing_ok=True))
+        self.addCleanup(lambda: bundled_file.unlink(missing_ok=True))
+
+        self.assertTrue(is_user_profile("user_only.wav"))
+        self.assertTrue(is_user_profile(os.fspath(user_file)))
+        self.assertFalse(is_user_profile("bundled_only.wav"))
+        self.assertFalse(is_user_profile(os.fspath(bundled_file)))
+
+        # External file
+        with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
+            ext_path = Path(tmp.name).resolve()
+        sf.write(str(ext_path), imp, 48000, subtype="FLOAT")
+        self.addCleanup(lambda: ext_path.unlink(missing_ok=True))
+        self.assertFalse(is_user_profile(os.fspath(ext_path)))
+
+        self.assertFalse(is_user_profile(None))
+        self.assertFalse(is_user_profile(""))
+
 
 class TestPipelineIRSlot(unittest.TestCase):
     """Verify IRConvolutionFilter placement in DSPPipeline (§7.1, Requirement 1)."""

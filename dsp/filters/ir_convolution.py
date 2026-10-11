@@ -93,10 +93,8 @@ def get_bundled_ir_profiles_dir() -> Path:
 
 
 def get_ir_profiles_dir() -> Path:
-    """Return the primary directory containing IR profiles (assets/ir_profiles)."""
-    p = get_bundled_ir_profiles_dir()
-    p.mkdir(parents=True, exist_ok=True)
-    return p
+    """Return the read-only bundled directory containing IR profiles (side-effect free)."""
+    return get_bundled_ir_profiles_dir()
 
 
 def get_user_ir_profiles_dir() -> Path:
@@ -108,6 +106,21 @@ def get_user_ir_profiles_dir() -> Path:
     return p
 
 
+def is_user_profile(path_or_name: str | Path | None) -> bool:
+    """Return True if path_or_name resolves to a profile in the user-writable IR directory."""
+    if not path_or_name:
+        return False
+    resolved = resolve_ir_path(path_or_name)
+    if resolved is None:
+        return False
+    user_dir = get_user_ir_profiles_dir().resolve()
+    try:
+        resolved.resolve().relative_to(user_dir)
+        return True
+    except ValueError:
+        return False
+
+
 def sanitize_ir_name(name: str) -> str:
     """Strip illegal characters and normalize name for filesystem storage."""
     import re
@@ -117,9 +130,15 @@ def sanitize_ir_name(name: str) -> str:
 
 
 def list_available_ir_profiles() -> list[str]:
-    """Return unique sorted filenames for available .wav impulse responses across IR directories."""
+    """Return unique sorted filenames for available .wav impulse responses across IR directories.
+
+    When the same filename exists in both user and bundled directories, the user one wins
+    consistently with resolve_ir_path precedence.
+    """
     profiles: set[str] = set()
-    for d in (get_ir_profiles_dir(), get_user_ir_profiles_dir()):
+    user_dir = get_user_ir_profiles_dir()
+    bundled_dir = get_bundled_ir_profiles_dir()
+    for d in (user_dir, bundled_dir):
         if d.is_dir():
             for f in d.iterdir():
                 if f.is_file() and f.suffix.lower() == ".wav":
@@ -128,30 +147,29 @@ def list_available_ir_profiles() -> list[str]:
 
 
 def resolve_ir_path(path_or_name: str | Path | None) -> Path | None:
-    """Resolve an IR file path from absolute path, relative path, filename, or stem name."""
+    """Resolve an IR file path from absolute path, user dir, bundled dir, or stem match.
+
+    Precedence order:
+    1. Absolute existing file path
+    2. User IR profiles directory (by relative path or filename)
+    3. Bundled IR profiles directory (by relative path or filename, or relative to bundled_root)
+    4. Stem match (case-insensitive, checking user dir first, then bundled dir)
+
+    Implicit process CWD-relative resolution on bare names is explicitly excluded.
+    """
     if not path_or_name:
         return None
+
     candidate = Path(path_or_name)
-    if candidate.is_file():
+
+    # 1. Absolute existing path
+    if candidate.is_absolute() and candidate.is_file():
         return candidate.resolve()
 
-    # Relative to bundled_root()
-    bundled = bundled_root() / candidate
-    if bundled.is_file():
-        return bundled.resolve()
-
-    # Check assets/ir_profiles/
-    in_profiles = get_ir_profiles_dir() / candidate
-    if in_profiles.is_file():
-        return in_profiles.resolve()
-
-    # Check filename inside assets/ir_profiles/
-    by_filename = get_ir_profiles_dir() / candidate.name
-    if by_filename.is_file():
-        return by_filename.resolve()
-
-    # Check user app data ir_profiles/
     user_dir = get_user_ir_profiles_dir()
+    bundled_dir = get_bundled_ir_profiles_dir()
+
+    # 2. User directory by candidate path or filename
     in_user = user_dir / candidate
     if in_user.is_file():
         return in_user.resolve()
@@ -160,9 +178,23 @@ def resolve_ir_path(path_or_name: str | Path | None) -> Path | None:
     if by_user_filename.is_file():
         return by_user_filename.resolve()
 
-    # Match by stem without .wav extension across both directories
+    # 3. Bundled directory by candidate path or filename
+    in_bundled = bundled_dir / candidate
+    if in_bundled.is_file():
+        return in_bundled.resolve()
+
+    by_bundled_filename = bundled_dir / candidate.name
+    if by_bundled_filename.is_file():
+        return by_bundled_filename.resolve()
+
+    # Relative to bundled_root (e.g. 'assets/ir_profiles/<name>')
+    relative_bundled = bundled_root() / candidate
+    if relative_bundled.is_file():
+        return relative_bundled.resolve()
+
+    # 4. Stem match (case-insensitive, checking user dir first, then bundled dir)
     target_stem = candidate.stem.lower()
-    for d in (get_ir_profiles_dir(), user_dir):
+    for d in (user_dir, bundled_dir):
         if d.is_dir():
             for f in d.iterdir():
                 if f.is_file() and f.suffix.lower() == ".wav" and f.stem.lower() == target_stem:

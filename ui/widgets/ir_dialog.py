@@ -31,9 +31,11 @@ from PyQt6.QtWidgets import (
 from dsp.filters.ir_convolution import (
     get_ir_profiles_dir,
     get_user_ir_profiles_dir,
+    is_user_profile,
     list_available_ir_profiles,
     resolve_ir_path,
     sanitize_ir_name,
+    validate_ir_file,
 )
 from ui.config_bridge import ConfigBridge
 
@@ -129,7 +131,7 @@ class IRManagerDialog(QDialog):
         layout.addWidget(btn_box)
 
     def _populate_list(self) -> None:
-        """Populate profile list and mark currently active profile."""
+        """Populate profile list and mark currently active profile and built-in status."""
         current_sel_name = self._get_selected_ir_name()
 
         self._ir_list.blockSignals(True)
@@ -143,11 +145,22 @@ class IRManagerDialog(QDialog):
         for i, fname in enumerate(profiles):
             stem = Path(fname).stem
             is_active = (active_file == fname or stem == active_stem or active_file == stem)
-            label = f"{stem} (Active)" if is_active else stem
+            user_owned = is_user_profile(fname)
+
+            tags = []
+            if is_active:
+                tags.append("Active")
+            if not user_owned:
+                tags.append("Built-in")
+
+            tag_suffix = f" ({', '.join(tags)})" if tags else ""
+            label = f"{stem}{tag_suffix}"
             item = QListWidgetItem(label)
             item.setData(Qt.ItemDataRole.UserRole, fname)
             if is_active:
                 item.setIcon(qta.icon("fa5s.check-circle", color="#2ea043"))
+            elif not user_owned:
+                item.setIcon(qta.icon("fa5s.lock", color="#8b949e"))
             else:
                 item.setIcon(qta.icon("fa5s.file-audio", color="#8b949e"))
             self._ir_list.addItem(item)
@@ -173,10 +186,12 @@ class IRManagerDialog(QDialog):
         self._update_button_states()
 
     def _update_button_states(self) -> None:
-        has_sel = self._ir_list.currentItem() is not None
+        fname = self._get_selected_ir_name()
+        has_sel = fname is not None
+        user_owned = is_user_profile(fname) if fname else False
         self._select_btn.setEnabled(has_sel)
-        self._rename_btn.setEnabled(has_sel)
-        self._delete_btn.setEnabled(has_sel)
+        self._rename_btn.setEnabled(has_sel and user_owned)
+        self._delete_btn.setEnabled(has_sel and user_owned)
 
     def _on_select_clicked(self) -> None:
         fname = self._get_selected_ir_name()
@@ -186,7 +201,8 @@ class IRManagerDialog(QDialog):
         self._populate_list()
 
     def _on_import_clicked(self) -> None:
-        start_dir = os.fspath(get_ir_profiles_dir()) if get_ir_profiles_dir().is_dir() else ""
+        user_dir = get_user_ir_profiles_dir()
+        start_dir = os.fspath(user_dir) if user_dir.is_dir() else ""
         file_path, _ = QFileDialog.getOpenFileName(
             self,
             "Select Impulse Response WAV",
@@ -200,11 +216,32 @@ class IRManagerDialog(QDialog):
         if not source_path.is_file():
             return
 
-        target_dir = get_ir_profiles_dir()
+        # Validate with the exact same validator as filter load
+        valid, err_msg = validate_ir_file(source_path)
+        if not valid:
+            QMessageBox.critical(
+                self,
+                "Invalid IR File",
+                f"The selected file is not a valid impulse response:\n{err_msg}",
+            )
+            return
+
+        target_dir = get_user_ir_profiles_dir()
         target_dir.mkdir(parents=True, exist_ok=True)
 
         dest_name = sanitize_ir_name(source_path.stem) + ".wav"
         dest_path = target_dir / dest_name
+
+        if dest_path.is_file() and dest_path.resolve() != source_path.resolve():
+            reply = QMessageBox.question(
+                self,
+                "Overwrite Existing Profile",
+                f"A profile named '{dest_path.stem}' already exists in your user IR profiles.\nDo you want to overwrite it?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if reply != QMessageBox.StandardButton.Yes:
+                return
 
         try:
             if dest_path.resolve() != source_path.resolve():
@@ -218,7 +255,7 @@ class IRManagerDialog(QDialog):
 
     def _on_rename_clicked(self) -> None:
         fname = self._get_selected_ir_name()
-        if not fname:
+        if not fname or not is_user_profile(fname):
             return
 
         old_stem = Path(fname).stem
@@ -260,7 +297,7 @@ class IRManagerDialog(QDialog):
 
     def _on_delete_clicked(self) -> None:
         fname = self._get_selected_ir_name()
-        if not fname:
+        if not fname or not is_user_profile(fname):
             return
 
         stem = Path(fname).stem
