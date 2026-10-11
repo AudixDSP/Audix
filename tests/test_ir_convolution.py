@@ -3,8 +3,9 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import tempfile
 import unittest
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import numpy as np
 
@@ -25,8 +26,25 @@ class TestIRConvolutionFilter(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         import soundfile as sf
-        cls.profiles_dir = get_ir_profiles_dir()
-        cls.profiles_dir.mkdir(parents=True, exist_ok=True)
+        from unittest.mock import patch
+
+        cls._temp_bundled = tempfile.TemporaryDirectory()
+        cls._temp_user = tempfile.TemporaryDirectory()
+        cls.profiles_dir = Path(cls._temp_bundled.name)
+        cls.user_dir = Path(cls._temp_user.name)
+
+        cls._patches = [
+            patch("dsp.filters.ir_convolution.get_bundled_ir_profiles_dir", return_value=cls.profiles_dir),
+            patch("dsp.filters.ir_convolution.get_ir_profiles_dir", return_value=cls.profiles_dir),
+            patch("dsp.filters.ir_convolution.get_user_ir_profiles_dir", return_value=cls.user_dir),
+            patch("ui.widgets.filter_cards.ir_convolution_card.get_ir_profiles_dir", return_value=cls.profiles_dir),
+            patch("ui.widgets.filter_cards.ir_convolution_card.get_user_ir_profiles_dir", return_value=cls.user_dir),
+            patch("ui.widgets.ir_dialog.get_ir_profiles_dir", return_value=cls.profiles_dir),
+            patch("ui.widgets.ir_dialog.get_user_ir_profiles_dir", return_value=cls.user_dir),
+        ]
+        for p in cls._patches:
+            p.start()
+
         cls.test_wav_name = "test_impulse.wav"
         cls.test_ir_path = cls.profiles_dir / cls.test_wav_name
         cls.alt_wav_name = "alt_impulse.wav"
@@ -40,12 +58,15 @@ class TestIRConvolutionFilter(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
-        for path in (getattr(cls, "test_ir_path", None), getattr(cls, "alt_ir_path", None)):
-            if path and path.is_file():
-                try:
-                    path.unlink()
-                except Exception:
-                    pass
+        for p in getattr(cls, "_patches", []):
+            try:
+                p.stop()
+            except Exception:
+                pass
+        if hasattr(cls, "_temp_bundled"):
+            cls._temp_bundled.cleanup()
+        if hasattr(cls, "_temp_user"):
+            cls._temp_user.cleanup()
 
     def test_preallocated_frame_filter_inheritance(self):
         flt = IRConvolutionFilter(480, 1, 48000)
@@ -436,6 +457,201 @@ class TestIRConvolutionFilter(unittest.TestCase):
         self.assertEqual(flt.status, "error")
         self.assertIn("JUCE internal crash", flt.last_error or "")
 
+    def test_invalid_ir_empty_frames(self):
+        """Reject IR files containing zero audio frames."""
+        import soundfile as sf
+        empty_path = self.profiles_dir / "empty_frames.wav"
+        sf.write(str(empty_path), np.zeros((0, 1), dtype=np.float32), 48000)
+        self.addCleanup(lambda: empty_path.unlink(missing_ok=True))
+
+        flt = IRConvolutionFilter(
+            480, 1, 48000,
+            settings={"enabled": True, "mix": 1.0, "ir_file": str(empty_path)}
+        )
+        self.assertEqual(flt.status, "error")
+        self.assertIsNotNone(flt.last_error)
+        self.assertIn("zero audio frames", flt.last_error)
+        self.assertIsNone(flt._conv)
+
+        # Bit-exact bypass on invalid IR
+        frame = np.random.RandomState(1).randn(480).astype(np.float32)
+        out, _ = flt.process(frame)
+        np.testing.assert_array_equal(out, frame)
+
+    def test_invalid_ir_nan_values(self):
+        """Reject IR files containing NaN / Inf floating-point values."""
+        import soundfile as sf
+        nan_path = self.profiles_dir / "nan_values.wav"
+        nan_data = np.zeros((480, 1), dtype=np.float32)
+        nan_data[10, 0] = np.nan
+        sf.write(str(nan_path), nan_data, 48000, subtype="FLOAT")
+        self.addCleanup(lambda: nan_path.unlink(missing_ok=True))
+
+        flt = IRConvolutionFilter(
+            480, 1, 48000,
+            settings={"enabled": True, "mix": 1.0, "ir_file": str(nan_path)}
+        )
+        self.assertEqual(flt.status, "error")
+        self.assertIsNotNone(flt.last_error)
+        self.assertIn("NaN or Inf", flt.last_error)
+        self.assertIsNone(flt._conv)
+
+        frame = np.random.RandomState(2).randn(480).astype(np.float32)
+        out, _ = flt.process(frame)
+        np.testing.assert_array_equal(out, frame)
+
+    def test_invalid_ir_zero_energy(self):
+        """Reject IR files with zero or near-zero energy."""
+        import soundfile as sf
+        zero_path = self.profiles_dir / "zero_energy.wav"
+        sf.write(str(zero_path), np.zeros((480, 1), dtype=np.float32), 48000)
+        self.addCleanup(lambda: zero_path.unlink(missing_ok=True))
+
+        flt = IRConvolutionFilter(
+            480, 1, 48000,
+            settings={"enabled": True, "mix": 1.0, "ir_file": str(zero_path)}
+        )
+        self.assertEqual(flt.status, "error")
+        self.assertIsNotNone(flt.last_error)
+        self.assertIn("zero or near-zero energy", flt.last_error)
+        self.assertIsNone(flt._conv)
+
+        frame = np.random.RandomState(3).randn(480).astype(np.float32)
+        out, _ = flt.process(frame)
+        np.testing.assert_array_equal(out, frame)
+
+    def test_invalid_ir_too_long(self):
+        """Reject IR files exceeding the maximum length budget (10.0 s)."""
+        import soundfile as sf
+        long_path = self.profiles_dir / "too_long.wav"
+        long_data = np.ones((int(48000 * 10.5), 1), dtype=np.float32)
+        sf.write(str(long_path), long_data, 48000)
+        self.addCleanup(lambda: long_path.unlink(missing_ok=True))
+
+        flt = IRConvolutionFilter(
+            480, 1, 48000,
+            settings={"enabled": True, "mix": 1.0, "ir_file": str(long_path)}
+        )
+        self.assertEqual(flt.status, "error")
+        self.assertIsNotNone(flt.last_error)
+        self.assertIn("exceeds maximum allowed", flt.last_error)
+        self.assertIsNone(flt._conv)
+
+    def test_missing_ir_file_bypass_and_error(self):
+        """Missing IR file causes error status and bit-exact bypass."""
+        flt = IRConvolutionFilter(
+            480, 1, 48000,
+            settings={"enabled": True, "mix": 1.0, "ir_file": "missing_ir_file.wav"}
+        )
+        self.assertEqual(flt.status, "error")
+        self.assertIsNotNone(flt.last_error)
+        self.assertIn("not found or invalid", flt.last_error)
+
+        frame = np.random.RandomState(4).randn(480).astype(np.float32)
+        out, vad = flt.process(frame)
+        np.testing.assert_array_equal(out, frame)
+        self.assertEqual(vad, 0.0)
+
+    def test_stereo_ir_on_mono_pipeline(self):
+        """Stereo IR profile processes cleanly on mono pipeline with unit gain."""
+        flt = IRConvolutionFilter(
+            480, 1, 48000,
+            settings={"enabled": True, "mix": 1.0, "ir_file": self.test_wav_name}
+        )
+        frame = np.random.RandomState(5).randn(480).astype(np.float32)
+        out, _ = flt.process(frame)
+        self.assertEqual(out.shape, (480,))
+        np.testing.assert_allclose(out, frame, atol=1e-5)
+
+    def test_resampled_44k_ir_position(self):
+        """44.1 kHz IR resampled to 48 kHz produces peak at the correct sample index."""
+        import soundfile as sf
+        p_44k = self.profiles_dir / "dirac_44k.wav"
+        ir_44k = np.zeros((882, 1), dtype=np.float32)
+        ir_44k[441, 0] = 1.0
+        sf.write(str(p_44k), ir_44k, 44100, subtype="FLOAT")
+        self.addCleanup(lambda: p_44k.unlink(missing_ok=True))
+
+        flt = IRConvolutionFilter(
+            480, 1, 48000,
+            settings={"enabled": True, "mix": 1.0, "ir_file": str(p_44k)}
+        )
+        f1 = np.zeros(480, dtype=np.float32)
+        f1[0] = 1.0
+        f2 = np.zeros(480, dtype=np.float32)
+        out1 = flt.process(f1)[0].copy()
+        out2 = flt.process(f2)[0].copy()
+        full = np.concatenate([out1, out2])
+        peak_idx = int(np.argmax(np.abs(full)))
+        self.assertEqual(peak_idx, 480)
+
+    def test_reset_idempotency(self):
+        """Repeated reset() calls are idempotent and maintain clean buffer state (§7.3)."""
+        flt = IRConvolutionFilter(
+            480, 1, 48000,
+            settings={"enabled": True, "mix": 1.0, "ir_file": self.test_wav_name}
+        )
+        frame = np.ones(480, dtype=np.float32)
+        flt.process(frame)
+
+        # Call reset multiple times
+        flt.reset()
+        flt.reset()
+        flt.reset()
+
+        self.assertTrue(np.all(flt._dry_buffer == 0.0))
+        self.assertTrue(np.all(flt._conv_output == 0.0))
+        self.assertTrue(np.all(flt._blend_scratch == 0.0))
+        self.assertTrue(np.all(flt._plugin_input == 0.0))
+        self.assertTrue(np.all(flt._output == 0.0))
+
+        out, _ = flt.process(frame)
+        np.testing.assert_allclose(out, frame, atol=1e-5)
+
+    def test_enabling_profile_selection_order(self):
+        """Enabling before selecting profile vs selecting before enabling produces identical state."""
+        # Order A: enable -> select
+        flt_a = IRConvolutionFilter(480, 1, 48000, settings={"enabled": False, "ir_file": ""})
+        self.assertEqual(flt_a.status, "disabled")
+        flt_a.configure("dsp.ir_convolution.enabled", True)
+        self.assertEqual(flt_a.status, "no_ir")
+        flt_a.configure("dsp.ir_convolution.ir_file", self.test_wav_name)
+        self.assertEqual(flt_a.status, "ready")
+
+        # Order B: select -> enable
+        flt_b = IRConvolutionFilter(480, 1, 48000, settings={"enabled": False, "ir_file": ""})
+        self.assertEqual(flt_b.status, "disabled")
+        flt_b.configure("dsp.ir_convolution.ir_file", self.test_wav_name)
+        self.assertEqual(flt_b.status, "disabled")
+        flt_b.configure("dsp.ir_convolution.enabled", True)
+        self.assertEqual(flt_b.status, "ready")
+
+        test_frame = np.random.RandomState(42).randn(480).astype(np.float32)
+        out_a, _ = flt_a.process(test_frame.copy())
+        out_b, _ = flt_b.process(test_frame.copy())
+        np.testing.assert_allclose(out_a, out_b, atol=1e-5)
+
+    def test_preset_empty_path_full_snapshot(self):
+        """Full snapshot configure with path='' applies entire ir_convolution block."""
+        flt = IRConvolutionFilter(480, 1, 48000)
+        self.assertFalse(flt.enabled)
+        self.assertEqual(flt.mix, 0.25)
+
+        full_snapshot = {
+            "dsp": {
+                "ir_convolution": {
+                    "enabled": True,
+                    "mix": 0.65,
+                    "ir_file": self.test_wav_name,
+                }
+            }
+        }
+        flt.configure("", full_snapshot)
+        self.assertTrue(flt.enabled)
+        self.assertAlmostEqual(flt.mix, 0.65)
+        self.assertEqual(flt.ir_file, self.test_wav_name)
+        self.assertEqual(flt.status, "ready")
+
 
 
 class TestIRAssetDiscoveryAndResolution(unittest.TestCase):
@@ -444,8 +660,24 @@ class TestIRAssetDiscoveryAndResolution(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         import soundfile as sf
-        cls.profiles_dir = get_ir_profiles_dir()
-        cls.profiles_dir.mkdir(parents=True, exist_ok=True)
+
+        cls._temp_bundled = tempfile.TemporaryDirectory()
+        cls._temp_user = tempfile.TemporaryDirectory()
+        cls.profiles_dir = Path(cls._temp_bundled.name)
+        cls.user_dir = Path(cls._temp_user.name)
+
+        cls._patches = [
+            patch("dsp.filters.ir_convolution.get_bundled_ir_profiles_dir", return_value=cls.profiles_dir),
+            patch("dsp.filters.ir_convolution.get_ir_profiles_dir", return_value=cls.profiles_dir),
+            patch("dsp.filters.ir_convolution.get_user_ir_profiles_dir", return_value=cls.user_dir),
+            patch("ui.widgets.filter_cards.ir_convolution_card.get_ir_profiles_dir", return_value=cls.profiles_dir),
+            patch("ui.widgets.filter_cards.ir_convolution_card.get_user_ir_profiles_dir", return_value=cls.user_dir),
+            patch("ui.widgets.ir_dialog.get_ir_profiles_dir", return_value=cls.profiles_dir),
+            patch("ui.widgets.ir_dialog.get_user_ir_profiles_dir", return_value=cls.user_dir),
+        ]
+        for p in cls._patches:
+            p.start()
+
         cls.dummy_files = ["Test_Profile_A.wav", "Test_Profile_B.wav"]
         impulse = np.zeros((480, 2), dtype=np.float32)
         impulse[0, :] = 1.0
@@ -454,13 +686,15 @@ class TestIRAssetDiscoveryAndResolution(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
-        for name in getattr(cls, "dummy_files", []):
-            p = cls.profiles_dir / name
-            if p.is_file():
-                try:
-                    p.unlink()
-                except Exception:
-                    pass
+        for p in getattr(cls, "_patches", []):
+            try:
+                p.stop()
+            except Exception:
+                pass
+        if hasattr(cls, "_temp_bundled"):
+            cls._temp_bundled.cleanup()
+        if hasattr(cls, "_temp_user"):
+            cls._temp_user.cleanup()
 
     def test_sanitize_ir_name(self):
         from dsp.filters.ir_convolution import sanitize_ir_name
@@ -581,25 +815,29 @@ class TestPipelineIRSlot(unittest.TestCase):
     """Verify IRConvolutionFilter placement in DSPPipeline (§7.1, Requirement 1)."""
 
     def test_ir_slot_after_rnnoise_before_vst3(self):
-        config = ConfigManager.load()
-        mock_rnnoise = MagicMock()
-        pipeline = DSPPipeline.create_standard(1, 48000, 480, config, mock_rnnoise)
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_cfg = Path(tmp_dir) / "config.json"
+            config = ConfigManager.load(tmp_cfg)
+            try:
+                mock_rnnoise = MagicMock()
+                pipeline = DSPPipeline.create_standard(1, 48000, 480, config, mock_rnnoise)
 
-        ir_filters = [f for f in pipeline.filters if isinstance(f, IRConvolutionFilter)]
-        vst_filters = [f for f in pipeline.filters if isinstance(f, VST3HostFilter)]
+                ir_filters = [f for f in pipeline.filters if isinstance(f, IRConvolutionFilter)]
+                vst_filters = [f for f in pipeline.filters if isinstance(f, VST3HostFilter)]
 
-        self.assertEqual(len(ir_filters), 1)
-        self.assertEqual(len(vst_filters), 1)
+                self.assertEqual(len(ir_filters), 1)
+                self.assertEqual(len(vst_filters), 1)
 
-        ir_idx = pipeline.filters.index(ir_filters[0])
-        vst_idx = pipeline.filters.index(vst_filters[0])
+                ir_idx = pipeline.filters.index(ir_filters[0])
+                vst_idx = pipeline.filters.index(vst_filters[0])
 
-        self.assertEqual(ir_idx, 4)
-        self.assertEqual(vst_idx, 5)
-        self.assertEqual(pipeline.filters[3], mock_rnnoise)
-        self.assertEqual(pipeline.filters[4], ir_filters[0])
-        self.assertEqual(pipeline.filters[5], vst_filters[0])
-        config.close()
+                self.assertEqual(ir_idx, 4)
+                self.assertEqual(vst_idx, 5)
+                self.assertEqual(pipeline.filters[3], mock_rnnoise)
+                self.assertEqual(pipeline.filters[4], ir_filters[0])
+                self.assertEqual(pipeline.filters[5], vst_filters[0])
+            finally:
+                config.close()
 
 
 if __name__ == "__main__":
