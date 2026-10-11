@@ -11,6 +11,60 @@ from dsp.base_filter import PreallocatedFrameFilter
 from utils.config import bundled_root
 from utils.logger import get_logger
 
+MAX_IR_DURATION_SECONDS: float = 10.0
+
+
+def validate_ir_file(
+    path_or_name: str | Path | None,
+    max_duration_sec: float = MAX_IR_DURATION_SECONDS,
+) -> tuple[bool, str | None]:
+    """Validate an IR WAV file off the audio thread.
+
+    Rejects files that:
+    - Do not exist or cannot be resolved
+    - Are unreadable by soundfile
+    - Have zero frames or non-positive sample rate
+    - Exceed max_duration_sec (default: 10.0 s)
+    - Contain non-finite values (NaN / Inf)
+    - Have effectively zero acoustic energy (L2 norm < 1e-8)
+    """
+    if not path_or_name:
+        return False, "No IR file specified"
+    p = Path(path_or_name)
+    if not p.is_file():
+        return False, f"IR file not found: {path_or_name}"
+
+    try:
+        import soundfile as sf
+        info = sf.info(os.fspath(p))
+    except Exception as exc:
+        return False, f"Cannot read audio metadata from {p.name}: {exc}"
+
+    if info.frames <= 0:
+        return False, f"IR file has zero audio frames: {p.name}"
+    if info.samplerate <= 0:
+        return False, f"IR file has invalid samplerate ({info.samplerate}): {p.name}"
+
+    duration = info.frames / info.samplerate
+    if duration > max_duration_sec:
+        return False, (
+            f"IR duration ({duration:.2f}s) exceeds maximum allowed ({max_duration_sec:.1f}s): {p.name}"
+        )
+
+    try:
+        data, _ = sf.read(os.fspath(p), dtype="float32", always_2d=True)
+    except Exception as exc:
+        return False, f"Cannot decode audio samples from {p.name}: {exc}"
+
+    if not np.all(np.isfinite(data)):
+        return False, f"IR file contains NaN or Inf values: {p.name}"
+
+    energy = float(np.sqrt(np.sum(data.astype(np.float64) ** 2)))
+    if energy < 1e-8:
+        return False, f"IR file has zero or near-zero energy: {p.name}"
+
+    return True, None
+
 
 def get_bundled_ir_profiles_dir() -> Path:
     """Return the bundled read-only assets directory containing default IR WAV files."""
@@ -97,12 +151,20 @@ def resolve_ir_path(path_or_name: str | Path | None) -> Path | None:
 
 
 class IRConvolutionFilter(PreallocatedFrameFilter):
-    """Zero-allocation Impulse Response Convolution filter based on pedalboard.Convolution.
+    """Impulse Response Convolution DSP filter node based on pedalboard.Convolution.
 
-    Complies strictly with the Tier-2 zero-allocation invariant (§1.1, §7.4):
-    - All temporary and processing buffers are pre-allocated at construction.
-    - Parameter mutations and IR asset reloads occur via lock-free configure()
-      invocations outside real-time processing contention.
+    Allocation & Concurrency characteristics:
+    - Internal state, scratch, and blending buffers are pre-allocated at construction.
+    - Note on allocation: pedalboard.Convolution.process() delegates to JUCE and
+      allocates a new NumPy array per block. Audix pipeline buffers themselves are
+      reused without reallocation on Tier-2 (§1.1, §7.4).
+    - Wet path gain calibration: pedalboard normalises loaded IRs to ~0.125 (-18.06 dB)
+      gain. On load, Audix probes the impulse response to measure its true L2 gain and
+      calibrates the wet path to unit energy gain, ensuring the mix control acts as a
+      true linear dry/wet blend without uncompensated attenuation.
+    - Peak levels: Calibrating wet gain to unit energy may increase peak amplitudes
+      relative to dry signal; peak suppression is handled downstream by SoftLimiter.
+    - Parameter updates are published lock-free outside real-time execution.
     - When bypassed, disabled, or mix is 0%, performs bit-exact identity pass-through.
     """
 
@@ -134,6 +196,7 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
 
         self._conv: pedalboard.Convolution | None = None
         self._loaded_file: str | None = None
+        self._wet_gain: float = 1.0
 
         if self.ir_file:
             self._load_ir(self.ir_file)
@@ -143,11 +206,31 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
         """Return path of the currently loaded impulse response file."""
         return self._loaded_file
 
+    def _measure_wet_gain(self, path: str) -> float:
+        """Measure the wet-path gain by probing impulse response energy through pedalboard."""
+        import soundfile as sf
+        probe = pedalboard.Convolution(path, sample_rate=self.sample_rate)
+        info = sf.info(path)
+        ir_len = int(np.ceil(info.frames * self.sample_rate / info.samplerate))
+        n = (ir_len // self.frame_samples + 2) * self.frame_samples
+        imp = np.zeros((1, n), dtype=np.float32)
+        imp[0, 0] = 1.0
+        out = np.concatenate([
+            probe.process(
+                np.ascontiguousarray(imp[:, i : i + self.frame_samples]),
+                self.sample_rate,
+                reset=False,
+            )
+            for i in range(0, n, self.frame_samples)
+        ], axis=1)
+        return 1.0 / max(float(np.sqrt(np.sum(out.astype(np.float64) ** 2))), 1e-8)
+
     def _load_ir(self, ir_path_or_name: str) -> bool:
         """Load the specified IR file into a pedalboard.Convolution instance."""
         if not ir_path_or_name:
             self._conv = None
             self._loaded_file = None
+            self._wet_gain = 1.0
             return False
 
         resolved = resolve_ir_path(ir_path_or_name)
@@ -155,20 +238,34 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
             self._logger.warning("IR file not found or invalid: %s", ir_path_or_name)
             self._conv = None
             self._loaded_file = None
+            self._wet_gain = 1.0
+            return False
+
+        valid, err_msg = validate_ir_file(resolved, MAX_IR_DURATION_SECONDS)
+        if not valid:
+            self._logger.warning("IR file validation rejected '%s': %s", resolved, err_msg)
+            self._conv = None
+            self._loaded_file = None
+            self._wet_gain = 1.0
             return False
 
         try:
-            # We initialize pedalboard.Convolution with mix=1.0 (100% wet) so that
-            # we can perform custom bit-exact pre-allocated Dry/Wet blending in Tier-2.
             conv = pedalboard.Convolution(os.fspath(resolved), sample_rate=self.sample_rate)
+            wet_gain = self._measure_wet_gain(os.fspath(resolved))
             self._conv = conv
             self._loaded_file = os.fspath(resolved)
-            self._logger.info("Loaded IR convolution profile: %s", resolved)
+            self._wet_gain = wet_gain
+            self._logger.info(
+                "Loaded IR convolution profile: %s (calibrated wet gain: %.4f)",
+                resolved,
+                wet_gain,
+            )
             return True
         except Exception as exc:
             self._logger.warning("Failed to load IR profile '%s': %s", resolved, exc)
             self._conv = None
             self._loaded_file = None
+            self._wet_gain = 1.0
             return False
 
     def process(
@@ -218,12 +315,13 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
             np.copyto(self._output, self._dry_buffer)
             return self._result(mono, sanitize=False), 0.0
 
-        # Apply Mix parameter (Dry/Wet) with preallocated zero-allocation arithmetic
+        # Apply Mix parameter (Dry/Wet) with calibrated wet gain compensation
         if self.mix >= 1.0:
-            np.copyto(self._output, self._conv_output)
+            np.multiply(self._conv_output, self._wet_gain, out=self._output)
         else:
-            # _blend_scratch = wet * mix
-            np.multiply(self._conv_output, self.mix, out=self._blend_scratch)
+            # Fold wet gain into mix coefficient: wet * (mix * wet_gain)
+            wet_coeff = self.mix * self._wet_gain
+            np.multiply(self._conv_output, wet_coeff, out=self._blend_scratch)
             # _output = dry * (1 - mix)
             np.multiply(self._dry_buffer, 1.0 - self.mix, out=self._output)
             # _output = _output + _blend_scratch

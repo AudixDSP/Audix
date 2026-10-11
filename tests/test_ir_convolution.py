@@ -115,8 +115,8 @@ class TestIRConvolutionFilter(unittest.TestCase):
         self.assertEqual(out.shape, (480,))
         self.assertEqual(out.dtype, np.float32)
         self.assertEqual(vad, 0.0)
-        # Processed convolved output must differ from raw dry input
-        self.assertFalse(np.array_equal(out, frame))
+        # Unit Dirac IR at mix=1.0 reproduces the input with unit gain (§7.3)
+        np.testing.assert_allclose(out, frame, atol=1e-5)
 
     def test_dry_wet_blending(self):
         flt = IRConvolutionFilter(
@@ -218,7 +218,7 @@ class TestIRConvolutionFilter(unittest.TestCase):
         for i in range(n_frames):
             frame = full_input[i * 480 : (i + 1) * 480]
             out, _ = flt.process(frame)
-            outs.append(out)
+            outs.append(out.copy())
         full_out = np.concatenate(outs)
         expected = np.convolve(full_input, ir)[: len(full_input)]
         np.testing.assert_allclose(full_out, expected, atol=1e-5)
@@ -249,8 +249,8 @@ class TestIRConvolutionFilter(unittest.TestCase):
             frame = rng.randn(480).astype(np.float32)
             out, _ = flt.process(frame)
             if i >= warmup_frames:
-                in_chunks.append(frame)
-                out_chunks.append(out)
+                in_chunks.append(frame.copy())
+                out_chunks.append(out.copy())
 
         in_steady = np.concatenate(in_chunks)
         out_steady = np.concatenate(out_chunks)
@@ -312,7 +312,7 @@ class TestIRConvolutionFilter(unittest.TestCase):
         for i in range(n_frames):
             frame = full_signal[i * 480 : (i + 1) * 480]
             out, _ = flt.process(frame)
-            outs.append(out)
+            outs.append(out.copy())
         streaming_out = np.concatenate(outs)
 
         expected_offline = np.convolve(full_signal, ir_norm)[: len(full_signal)]
