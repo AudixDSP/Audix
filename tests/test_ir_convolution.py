@@ -178,6 +178,147 @@ class TestIRConvolutionFilter(unittest.TestCase):
         self.assertAlmostEqual(flt.mix, 0.25)
         self.assertEqual(flt.ir_file, self.test_wav_name)
 
+    def test_wet_path_unit_gain_dirac(self):
+        """Dirac IR at mix=1.0 must reproduce input with unit gain (atol=1e-5)."""
+        import soundfile as sf
+        dirac_path = self.profiles_dir / "unit_dirac.wav"
+        impulse = np.zeros((480, 1), dtype=np.float32)
+        impulse[0, 0] = 1.0
+        sf.write(str(dirac_path), impulse, 48000, subtype="FLOAT")
+        self.addCleanup(lambda: dirac_path.unlink(missing_ok=True))
+
+        flt = IRConvolutionFilter(
+            480, 1, 48000,
+            settings={"enabled": True, "mix": 1.0, "ir_file": str(dirac_path)}
+        )
+        rng = np.random.RandomState(42)
+        for _ in range(5):
+            frame = rng.randn(480).astype(np.float32)
+            out, _ = flt.process(frame)
+            np.testing.assert_allclose(out, frame, atol=1e-5)
+
+    def test_delayed_dirac_is_delayed_copy(self):
+        """IR with Dirac at sample k must yield delayed copy matching np.convolve."""
+        import soundfile as sf
+        k = 100
+        delay_path = self.profiles_dir / "delayed_dirac.wav"
+        ir = np.zeros(480, dtype=np.float32)
+        ir[k] = 1.0
+        sf.write(str(delay_path), ir, 48000, subtype="FLOAT")
+        self.addCleanup(lambda: delay_path.unlink(missing_ok=True))
+
+        flt = IRConvolutionFilter(
+            480, 1, 48000,
+            settings={"enabled": True, "mix": 1.0, "ir_file": str(delay_path)}
+        )
+        rng = np.random.RandomState(42)
+        n_frames = 5
+        full_input = rng.randn(480 * n_frames).astype(np.float32)
+        outs = []
+        for i in range(n_frames):
+            frame = full_input[i * 480 : (i + 1) * 480]
+            out, _ = flt.process(frame)
+            outs.append(out)
+        full_out = np.concatenate(outs)
+        expected = np.convolve(full_input, ir)[: len(full_input)]
+        np.testing.assert_allclose(full_out, expected, atol=1e-5)
+
+    def test_wet_level_matches_dry_for_reverb_like_ir(self):
+        """Exponentially decaying noise IR at mix=1.0 must have wet RMS within ±0.5 dB of input."""
+        import soundfile as sf
+        reverb_path = self.profiles_dir / "reverb_ir.wav"
+        rng = np.random.RandomState(42)
+        sr = 48000
+        ir_len = int(sr * 0.5)
+        t = np.arange(ir_len) / sr
+        noise = rng.randn(ir_len).astype(np.float32)
+        envelope = np.exp(-t * 10.0).astype(np.float32)
+        ir = noise * envelope
+        sf.write(str(reverb_path), ir, sr, subtype="FLOAT")
+        self.addCleanup(lambda: reverb_path.unlink(missing_ok=True))
+
+        flt = IRConvolutionFilter(
+            480, 1, sr,
+            settings={"enabled": True, "mix": 1.0, "ir_file": str(reverb_path)}
+        )
+        n_frames = 100
+        warmup_frames = (ir_len // 480) + 2
+
+        in_chunks, out_chunks = [], []
+        for i in range(n_frames):
+            frame = rng.randn(480).astype(np.float32)
+            out, _ = flt.process(frame)
+            if i >= warmup_frames:
+                in_chunks.append(frame)
+                out_chunks.append(out)
+
+        in_steady = np.concatenate(in_chunks)
+        out_steady = np.concatenate(out_chunks)
+        rms_in = np.sqrt(np.mean(in_steady.astype(np.float64) ** 2))
+        rms_out = np.sqrt(np.mean(out_steady.astype(np.float64) ** 2))
+        diff_db = 20.0 * np.log10(rms_out / rms_in)
+        self.assertAlmostEqual(diff_db, 0.0, delta=0.5)
+
+    def test_mix_is_linear_blend(self):
+        """For mix in 0.25/0.5/0.75, output equals (1-mix)*dry + mix*wet_ref."""
+        import soundfile as sf
+        dirac_path = self.profiles_dir / "blend_dirac.wav"
+        ir = np.zeros(480, dtype=np.float32)
+        ir[0] = 1.0
+        sf.write(str(dirac_path), ir, 48000, subtype="FLOAT")
+        self.addCleanup(lambda: dirac_path.unlink(missing_ok=True))
+
+        rng = np.random.RandomState(42)
+        frames = [rng.randn(480).astype(np.float32) for _ in range(3)]
+
+        flt_wet = IRConvolutionFilter(
+            480, 1, 48000,
+            settings={"enabled": True, "mix": 1.0, "ir_file": str(dirac_path)}
+        )
+        wet_refs = [flt_wet.process(f.copy())[0].copy() for f in frames]
+
+        for mix in (0.25, 0.5, 0.75):
+            flt_mix = IRConvolutionFilter(
+                480, 1, 48000,
+                settings={"enabled": True, "mix": mix, "ir_file": str(dirac_path)}
+            )
+            for dry, wet_ref in zip(frames, wet_refs):
+                out, _ = flt_mix.process(dry.copy())
+                expected = (1.0 - mix) * dry + mix * wet_ref
+                np.testing.assert_allclose(out, expected, atol=1e-5)
+
+    def test_streaming_equals_offline(self):
+        """Streaming convolution of N frames matches offline np.convolve with unit-energy IR."""
+        import soundfile as sf
+        rng = np.random.RandomState(42)
+        sr = 48000
+        ir_len = 600
+        t = np.arange(ir_len) / sr
+        ir = (rng.randn(ir_len) * np.exp(-t * 20.0)).astype(np.float32)
+        ir_norm = ir / np.sqrt(np.sum(ir.astype(np.float64) ** 2))
+
+        ir_path = self.profiles_dir / "streaming_offline_ir.wav"
+        sf.write(str(ir_path), ir_norm, sr, subtype="FLOAT")
+        self.addCleanup(lambda: ir_path.unlink(missing_ok=True))
+
+        n_frames = 6
+        full_signal = rng.randn(480 * n_frames).astype(np.float32)
+
+        flt = IRConvolutionFilter(
+            480, 1, sr,
+            settings={"enabled": True, "mix": 1.0, "ir_file": str(ir_path)}
+        )
+        outs = []
+        for i in range(n_frames):
+            frame = full_signal[i * 480 : (i + 1) * 480]
+            out, _ = flt.process(frame)
+            outs.append(out)
+        streaming_out = np.concatenate(outs)
+
+        expected_offline = np.convolve(full_signal, ir_norm)[: len(full_signal)]
+        np.testing.assert_allclose(streaming_out, expected_offline, atol=1e-4)
+
+
 
 class TestIRAssetDiscoveryAndResolution(unittest.TestCase):
     """Verify profile discovery and path resolution logic."""
