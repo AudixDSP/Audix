@@ -163,9 +163,9 @@ class TestIRConvolutionFilter(unittest.TestCase):
         flt.configure("dsp.ir_convolution.mix", 0.75)
         self.assertAlmostEqual(flt.mix, 0.75)
 
-        # Mutate percentage (> 1.0)
+        # Mutate value > 1.0 (heuristic removed per §7.3; clipped to 1.0)
         flt.configure("dsp.ir_convolution.mix", 50.0)
-        self.assertAlmostEqual(flt.mix, 0.50)
+        self.assertAlmostEqual(flt.mix, 1.0)
 
         # Mutate ir_file
         flt.configure("dsp.ir_convolution.ir_file", self.alt_wav_name)
@@ -177,6 +177,72 @@ class TestIRConvolutionFilter(unittest.TestCase):
         self.assertFalse(flt.enabled)
         self.assertAlmostEqual(flt.mix, 0.25)
         self.assertEqual(flt.ir_file, self.test_wav_name)
+
+    def test_concurrent_configure_and_process_stress(self):
+        """Audio thread calling process() while background thread rapidly calls configure()."""
+        import threading
+        flt = IRConvolutionFilter(
+            480, 1, 48000,
+            settings={"enabled": True, "mix": 0.5, "ir_file": self.test_wav_name}
+        )
+
+        stop_event = threading.Event()
+        errors: list[Exception] = []
+
+        def audio_thread_worker():
+            rng = np.random.RandomState(999)
+            try:
+                for _ in range(250):
+                    # non-zero broadband input
+                    frame = (rng.randn(480).astype(np.float32) + 0.5).astype(np.float32)
+                    out, _ = flt.process(frame)
+                    if not np.all(np.isfinite(out)):
+                        raise AssertionError("Non-finite output detected during concurrent processing")
+                    if np.all(out == 0.0):
+                        raise AssertionError("All-zero output frame detected when input was non-zero")
+                    if out.shape != (480,):
+                        raise AssertionError(f"Unexpected output shape: {out.shape}")
+            except Exception as exc:
+                errors.append(exc)
+            finally:
+                stop_event.set()
+
+        def config_thread_worker():
+            rng = np.random.RandomState(888)
+            files = [self.test_wav_name, self.alt_wav_name, ""]
+            mixes = [0.0, 0.25, 0.5, 0.75, 1.0]
+            try:
+                while not stop_event.is_set():
+                    choice = rng.randint(0, 4)
+                    if choice == 0:
+                        flt.configure("dsp.ir_convolution.enabled", bool(rng.choice([True, False])))
+                    elif choice == 1:
+                        flt.configure("dsp.ir_convolution.mix", float(rng.choice(mixes)))
+                    elif choice == 2:
+                        flt.configure("dsp.ir_convolution.ir_file", str(rng.choice(files)))
+                    else:
+                        flt.configure("dsp.ir_convolution", {
+                            "enabled": bool(rng.choice([True, False])),
+                            "mix": float(rng.choice(mixes)),
+                            "ir_file": str(rng.choice(files)),
+                        })
+            except Exception as exc:
+                errors.append(exc)
+
+        t_audio = threading.Thread(target=audio_thread_worker)
+        t_config = threading.Thread(target=config_thread_worker)
+
+        t_audio.start()
+        t_config.start()
+
+        t_audio.join(timeout=10.0)
+        stop_event.set()
+        t_config.join(timeout=5.0)
+
+        self.assertFalse(t_audio.is_alive(), "Audio thread timed out")
+        self.assertFalse(t_config.is_alive(), "Config thread timed out")
+        if errors:
+            raise errors[0]
 
     def test_wet_path_unit_gain_dirac(self):
         """Dirac IR at mix=1.0 must reproduce input with unit gain (atol=1e-5)."""
