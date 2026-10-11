@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import os
 from pathlib import Path
+import threading
 import time
 from typing import Any
 import numpy as np
@@ -14,6 +15,22 @@ from utils.config import bundled_root
 from utils.logger import get_logger
 
 MAX_IR_DURATION_SECONDS: float = 10.0
+
+_WET_GAIN_CACHE: dict[tuple[str, float, int, int], float] = {}
+_WET_GAIN_LOCK = threading.Lock()
+
+
+def invalidate_wet_gain_cache(path: str | Path | None = None) -> None:
+    """Clear cached wet gain entries, optionally for a specific path."""
+    with _WET_GAIN_LOCK:
+        if path is None:
+            _WET_GAIN_CACHE.clear()
+        else:
+            resolved = resolve_ir_path(path)
+            target = os.fspath(resolved) if resolved else str(path)
+            keys_to_remove = [k for k in _WET_GAIN_CACHE if k[0] == target]
+            for k in keys_to_remove:
+                _WET_GAIN_CACHE.pop(k, None)
 
 
 @dataclass(frozen=True)
@@ -32,7 +49,9 @@ class _IRAsset:
     conv: Any = None
     wet_gain: float = 1.0
     loaded_file: str | None = None
+    mtime: float | None = None
     error: str | None = None
+    requested_file: str = ""
 
 
 def validate_ir_file(
@@ -302,45 +321,71 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
         """Return description of the most recent error, or None if healthy."""
         return self._rt_error or self._asset.error
 
-    def _measure_wet_gain(self, path: str) -> float:
+    def _measure_wet_gain(self, path: str, mtime: float | None = None) -> float:
         """Measure the wet-path gain by probing impulse response energy through pedalboard."""
         import soundfile as sf
+
+        cache_mtime = mtime if mtime is not None else (os.path.getmtime(path) if os.path.exists(path) else 0.0)
+        cache_key = (os.fspath(path), cache_mtime, self.sample_rate, self.channels)
+        with _WET_GAIN_LOCK:
+            if cache_key in _WET_GAIN_CACHE:
+                return _WET_GAIN_CACHE[cache_key]
+
         probe = pedalboard.Convolution(path, sample_rate=self.sample_rate)
         info = sf.info(path)
         ir_len = int(np.ceil(info.frames * self.sample_rate / info.samplerate))
         n = (ir_len // self.frame_samples + 2) * self.frame_samples
-        imp = np.zeros((1, n), dtype=np.float32)
-        imp[0, 0] = 1.0
-        out = np.concatenate([
-            probe.process(
-                np.ascontiguousarray(imp[:, i : i + self.frame_samples]),
-                self.sample_rate,
-                reset=False,
-            )
-            for i in range(0, n, self.frame_samples)
-        ], axis=1)
-        return 1.0 / max(float(np.sqrt(np.sum(out.astype(np.float64) ** 2))), 1e-8)
+        imp = np.zeros((self.channels, n), dtype=np.float32)
+        imp[:, 0] = 1.0
+        out = probe.process(np.ascontiguousarray(imp), self.sample_rate, reset=False)
+        # Root-mean-square energy across channels preserves stereo imaging balance
+        energy = float(np.sqrt(np.mean(np.sum(out.astype(np.float64) ** 2, axis=1))))
+        gain = 1.0 / max(energy, 1e-8)
+
+        with _WET_GAIN_LOCK:
+            _WET_GAIN_CACHE[cache_key] = gain
+        return gain
 
     def _create_asset(self, ir_path_or_name: str) -> _IRAsset:
-        """Build an immutable _IRAsset off the audio thread."""
+        """Build an immutable _IRAsset off the audio thread with failure deduplication."""
         if not ir_path_or_name:
-            return _IRAsset(conv=None, wet_gain=1.0, loaded_file=None, error=None)
+            return _IRAsset(conv=None, wet_gain=1.0, loaded_file=None, mtime=None, error=None, requested_file="")
 
         resolved = resolve_ir_path(ir_path_or_name)
         if resolved is None or not resolved.is_file():
+            if self._asset.requested_file == ir_path_or_name and self._asset.error is not None:
+                return self._asset
             err = f"IR file not found or invalid: {ir_path_or_name}"
             self._logger.warning(err)
-            return _IRAsset(conv=None, wet_gain=1.0, loaded_file=None, error=err)
+            return _IRAsset(conv=None, wet_gain=1.0, loaded_file=None, mtime=None, error=err, requested_file=ir_path_or_name)
+
+        try:
+            mtime = os.path.getmtime(resolved)
+        except OSError:
+            mtime = 0.0
+
+        if (
+            self._asset.requested_file == ir_path_or_name
+            and self._asset.loaded_file == os.fspath(resolved)
+            and self._asset.mtime == mtime
+        ):
+            return self._asset
 
         valid, err_msg = validate_ir_file(resolved, MAX_IR_DURATION_SECONDS)
         if not valid:
+            if (
+                self._asset.requested_file == ir_path_or_name
+                and self._asset.mtime == mtime
+                and self._asset.error is not None
+            ):
+                return self._asset
             err = f"IR file validation rejected '{resolved.name}': {err_msg}"
             self._logger.warning(err)
-            return _IRAsset(conv=None, wet_gain=1.0, loaded_file=None, error=err)
+            return _IRAsset(conv=None, wet_gain=1.0, loaded_file=os.fspath(resolved), mtime=mtime, error=err, requested_file=ir_path_or_name)
 
         try:
             conv = pedalboard.Convolution(os.fspath(resolved), sample_rate=self.sample_rate)
-            wet_gain = self._measure_wet_gain(os.fspath(resolved))
+            wet_gain = self._measure_wet_gain(os.fspath(resolved), mtime=mtime)
             self._logger.info(
                 "Loaded IR convolution profile: %s (calibrated wet gain: %.4f)",
                 resolved,
@@ -350,12 +395,15 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
                 conv=conv,
                 wet_gain=wet_gain,
                 loaded_file=os.fspath(resolved),
+                mtime=mtime,
                 error=None,
+                requested_file=ir_path_or_name,
             )
         except Exception as exc:
             err = f"Failed to load IR profile '{resolved.name}': {exc}"
             self._logger.warning(err)
-            return _IRAsset(conv=None, wet_gain=1.0, loaded_file=None, error=err)
+            return _IRAsset(conv=None, wet_gain=1.0, loaded_file=os.fspath(resolved), mtime=mtime, error=err, requested_file=ir_path_or_name)
+
 
     def _load_ir(self, ir_path_or_name: str) -> bool:
         """Backward-compatible loader that creates and publishes a new _IRAsset."""
@@ -441,11 +489,13 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
             # _output = _output + _blend_scratch
             np.add(self._output, self._blend_scratch, out=self._output)
 
+        self._rt_error = None
         return self._result(mono, sanitize=True), 0.0
 
     def reset(self) -> None:
         """Idempotently clear internal convolution delay lines and buffers (§7.3)."""
-        self._reset_pending = False
+        # Note: _reset_pending is exclusively consumed and cleared by process() on Tier-2
+        # to prevent lost reset flags if configure() sets the pending flag concurrently.
         self._rt_error = None
         asset = self._asset
         if asset.conv is not None and hasattr(asset.conv, "reset"):
@@ -466,7 +516,14 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
         self._params = IRParams()
 
     def configure(self, path: str, value: Any) -> None:
-        """Apply a non-real-time parameter mutation in O(1) lock-free time (§7.3)."""
+        """Apply parameter mutations or snapshot updates off the audio thread (§7.3).
+
+        Thread-safety contract:
+        - Parameter references are published via atomic reference swaps.
+        - The real-time audio thread consumes updates lock-free in O(1) time without blocking.
+        - Heavy operations (IR file reading, audio validation, probe calibration) execute
+          synchronously off the audio thread before publishing the new asset reference.
+        """
         current_params = self._params
         current_asset = self._asset
 
@@ -485,7 +542,7 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
         if path == "dsp.ir_convolution.enabled":
             new_enabled = bool(value)
             new_asset = current_asset
-            if new_enabled and current_asset.conv is None and current_params.ir_file:
+            if new_enabled and current_asset.conv is None and current_asset.error is None and current_params.ir_file:
                 new_asset = self._create_asset(current_params.ir_file)
 
             needs_reset = (new_enabled != current_params.enabled)
@@ -499,16 +556,29 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
         elif path == "dsp.ir_convolution.mix":
             mix_val = float(value)
             clamped_mix = float(np.clip(mix_val, 0.0, 1.0))
+            was_bypassed = (current_params.mix <= 0.0)
+            now_active = (clamped_mix > 0.0)
+            needs_reset = (was_bypassed and now_active)
             new_params = IRParams(
                 enabled=current_params.enabled,
                 mix=clamped_mix,
                 ir_file=current_params.ir_file,
             )
-            self._publish(new_params, current_asset, needs_reset=False)
+            self._publish(new_params, current_asset, needs_reset=needs_reset)
 
         elif path == "dsp.ir_convolution.ir_file":
             new_file = str(value or "")
-            if new_file != current_params.ir_file or current_asset.conv is None:
+            needs_load = (new_file != current_params.ir_file) or (current_asset.conv is None and current_asset.error is None)
+            if not needs_load and new_file:
+                resolved = resolve_ir_path(new_file)
+                if resolved and resolved.is_file():
+                    try:
+                        if current_asset.mtime != os.path.getmtime(resolved):
+                            needs_load = True
+                    except OSError:
+                        pass
+
+            if needs_load:
                 new_asset = self._create_asset(new_file)
                 new_params = IRParams(
                     enabled=current_params.enabled,
@@ -516,6 +586,13 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
                     ir_file=new_file,
                 )
                 self._publish(new_params, new_asset, needs_reset=True)
+            else:
+                new_params = IRParams(
+                    enabled=current_params.enabled,
+                    mix=current_params.mix,
+                    ir_file=new_file,
+                )
+                self._publish(new_params, current_asset, needs_reset=False)
 
     def _apply_config_dict(self, cfg: dict) -> None:
         current_params = self._params
@@ -529,11 +606,22 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
         new_file = str(cfg.get("ir_file", current_params.ir_file) or "")
 
         file_changed = (new_file != current_params.ir_file)
+        if not file_changed and new_file:
+            resolved = resolve_ir_path(new_file)
+            if resolved and resolved.is_file():
+                try:
+                    if current_asset.mtime != os.path.getmtime(resolved):
+                        file_changed = True
+                except OSError:
+                    pass
+
         new_asset = current_asset
-        if file_changed or (new_enabled and current_asset.conv is None and new_file):
+        if file_changed or (new_enabled and current_asset.conv is None and current_asset.error is None and new_file):
             new_asset = self._create_asset(new_file)
 
-        needs_reset = (new_enabled != current_params.enabled) or file_changed
+        was_bypassed = (current_params.mix <= 0.0)
+        now_active = (new_mix > 0.0)
+        needs_reset = (new_enabled != current_params.enabled) or file_changed or (was_bypassed and now_active)
         new_params = IRParams(
             enabled=new_enabled,
             mix=new_mix,
