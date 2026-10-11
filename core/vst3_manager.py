@@ -4,8 +4,10 @@ from __future__ import annotations
 import os
 import platform
 import queue
+import shutil
 import sys
 import threading
+import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -46,6 +48,174 @@ class VST3Item:
     has_editor: bool = False
 
 
+def get_user_vst3_dir(create: bool = False) -> Path:
+    """Return the user-writable application VST3 plugins directory in app data.
+
+    Side-effect free unless create=True.
+    """
+    from utils.config import user_config_path
+
+    cfg_path = user_config_path("Audix")
+    p = cfg_path.parent / "vst3"
+    if create:
+        p.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+def get_vst3_search_paths() -> list[Path]:
+    """Return search paths for VST3 plugins across user storage and standard OS locations."""
+    search_dirs: list[Path] = [get_user_vst3_dir(create=False)]
+    os_name = platform.system().lower()
+
+    if os_name == "windows":
+        prog_files = os.environ.get("ProgramFiles", r"C:\Program Files")
+        prog_files_x86 = os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")
+        local_appdata = os.environ.get("LOCALAPPDATA", "")
+
+        search_dirs.append(Path(prog_files) / "Common Files" / "VST3")
+        if prog_files_x86:
+            search_dirs.append(Path(prog_files_x86) / "Common Files" / "VST3")
+        if local_appdata:
+            search_dirs.append(Path(local_appdata) / "Programs" / "Common" / "VST3")
+
+    elif os_name == "darwin":
+        search_dirs.append(Path("/Library/Audio/Plug-Ins/VST3"))
+        search_dirs.append(Path.home() / "Library/Audio/Plug-Ins/VST3")
+
+    elif os_name == "linux":
+        search_dirs.append(Path.home() / ".vst3")
+        search_dirs.append(Path("/usr/lib/vst3"))
+        search_dirs.append(Path("/usr/local/lib/vst3"))
+
+    return search_dirs
+
+
+def resolve_vst3_path(path_or_name: str | Path | None) -> Path | None:
+    """Resolve a VST3 plugin path from absolute path, user VST3 dir, standard search paths, or stem match.
+
+    Precedence order:
+    1. Direct existing absolute path
+    2. User VST3 directory (exact filename or bundle)
+    3. Standard search paths (exact filename or bundle)
+    4. Stem matching across user VST3 directory, then standard search paths
+
+    Bare filenames are never resolved relative to the process CWD.
+    """
+    if not path_or_name:
+        return None
+
+    raw_path = Path(path_or_name)
+
+    # 1. Existing absolute path
+    if raw_path.is_absolute() and raw_path.exists():
+        return raw_path
+
+    search_dirs = get_vst3_search_paths()
+
+    # 2. Exact relative path or filename in search paths (user dir checked first)
+    for d in search_dirs:
+        if d.is_dir():
+            if not raw_path.is_absolute():
+                cand = d / raw_path
+                if cand.exists():
+                    return cand
+            cand_name = d / raw_path.name
+            if cand_name.exists():
+                return cand_name
+
+    # 3. Stem matching (case-insensitive) across search directories
+    target_stem = raw_path.stem.lower()
+    for d in search_dirs:
+        if not d.is_dir():
+            continue
+        try:
+            for item in d.glob("**/*.vst3"):
+                if item.stem.lower() == target_stem:
+                    return item
+        except Exception:
+            pass
+
+    return None
+
+
+def validate_vst3_path(path_or_name: str | Path | None) -> tuple[bool, str | None]:
+    """Validate a VST3 plugin file or bundle off the audio thread.
+
+    Rejects files that:
+    - Are None or empty
+    - Cannot be resolved or do not exist
+    - Do not have .vst3 extension
+    """
+    if not path_or_name:
+        return False, "No VST3 plugin path specified"
+
+    resolved = resolve_vst3_path(path_or_name)
+    if resolved is None or not resolved.exists():
+        return False, f"VST3 plugin not found: {path_or_name}"
+
+    if resolved.suffix.lower() != ".vst3":
+        return False, f"File does not have .vst3 extension: {resolved.name}"
+
+    return True, None
+
+
+def import_vst3(source_path: str | Path, overwrite: bool = False) -> Path:
+    """Import a VST3 plugin file or bundle directory into the user VST3 storage directory."""
+    src = Path(source_path)
+    if not src.exists():
+        raise FileNotFoundError(f"Source VST3 not found: {src}")
+
+    if src.suffix.lower() != ".vst3":
+        raise ValueError(f"Source file must have .vst3 extension: {src.name}")
+
+    dest_dir = get_user_vst3_dir(create=True)
+    dest_path = dest_dir / src.name
+
+    if dest_path.exists():
+        if not overwrite:
+            raise FileExistsError(f"Plugin already exists in user VST3 directory: {dest_path.name}")
+        if dest_path.is_dir():
+            shutil.rmtree(dest_path)
+        else:
+            dest_path.unlink()
+
+    if src.is_dir():
+        shutil.copytree(src, dest_path)
+    else:
+        shutil.copy2(src, dest_path)
+
+    return dest_path
+
+
+def is_user_vst3(path_or_name: str | Path | None) -> bool:
+    """Return True if path_or_name resolves to a plugin in the user-writable VST3 directory."""
+    if not path_or_name:
+        return False
+    resolved = resolve_vst3_path(path_or_name)
+    if resolved is None:
+        return False
+    user_dir = get_user_vst3_dir(create=False).resolve()
+    try:
+        resolved.resolve().relative_to(user_dir)
+        return True
+    except ValueError:
+        return False
+
+
+def delete_user_vst3(path_or_name: str | Path) -> bool:
+    """Delete a user-managed VST3 file or bundle from user storage. Built-in/system plugins cannot be deleted."""
+    if not is_user_vst3(path_or_name):
+        return False
+    resolved = resolve_vst3_path(path_or_name)
+    if resolved is None or not resolved.exists():
+        return False
+    if resolved.is_dir():
+        shutil.rmtree(resolved)
+    else:
+        resolved.unlink()
+    return True
+
+
 class VST3Manager:
     """Manages VST3 plugin lifecycle, asynchronous loading, and filter synchronization.
 
@@ -55,6 +225,14 @@ class VST3Manager:
     - §4.2: State is published to Tier-2 filters via immutable snapshots (Copy-On-Write).
     - §10: Dependencies for optional VST3 hosting are resolved lazily on demand.
     """
+
+    get_user_vst3_dir = staticmethod(get_user_vst3_dir)
+    get_vst3_search_paths = staticmethod(get_vst3_search_paths)
+    resolve_vst3_path = staticmethod(resolve_vst3_path)
+    validate_vst3_path = staticmethod(validate_vst3_path)
+    import_vst3 = staticmethod(import_vst3)
+    is_user_vst3 = staticmethod(is_user_vst3)
+    delete_user_vst3 = staticmethod(delete_user_vst3)
 
     def __init__(self, config=None) -> None:
         self._logger = get_logger(__name__)
@@ -73,7 +251,7 @@ class VST3Manager:
         self._lock = threading.Lock()
 
         # Background worker for lazy disk/DLL loading outside audio thread (§10)
-        self._load_queue: queue.Queue[tuple[str, Callable[[bool, str, VST3Item | None], None] | None]] = queue.Queue()
+        self._load_queue: queue.Queue[tuple[Any, ...]] = queue.Queue()
         self._worker_thread = threading.Thread(target=self._load_worker, name="vst3-loader", daemon=True)
         self._worker_thread.start()
 
@@ -84,6 +262,35 @@ class VST3Manager:
 
         # Change callbacks
         self._change_listeners: list[Callable[[], None]] = []
+
+        # Restore saved rack plugins from config asynchronously (§10)
+        if config:
+            dsp_vst3 = config.get("dsp", "vst3", default={})
+            if isinstance(dsp_vst3, dict):
+                saved_plugins = dsp_vst3.get("plugins", [])
+                if isinstance(saved_plugins, list):
+                    for p_entry in saved_plugins:
+                        if isinstance(p_entry, dict) and "path" in p_entry:
+                            p_path = p_entry["path"]
+                            p_enabled = bool(p_entry.get("enabled", True))
+                            p_dw = float(p_entry.get("dry_wet", 1.0))
+                            self._load_queue.put((str(p_path), None, p_enabled, p_dw, False))
+
+    def _save_rack_config(self) -> None:
+        """Persist current rack plugins metadata into ConfigManager."""
+        if not self._config:
+            return
+        with self._lock:
+            data = [
+                {
+                    "path": it.path,
+                    "name": it.name,
+                    "enabled": it.enabled,
+                    "dry_wet": it.dry_wet,
+                }
+                for it in self._items
+            ]
+        self._config.set("dsp.vst3.plugins", data)
 
     @property
     def master_enabled(self) -> bool:
@@ -184,6 +391,7 @@ class VST3Manager:
                     it.enabled = bool(enabled)
                     break
             self._sync_filters_locked()
+        self._save_rack_config()
         self._notify_changes()
 
     def set_plugin_dry_wet(self, item_id: str, dry_wet: float) -> None:
@@ -194,6 +402,7 @@ class VST3Manager:
                     it.dry_wet = clamped
                     break
             self._sync_filters_locked()
+        self._save_rack_config()
         self._notify_changes()
 
     def reorder_plugin(self, from_index: int, to_index: int) -> None:
@@ -202,6 +411,7 @@ class VST3Manager:
                 item = self._items.pop(from_index)
                 self._items.insert(to_index, item)
                 self._sync_filters_locked()
+        self._save_rack_config()
         self._notify_changes()
 
     def remove_plugin(self, item_id: str) -> None:
@@ -218,6 +428,7 @@ class VST3Manager:
                 except Exception:
                     pass
             self._sync_filters_locked()
+        self._save_rack_config()
         self._notify_changes()
 
     def clear_rack(self) -> None:
@@ -231,22 +442,42 @@ class VST3Manager:
                         pass
             self._items.clear()
             self._sync_filters_locked()
+        self._save_rack_config()
         self._notify_changes()
 
     def load_plugin_async(
         self,
         path: str | Path,
         on_complete: Callable[[bool, str, VST3Item | None], None] | None = None,
+        enabled: bool = True,
+        dry_wet: float = 1.0,
     ) -> None:
         """Enqueue plugin loading to background worker thread (Lazy Loading outside audio thread)."""
-        self._load_queue.put((str(path), on_complete))
+        self._load_queue.put((str(path), on_complete, enabled, dry_wet, True))
+
+    def wait_for_loads(self, timeout: float = 2.0) -> bool:
+        """Wait for enqueued background plugin loads to complete."""
+        start = time.time()
+        while not self._load_queue.empty() or self._load_queue.unfinished_tasks > 0:
+            if time.time() - start > timeout:
+                return False
+            time.sleep(0.01)
+        return True
 
     def _load_worker(self) -> None:
         """Background worker thread executing disk I/O and DLL loading (§1.1, §10)."""
         while True:
             try:
-                path_str, callback = self._load_queue.get()
-                success, msg, item = self._load_plugin_sync(path_str)
+                task = self._load_queue.get()
+                if len(task) == 2:
+                    path_str, callback = task
+                    enabled, dry_wet, save_after = True, 1.0, True
+                else:
+                    path_str, callback, enabled, dry_wet, save_after = task
+
+                success, msg, item = self._load_plugin_sync(
+                    path_str, enabled=enabled, dry_wet=dry_wet, save_to_config=save_after
+                )
                 if callback:
                     try:
                         callback(success, msg, item)
@@ -256,21 +487,28 @@ class VST3Manager:
             except Exception as e:
                 self._logger.exception(f"Unexpected error in VST3 loader worker: {e}")
 
-    def _load_plugin_sync(self, path_str: str) -> tuple[bool, str, VST3Item | None]:
+    def _load_plugin_sync(
+        self,
+        path_str: str,
+        enabled: bool = True,
+        dry_wet: float = 1.0,
+        save_to_config: bool = True,
+    ) -> tuple[bool, str, VST3Item | None]:
         pb = _get_pedalboard()
         if pb is None:
             err = "Pedalboard package is not installed. Run 'pip install pedalboard' to enable VST3 hosting."
             self._logger.warning(err)
             return False, err, None
 
-        plugin_path = Path(path_str)
-        if not plugin_path.exists():
+        resolved = resolve_vst3_path(path_str)
+        if resolved is None or not resolved.exists():
             err = f"Plugin file not found: {path_str}"
+            self._logger.warning(err)
             return False, err, None
 
         try:
-            plugin_inst = pb.load_plugin(str(plugin_path))
-            name = getattr(plugin_inst, "name", None) or plugin_path.stem
+            plugin_inst = pb.load_plugin(str(resolved))
+            name = getattr(plugin_inst, "name", None) or resolved.stem
             vendor = getattr(plugin_inst, "manufacturer_name", None) or "Unknown"
             category = getattr(plugin_inst, "category", None) or "Effect"
             latency = getattr(plugin_inst, "reported_latency_samples", 0)
@@ -278,12 +516,12 @@ class VST3Manager:
 
             item = VST3Item(
                 item_id=str(uuid.uuid4()),
-                path=str(plugin_path),
+                path=str(resolved),
                 name=name,
                 vendor=vendor,
                 category=category,
-                enabled=True,
-                dry_wet=1.0,
+                enabled=enabled,
+                dry_wet=dry_wet,
                 latency_samples=latency,
                 plugin=plugin_inst,
                 has_editor=has_editor,
@@ -293,12 +531,15 @@ class VST3Manager:
                 self._items.append(item)
                 self._sync_filters_locked()
 
+            if save_to_config:
+                self._save_rack_config()
+
             self._notify_changes()
-            self._logger.info(f"Loaded VST3 plugin '{name}' from {path_str}")
+            self._logger.info(f"Loaded VST3 plugin '{name}' from {resolved}")
             return True, f"Successfully loaded {name}", item
 
         except Exception as exc:
-            err = f"Failed to load VST3 plugin '{plugin_path.name}': {exc}"
+            err = f"Failed to load VST3 plugin '{resolved.name}': {exc}"
             self._logger.exception(err)
             return False, err, None
 
@@ -373,30 +614,8 @@ class VST3Manager:
 
     @staticmethod
     def scan_standard_paths() -> list[Path]:
-        """Scan standard operating system locations for installed VST3 plugins."""
-        search_dirs: list[Path] = []
-        os_name = platform.system().lower()
-
-        if os_name == "windows":
-            prog_files = os.environ.get("ProgramFiles", r"C:\Program Files")
-            prog_files_x86 = os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")
-            local_appdata = os.environ.get("LOCALAPPDATA", "")
-
-            search_dirs.append(Path(prog_files) / "Common Files" / "VST3")
-            if prog_files_x86:
-                search_dirs.append(Path(prog_files_x86) / "Common Files" / "VST3")
-            if local_appdata:
-                search_dirs.append(Path(local_appdata) / "Programs" / "Common" / "VST3")
-
-        elif os_name == "darwin":
-            search_dirs.append(Path("/Library/Audio/Plug-Ins/VST3"))
-            search_dirs.append(Path.home() / "Library/Audio/Plug-Ins/VST3")
-
-        elif os_name == "linux":
-            search_dirs.append(Path.home() / ".vst3")
-            search_dirs.append(Path("/usr/lib/vst3"))
-            search_dirs.append(Path("/usr/local/lib/vst3"))
-
+        """Scan standard operating system locations and user VST3 directory for installed plugins."""
+        search_dirs = get_vst3_search_paths()
         found_plugins: list[Path] = []
         for d in search_dirs:
             if not d.exists() or not d.is_dir():

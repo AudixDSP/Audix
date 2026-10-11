@@ -1,14 +1,27 @@
 """Unit tests for VST3HostFilter DSP core, zero-allocation invariants, and VST3Manager."""
 from __future__ import annotations
 
+import shutil
+import tempfile
 import time
 import unittest
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 import numpy as np
 
 from dsp.filters.vst3_host import VST3HostFilter, VST3PluginInstance
 from dsp.pipeline import DSPPipeline
-from core.vst3_manager import VST3Manager, VST3Item
+from core.vst3_manager import (
+    VST3Item,
+    VST3Manager,
+    delete_user_vst3,
+    get_user_vst3_dir,
+    get_vst3_search_paths,
+    import_vst3,
+    is_user_vst3,
+    resolve_vst3_path,
+    validate_vst3_path,
+)
 from utils.config import ConfigManager
 
 
@@ -234,9 +247,139 @@ class TestVST3Manager(unittest.TestCase):
         closed_callback.assert_called_once()
         self.assertFalse(self.manager.is_editor_open())
 
-    def test_scan_standard_paths_callable(self) -> None:
-        paths = self.manager.scan_standard_paths()
-        self.assertIsInstance(paths, list)
+    def tearDown(self) -> None:
+        if hasattr(self, "config") and self.config:
+            self.config.close()
+
+    def test_get_user_vst3_dir_and_search_paths(self) -> None:
+        user_dir = get_user_vst3_dir(create=False)
+        self.assertIsInstance(user_dir, Path)
+        self.assertEqual(user_dir.name, "vst3")
+
+        search_paths = get_vst3_search_paths()
+        self.assertIn(user_dir, search_paths)
+
+    def test_resolve_vst3_path_and_stem_match(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_path = Path(tmp_dir)
+            test_vst = tmp_path / "MyReverb.vst3"
+            test_vst.touch()
+
+            # Absolute resolution
+            resolved = resolve_vst3_path(test_vst)
+            self.assertEqual(resolved, test_vst)
+
+            # Non-existent
+            self.assertIsNone(resolve_vst3_path("NonExistentPlugin_XYZ.vst3"))
+
+            # Patch get_vst3_search_paths to test search path resolution
+            with patch("core.vst3_manager.get_vst3_search_paths", return_value=[tmp_path]):
+                resolved_rel = resolve_vst3_path("MyReverb.vst3")
+                self.assertEqual(resolved_rel, test_vst)
+
+                resolved_stem = resolve_vst3_path("myreverb")
+                self.assertEqual(resolved_stem, test_vst)
+
+    def test_validate_vst3_path(self) -> None:
+        self.assertFalse(validate_vst3_path(None)[0])
+        self.assertFalse(validate_vst3_path("")[0])
+        self.assertFalse(validate_vst3_path("fake_non_existent.vst3")[0])
+
+        with tempfile.NamedTemporaryFile(suffix=".txt") as tmp_txt:
+            ok, err = validate_vst3_path(tmp_txt.name)
+            self.assertFalse(ok)
+            self.assertIn(".vst3 extension", err or "")
+
+        with tempfile.NamedTemporaryFile(suffix=".vst3") as tmp_vst:
+            ok, err = validate_vst3_path(tmp_vst.name)
+            self.assertTrue(ok)
+            self.assertIsNone(err)
+
+    def test_import_and_delete_user_vst3(self) -> None:
+        with tempfile.TemporaryDirectory() as user_tmp:
+            user_dir = Path(user_tmp)
+            with patch("core.vst3_manager.get_user_vst3_dir", return_value=user_dir), \
+                 patch("core.vst3_manager.get_vst3_search_paths", return_value=[user_dir]):
+
+                # 1. Import single file
+                with tempfile.TemporaryDirectory() as src_dir:
+                    src_file = Path(src_dir) / "TestDelay.vst3"
+                    src_file.write_text("dummy")
+
+                    dest = import_vst3(src_file)
+                    self.assertTrue(dest.exists())
+                    self.assertTrue(is_user_vst3(dest))
+                    self.assertTrue(is_user_vst3("TestDelay.vst3"))
+
+                    # Cannot re-import without overwrite
+                    with self.assertRaises(FileExistsError):
+                        import_vst3(src_file, overwrite=False)
+
+                    # Delete user vst3
+                    self.assertTrue(delete_user_vst3("TestDelay.vst3"))
+                    self.assertFalse(dest.exists())
+
+                # 2. Import bundle directory
+                with tempfile.TemporaryDirectory() as src_bundle_dir:
+                    bundle_src = Path(src_bundle_dir) / "BundlePlugin.vst3"
+                    bundle_src.mkdir()
+                    (bundle_src / "plugin.bin").write_text("bin")
+
+                    dest_bundle = import_vst3(bundle_src)
+                    self.assertTrue(dest_bundle.is_dir())
+                    self.assertTrue((dest_bundle / "plugin.bin").exists())
+                    self.assertTrue(is_user_vst3(dest_bundle))
+
+                    self.assertTrue(delete_user_vst3("BundlePlugin.vst3"))
+                    self.assertFalse(dest_bundle.exists())
+
+    def test_rack_persistence_in_config(self) -> None:
+        dummy = DummyPlugin()
+        item = VST3Item(
+            item_id="persist-1",
+            path="persist.vst3",
+            name="PersistPlugin",
+            enabled=True,
+            dry_wet=0.75,
+            plugin=dummy,
+        )
+        with self.manager._lock:
+            self.manager._items.append(item)
+            self.manager._sync_filters_locked()
+
+        self.manager.set_plugin_enabled("persist-1", False)
+        saved = self.config.get("dsp", "vst3", default={}).get("plugins", [])
+        self.assertEqual(len(saved), 1)
+        self.assertEqual(saved[0]["path"], "persist.vst3")
+        self.assertFalse(saved[0]["enabled"])
+        self.assertAlmostEqual(saved[0]["dry_wet"], 0.75)
+
+        self.manager.set_plugin_dry_wet("persist-1", 0.4)
+        saved = self.config.get("dsp", "vst3", default={}).get("plugins", [])
+        self.assertAlmostEqual(saved[0]["dry_wet"], 0.4)
+
+        self.manager.remove_plugin("persist-1")
+        saved = self.config.get("dsp", "vst3", default={}).get("plugins", [])
+        self.assertEqual(len(saved), 0)
+
+    def test_manager_restores_saved_plugins_from_config(self) -> None:
+        mock_config = MagicMock()
+        mock_config.get.return_value = {
+            "enabled": True,
+            "dry_wet": 0.9,
+            "plugins": [
+                {"path": "SavedEffect.vst3", "name": "SavedEffect", "enabled": False, "dry_wet": 0.5}
+            ],
+        }
+        mgr = VST3Manager(mock_config)
+        self.assertTrue(mgr.master_enabled)
+        self.assertAlmostEqual(mgr.master_dry_wet, 0.9)
+        # Should have enqueued the item in load queue
+        self.assertFalse(mgr._load_queue.empty())
+        task = mgr._load_queue.get()
+        self.assertEqual(task[0], "SavedEffect.vst3")
+        self.assertFalse(task[2])  # saved enabled
+        self.assertAlmostEqual(task[3], 0.5)  # saved dry_wet
 
 
 class TestPipelineIntegration(unittest.TestCase):
@@ -298,26 +441,29 @@ class TestDSPCoreCardIntegration(unittest.TestCase):
 
     def test_vst3_manager_master_bypass_and_sync(self) -> None:
         config = ConfigManager.load()
-        manager = VST3Manager(config)
-        flt = manager.create_filter(channel=0, frame_samples=480, sample_rate=48000)
+        try:
+            manager = VST3Manager(config)
+            flt = manager.create_filter(channel=0, frame_samples=480, sample_rate=48000)
 
-        # Default state must be bypassed (§7.1)
-        self.assertFalse(flt.enabled)
-        self.assertFalse(manager.master_enabled)
+            # Default state must be bypassed (§7.1)
+            self.assertFalse(flt.enabled)
+            self.assertFalse(manager.master_enabled)
 
-        # Master bypass sync
-        manager.set_master_enabled(True)
-        self.assertTrue(flt.enabled)
-        self.assertTrue(manager.master_enabled)
+            # Master bypass sync
+            manager.set_master_enabled(True)
+            self.assertTrue(flt.enabled)
+            self.assertTrue(manager.master_enabled)
 
-        manager.set_master_enabled(False)
-        self.assertFalse(flt.enabled)
-        self.assertFalse(manager.master_enabled)
+            manager.set_master_enabled(False)
+            self.assertFalse(flt.enabled)
+            self.assertFalse(manager.master_enabled)
 
-        # Master dry/wet sync
-        manager.set_master_dry_wet(0.42)
-        self.assertAlmostEqual(flt.dry_wet, 0.42)
-        self.assertAlmostEqual(manager.master_dry_wet, 0.42)
+            # Master dry/wet sync
+            manager.set_master_dry_wet(0.42)
+            self.assertAlmostEqual(flt.dry_wet, 0.42)
+            self.assertAlmostEqual(manager.master_dry_wet, 0.42)
+        finally:
+            config.close()
 
 
 if __name__ == "__main__":
