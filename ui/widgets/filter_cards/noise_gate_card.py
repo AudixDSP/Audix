@@ -21,6 +21,6 @@ class NoiseGateCard(BaseFilterCard):
         self._add_slider("Threshold", "threshold_db", -80.0, 0.0, -40.0, 0.5, " dB", 1)
         self._add_slider("Floor", "floor_db", -120.0, 0.0, -80.0, 0.5, " dB", 1)
         self._add_slider("Attack", "attack_ms", 0.1, 50.0, 5.0, 0.1, " ms", 1)
-        self._add_slider("Hold", "hold_ms", 10.0, 1000.0, 100.0, 5.0, " ms", 0)
-        self._add_slider("Release", "release_ms", 10.0, 2000.0, 200.0, 5.0, " ms", 0)
+        self._add_slider("Hold", "hold_ms", 10.0, 1000.0, 100.0, 1.0, " ms", 0)
+        self._add_slider("Release", "release_ms", 10.0, 2000.0, 200.0, 1.0, " ms", 0)
         self.load_initial_state()

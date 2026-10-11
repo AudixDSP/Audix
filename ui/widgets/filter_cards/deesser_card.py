@@ -18,8 +18,8 @@ class DeEsserCard(BaseFilterCard):
             description="Tame harsh sibilance",
             parent=parent,
         )
-        self._add_slider("Low Freq", "low_hz", 1000.0, 10000.0, 5000.0, 100.0, " Hz", 0)
-        self._add_slider("High Freq", "high_hz", 2000.0, 16000.0, 8000.0, 100.0, " Hz", 0)
+        self._add_slider("Low Freq", "low_hz", 1000.0, 10000.0, 5000.0, 10.0, " Hz", 0)
+        self._add_slider("High Freq", "high_hz", 2000.0, 16000.0, 8000.0, 10.0, " Hz", 0)
         self._add_slider("Threshold", "threshold_db", -40.0, 0.0, -15.0, 0.5, " dB", 1)
         self._add_slider("Ratio", "ratio", 1.0, 20.0, 4.0, 0.1, ":1", 1)
         self._add_slider("Attack", "attack_ms", 0.1, 20.0, 1.0, 0.1, " ms", 1)

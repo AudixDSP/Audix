@@ -347,7 +347,7 @@ class MediaPlayerPanel(QWidget):
         self._vol_slider = ParamSlider(
             "Mix Vol",
             0.0,
-            2.0,
+            1.0,
             self._bridge.get("background_audio", "volume", default=1.0),
             step=0.01,
             suffix="%",
@@ -383,7 +383,7 @@ class MediaPlayerPanel(QWidget):
         self._monitor_vol_slider = ParamSlider(
             "Monitor Vol",
             0.0,
-            2.0,
+            1.0,
             mon_vol,
             step=0.01,
             suffix="%",
@@ -433,7 +433,7 @@ class MediaPlayerPanel(QWidget):
             -60.0,
             -10.0,
             duck_threshold,
-            step=1.0,
+            step=0.5,
             suffix=" dB",
             decimals=1,
         )
@@ -451,7 +451,7 @@ class MediaPlayerPanel(QWidget):
             0.0,
             30.0,
             duck_attenuation,
-            step=1.0,
+            step=0.5,
             suffix=" dB",
             decimals=1,
         )

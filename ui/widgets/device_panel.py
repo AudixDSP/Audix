@@ -82,8 +82,8 @@ class AudioDevicesCard(QFrame):
 
         self._raw_gain = ParamSlider(
             "Input Vol",
-            bridge.get("engine", "raw_input_gain_min", default=0.0),
-            bridge.get("engine", "raw_input_gain_max", default=2.0),
+            0.0,
+            1.0,
             bridge.get("engine", "raw_input_gain", default=1.0),
             step=0.01,
             suffix="%",
@@ -111,9 +111,9 @@ class AudioDevicesCard(QFrame):
 
         self._out_gain = ParamSlider(
             "Output Vol",
-            bridge.get("engine", "output_gain_min", default=bridge.get("engine", "input_gain_min", default=0.0)),
-            bridge.get("engine", "output_gain_max", default=bridge.get("engine", "input_gain_max", default=2.0)),
-            bridge.get("engine", "output_gain", default=bridge.get("engine", "input_gain", default=1.0)),
+            0.0,
+            1.0,
+            bridge.get("engine", "output_gain", default=1.0),
             step=0.01,
             suffix="%",
             decimals=2,
@@ -346,8 +346,8 @@ class ControlsAndPresetsCard(QFrame):
         # ── 4. Sidetone Volume Slider ─────────────────────────────────
         self._sidetone_volume = ParamSlider(
             "Sidetone Vol",
-            bridge.get("sidetone", "volume_min", default=0.0),
-            bridge.get("sidetone", "volume_max", default=2.0),
+            0.0,
+            1.0,
             bridge.get("sidetone", "volume", default=1.0),
             step=0.01,
             suffix="%",

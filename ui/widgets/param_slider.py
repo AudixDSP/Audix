@@ -21,7 +21,7 @@ class ValueBox(QLineEdit):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         fm = self.fontMetrics()
-        min_w = fm.horizontalAdvance("-000.00") + 14
+        min_w = fm.horizontalAdvance("-0000.00") + 16
         self.setMinimumWidth(min_w)
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         self.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
@@ -195,12 +195,8 @@ class ParamSlider(QWidget):
         self._slider.setMaximum(int(round(self._max * self._scale)))
         self._slider.setAccessibleName(label)
 
-        if single_step is not None:
-            self.set_single_step(single_step)
-        else:
-            self._single_step = None
-            self._slider.setSingleStep(1)
-            self._slider.setPageStep(max(10, int(round(step * self._scale * 10))))
+        effective_step = single_step if single_step is not None else step
+        self.set_single_step(effective_step)
 
         self._slider.setValue(int(round(default * self._scale)))
         self._slider.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
