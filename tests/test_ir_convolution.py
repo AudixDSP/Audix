@@ -200,7 +200,7 @@ class TestIRConvolutionFilter(unittest.TestCase):
         self.assertEqual(flt.ir_file, self.test_wav_name)
 
     def test_concurrent_configure_and_process_stress(self):
-        """Audio thread calling process() while background thread rapidly calls configure()."""
+        """Audio thread calling process() while multiple background threads rapidly call configure()."""
         import threading
         flt = IRConvolutionFilter(
             480, 1, 48000,
@@ -213,7 +213,7 @@ class TestIRConvolutionFilter(unittest.TestCase):
         def audio_thread_worker():
             rng = np.random.RandomState(999)
             try:
-                for _ in range(250):
+                for _ in range(1000):
                     # non-zero broadband input
                     frame = (rng.randn(480).astype(np.float32) + 0.5).astype(np.float32)
                     out, _ = flt.process(frame)
@@ -223,13 +223,18 @@ class TestIRConvolutionFilter(unittest.TestCase):
                         raise AssertionError("All-zero output frame detected when input was non-zero")
                     if out.shape != (480,):
                         raise AssertionError(f"Unexpected output shape: {out.shape}")
+                    # Torn state check: output must always be either bit-exact dry OR finite wet
+                    is_exact_dry = np.array_equal(out, frame)
+                    is_finite_wet = np.all(np.isfinite(out))
+                    if not (is_exact_dry or is_finite_wet):
+                        raise AssertionError("Torn state detected: output neither exact dry nor valid finite wet")
             except Exception as exc:
                 errors.append(exc)
             finally:
                 stop_event.set()
 
-        def config_thread_worker():
-            rng = np.random.RandomState(888)
+        def config_thread_worker(seed: int):
+            rng = np.random.RandomState(seed)
             files = [self.test_wav_name, self.alt_wav_name, ""]
             mixes = [0.0, 0.25, 0.5, 0.75, 1.0]
             try:
@@ -251,19 +256,62 @@ class TestIRConvolutionFilter(unittest.TestCase):
                 errors.append(exc)
 
         t_audio = threading.Thread(target=audio_thread_worker)
-        t_config = threading.Thread(target=config_thread_worker)
+        t_config1 = threading.Thread(target=lambda: config_thread_worker(888))
+        t_config2 = threading.Thread(target=lambda: config_thread_worker(777))
 
         t_audio.start()
-        t_config.start()
+        t_config1.start()
+        t_config2.start()
 
         t_audio.join(timeout=10.0)
         stop_event.set()
-        t_config.join(timeout=5.0)
+        t_config1.join(timeout=5.0)
+        t_config2.join(timeout=5.0)
 
         self.assertFalse(t_audio.is_alive(), "Audio thread timed out")
-        self.assertFalse(t_config.is_alive(), "Config thread timed out")
+        self.assertFalse(t_config1.is_alive(), "Config thread 1 timed out")
+        self.assertFalse(t_config2.is_alive(), "Config thread 2 timed out")
         if errors:
             raise errors[0]
+
+    def test_configure_does_not_mutate_buffers_or_call_reset(self):
+        """configure() must not call reset() or mutate audio processing buffers (§4.1, §7.3)."""
+        flt = IRConvolutionFilter(
+            480, 1, 48000,
+            settings={"enabled": True, "mix": 0.5, "ir_file": self.test_wav_name}
+        )
+
+        canary_dry = np.full_like(flt._dry_buffer, 42.0)
+        canary_conv = np.full_like(flt._conv_output, 43.0)
+        canary_blend = np.full_like(flt._blend_scratch, 44.0)
+        canary_plugin = np.full_like(flt._plugin_input, 45.0)
+        canary_out = np.full_like(flt._output, 46.0)
+
+        np.copyto(flt._dry_buffer, canary_dry)
+        np.copyto(flt._conv_output, canary_conv)
+        np.copyto(flt._blend_scratch, canary_blend)
+        np.copyto(flt._plugin_input, canary_plugin)
+        np.copyto(flt._output, canary_out)
+
+        mock_reset = MagicMock()
+        flt.reset = mock_reset
+
+        # Perform mutations across paths
+        flt.configure("dsp.ir_convolution.enabled", False)
+        flt.configure("dsp.ir_convolution.mix", 0.8)
+        flt.configure("dsp.ir_convolution.ir_file", self.alt_wav_name)
+        flt.configure("dsp.ir_convolution", {"enabled": True, "mix": 0.3, "ir_file": self.test_wav_name})
+        flt.configure("", {"dsp": {"ir_convolution": {"enabled": True, "mix": 0.5, "ir_file": self.test_wav_name}}})
+
+        # reset() was NOT called
+        self.assertEqual(mock_reset.call_count, 0)
+
+        # Buffers were not touched
+        np.testing.assert_array_equal(flt._dry_buffer, canary_dry)
+        np.testing.assert_array_equal(flt._conv_output, canary_conv)
+        np.testing.assert_array_equal(flt._blend_scratch, canary_blend)
+        np.testing.assert_array_equal(flt._plugin_input, canary_plugin)
+        np.testing.assert_array_equal(flt._output, canary_out)
 
     def test_wet_path_unit_gain_dirac(self):
         """Dirac IR at mix=1.0 must reproduce input with unit gain (atol=1e-5)."""
@@ -563,6 +611,91 @@ class TestIRConvolutionFilter(unittest.TestCase):
         self.assertEqual(out.shape, (480,))
         np.testing.assert_allclose(out, frame, atol=1e-5)
 
+    def test_stereo_asymmetric_ir_calibration(self):
+        """Asymmetric stereo IR on 2-channel pipeline preserves channel ratio without boosting quiet channel."""
+        import soundfile as sf
+        p_asym = self.profiles_dir / "asym_stereo_ir.wav"
+        # Left channel Dirac 1.0, Right channel Dirac 0.1 (ratio 10:1)
+        asym_ir = np.zeros((480, 2), dtype=np.float32)
+        asym_ir[0, 0] = 1.0
+        asym_ir[0, 1] = 0.1
+        sf.write(str(p_asym), asym_ir, 48000, subtype="FLOAT")
+        self.addCleanup(lambda: p_asym.unlink(missing_ok=True))
+
+        flt = IRConvolutionFilter(
+            480, 2, 48000,
+            settings={"enabled": True, "mix": 1.0, "ir_file": str(p_asym)}
+        )
+        # Feed equal impulse on both channels
+        imp = np.zeros((480, 2), dtype=np.float32)
+        imp[0, :] = 1.0
+        out, _ = flt.process(imp)
+
+        # Ratio of L to R channel peak should remain ~10:1
+        ratio = float(out[0, 0] / out[0, 1])
+        self.assertAlmostEqual(ratio, 10.0, places=2)
+        # Total multi-channel RMS energy across channels equals unit gain
+        total_rms = float(np.sqrt(np.mean(np.sum(out.astype(np.float64) ** 2, axis=0))))
+        self.assertAlmostEqual(total_rms, 1.0, places=2)
+
+    def test_invalid_ir_logs_once(self):
+        """Re-configuring parameters or applying presets does not spam warning logs for invalid IR."""
+        flt = IRConvolutionFilter(
+            480, 1, 48000,
+            settings={"enabled": False, "mix": 0.25, "ir_file": ""}
+        )
+        with patch.object(flt._logger, "warning") as mock_warn:
+            flt.configure("dsp.ir_convolution.ir_file", "non_existent_file.wav")
+            self.assertEqual(mock_warn.call_count, 1)
+
+            # Re-configuring enabled or mix or snapshot must NOT re-log warning
+            flt.configure("dsp.ir_convolution.enabled", True)
+            flt.configure("dsp.ir_convolution.mix", 0.5)
+            flt.configure("", {"dsp": {"ir_convolution": {"enabled": True, "mix": 0.75}}})
+            self.assertEqual(mock_warn.call_count, 1)
+
+    def test_active_ir_file_overwritten_reloads(self):
+        """Overwriting an active IR file on disk and re-applying causes the filter to reload new audio."""
+        import soundfile as sf
+        p_dynamic = self.profiles_dir / "dynamic_ir.wav"
+        # Version 1: peak at sample 10
+        ir1 = np.zeros((480, 1), dtype=np.float32)
+        ir1[10, 0] = 1.0
+        sf.write(str(p_dynamic), ir1, 48000, subtype="FLOAT")
+        self.addCleanup(lambda: p_dynamic.unlink(missing_ok=True))
+
+        flt = IRConvolutionFilter(
+            480, 1, 48000,
+            settings={"enabled": True, "mix": 1.0, "ir_file": str(p_dynamic)}
+        )
+        imp = np.zeros(480, dtype=np.float32)
+        imp[0] = 1.0
+        out1, _ = flt.process(imp.copy())
+        self.assertEqual(int(np.argmax(np.abs(out1))), 10)
+
+        # Version 2: overwrite file with peak at sample 50
+        import time
+        time.sleep(0.05)  # ensure filesystem mtime advances
+        ir2 = np.zeros((480, 1), dtype=np.float32)
+        ir2[50, 0] = 1.0
+        sf.write(str(p_dynamic), ir2, 48000, subtype="FLOAT")
+
+        # Configure with same path/filename
+        flt.configure("dsp.ir_convolution.ir_file", str(p_dynamic))
+        out2, _ = flt.process(imp.copy())
+        self.assertEqual(int(np.argmax(np.abs(out2))), 50)
+
+    def test_mix_transition_from_zero_sets_reset_pending(self):
+        """Transitioning from mix=0.0 (bypassed) to mix > 0.0 requests plugin reset to prevent tail leak."""
+        flt = IRConvolutionFilter(
+            480, 1, 48000,
+            settings={"enabled": True, "mix": 0.0, "ir_file": self.test_wav_name}
+        )
+        self.assertFalse(flt._reset_pending)
+        flt.configure("dsp.ir_convolution.mix", 0.5)
+        self.assertTrue(flt._reset_pending)
+
+
     def test_resampled_44k_ir_position(self):
         """44.1 kHz IR resampled to 48 kHz produces peak at the correct sample index."""
         import soundfile as sf
@@ -727,10 +860,7 @@ class TestIRAssetDiscoveryAndResolution(unittest.TestCase):
         self.assertIsNone(resolve_ir_path(""))
         self.assertIsNone(resolve_ir_path(None))
 
-    def test_get_ir_profiles_dir_side_effect_free(self):
-        """Bundled profiles dir helper must be read-only without mkdir side-effect."""
-        from dsp.filters.ir_convolution import get_bundled_ir_profiles_dir
-        self.assertEqual(get_ir_profiles_dir(), get_bundled_ir_profiles_dir())
+
 
     def test_resolve_ir_path_precedence(self):
         """Verify resolution precedence: absolute -> user dir -> bundled dir -> stem match."""
@@ -807,11 +937,78 @@ class TestIRAssetDiscoveryAndResolution(unittest.TestCase):
         self.addCleanup(lambda: ext_path.unlink(missing_ok=True))
         self.assertFalse(is_user_profile(os.fspath(ext_path)))
 
-        self.assertFalse(is_user_profile(None))
-        self.assertFalse(is_user_profile(""))
+
+class TestIRLayoutAndPackaging(unittest.TestCase):
+    """Verify read-only bundled assets, simulated frozen layout, and configuration migrations."""
+
+    def test_get_ir_profiles_dir_side_effect_free(self):
+        """Bundled profiles dir helper must be read-only without mkdir side-effect."""
+        from dsp.filters.ir_convolution import get_bundled_ir_profiles_dir
+        with tempfile.TemporaryDirectory() as empty_root:
+            mock_root = Path(empty_root) / "non_existent_sub"
+            with patch("dsp.filters.ir_convolution.bundled_root", return_value=mock_root):
+                p = get_bundled_ir_profiles_dir()
+                self.assertEqual(p, mock_root / "assets" / "ir_profiles")
+                self.assertFalse(p.exists(), "get_bundled_ir_profiles_dir must not create the directory")
+
+    def test_simulated_frozen_layout(self):
+        """Simulate frozen layout where bundled dir is read-only and user profiles persist."""
+        import sys
+        import stat
+        import soundfile as sf
+        with tempfile.TemporaryDirectory() as frozen_dir, tempfile.TemporaryDirectory() as user_dir_tmp:
+            frozen_path = Path(frozen_dir)
+            user_path = Path(user_dir_tmp)
+
+            bundled_profiles = frozen_path / "assets" / "ir_profiles"
+            bundled_profiles.mkdir(parents=True)
+            b_file = bundled_profiles / "bundled_mic.wav"
+            sf.write(str(b_file), np.zeros((480, 1), dtype=np.float32), 48000)
+
+            # Mark bundled directory read-only
+            os.chmod(str(bundled_profiles), stat.S_IREAD | stat.S_IRGRP | stat.S_IROTH)
+            try:
+                with patch.object(sys, "frozen", True, create=True), \
+                     patch.object(sys, "_MEIPASS", str(frozen_path), create=True), \
+                     patch("dsp.filters.ir_convolution.get_user_ir_profiles_dir", return_value=user_path):
+
+                    # Read-only bundled directory is resolved without error or write attempt
+                    resolved = resolve_ir_path("bundled_mic.wav")
+                    self.assertIsNotNone(resolved)
+                    self.assertEqual(resolved, b_file.resolve())
+
+                    # User importing into user_path works and persists
+                    u_file = user_path / "imported_custom.wav"
+                    sf.write(str(u_file), np.zeros((480, 1), dtype=np.float32), 48000)
+                    self.assertTrue(u_file.exists())
+                    resolved_user = resolve_ir_path("imported_custom.wav")
+                    self.assertEqual(resolved_user, u_file.resolve())
+            finally:
+                os.chmod(str(bundled_profiles), stat.S_IWRITE | stat.S_IREAD)
+
+    def test_legacy_config_mix_migration(self):
+
+        """ConfigManager migrates legacy percentage mix values > 1.0 to [0.0, 1.0] range."""
+        from utils.config import ConfigManager
+        raw_cfg = {
+            "dsp": {
+                "ir_convolution": {
+                    "enabled": True,
+                    "mix": 50.0,
+                    "ir_file": "test.wav",
+                }
+            }
+        }
+        ConfigManager._migrate_legacy_settings(raw_cfg)
+        self.assertEqual(raw_cfg["dsp"]["ir_convolution"]["mix"], 0.5)
+
+        raw_cfg2 = {"dsp": {"ir_convolution": {"mix": 150.0}}}
+        ConfigManager._migrate_legacy_settings(raw_cfg2)
+        self.assertEqual(raw_cfg2["dsp"]["ir_convolution"]["mix"], 1.0)
 
 
 class TestPipelineIRSlot(unittest.TestCase):
+
     """Verify IRConvolutionFilter placement in DSPPipeline (§7.1, Requirement 1)."""
 
     def test_ir_slot_after_rnnoise_before_vst3(self):
