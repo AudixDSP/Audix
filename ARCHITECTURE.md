@@ -225,6 +225,40 @@ A DSP module is approved for integration into the Audix framework only if it sat
   resulting latency or glitch originates from that plugin, not from 
   the Audix pipeline itself.
 
+### 7.5 Impulse Response (IR) Convolution Architecture & Lifecycle Contract
+
+IR convolution (`dsp/filters/ir_convolution.py`) provides cabinet/room acoustic emulation using JUCE-backed convolution via `pedalboard`. To ensure deterministic behaviour in the real-time pipeline, it obeys strict calibration, thread ownership, storage, and observability rules:
+
+* **Wet-Path Unit-Energy Normalisation & Gain Calibration:**
+  JUCE normalises loaded impulse responses to arbitrary internal bounds, discarding input amplitude and attenuating unit Dirac impulses by exactly −18.06 dB (gain 0.125). To deliver industry-standard behaviour (where `mix=1.0` preserves nominal acoustic level without unintended 18 dB attenuation):
+  * **Calibration Probe:** Upon loading an IR off the audio thread, a separate temporary probe instance feeds a unit impulse followed by zero-padding across canonical 480-sample blocks (`reset=False`). The true post-JUCE $L_2$ norm is measured in `float64`, yielding wet compensation gain $g_{\text{wet}} = 1.0 / \max(\|y\|_2, 10^{-8})$.
+  * **Linear Dry/Wet Blend:** Blending follows standard linear law: for $mix \ge 1.0$, $y = g_{\text{wet}} \cdot y_{\text{conv}}$; for $0 < mix < 1.0$, $y = (1 - mix) \cdot x_{\text{dry}} + (mix \cdot g_{\text{wet}}) \cdot y_{\text{conv}}$.
+  * **Bit-Exact Bypass Endpoints:** When disabled, when no IR is loaded, or when $mix \le 0.0$, the filter executes a bit-exact pass-through copy of the input buffer without invoking the plugin or floating-point arithmetic.
+  * **Dynamic Range Protection:** Convolved wet signals may exhibit peak excursions higher than the dry signal. To preserve architectural modularity, `IRConvolutionFilter` does not embed an internal limiter; peak protection is provided by the downstream `SoftLimiter` at the pipeline terminus.
+
+* **Thread Ownership & State Publication:**
+  * **Audio Thread Exclusivity:** The real-time audio thread exclusively owns mutable scratch and output arrays (`_dry_buffer`, `_plugin_input`, `_blend_scratch`, `_conv_output`, `_output`).
+  * **Non-Real-Time Load & Calibration:** File reading, audio validation, probe calibration, and pedalboard wrapper instantiation occur entirely off the audio thread during `configure()` or initialization.
+  * **Lock-Free Atomic Publication:** State is packaged into immutable snapshots (`IRParams` and `_IRAsset`). `configure()` publishes these snapshots via single reference swaps and sets a pending reset flag (`_reset_pending = True`). It never mutates processing buffers or calls `reset()` directly.
+  * **Audio-Thread Reset Consumption:** The audio thread checks `_reset_pending` at the top of `process()`. If set, it clears the flag, invokes pedalboard plugin reset, and zeroes internal buffers locally on the audio thread before processing the frame.
+  * **Real-Time Memory Profile:** Audix code allocates zero heap memory during steady-state `process()` calls. (Pedalboard's internal C++ wrapper allocates per-block output arrays; this is isolated to the library boundary).
+
+* **Storage Architecture & Path Resolution:**
+  * **Bundled Profiles Directory:** `<repo>/ir_profiles` (development) or `<sys._MEIPASS>/ir_profiles` (frozen bundle). Strictly read-only and side-effect free; directory querying never creates files or directories.
+  * **User Profiles Directory:** `%APPDATA%/Audix/ir_profiles` (Windows) or `~/.config/Audix/ir_profiles` (POSIX). Dedicated user storage that persists custom IR files across application runs and installer upgrades.
+  * **Resolution Precedence:** Given an IR identifier or path, resolution evaluates:
+    1. Direct absolute or relative filesystem path if the file exists.
+    2. Exact filename in the user profiles directory.
+    3. Exact filename in the bundled profiles directory.
+    4. Case-insensitive stem matching (user directory prioritized over bundled directory).
+  * Bare filenames are never resolved against process CWD. Built-in profiles cannot be renamed or deleted from the UI.
+
+* **Observable Failure Reporting & Fault Isolation:**
+  * **Read-Only Status Interface:** The filter exposes `status` (`"disabled" | "no_ir" | "ready" | "error"`) and `last_error: str | None`.
+  * **Pre-Load Validation:** Files are validated off the audio thread against corrupt headers, zero audio frames, NaN/Inf samples, zero energy ($L_2 < 10^{-8}$), or excessive duration ($> 10.0$ s). Invalid files transition the filter to `"error"` status with diagnostic logging and bit-exact dry bypass.
+  * **Audio-Thread Fault Isolation:** If an internal JUCE or pedalboard error occurs during real-time processing, the audio thread catches the exception, engages bit-exact dry fallback, and triggers rate-limited warning logs (at most once every 5.0 seconds) to prevent console flooding or audio dropout.
+
+
 ---
 
 ## 8. Multi-Bus Routing & Endpoint Architecture
