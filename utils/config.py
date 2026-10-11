@@ -102,6 +102,7 @@ class ConfigManager:
 
         # Merge user overrides on top so custom adjustments take precedence and persist
         settings = _merge(settings, overrides)
+        cls._migrate_legacy_settings(settings)
         cls._validate(settings)
         instance = cls(settings, path, preset_mgr=preset_mgr)
 
@@ -112,7 +113,19 @@ class ConfigManager:
         return instance
 
     @staticmethod
+    def _migrate_legacy_settings(settings: dict[str, Any]) -> None:
+        """Perform one-time migrations for legacy configuration formats."""
+        try:
+            ir_cfg = settings.get("dsp", {}).get("ir_convolution", {})
+            if "mix" in ir_cfg and isinstance(ir_cfg["mix"], (int, float)):
+                if ir_cfg["mix"] > 1.0:
+                    ir_cfg["mix"] = float(min(1.0, max(0.0, ir_cfg["mix"] / 100.0)))
+        except Exception:
+            pass
+
+    @staticmethod
     def _validate(settings: dict[str, Any]) -> None:
+
         audio = settings["audio"]
         if audio["target_rate"] != 48_000 or audio["frame_ms"] != 10:
             raise ValueError("The canonical audio format must remain 48 kHz with 10 ms frames.")
