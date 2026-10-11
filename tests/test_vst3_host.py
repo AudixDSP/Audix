@@ -251,11 +251,13 @@ class TestPipelineIntegration(unittest.TestCase):
         vst_filters = [f for f in pipeline.filters if isinstance(f, VST3HostFilter)]
         self.assertEqual(len(vst_filters), 1, "VST3HostFilter must be present in the pipeline!")
 
-        # Verify placement: right after RNNoise and before DeEsser
+        # Verify placement: right after IRConvolution (which is after RNNoise) and before DeEsser
         vst_idx = pipeline.filters.index(vst_filters[0])
-        self.assertEqual(vst_idx, 4)
+        self.assertEqual(vst_idx, 5)
         self.assertEqual(pipeline.filters[3], mock_rnnoise)
-        self.assertEqual(pipeline.filters[5].__class__.__name__, "DeEsser")
+        self.assertEqual(pipeline.filters[4].__class__.__name__, "IRConvolutionFilter")
+        self.assertEqual(pipeline.filters[6].__class__.__name__, "DeEsser")
+        config.close()
 
     def test_pipeline_process_with_vst3_node(self) -> None:
         config = ConfigManager.load()
@@ -274,6 +276,7 @@ class TestPipelineIntegration(unittest.TestCase):
         out, _ = pipeline.process(frame)
         self.assertIsNotNone(out)
         self.assertEqual(out.shape[0], 480)
+        config.close()
 
 
 class TestDSPCoreCardIntegration(unittest.TestCase):
@@ -281,15 +284,17 @@ class TestDSPCoreCardIntegration(unittest.TestCase):
 
     def test_dsp_core_card_order(self) -> None:
         from ui.widgets.dsp_rack import DSPCore
-        from ui.widgets.filter_cards import RNNoiseCard, VST3HostCard, DeEsserCard
+        from ui.widgets.filter_cards import IRConvolutionCard, RNNoiseCard, VST3HostCard, DeEsserCard
 
         card_classes = DSPCore._CARD_CLASSES
         self.assertIn(VST3HostCard, card_classes)
+        self.assertIn(IRConvolutionCard, card_classes)
 
         vst_idx = card_classes.index(VST3HostCard)
-        self.assertEqual(vst_idx, 4)
+        self.assertEqual(vst_idx, 5)
         self.assertEqual(card_classes[3], RNNoiseCard)
-        self.assertEqual(card_classes[5], DeEsserCard)
+        self.assertEqual(card_classes[4], IRConvolutionCard)
+        self.assertEqual(card_classes[6], DeEsserCard)
 
     def test_vst3_manager_master_bypass_and_sync(self) -> None:
         config = ConfigManager.load()

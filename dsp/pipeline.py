@@ -9,6 +9,7 @@ from dsp.filters import (
     Compressor,
     DeEsser,
     HighPassFilter,
+    IRConvolutionFilter,
     SmartNoiseGate,
     SoftLimiter,
     TransientRemoval,
@@ -34,10 +35,15 @@ class DSPPipeline:
         config,
         rnnoise: BaseFilter,
         vst3_filter: BaseFilter | None = None,
+        ir_filter: BaseFilter | None = None,
     ) -> "DSPPipeline":
         """Create the fixed post-mixer chain; RNNoise stays in its existing slot."""
         def settings(name: str):
             return config.get("dsp", name) if config else {}
+
+        if ir_filter is None:
+            ir_settings = settings("ir_convolution") if config else {}
+            ir_filter = IRConvolutionFilter(frame_samples, channels, sample_rate, ir_settings)
 
         if vst3_filter is None:
             vst3_settings = settings("vst3") if config else {}
@@ -48,6 +54,7 @@ class DSPPipeline:
             TransientRemoval(frame_samples, channels, sample_rate, settings("transient_removal")),
             SmartNoiseGate(frame_samples, channels, sample_rate, settings("noise_gate")),
             rnnoise,
+            ir_filter,
             vst3_filter,
             DeEsser(frame_samples, channels, sample_rate, settings("deesser")),
             AutoGainControl(frame_samples, channels, sample_rate, settings("agc")),

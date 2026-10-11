@@ -3,10 +3,10 @@ from __future__ import annotations
 import ctypes
 from ctypes import byref, c_int, c_void_p, wintypes
 from typing import TYPE_CHECKING
-from PyQt6.QtCore import QCoreApplication, QEvent, QObject, pyqtSignal
+from PyQt6.QtCore import QCoreApplication, QEvent, QObject, Qt, pyqtSignal
+from PyQt6.QtWidgets import QComboBox, QWidget
 
 if TYPE_CHECKING:
-    from PyQt6.QtWidgets import QWidget
     from ui.config_bridge import ConfigBridge
 
 
@@ -122,6 +122,108 @@ class TooltipFilter(QObject):
                 # Consume the event — prevents tooltip window creation and screen reader interruption
                 return True
         return super().eventFilter(watched, event)
+
+
+class ComboBoxNavigationFilter(QObject):
+    """Event filter that blocks accidental arrow-key changes and wheel scroll on standard QComboBox.
+
+    - When popup is closed: Up/Down arrow keys are blocked from changing selection
+      or opening the popup; instead focus moves to the next/prev option or widget.
+    - When popup is closed: mouse wheel events are ignored to prevent accidental changes.
+    - Space, Enter, and popup navigation/selection are handled natively by Qt.
+    """
+
+    def __init__(self, combo: QComboBox) -> None:
+        super().__init__(combo)
+        self._combo = combo
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        try:
+            combo = getattr(self, "_combo", None)
+            if combo is None or watched != combo:
+                return False
+
+            if event.type() == QEvent.Type.Wheel:
+                if not combo.view().isVisible():
+                    event.ignore()
+                    return True
+
+            elif event.type() == QEvent.Type.KeyPress:
+                if not combo.view().isVisible():
+                    if event.key() == Qt.Key.Key_Down:
+                        card = self._find_card(combo)
+                        if card and hasattr(card, "navigate_option_down"):
+                            if card.navigate_option_down(combo):
+                                return True
+                        combo.focusNextChild()
+                        return True
+                    elif event.key() == Qt.Key.Key_Up:
+                        card = self._find_card(combo)
+                        if card and hasattr(card, "navigate_option_up"):
+                            if card.navigate_option_up(combo):
+                                return True
+                        combo.focusPreviousChild()
+                        return True
+
+            return super().eventFilter(watched, event)
+        except Exception:
+            return False
+
+    @staticmethod
+    def _find_card(widget: QWidget) -> QWidget | None:
+        w = widget.parentWidget()
+        while w is not None:
+            if hasattr(w, "navigate_option_down"):
+                return w
+            w = w.parentWidget()
+        return None
+
+
+def install_combo_navigation_filter(combo: QComboBox) -> ComboBoxNavigationFilter:
+    """Block accidental arrow-key changes and wheel scroll on any standard QComboBox."""
+    filt = ComboBoxNavigationFilter(combo)
+    combo.installEventFilter(filt)
+    return filt
+
+
+class ModalDimmerOverlay(QWidget):
+    """Semi-transparent dimming overlay covering parent window while modal dialog is active."""
+
+    def __init__(self, parent: QWidget) -> None:
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, False)
+        self.setStyleSheet("background-color: rgba(0, 0, 0, 0.55);")
+        self.setGeometry(parent.rect())
+        parent.installEventFilter(self)
+        self.show()
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if watched == self.parentWidget() and event.type() == QEvent.Type.Resize:
+            parent = self.parentWidget()
+            if isinstance(parent, QWidget):
+                self.setGeometry(parent.rect())
+        return super().eventFilter(watched, event)
+
+
+def exec_modal_with_dimmer(dialog: QWidget, parent: QWidget | None = None) -> int:
+    """Execute a modal dialog while dimming and deactivating the parent background window."""
+    top_parent = parent.window() if parent is not None else None
+    overlay = ModalDimmerOverlay(top_parent) if top_parent is not None else None
+    try:
+        dialog.setWindowModality(Qt.WindowModality.ApplicationModal)
+        if hasattr(dialog, "exec"):
+            return dialog.exec()
+        return 0
+    finally:
+        if overlay is not None:
+            if top_parent is not None:
+                top_parent.removeEventFilter(overlay)
+            overlay.deleteLater()
+
+
+def block_wheel_scroll(widget: QWidget) -> None:
+    """Block mouse wheel adjustments on any widget (slider, combo, spinbox) without subclassing."""
+    widget.wheelEvent = lambda event: event.ignore()
 
 
 class AccessibilityManager(QObject):
