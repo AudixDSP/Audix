@@ -31,12 +31,14 @@ from PyQt6.QtWidgets import (
 from dsp.filters.ir_convolution import (
     get_ir_profiles_dir,
     get_user_ir_profiles_dir,
+    invalidate_wet_gain_cache,
     is_user_profile,
     list_available_ir_profiles,
     resolve_ir_path,
     sanitize_ir_name,
     validate_ir_file,
 )
+
 from ui.config_bridge import ConfigBridge
 
 
@@ -250,6 +252,7 @@ class IRManagerDialog(QDialog):
             QMessageBox.critical(self, "Import Failed", f"Failed to import IR file:\n{exc}")
             return
 
+        invalidate_wet_gain_cache(dest_path)
         self._bridge.set("dsp.ir_convolution.ir_file", dest_path.name)
         self._populate_list()
 
@@ -288,6 +291,9 @@ class IRManagerDialog(QDialog):
             QMessageBox.critical(self, "Rename Failed", f"Failed to rename file:\n{exc}")
             return
 
+        invalidate_wet_gain_cache(resolved)
+        invalidate_wet_gain_cache(new_path)
+
         # If currently active, update active config to the new filename
         active_file = str(self._bridge.get("dsp", "ir_convolution", "ir_file", default="") or "")
         if active_file in (fname, old_stem, os.fspath(resolved)):
@@ -318,6 +324,7 @@ class IRManagerDialog(QDialog):
             except Exception as exc:
                 QMessageBox.critical(self, "Delete Failed", f"Failed to delete IR file:\n{exc}")
                 return
+            invalidate_wet_gain_cache(resolved)
 
         active_file = str(self._bridge.get("dsp", "ir_convolution", "ir_file", default="") or "")
         if active_file in (fname, stem, (os.fspath(resolved) if resolved else "")):
