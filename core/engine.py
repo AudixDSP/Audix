@@ -152,6 +152,8 @@ class AudioEngine:
                         )
                     else:
                         self._background_audio.set_monitor_enabled(False)
+                if "ducking" in bg_val and isinstance(bg_val["ducking"], dict):
+                    self._background_audio.configure_ducking(bg_val["ducking"])
             if isinstance(value, dict) and "sidetone" in value:
                 sidetone_conf = value["sidetone"]
                 if "volume" in sidetone_conf:
@@ -183,6 +185,15 @@ class AudioEngine:
                 self._background_audio.set_monitor_enabled(False)
         elif path == "background_audio.monitor_volume":
             self._background_audio.set_monitor_volume(float(value))
+        elif path == "background_audio.ducking.enabled":
+            self._background_audio.set_ducking_enabled(bool(value))
+        elif path == "background_audio.ducking.threshold_db":
+            self._background_audio.set_ducking_threshold(float(value))
+        elif path == "background_audio.ducking.attenuation_db":
+            self._background_audio.set_ducking_attenuation(float(value))
+        elif path.startswith("background_audio.ducking."):
+            sub = path.split(".", 2)[-1]
+            self._background_audio.configure_ducking({sub: value})
         elif path == "background_audio.monitor_device_index":
             self._background_audio.set_monitor_device(value)
         elif path == "sidetone.enabled":
@@ -255,6 +266,7 @@ class AudioEngine:
                 # etc.) on the Tier-2 thread that owns them, per §4.1.
                 for pipeline in self._pipelines:
                     pipeline.reset()
+                self._background_audio.reset_ducking()
                 self._reset_requested.clear()
                 # Signal the output callback to perform its part of the reset.
                 self._reset_output_requested.set()
@@ -382,7 +394,7 @@ class AudioEngine:
             self._apply_raw_input_gain(self._mono_frame, mono=True)
             processed, _ = self._pipelines[0].process(self._mono_frame)
             self._apply_input_gain(processed, mono=True)
-            self._background_audio.mix_into(processed, mono=True)
+            self._background_audio.mix_into(processed, mono=True, mic_frame=processed)
             if self._sidetone_monitor.is_enabled:
                 self._sidetone_monitor.push_frame(processed, mono=True)
             if self.output_rate != self._target_rate:
@@ -450,7 +462,7 @@ class AudioEngine:
                 if average_probability < self.vad_threshold:
                     processed.fill(0.0)
             self._apply_input_gain(processed, mono=False)
-            self._background_audio.mix_into(processed, mono=False)
+            self._background_audio.mix_into(processed, mono=False, mic_frame=processed)
             if self._sidetone_monitor.is_enabled:
                 self._sidetone_monitor.push_frame(processed, mono=False)
             if self.output_rate != self._target_rate:

@@ -15,7 +15,15 @@
     "volume": 1.0,
     "monitor_enabled": false,
     "monitor_volume": 1.0,
-    "monitor_device_index": null
+    "monitor_device_index": null,
+    "ducking": {
+      "enabled": false,
+      "threshold_db": -35.0,
+      "attenuation_db": 12.0,
+      "attack_ms": 25.0,
+      "hold_ms": 400.0,
+      "release_ms": 500.0
+    }
   },
   "device": {
     "host_api_name": "WASAPI",

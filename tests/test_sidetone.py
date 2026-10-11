@@ -182,7 +182,7 @@ class TestSidetoneEngineIntegration(unittest.TestCase):
         self.engine._pipelines[0].process = MagicMock(return_value=(np.ones(480, dtype=np.float32) * 0.1, None))
 
         # Mock background audio to add 0.5
-        def mock_mix(output, mono):
+        def mock_mix(output, mono, *args, **kwargs):
             output += 0.5
 
         self.engine._background_audio.mix_into = MagicMock(side_effect=mock_mix)

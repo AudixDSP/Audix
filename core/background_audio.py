@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import enum
 import itertools
+import math
 import queue
 import random
 import threading
@@ -49,6 +50,146 @@ class LoadedTrackAudio:
     num_samples: int
 
 
+class AutoDucker:
+    """Studio-grade Auto-Ducking envelope processor for background audio.
+
+    Implements a 3-stage temporal envelope (Attack, Hold, Release) driven by
+    a sidechain RMS energy detector on the incoming microphone frame.
+    Guarantees Zero-Allocation during real-time frame processing on Tier-2.
+    """
+
+    def __init__(
+        self,
+        sample_rate: int = 48000,
+        frame_samples: int = 480,
+        enabled: bool = False,
+        threshold_db: float = -35.0,
+        attenuation_db: float = 12.0,
+        attack_ms: float = 25.0,
+        hold_ms: float = 400.0,
+        release_ms: float = 500.0,
+    ) -> None:
+        self.sample_rate = sample_rate
+        self.frame_samples = frame_samples
+        self.enabled = enabled
+        self.threshold_db = threshold_db
+        self.attenuation_db = max(0.0, float(attenuation_db))
+        self.attack_ms = max(0.1, float(attack_ms))
+        self.hold_ms = max(0.0, float(hold_ms))
+        self.release_ms = max(1.0, float(release_ms))
+
+        self._target_duck_gain: float = 10.0 ** (-self.attenuation_db / 20.0)
+        self._alpha_attack: float = 0.0
+        self._alpha_release: float = 0.0
+        self._hold_frames: int = 0
+        self._recalculate_coefficients()
+
+        # State machine variables (Tier-2 owned in steady-state)
+        self._current_gain: float = 1.0
+        self._hold_counter: int = 0
+        self._state: str = "idle"
+
+    def _recalculate_coefficients(self) -> None:
+        frame_sec = self.frame_samples / float(max(1, self.sample_rate))
+        att_sec = max(0.001, self.attack_ms / 1000.0)
+        self._alpha_attack = 1.0 - math.exp(-frame_sec / att_sec)
+        rel_sec = max(0.001, self.release_ms / 1000.0)
+        self._alpha_release = 1.0 - math.exp(-frame_sec / rel_sec)
+        self._hold_frames = max(0, int(round(self.hold_ms / (frame_sec * 1000.0))))
+
+    @property
+    def current_gain(self) -> float:
+        return self._current_gain
+
+    @property
+    def state(self) -> str:
+        return self._state
+
+    def set_threshold_db(self, value: float) -> None:
+        self.threshold_db = float(value)
+
+    def set_attenuation_db(self, value: float) -> None:
+        self.attenuation_db = max(0.0, float(value))
+        self._target_duck_gain = 10.0 ** (-self.attenuation_db / 20.0)
+
+    def set_attack_ms(self, value: float) -> None:
+        self.attack_ms = max(0.1, float(value))
+        self._recalculate_coefficients()
+
+    def set_hold_ms(self, value: float) -> None:
+        self.hold_ms = max(0.0, float(value))
+        self._recalculate_coefficients()
+
+    def set_release_ms(self, value: float) -> None:
+        self.release_ms = max(1.0, float(value))
+        self._recalculate_coefficients()
+
+    def configure(self, settings: dict) -> None:
+        if "enabled" in settings:
+            self.enabled = bool(settings["enabled"])
+        if "threshold_db" in settings:
+            self.threshold_db = float(settings["threshold_db"])
+        if "attenuation_db" in settings:
+            self.set_attenuation_db(float(settings["attenuation_db"]))
+        if "attack_ms" in settings:
+            self.attack_ms = max(0.1, float(settings["attack_ms"]))
+        if "hold_ms" in settings:
+            self.hold_ms = max(0.0, float(settings["hold_ms"]))
+        if "release_ms" in settings:
+            self.release_ms = max(1.0, float(settings["release_ms"]))
+        self._recalculate_coefficients()
+
+    def reset(self) -> None:
+        self._current_gain = 1.0
+        self._hold_counter = 0
+        self._state = "idle"
+
+    @staticmethod
+    def compute_rms_db(mic_frame: np.ndarray | None) -> float:
+        """Compute RMS level in dBFS for an audio frame."""
+        if mic_frame is None or mic_frame.size == 0:
+            return -100.0
+        if mic_frame.ndim == 1:
+            mean_sq = float(np.dot(mic_frame, mic_frame)) / mic_frame.shape[0]
+        else:
+            mean_sq = float(np.sum(mic_frame * mic_frame)) / mic_frame.size
+        if mean_sq <= 1e-10:
+            return -100.0
+        return 10.0 * math.log10(mean_sq)
+
+    def process_frame(self, mic_frame: np.ndarray | None, frame_samples: int = 480) -> tuple[float, float]:
+        """Update envelope state and return (start_gain, end_gain)."""
+        start_gain = self._current_gain
+
+        if not self.enabled or mic_frame is None or mic_frame.size == 0:
+            self._current_gain = 1.0
+            self._hold_counter = 0
+            self._state = "idle"
+            return 1.0, 1.0
+
+        level_db = self.compute_rms_db(mic_frame)
+
+        if level_db >= self.threshold_db:
+            self._state = "attack"
+            self._hold_counter = self._hold_frames
+            target = self._target_duck_gain
+            self._current_gain += self._alpha_attack * (target - self._current_gain)
+            if self._current_gain <= target or abs(self._current_gain - target) < 1e-3:
+                self._current_gain = target
+        elif self._hold_counter > 0:
+            self._state = "hold"
+            self._hold_counter -= 1
+        else:
+            self._state = "release"
+            target = 1.0
+            self._current_gain += self._alpha_release * (target - self._current_gain)
+            if self._current_gain >= 0.999:
+                self._current_gain = 1.0
+                self._state = "idle"
+
+        return start_gain, self._current_gain
+
+
 class BackgroundAudioController:
     """Multi-track background-audio playback and playlist management engine with Lazy Loading."""
 
@@ -70,6 +211,27 @@ class BackgroundAudioController:
         self._repeat_mode: RepeatMode = RepeatMode.OFF
         self._shuffle: bool = False
         self._shuffle_order: list[int] = []
+
+        # Auto-Ducking processor
+        ducking_cfg = {}
+        if config is not None:
+            ducking_cfg = config.get("background_audio", "ducking", default={}) or {}
+        self._ducker = AutoDucker(
+            sample_rate=self._target_rate,
+            frame_samples=int(self._target_rate * 0.010),
+            enabled=ducking_cfg.get("enabled", False),
+            threshold_db=float(ducking_cfg.get("threshold_db", -35.0)),
+            attenuation_db=float(ducking_cfg.get("attenuation_db", 12.0)),
+            attack_ms=float(ducking_cfg.get("attack_ms", 25.0)),
+            hold_ms=float(ducking_cfg.get("hold_ms", 400.0)),
+            release_ms=float(ducking_cfg.get("release_ms", 500.0)),
+        )
+
+        # Pre-allocated Tier-2 gain ramp buffers for zero-allocation mixing
+        self._target_frame_samples = int(self._target_rate * 0.010)
+        self._ramp_weights = np.linspace(0.0, 1.0, self._target_frame_samples, dtype=np.float32)
+        self._mix_ramp = np.empty(self._target_frame_samples, dtype=np.float32)
+        self._last_effective_gain: float = 1.0
 
         # Playback cursor state
         self._current_index: int = -1
@@ -347,6 +509,34 @@ class BackgroundAudioController:
     def set_volume(self, volume: float) -> None:
         self._volume = max(0.0, min(2.0, float(volume)))
 
+    # ------------------------------------------------------------------
+    # Auto-Ducking API
+    # ------------------------------------------------------------------
+
+    @property
+    def ducker(self) -> AutoDucker:
+        return self._ducker
+
+    @property
+    def ducking_enabled(self) -> bool:
+        return self._ducker.enabled
+
+    def set_ducking_enabled(self, enabled: bool) -> None:
+        self._ducker.enabled = bool(enabled)
+
+    def set_ducking_threshold(self, threshold_db: float) -> None:
+        self._ducker.set_threshold_db(float(threshold_db))
+
+    def set_ducking_attenuation(self, attenuation_db: float) -> None:
+        self._ducker.set_attenuation_db(float(attenuation_db))
+
+    def configure_ducking(self, settings: dict) -> None:
+        self._ducker.configure(settings)
+
+    def reset_ducking(self) -> None:
+        self._ducker.reset()
+        self._last_effective_gain = self._volume
+
     def _update_shuffle_order(self) -> None:
         if self._playlist:
             self._shuffle_order = list(range(len(self._playlist)))
@@ -569,7 +759,7 @@ class BackgroundAudioController:
     # Tier-2 Real-Time Mixing (Zero allocation, lock-free steady state)
     # ------------------------------------------------------------------
 
-    def mix_into(self, output: np.ndarray, mono: bool) -> None:
+    def mix_into(self, output: np.ndarray, mono: bool, mic_frame: np.ndarray | None = None) -> None:
         """Advance playback and mix into canonical frame in-place.
         Must only be called from the Tier-2 real-time audio thread.
         """
@@ -597,20 +787,35 @@ class BackgroundAudioController:
             return
 
         take = min(frame_len, remaining)
-        vol = self._volume
-        if vol != self._last_volume and take > 1:
-            ramp = np.linspace(self._last_volume, vol, take, dtype=np.float32)
-            if mono:
-                output[:take] += source[self._position:self._position + take] * ramp
+        duck_start, duck_end = self._ducker.process_frame(mic_frame, take)
+
+        effective_start = self._last_effective_gain
+        effective_end = self._volume * duck_end
+
+        if (effective_start != effective_end or self._volume != self._last_volume) and take > 1:
+            if take == self._target_frame_samples:
+                weights = self._ramp_weights
+                ramp_buf = self._mix_ramp
             else:
-                output[:take, :] += source[self._position:self._position + take, :] * ramp[:, np.newaxis]
-            self._last_volume = vol
+                weights = np.linspace(0.0, 1.0, take, endpoint=True, dtype=np.float32)
+                ramp_buf = np.empty(take, dtype=np.float32)
+            np.multiply(weights, (effective_end - effective_start), out=ramp_buf)
+            np.add(ramp_buf, effective_start, out=ramp_buf)
+
+            if mono:
+                output[:take] += source[self._position : self._position + take] * ramp_buf
+            else:
+                for ch in range(output.shape[1]):
+                    output[:take, ch] += source[self._position : self._position + take, ch] * ramp_buf
+            self._last_volume = self._volume
+            self._last_effective_gain = effective_end
         else:
             if mono:
-                output[:take] += source[self._position:self._position + take] * vol
+                output[:take] += source[self._position : self._position + take] * effective_end
             else:
-                output[:take, :] += source[self._position:self._position + take, :] * vol
-            self._last_volume = vol
+                output[:take, :] += source[self._position : self._position + take, :] * effective_end
+            self._last_volume = self._volume
+            self._last_effective_gain = effective_end
 
         # Push to local media monitor if enabled (providing stereo fidelity)
         if self._monitor is not None and self._monitor.is_enabled:

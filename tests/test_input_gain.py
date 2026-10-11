@@ -58,7 +58,7 @@ class TestInputGain(unittest.TestCase):
 
         mix_into_called_with = []
 
-        def mock_mix_into(output, mono):
+        def mock_mix_into(output, mono, *args, **kwargs):
             # Capture the audio frame received by background audio
             mix_into_called_with.append(output.copy())
             # Add background audio sample (0.5)
@@ -92,7 +92,7 @@ class TestInputGain(unittest.TestCase):
 
             mix_into_called_with = []
 
-            def mock_mix_into(output, mono):
+            def mock_mix_into(output, mono, *args, **kwargs):
                 mix_into_called_with.append(output.copy())
 
             engine_multi._background_audio.mix_into = MagicMock(side_effect=mock_mix_into)

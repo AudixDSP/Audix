@@ -403,6 +403,68 @@ class MediaPlayerPanel(QWidget):
         controls_row.addLayout(audio_routing_layout)
 
         card_layout.addLayout(controls_row)
+
+        # Divider line
+        divider = QFrame()
+        divider.setFrameShape(QFrame.Shape.HLine)
+        divider.setStyleSheet("color: #21262d; background-color: #21262d; max-height: 1px;")
+        card_layout.addWidget(divider)
+
+        # Auto-Ducking Row
+        duck_row = QHBoxLayout()
+        duck_row.setSpacing(14)
+
+        duck_header = QHBoxLayout()
+        duck_header.setSpacing(8)
+        duck_lbl = QLabel("AUTO-DUCKING")
+        duck_lbl.setStyleSheet("color: #8b949e; font-size: 11px; font-weight: 700; letter-spacing: 0.5px;")
+        duck_header.addWidget(duck_lbl)
+
+        is_duck_enabled = bool(self._bridge.get("background_audio", "ducking", "enabled", default=False))
+        self._duck_toggle = ToggleSwitch(checked=is_duck_enabled)
+        self._duck_toggle.setAccessibleName("Auto-Ducking")
+        self._duck_toggle.toggled_signal.connect(self._on_duck_toggled)
+        duck_header.addWidget(self._duck_toggle)
+        duck_row.addLayout(duck_header)
+
+        duck_threshold = float(self._bridge.get("background_audio", "ducking", "threshold_db", default=-35.0))
+        self._duck_threshold_slider = ParamSlider(
+            "Threshold",
+            -60.0,
+            -10.0,
+            duck_threshold,
+            step=1.0,
+            suffix=" dB",
+            decimals=1,
+        )
+        self._duck_threshold_slider.setAccessibleName("Ducking Threshold")
+        self._duck_threshold_slider.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self._duck_threshold_slider.setEnabled(is_duck_enabled)
+        self._duck_threshold_slider.value_changed.connect(
+            lambda v: self._bridge.set("background_audio.ducking.threshold_db", v)
+        )
+        duck_row.addWidget(self._duck_threshold_slider, stretch=1)
+
+        duck_attenuation = float(self._bridge.get("background_audio", "ducking", "attenuation_db", default=12.0))
+        self._duck_attenuation_slider = ParamSlider(
+            "Reduction",
+            0.0,
+            30.0,
+            duck_attenuation,
+            step=1.0,
+            suffix=" dB",
+            decimals=1,
+        )
+        self._duck_attenuation_slider.setAccessibleName("Ducking Reduction")
+        self._duck_attenuation_slider.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self._duck_attenuation_slider.setEnabled(is_duck_enabled)
+        self._duck_attenuation_slider.value_changed.connect(
+            lambda v: self._bridge.set("background_audio.ducking.attenuation_db", v)
+        )
+        duck_row.addWidget(self._duck_attenuation_slider, stretch=1)
+
+        card_layout.addLayout(duck_row)
+
         main_layout.addWidget(self._now_playing_card)
 
     # -- Playback & Transport Callbacks -------------------------------------
@@ -569,6 +631,12 @@ class MediaPlayerPanel(QWidget):
     def _on_monitor_toggled(self, checked: bool) -> None:
         self._bridge.set("background_audio.monitor_enabled", checked)
 
+    def _on_duck_toggled(self, checked: bool) -> None:
+        self._bridge.set("background_audio.ducking.enabled", checked)
+        self._duck_threshold_slider.setEnabled(checked)
+        self._duck_attenuation_slider.setEnabled(checked)
+        self._controller.set_ducking_enabled(checked)
+
     def _on_config_changed(self, path: str, value: Any) -> None:
         if path == "background_audio.volume":
             self._vol_slider.set_value(float(value))
@@ -581,6 +649,20 @@ class MediaPlayerPanel(QWidget):
             self._monitor_toggle.set_checked_no_signal(checked)
             self._monitor_vol_slider.setEnabled(checked)
             self._controller.set_monitor_enabled(checked)
+        elif path == "background_audio.ducking.enabled":
+            checked = bool(value)
+            self._duck_toggle.set_checked_no_signal(checked)
+            self._duck_threshold_slider.setEnabled(checked)
+            self._duck_attenuation_slider.setEnabled(checked)
+            self._controller.set_ducking_enabled(checked)
+        elif path == "background_audio.ducking.threshold_db":
+            val = float(value)
+            self._duck_threshold_slider.set_value(val)
+            self._controller.set_ducking_threshold(val)
+        elif path == "background_audio.ducking.attenuation_db":
+            val = float(value)
+            self._duck_attenuation_slider.set_value(val)
+            self._controller.set_ducking_attenuation(val)
         elif path == "":
             try:
                 bg = value["background_audio"]
@@ -597,5 +679,21 @@ class MediaPlayerPanel(QWidget):
                     self._monitor_toggle.set_checked_no_signal(menabled)
                     self._monitor_vol_slider.setEnabled(menabled)
                     self._controller.set_monitor_enabled(menabled)
+                if "ducking" in bg and isinstance(bg["ducking"], dict):
+                    duck = bg["ducking"]
+                    if "enabled" in duck:
+                        d_enabled = bool(duck["enabled"])
+                        self._duck_toggle.set_checked_no_signal(d_enabled)
+                        self._duck_threshold_slider.setEnabled(d_enabled)
+                        self._duck_attenuation_slider.setEnabled(d_enabled)
+                        self._controller.set_ducking_enabled(d_enabled)
+                    if "threshold_db" in duck:
+                        d_thresh = float(duck["threshold_db"])
+                        self._duck_threshold_slider.set_value(d_thresh)
+                        self._controller.set_ducking_threshold(d_thresh)
+                    if "attenuation_db" in duck:
+                        d_atten = float(duck["attenuation_db"])
+                        self._duck_attenuation_slider.set_value(d_atten)
+                        self._controller.set_ducking_attenuation(d_atten)
             except (KeyError, TypeError):
                 pass
