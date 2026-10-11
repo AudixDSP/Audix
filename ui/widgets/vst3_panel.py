@@ -5,8 +5,8 @@ from pathlib import Path
 from typing import Any
 
 import qtawesome as qta
-from PyQt6.QtCore import QObject, QSize, Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import QCursor
+from PyQt6.QtCore import QObject, QSize, Qt, QTimer, QUrl, pyqtSignal
+from PyQt6.QtGui import QCursor, QDesktopServices
 from PyQt6.QtWidgets import (
     QFileDialog,
     QFrame,
@@ -78,13 +78,11 @@ class VST3RackCard(QFrame):
             "background-color: #21262d; color: #8b949e; font-weight: bold; "
             "font-size: 11px; padding: 3px 6px; border-radius: 4px; border: 1px solid #30363d;"
         )
-        idx_badge.setAccessibleName(f"Plugin position {index + 1}")
         top_row.addWidget(idx_badge)
 
         # Enable / Bypass Switch
         self._bypass_switch = ToggleSwitch(checked=item.enabled)
-        self._bypass_switch.setAccessibleName(f"{item.name} Bypass Toggle")
-        self._bypass_switch.setToolTip("Enable or bypass this plugin")
+        self._bypass_switch.setAccessibleName(item.name)
         self._bypass_switch.toggled_signal.connect(self._on_toggle_enabled)
         top_row.addWidget(self._bypass_switch)
 
@@ -113,7 +111,7 @@ class VST3RackCard(QFrame):
         self._up_btn.setIconSize(QSize(12, 12))
         self._up_btn.setFixedSize(28, 28)
         self._up_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        self._up_btn.setAccessibleName(f"Move {item.name} Up")
+        self._up_btn.setAccessibleName("Move up")
         self._up_btn.setEnabled(index > 0)
         self._up_btn.clicked.connect(lambda: self._manager.reorder_plugin(index, index - 1))
         top_row.addWidget(self._up_btn)
@@ -124,7 +122,7 @@ class VST3RackCard(QFrame):
         self._down_btn.setIconSize(QSize(12, 12))
         self._down_btn.setFixedSize(28, 28)
         self._down_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        self._down_btn.setAccessibleName(f"Move {item.name} Down")
+        self._down_btn.setAccessibleName("Move down")
         self._down_btn.setEnabled(index < total_count - 1)
         self._down_btn.clicked.connect(lambda: self._manager.reorder_plugin(index, index + 1))
         top_row.addWidget(self._down_btn)
@@ -135,7 +133,7 @@ class VST3RackCard(QFrame):
         self._gui_btn.setIcon(qta.icon("fa5s.window-restore", color="#e6edf3"))
         self._gui_btn.setIconSize(QSize(13, 13))
         self._gui_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        self._gui_btn.setAccessibleName(f"Open native GUI for {item.name}")
+        self._gui_btn.setAccessibleName("Plugin GUI")
         self._gui_btn.clicked.connect(self._on_gui_clicked)
         top_row.addWidget(self._gui_btn)
 
@@ -145,7 +143,7 @@ class VST3RackCard(QFrame):
         self._remove_btn.setIconSize(QSize(13, 13))
         self._remove_btn.setFixedSize(30, 30)
         self._remove_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        self._remove_btn.setAccessibleName(f"Remove {item.name}")
+        self._remove_btn.setAccessibleName("Remove")
         self._remove_btn.clicked.connect(self._on_remove_clicked)
         top_row.addWidget(self._remove_btn)
 
@@ -176,8 +174,6 @@ class VST3RackCard(QFrame):
 
     def _on_toggle_enabled(self, checked: bool) -> None:
         self._manager.set_plugin_enabled(self.item.item_id, checked)
-        state_str = "enabled" if checked else "bypassed"
-        announce(f"{self.item.name} {state_str}")
         self._update_visual_state()
 
     def _on_dry_wet_changed(self, value: float) -> None:
@@ -186,14 +182,13 @@ class VST3RackCard(QFrame):
     def _on_remove_clicked(self) -> None:
         name = self.item.name
         self._manager.remove_plugin(self.item.item_id)
-        announce(f"Removed {name} from VST3 rack")
+        announce(f"Removed {name}")
 
     def _on_gui_clicked(self) -> None:
         if self._manager.is_editor_open(self.item.item_id):
             self._manager.close_plugin_editor(self.item.item_id)
             return
 
-        announce(f"Opening GUI for {self.item.name}")
         self._gui_btn.setText(" Closing...")
         self._gui_btn.setEnabled(False)
 
@@ -201,7 +196,6 @@ class VST3RackCard(QFrame):
             self._gui_btn.setText(" GUI")
             self._gui_btn.setIcon(qta.icon("fa5s.window-restore", color="#e6edf3"))
             self._gui_btn.setEnabled(True)
-            announce(f"Closed GUI for {self.item.name}")
 
         success, err = self._manager.open_plugin_editor(self.item.item_id, on_close=on_close)
         if not success:
@@ -262,7 +256,7 @@ class VST3Panel(QWidget):
 
         # Master Enable Toggle
         self._master_toggle = ToggleSwitch(checked=self._manager.master_enabled)
-        self._master_toggle.setAccessibleName("Master VST3 Enable")
+        self._master_toggle.setAccessibleName("VST3 Rack")
         self._master_toggle.toggled_signal.connect(self._on_master_toggled)
         title_row.addWidget(self._master_toggle)
 
@@ -293,7 +287,7 @@ class VST3Panel(QWidget):
         self._add_btn.setIcon(qta.icon("fa5s.folder-open", color="#ffffff"))
         self._add_btn.setIconSize(QSize(13, 13))
         self._add_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        self._add_btn.setAccessibleName("Add VST3 Plugin")
+        self._add_btn.setAccessibleName("Add plugin")
         self._add_btn.clicked.connect(self._on_add_plugin_clicked)
         action_row.addWidget(self._add_btn)
 
@@ -303,9 +297,19 @@ class VST3Panel(QWidget):
         self._scan_btn.setIcon(qta.icon("fa5s.search", color="#e6edf3"))
         self._scan_btn.setIconSize(QSize(13, 13))
         self._scan_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        self._scan_btn.setAccessibleName("Scan System")
+        self._scan_btn.setAccessibleName("Scan system")
         self._scan_btn.clicked.connect(self._on_scan_clicked)
         action_row.addWidget(self._scan_btn)
+
+        # Open VST3 Storage Folder Button
+        self._folder_btn = QPushButton("  Open Folder")
+        self._folder_btn.setObjectName("SettingsButton")
+        self._folder_btn.setIcon(qta.icon("fa5s.folder", color="#e6edf3"))
+        self._folder_btn.setIconSize(QSize(13, 13))
+        self._folder_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self._folder_btn.setAccessibleName("Open folder")
+        self._folder_btn.clicked.connect(self._on_open_folder_clicked)
+        action_row.addWidget(self._folder_btn)
 
         action_row.addStretch(1)
 
@@ -315,7 +319,7 @@ class VST3Panel(QWidget):
         self._clear_btn.setIcon(qta.icon("fa5s.trash-alt", color="#8b949e"))
         self._clear_btn.setIconSize(QSize(12, 12))
         self._clear_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        self._clear_btn.setAccessibleName("Clear Rack")
+        self._clear_btn.setAccessibleName("Clear rack")
         self._clear_btn.clicked.connect(self._on_clear_clicked)
         action_row.addWidget(self._clear_btn)
 
@@ -377,7 +381,11 @@ class VST3Panel(QWidget):
 
     def _on_master_toggled(self, checked: bool) -> None:
         self._manager.set_master_enabled(checked)
-        announce(f"Master VST3 rack {'enabled' if checked else 'bypassed'}")
+
+    def _on_open_folder_clicked(self) -> None:
+        """Open the user VST3 storage directory in the default system file manager."""
+        folder = self._manager.get_user_vst3_dir(create=True)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
 
     def _on_master_dry_wet_changed(self, value: float) -> None:
         self._manager.set_master_dry_wet(value)
@@ -396,8 +404,6 @@ class VST3Panel(QWidget):
         self._load_path(path)
 
     def _load_path(self, path: str) -> None:
-        announce(f"Loading VST3 plugin {Path(path).name}...")
-
         def on_complete(success: bool, msg: str, item: VST3Item | None) -> None:
             # Marshal UI feedback safely onto the main Qt event loop
             QTimer.singleShot(0, lambda: self._on_plugin_loaded_result(success, msg, item))
@@ -406,10 +412,10 @@ class VST3Panel(QWidget):
 
     def _on_plugin_loaded_result(self, success: bool, msg: str, item: VST3Item | None) -> None:
         if success and item:
-            announce(f"Successfully loaded {item.name}")
+            announce(f"Loaded {item.name}")
         else:
             QMessageBox.critical(self, "Plugin Load Error", msg)
-            announce("Failed to load VST3 plugin")
+            announce("Failed to load plugin")
 
     def _on_scan_clicked(self) -> None:
         """Scan standard system folders and show a popup menu of discovered plugins."""
@@ -446,7 +452,7 @@ class VST3Panel(QWidget):
         )
         if res == QMessageBox.StandardButton.Yes:
             self._manager.clear_rack()
-            announce("Cleared VST3 rack")
+            announce("Rack cleared")
 
     def _rebuild_rack(self) -> None:
         """Synchronize rack cards with current manager items."""

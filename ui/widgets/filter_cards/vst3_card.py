@@ -9,7 +9,6 @@ from PyQt6.QtGui import QCursor
 from PyQt6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget
 
 from core.vst3_manager import VST3Manager
-from ui.accessibility import announce
 from ui.config_bridge import ConfigBridge
 from ui.widgets.base_filter_card import BaseFilterCard
 from ui.widgets.param_slider import ParamSlider
@@ -81,7 +80,7 @@ class VST3HostCard(BaseFilterCard):
         self._manage_btn.setIcon(qta.icon("fa5s.sliders-h", color="#ffffff"))
         self._manage_btn.setIconSize(QSize(12, 12))
         self._manage_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        self._manage_btn.setAccessibleName("Manage VST3 Rack")
+        self._manage_btn.setAccessibleName("Manage VST3 rack")
         self._manage_btn.clicked.connect(self._navigate_to_vst3_rack)
         nav_row.addWidget(self._manage_btn)
         nav_row.addStretch()
@@ -155,7 +154,6 @@ class VST3HostCard(BaseFilterCard):
 
     def _navigate_to_vst3_rack(self) -> None:
         """Switch directly to the VST3 Host page in the sidebar and stack."""
-        announce("Navigating to VST3 Host tab")
         if self._on_open_vst3:
             self._on_open_vst3()
             return
