@@ -206,25 +206,16 @@ class ModalDimmerOverlay(QWidget):
 
 
 def exec_modal_with_dimmer(dialog: QWidget, parent: QWidget | None = None) -> int:
-    """Execute a modal dialog while dimming and deactivating the parent background window."""
-    top_parent = parent.window() if parent is not None else None
-    overlay = ModalDimmerOverlay(top_parent) if top_parent is not None else None
-    inert_target = (
-        top_parent.centralWidget()
-        if top_parent is not None and hasattr(top_parent, "centralWidget") and top_parent.centralWidget() is not None
-        else top_parent
-    )
-    if inert_target is not None:
-        inert_target.setEnabled(False)
-    dialog.setEnabled(True)
+    """Execute a modal dialog while dimming the parent background window."""
+    target = parent if parent is not None else dialog.parentWidget()
+    top_parent = target.window() if target is not None else None
+    overlay = ModalDimmerOverlay(top_parent) if top_parent is not None and top_parent != dialog else None
     try:
         dialog.setWindowModality(Qt.WindowModality.ApplicationModal)
         if hasattr(dialog, "exec"):
             return dialog.exec()
         return 0
     finally:
-        if inert_target is not None:
-            inert_target.setEnabled(True)
         if overlay is not None:
             if top_parent is not None:
                 top_parent.removeEventFilter(overlay)

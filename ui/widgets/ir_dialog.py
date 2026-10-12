@@ -13,8 +13,6 @@ from typing import Any
 import qtawesome as qta
 from PyQt6.QtCore import QSize, Qt
 from PyQt6.QtWidgets import (
-    QDialog,
-    QDialogButtonBox,
     QFileDialog,
     QHBoxLayout,
     QInputDialog,
@@ -41,17 +39,23 @@ from dsp.filters.ir_convolution import (
 
 from ui.config_bridge import ConfigBridge
 from ui.theme import get_icon, get_theme_color
+from ui.widgets.base_dialog import BaseModalDialog
 
 
-class IRManagerDialog(QDialog):
+class IRManagerDialog(BaseModalDialog):
     """Modal dialog for impulse response profile management."""
 
     def __init__(self, bridge: ConfigBridge, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
+        super().__init__(
+            title="IRC Profiles",
+            icon_name="fa5s.wave-square",
+            icon_color="#58a6ff",
+            parent=parent,
+            min_size=QSize(440, 360),
+            default_size=QSize(480, 380),
+        )
         self._bridge = bridge
         self.setWindowTitle("Manage IRC — Audix")
-        self.setMinimumSize(QSize(440, 360))
-        self.resize(480, 380)
         self.setObjectName("IRManagerDialog")
         self.setAccessibleName("Manage IRC")
 
@@ -59,25 +63,6 @@ class IRManagerDialog(QDialog):
         self._populate_list()
 
     def _setup_ui(self) -> None:
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(18, 16, 18, 16)
-        layout.setSpacing(12)
-
-        # ── Header ────────────────────────────────────────────────────
-        header_row = QHBoxLayout()
-        header_row.setSpacing(10)
-
-        icon_lbl = QLabel()
-        icon_lbl.setPixmap(qta.icon("fa5s.wave-square", color="#58a6ff").pixmap(QSize(20, 20)))
-        header_row.addWidget(icon_lbl)
-
-        title_lbl = QLabel("IRC Profiles")
-        title_lbl.setObjectName("PageTitle")
-        header_row.addWidget(title_lbl)
-        header_row.addStretch()
-
-        layout.addLayout(header_row)
-
         # ── Main Content Area: List + Action Buttons ──────────────────
         content_row = QHBoxLayout()
         content_row.setSpacing(12)
@@ -126,12 +111,7 @@ class IRManagerDialog(QDialog):
         btn_col.addStretch()
         content_row.addLayout(btn_col)
 
-        layout.addLayout(content_row, stretch=1)
-
-        # ── Dialog Bottom Buttons ─────────────────────────────────────
-        btn_box = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
-        btn_box.rejected.connect(self.accept)
-        layout.addWidget(btn_box)
+        self.body_layout.addLayout(content_row)
 
     def _populate_list(self) -> None:
         """Populate profile list and mark currently active profile and built-in status."""
@@ -335,6 +315,7 @@ class IRManagerDialog(QDialog):
 
     def update_theme(self, theme_mode: str | None = None) -> None:
         """Update icons and items on theme switch."""
+        super().update_theme(theme_mode)
         if hasattr(self, "_import_btn"):
             self._import_btn.setIcon(get_icon("fa5s.plus", theme_mode=theme_mode))
         if hasattr(self, "_rename_btn"):

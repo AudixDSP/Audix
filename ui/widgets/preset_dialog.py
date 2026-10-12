@@ -8,8 +8,6 @@ from __future__ import annotations
 import qtawesome as qta
 from PyQt6.QtCore import QSize, Qt
 from PyQt6.QtWidgets import (
-    QDialog,
-    QDialogButtonBox,
     QHBoxLayout,
     QInputDialog,
     QLabel,
@@ -24,18 +22,24 @@ from PyQt6.QtWidgets import (
 
 from ui.config_bridge import ConfigBridge
 from ui.theme import get_icon, get_theme_color
+from ui.widgets.base_dialog import BaseModalDialog
 from utils.preset_mgr import sanitize_preset_name
 
 
-class PresetManagerDialog(QDialog):
+class PresetManagerDialog(BaseModalDialog):
     """Modal dialog for comprehensive preset profile management."""
 
     def __init__(self, bridge: ConfigBridge, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
+        super().__init__(
+            title="Audio DSP Presets",
+            icon_name="fa5s.sliders-h",
+            icon_color="#e94560",
+            parent=parent,
+            min_size=QSize(480, 380),
+            default_size=QSize(520, 420),
+        )
         self._bridge = bridge
         self.setWindowTitle("Manage Presets — Audix")
-        self.setMinimumSize(QSize(480, 380))
-        self.resize(520, 420)
         self.setObjectName("PresetManagerDialog")
         self.setAccessibleName("Preset Manager Dialog")
 
@@ -44,25 +48,6 @@ class PresetManagerDialog(QDialog):
         self._bridge.preset_list_changed.connect(self._populate_list)
 
     def _setup_ui(self) -> None:
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(20, 18, 20, 18)
-        layout.setSpacing(14)
-
-        # ── Header ────────────────────────────────────────────────────
-        header_row = QHBoxLayout()
-        header_row.setSpacing(10)
-
-        icon_lbl = QLabel()
-        icon_lbl.setPixmap(qta.icon("fa5s.sliders-h", color="#e94560").pixmap(QSize(20, 20)))
-        header_row.addWidget(icon_lbl)
-
-        title_lbl = QLabel("Audio DSP Presets")
-        title_lbl.setObjectName("PageTitle")
-        header_row.addWidget(title_lbl)
-        header_row.addStretch()
-
-        layout.addLayout(header_row)
-
         # ── Main Content Area: List + Action Buttons ──────────────────
         content_row = QHBoxLayout()
         content_row.setSpacing(12)
@@ -118,12 +103,7 @@ class PresetManagerDialog(QDialog):
         btn_col.addStretch()
         content_row.addLayout(btn_col)
 
-        layout.addLayout(content_row, stretch=1)
-
-        # ── Dialog Bottom Buttons ─────────────────────────────────────
-        btn_box = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
-        btn_box.rejected.connect(self.accept)
-        layout.addWidget(btn_box)
+        self.body_layout.addLayout(content_row)
 
     def _populate_list(self) -> None:
         """Populate preset list and select active one."""
@@ -275,6 +255,7 @@ class PresetManagerDialog(QDialog):
 
     def update_theme(self, theme_mode: str | None = None) -> None:
         """Update icons and items on theme switch."""
+        super().update_theme(theme_mode)
         if hasattr(self, "_save_btn"):
             self._save_btn.setIcon(get_icon("fa5s.save", theme_mode=theme_mode))
         if hasattr(self, "_new_btn"):

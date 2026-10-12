@@ -1,6 +1,7 @@
 """Reusable presentation widgets and observer abstractions."""
 
 from .animated_stack import AnimatedStackedWidget
+from .base_dialog import BaseModalDialog
 from .base_filter_card import BaseFilterCard
 from .media_player import MediaPlayerPanel
 from .param_slider import ParamSlider
@@ -11,6 +12,7 @@ from .vst3_panel import VST3Panel
 
 __all__ = [
     "AnimatedStackedWidget",
+    "BaseModalDialog",
     "BaseFilterCard",
     "MediaPlayerPanel",
     "ParamSlider",

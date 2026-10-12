@@ -205,11 +205,10 @@ class IRConvolutionCard(BaseFilterCard):
         self._bridge.set("dsp.ir_convolution.ir_file", file_val)
 
     def _on_manage_irc_clicked(self) -> None:
-        from ui.accessibility import exec_modal_with_dimmer
         from ui.widgets.ir_dialog import IRManagerDialog
 
         dialog = IRManagerDialog(self._bridge, self.window())
-        exec_modal_with_dimmer(dialog, self.window())
+        dialog.exec()
         current_file = str(self._bridge.get("dsp", "ir_convolution", "ir_file") or "")
         self._populate_profiles(current_file=current_file)
 

@@ -21,7 +21,7 @@ from PyQt6.QtWidgets import (
 )
 
 from core.device_mgr import AudioDeviceManager
-from ui.accessibility import exec_modal_with_dimmer, install_combo_navigation_filter
+from ui.accessibility import install_combo_navigation_filter
 from ui.config_bridge import ConfigBridge
 from ui.theme import get_icon
 from ui.widgets.param_slider import ParamSlider
@@ -395,7 +395,7 @@ class ControlsAndPresetsCard(QFrame):
 
     def _on_edit_presets_clicked(self) -> None:
         dialog = PresetManagerDialog(self._bridge, self.window())
-        exec_modal_with_dimmer(dialog, self.window())
+        dialog.exec()
 
     def _on_config_changed(self, path: str, value: Any) -> None:
         if path == "engine.force_mono":

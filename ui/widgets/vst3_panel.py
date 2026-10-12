@@ -8,7 +8,6 @@ import qtawesome as qta
 from PyQt6.QtCore import QObject, QSize, Qt, QTimer, QUrl, pyqtSignal
 from PyQt6.QtGui import QCursor, QDesktopServices
 from PyQt6.QtWidgets import (
-    QDialog,
     QFileDialog,
     QFrame,
     QHBoxLayout,
@@ -23,9 +22,10 @@ from PyQt6.QtWidgets import (
 )
 
 from core.vst3_manager import VST3Item, VST3Manager
-from ui.accessibility import announce, exec_modal_with_dimmer
+from ui.accessibility import announce
 from ui.config_bridge import ConfigBridge
 from ui.theme import get_icon, get_theme_color
+from ui.widgets.base_dialog import BaseModalDialog
 from ui.widgets.param_slider import ParamSlider
 from ui.widgets.toggle_switch import ToggleSwitch
 
@@ -59,7 +59,7 @@ class VST3Bridge(QObject):
             pass
 
 
-class PluginParametersDialog(QDialog):
+class PluginParametersDialog(BaseModalDialog):
     """Modal dialog for plugin parameters."""
 
     def __init__(
@@ -68,37 +68,18 @@ class PluginParametersDialog(QDialog):
         manager: VST3Manager,
         parent: QWidget | None = None,
     ) -> None:
-        super().__init__(parent)
+        super().__init__(
+            title=f"{item.name} Settings",
+            icon_name="fa5s.sliders-h",
+            parent=parent,
+            min_size=QSize(480, 360),
+            default_size=QSize(520, 420),
+        )
         self.item = item
         self._manager = manager
 
-        self.setWindowTitle(f"{item.name} Settings")
-        self.setMinimumSize(QSize(480, 360))
-        self.resize(520, 420)
-        self.setObjectName("PluginParametersDialog")
-        self.setAccessibleName(f"{item.name} Settings")
-
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(18, 16, 18, 16)
-        layout.setSpacing(12)
-
-        # ── Header ────────────────────────────────────────────────────
-        header_row = QHBoxLayout()
-        header_row.setSpacing(10)
-
-        icon_lbl = QLabel()
-        icon_lbl.setPixmap(get_icon("fa5s.sliders-h", color=get_theme_color("accent")).pixmap(QSize(20, 20)))
-        header_row.addWidget(icon_lbl)
-
-        title_lbl = QLabel(f"{item.name} Settings")
-        title_lbl.setObjectName("PageTitle")
-        header_row.addWidget(title_lbl)
-        header_row.addStretch()
-
-        layout.addLayout(header_row)
-
         # ── Parameters List ───────────────────────────────────────────
-        scroll = QScrollArea()
+        scroll = QScrollArea(self)
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -112,7 +93,7 @@ class PluginParametersDialog(QDialog):
         parameters = getattr(item.plugin, "parameters", {}) if item.plugin else {}
 
         if not parameters:
-            empty_lbl = QLabel("No adjustable parameters.")
+            empty_lbl = QLabel("No adjustable parameters.", self)
             empty_lbl.setObjectName("CardStatusLabel")
             empty_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
             self._content_lay.addWidget(empty_lbl)
@@ -122,30 +103,17 @@ class PluginParametersDialog(QDialog):
 
         self._content_lay.addStretch(1)
         scroll.setWidget(scroll_content)
-        layout.addWidget(scroll, stretch=1)
+        self.body_layout.addWidget(scroll, stretch=1)
 
-        # ── Dialog Bottom Buttons ─────────────────────────────────────
-        bottom_row = QHBoxLayout()
-        bottom_row.setSpacing(8)
-
+        # ── Action Button: Open Plugin Interface ──────────────────────
         if item.has_editor:
-            self._gui_btn = QPushButton(" Open Plugin Interface")
+            self._gui_btn = QPushButton(" Open Plugin Interface", self)
             self._gui_btn.setObjectName("SettingsButton")
             self._gui_btn.setIcon(get_icon("fa5s.window-restore"))
             self._gui_btn.setIconSize(QSize(13, 13))
             self._gui_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
             self._gui_btn.clicked.connect(self._on_open_native_clicked)
-            bottom_row.addWidget(self._gui_btn)
-
-        bottom_row.addStretch(1)
-
-        close_btn = QPushButton("Close")
-        close_btn.setObjectName("SettingsButton")
-        close_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        close_btn.clicked.connect(self.accept)
-        bottom_row.addWidget(close_btn)
-
-        layout.addLayout(bottom_row)
+            self.add_action_button(self._gui_btn)
 
     def _add_parameter_card(self, parent_widget: QWidget, p_key: str, param: Any) -> None:
         p_name = getattr(param, "name", p_key) or p_key
@@ -362,7 +330,7 @@ class VST3RackCard(QFrame):
 
     def _on_settings_clicked(self) -> None:
         dialog = PluginParametersDialog(self.item, self._manager, self.window())
-        exec_modal_with_dimmer(dialog, self.window())
+        dialog.exec()
 
     def update_theme(self, theme_mode: str | None = None) -> None:
         """Refresh icons for current theme."""
