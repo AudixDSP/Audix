@@ -283,14 +283,18 @@ class VST3Manager:
     sanitize_vst3_name = staticmethod(sanitize_vst3_name)
     delete_user_vst3 = staticmethod(delete_user_vst3)
 
-    def __init__(self, config=None) -> None:
+    def __init__(
+        self,
+        config=None,
+        main_thread_runner: Callable[[Callable[[], Any]], Any] | None = None,
+    ) -> None:
         self._logger = get_logger(__name__)
         self._config = config
 
         self._master_enabled: bool = False
         self._master_dry_wet: float = 1.0
         if config:
-            dsp_vst3 = config.get("dsp", "vst3", default={})
+            dsp_vst3 = config.get("dsp", "vst3")
             if isinstance(dsp_vst3, dict):
                 self._master_enabled = bool(dsp_vst3.get("enabled", False))
                 self._master_dry_wet = float(dsp_vst3.get("dry_wet", 1.0))
@@ -299,22 +303,25 @@ class VST3Manager:
         self._attached_filters: list[VST3HostFilter] = []
         self._lock = threading.Lock()
 
-        # Background worker for lazy disk/DLL loading outside audio thread (§10)
-        self._load_queue: queue.Queue[tuple[Any, ...]] = queue.Queue()
-        self._worker_thread = threading.Thread(target=self._load_worker, name="vst3-loader", daemon=True)
-        self._worker_thread.start()
-
         # GUI window tracking
         self._active_gui_id: str | None = None
         self._active_gui_event: threading.Event | None = None
         self._gui_lock = threading.Lock()
 
+        # Main thread dispatcher (used by Qt UI to ensure JUCE binds to main thread)
+        self._main_thread_runner = main_thread_runner
+
         # Change callbacks
         self._change_listeners: list[Callable[[], None]] = []
 
-        # Restore saved rack plugins from config asynchronously (§10)
+        # Background worker for lazy disk/DLL loading outside audio thread (§10)
+        self._load_queue: queue.Queue[tuple[Any, ...]] = queue.Queue()
+        self._worker_thread = threading.Thread(target=self._load_worker, name="vst3-loader", daemon=True)
+        self._worker_thread.start()
+
+        # Restore saved rack plugins from config (§10)
         if config:
-            dsp_vst3 = config.get("dsp", "vst3", default={})
+            dsp_vst3 = config.get("dsp", "vst3")
             if isinstance(dsp_vst3, dict):
                 saved_plugins = dsp_vst3.get("plugins", [])
                 if isinstance(saved_plugins, list):
@@ -323,22 +330,45 @@ class VST3Manager:
                             p_path = p_entry["path"]
                             p_enabled = bool(p_entry.get("enabled", True))
                             p_dw = float(p_entry.get("dry_wet", 1.0))
-                            self._load_queue.put((str(p_path), None, p_enabled, p_dw, False))
+                            p_params = p_entry.get("parameters") if isinstance(p_entry.get("parameters"), dict) else None
+                            self._load_queue.put((str(p_path), None, p_enabled, p_dw, False, p_params))
+
+    def set_main_thread_runner(self, runner: Callable[[Callable[[], Any]], Any] | None) -> None:
+        """Register a dispatcher that schedules callable execution on the UI main thread.
+        
+        Required for GUI mode so JUCE MessageManager binds to the main OS UI thread.
+        """
+        self._main_thread_runner = runner
 
     def _save_rack_config(self) -> None:
-        """Persist current rack plugins metadata into ConfigManager."""
+        """Persist current rack plugins metadata and parameter states into ConfigManager."""
         if not self._config:
             return
         with self._lock:
-            data = [
-                {
-                    "path": it.path,
-                    "name": it.name,
-                    "enabled": it.enabled,
-                    "dry_wet": it.dry_wet,
-                }
-                for it in self._items
-            ]
+            data = []
+            for it in self._items:
+                params_map: dict[str, Any] = {}
+                if it.plugin and hasattr(it.plugin, "parameters"):
+                    try:
+                        for _, param in it.plugin.parameters.items():
+                            p_val = getattr(it.plugin, param.python_name, None)
+                            if isinstance(p_val, bool):
+                                params_map[param.python_name] = bool(p_val)
+                            elif isinstance(p_val, (int, float)):
+                                params_map[param.python_name] = float(p_val)
+                            elif isinstance(p_val, str):
+                                params_map[param.python_name] = str(p_val)
+                    except Exception:
+                        pass
+                data.append(
+                    {
+                        "path": it.path,
+                        "name": it.name,
+                        "enabled": it.enabled,
+                        "dry_wet": it.dry_wet,
+                        "parameters": params_map,
+                    }
+                )
         self._config.set("dsp.vst3.plugins", data)
 
     @property
@@ -501,8 +531,18 @@ class VST3Manager:
         enabled: bool = True,
         dry_wet: float = 1.0,
     ) -> None:
-        """Enqueue plugin loading to background worker thread (Lazy Loading outside audio thread)."""
-        self._load_queue.put((str(path), on_complete, enabled, dry_wet, True))
+        """Load or enqueue plugin loading on the main thread for JUCE MessageManager GUI compatibility."""
+        if threading.current_thread() is threading.main_thread():
+            success, msg, item = self._load_plugin_sync(
+                str(path), enabled=enabled, dry_wet=dry_wet, save_to_config=True
+            )
+            if on_complete:
+                try:
+                    on_complete(success, msg, item)
+                except Exception:
+                    pass
+        else:
+            self._load_queue.put((str(path), on_complete, enabled, dry_wet, True))
 
     def wait_for_loads(self, timeout: float = 2.0) -> bool:
         """Wait for enqueued background plugin loads to complete."""
@@ -513,6 +553,28 @@ class VST3Manager:
             time.sleep(0.01)
         return True
 
+    def _run_load_task(
+        self,
+        path_str: str,
+        enabled: bool,
+        dry_wet: float,
+        save_after: bool,
+        callback: Callable[[bool, str, VST3Item | None], None] | None,
+        parameter_values: dict[str, Any] | None = None,
+    ) -> None:
+        success, msg, item = self._load_plugin_sync(
+            path_str,
+            enabled=enabled,
+            dry_wet=dry_wet,
+            save_to_config=save_after,
+            parameter_values=parameter_values,
+        )
+        if callback:
+            try:
+                callback(success, msg, item)
+            except Exception:
+                pass
+
     def _load_worker(self) -> None:
         """Background worker thread executing disk I/O and DLL loading (§1.1, §10)."""
         while True:
@@ -520,18 +582,21 @@ class VST3Manager:
                 task = self._load_queue.get()
                 if len(task) == 2:
                     path_str, callback = task
-                    enabled, dry_wet, save_after = True, 1.0, True
-                else:
+                    enabled, dry_wet, save_after, params = True, 1.0, True, None
+                elif len(task) == 5:
                     path_str, callback, enabled, dry_wet, save_after = task
+                    params = None
+                else:
+                    path_str, callback, enabled, dry_wet, save_after, params = task
 
-                success, msg, item = self._load_plugin_sync(
-                    path_str, enabled=enabled, dry_wet=dry_wet, save_to_config=save_after
-                )
-                if callback:
-                    try:
-                        callback(success, msg, item)
-                    except Exception:
-                        pass
+                if self._main_thread_runner is not None:
+                    self._main_thread_runner(
+                        lambda p=path_str, e=enabled, dw=dry_wet, s=save_after, cb=callback, pm=params: self._run_load_task(
+                            p, e, dw, s, cb, pm
+                        )
+                    )
+                else:
+                    self._run_load_task(path_str, enabled, dry_wet, save_after, callback, params)
                 self._load_queue.task_done()
             except Exception as e:
                 self._logger.exception(f"Unexpected error in VST3 loader worker: {e}")
@@ -542,6 +607,7 @@ class VST3Manager:
         enabled: bool = True,
         dry_wet: float = 1.0,
         save_to_config: bool = True,
+        parameter_values: dict[str, Any] | None = None,
     ) -> tuple[bool, str, VST3Item | None]:
         pb = _get_pedalboard()
         if pb is None:
@@ -557,6 +623,15 @@ class VST3Manager:
 
         try:
             plugin_inst = pb.load_plugin(str(resolved))
+            # Restore saved parameter values if available
+            if parameter_values and hasattr(plugin_inst, "parameters"):
+                for p_name, p_val in parameter_values.items():
+                    try:
+                        if hasattr(plugin_inst, p_name):
+                            setattr(plugin_inst, p_name, p_val)
+                    except Exception:
+                        pass
+
             name = getattr(plugin_inst, "name", None) or resolved.stem
             vendor = getattr(plugin_inst, "manufacturer_name", None) or "Unknown"
             category = getattr(plugin_inst, "category", None) or "Effect"

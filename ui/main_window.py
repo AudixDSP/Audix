@@ -41,7 +41,7 @@ from ui.widgets.dsp_rack import DSPCore
 from ui.widgets.media_player import MediaPlayerPanel
 from ui.widgets.settings import SettingsDialog, SettingsPanel
 from ui.widgets.sidebar import RoutingSidebar
-from ui.widgets.vst3_panel import VST3Panel
+from ui.widgets.vst3_panel import VST3Bridge, VST3Panel
 from utils.config import ConfigManager
 
 
@@ -82,8 +82,13 @@ class AudixMainWindow(QMainWindow):
         if self._pre_mute_gain <= 0.0:
             self._pre_mute_gain = 1.0
 
-        # Persistent VST3 Rack & Plugin Manager
-        self._vst3_manager = VST3Manager(self._config)
+        # Persistent VST3 Rack & Plugin Manager (with Qt main thread runner for JUCE compatibility)
+        self._vst3_bridge = VST3Bridge(parent=self)
+        self._vst3_manager = VST3Manager(
+            self._config,
+            main_thread_runner=lambda fn: self._vst3_bridge.execute_on_main.emit(fn),
+        )
+        self._vst3_bridge.bind_manager(self._vst3_manager)
 
         # Engine / stream lifecycle state
         self._engine: AudioEngine | None = None
@@ -203,7 +208,7 @@ class AudixMainWindow(QMainWindow):
         self._stack.addWidget(self._rack)
 
         # Page 1: VST3 Host Panel
-        self._vst3_panel = VST3Panel(self._bridge, self._vst3_manager)
+        self._vst3_panel = VST3Panel(self._bridge, self._vst3_manager, qt_bridge=self._vst3_bridge)
         self._stack.addWidget(self._vst3_panel)
 
         # Page 2: Media Player Panel

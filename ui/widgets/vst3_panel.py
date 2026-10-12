@@ -8,6 +8,7 @@ import qtawesome as qta
 from PyQt6.QtCore import QObject, QSize, Qt, QTimer, QUrl, pyqtSignal
 from PyQt6.QtGui import QCursor, QDesktopServices
 from PyQt6.QtWidgets import (
+    QDialog,
     QFileDialog,
     QFrame,
     QHBoxLayout,
@@ -22,7 +23,7 @@ from PyQt6.QtWidgets import (
 )
 
 from core.vst3_manager import VST3Item, VST3Manager
-from ui.accessibility import announce
+from ui.accessibility import announce, exec_modal_with_dimmer
 from ui.config_bridge import ConfigBridge
 from ui.theme import get_icon, get_theme_color
 from ui.widgets.param_slider import ParamSlider
@@ -34,14 +35,192 @@ class VST3Bridge(QObject):
 
     rack_changed = pyqtSignal()
     load_completed = pyqtSignal(bool, str)
+    execute_on_main = pyqtSignal(object)
 
-    def __init__(self, manager: VST3Manager, parent: QObject | None = None) -> None:
+    def __init__(self, manager: VST3Manager | None = None, parent: QObject | None = None) -> None:
         super().__init__(parent)
         self._manager = manager
+        self.execute_on_main.connect(self._run_on_main)
+        if manager is not None:
+            self.bind_manager(manager)
+
+    def bind_manager(self, manager: VST3Manager) -> None:
+        self._manager = manager
         manager.subscribe_changes(self._on_rack_changed)
+        manager.set_main_thread_runner(lambda fn: self.execute_on_main.emit(fn))
 
     def _on_rack_changed(self) -> None:
         self.rack_changed.emit()
+
+    def _run_on_main(self, fn: Any) -> None:
+        try:
+            fn()
+        except Exception:
+            pass
+
+
+class PluginParametersDialog(QDialog):
+    """Modal dialog for plugin parameters."""
+
+    def __init__(
+        self,
+        item: VST3Item,
+        manager: VST3Manager,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.item = item
+        self._manager = manager
+
+        self.setWindowTitle(f"{item.name} Settings")
+        self.setMinimumSize(QSize(480, 360))
+        self.resize(520, 420)
+        self.setObjectName("PluginParametersDialog")
+        self.setAccessibleName(f"{item.name} Settings")
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(18, 16, 18, 16)
+        layout.setSpacing(12)
+
+        # ── Header ────────────────────────────────────────────────────
+        header_row = QHBoxLayout()
+        header_row.setSpacing(10)
+
+        icon_lbl = QLabel()
+        icon_lbl.setPixmap(get_icon("fa5s.sliders-h", color=get_theme_color("accent")).pixmap(QSize(20, 20)))
+        header_row.addWidget(icon_lbl)
+
+        title_lbl = QLabel(f"{item.name} Settings")
+        title_lbl.setObjectName("PageTitle")
+        header_row.addWidget(title_lbl)
+        header_row.addStretch()
+
+        layout.addLayout(header_row)
+
+        # ── Parameters List ───────────────────────────────────────────
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+
+        scroll_content = QWidget()
+        self._content_lay = QVBoxLayout(scroll_content)
+        self._content_lay.setContentsMargins(0, 4, 0, 4)
+        self._content_lay.setSpacing(8)
+
+        self._param_widgets: dict[str, Any] = {}
+        parameters = getattr(item.plugin, "parameters", {}) if item.plugin else {}
+
+        if not parameters:
+            empty_lbl = QLabel("No adjustable parameters.")
+            empty_lbl.setObjectName("CardStatusLabel")
+            empty_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self._content_lay.addWidget(empty_lbl)
+        else:
+            for p_key, param in parameters.items():
+                self._add_parameter_card(scroll_content, p_key, param)
+
+        self._content_lay.addStretch(1)
+        scroll.setWidget(scroll_content)
+        layout.addWidget(scroll, stretch=1)
+
+        # ── Dialog Bottom Buttons ─────────────────────────────────────
+        bottom_row = QHBoxLayout()
+        bottom_row.setSpacing(8)
+
+        if item.has_editor:
+            self._gui_btn = QPushButton(" Open Plugin Interface")
+            self._gui_btn.setObjectName("SettingsButton")
+            self._gui_btn.setIcon(get_icon("fa5s.window-restore"))
+            self._gui_btn.setIconSize(QSize(13, 13))
+            self._gui_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+            self._gui_btn.clicked.connect(self._on_open_native_clicked)
+            bottom_row.addWidget(self._gui_btn)
+
+        bottom_row.addStretch(1)
+
+        close_btn = QPushButton("Close")
+        close_btn.setObjectName("SettingsButton")
+        close_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        close_btn.clicked.connect(self.accept)
+        bottom_row.addWidget(close_btn)
+
+        layout.addLayout(bottom_row)
+
+    def _add_parameter_card(self, parent_widget: QWidget, p_key: str, param: Any) -> None:
+        p_name = getattr(param, "name", p_key) or p_key
+        python_name = getattr(param, "python_name", p_key)
+        p_type = getattr(param, "type", float)
+        current_val = getattr(self.item.plugin, python_name, None)
+
+        card = QFrame(parent_widget)
+        card.setObjectName("FilterCard")
+        card_lay = QVBoxLayout(card)
+        card_lay.setContentsMargins(14, 10, 14, 10)
+        card_lay.setSpacing(6)
+
+        if p_type is bool:
+            row = QHBoxLayout()
+            lbl = QLabel(p_name)
+            lbl.setObjectName("CardFieldLabel")
+            row.addWidget(lbl)
+            row.addStretch(1)
+
+            sw = ToggleSwitch(checked=bool(current_val), parent=card)
+            sw.setAccessibleName(p_name)
+            sw.toggled_signal.connect(lambda chk, pn=python_name: self._on_bool_changed(pn, chk))
+            row.addWidget(sw)
+            card_lay.addLayout(row)
+            self._param_widgets[python_name] = sw
+        else:
+            min_v = float(getattr(param, "min_value", 0.0))
+            max_v = float(getattr(param, "max_value", 1.0))
+            step_v = float(getattr(param, "step_size", 0.01) or 0.01)
+            units = getattr(param, "units", "") or ""
+
+            if step_v >= 1.0:
+                decimals = 0
+            elif step_v >= 0.1:
+                decimals = 1
+            else:
+                decimals = 2
+
+            init_v = float(current_val if current_val is not None else min_v)
+            slider = ParamSlider(
+                label=p_name,
+                min_val=min_v,
+                max_val=max_v,
+                default=init_v,
+                step=step_v,
+                suffix=f" {units}" if units else "",
+                decimals=decimals,
+                parent=card,
+            )
+            slider.value_changed.connect(lambda v, pn=python_name: self._on_float_changed(pn, v))
+            card_lay.addWidget(slider)
+            self._param_widgets[python_name] = slider
+
+        self._content_lay.addWidget(card)
+
+    def _on_bool_changed(self, param_name: str, value: bool) -> None:
+        if self.item.plugin and hasattr(self.item.plugin, param_name):
+            try:
+                setattr(self.item.plugin, param_name, bool(value))
+                self._manager._save_rack_config()
+            except Exception:
+                pass
+
+    def _on_float_changed(self, param_name: str, value: float) -> None:
+        if self.item.plugin and hasattr(self.item.plugin, param_name):
+            try:
+                setattr(self.item.plugin, param_name, float(value))
+                self._manager._save_rack_config()
+            except Exception:
+                pass
+
+    def _on_open_native_clicked(self) -> None:
+        self.accept()
+        self._manager.open_plugin_editor(self.item.item_id)
 
 
 class VST3RackCard(QFrame):
@@ -123,15 +302,16 @@ class VST3RackCard(QFrame):
         self._down_btn.clicked.connect(lambda: self._manager.reorder_plugin(index, index + 1))
         top_row.addWidget(self._down_btn)
 
-        # Open GUI Button (Requirement 3)
-        self._gui_btn = QPushButton(" GUI")
-        self._gui_btn.setObjectName("SettingsButton")
-        self._gui_btn.setIcon(get_icon("fa5s.window-restore"))
-        self._gui_btn.setIconSize(QSize(13, 13))
-        self._gui_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        self._gui_btn.setAccessibleName("Plugin GUI")
-        self._gui_btn.clicked.connect(self._on_gui_clicked)
-        top_row.addWidget(self._gui_btn)
+        # Settings Modal Button (Icon-only)
+        self._settings_btn = QPushButton()
+        self._settings_btn.setObjectName("SettingsButton")
+        self._settings_btn.setIcon(get_icon("fa5s.cog", color=get_theme_color("text_secondary")))
+        self._settings_btn.setIconSize(QSize(13, 13))
+        self._settings_btn.setFixedSize(28, 28)
+        self._settings_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self._settings_btn.setAccessibleName("Settings")
+        self._settings_btn.clicked.connect(self._on_settings_clicked)
+        top_row.addWidget(self._settings_btn)
 
         # Remove Button
         self._remove_btn = QPushButton()
@@ -180,34 +360,16 @@ class VST3RackCard(QFrame):
         self._manager.remove_plugin(self.item.item_id)
         announce(f"Removed {name}")
 
-    def _on_gui_clicked(self) -> None:
-        if self._manager.is_editor_open(self.item.item_id):
-            self._manager.close_plugin_editor(self.item.item_id)
-            return
-
-        self._gui_btn.setText(" Closing...")
-        self._gui_btn.setEnabled(False)
-
-        def on_close() -> None:
-            self._gui_btn.setText(" GUI")
-            self._gui_btn.setIcon(get_icon("fa5s.window-restore"))
-            self._gui_btn.setEnabled(True)
-
-        success, err = self._manager.open_plugin_editor(self.item.item_id, on_close=on_close)
-        if not success:
-            self._gui_btn.setText(" GUI")
-            self._gui_btn.setEnabled(True)
-            QMessageBox.information(
-                self,
-                "Plugin Editor",
-                f"Could not open native GUI for {self.item.name}:\n\n{err}",
-            )
+    def _on_settings_clicked(self) -> None:
+        dialog = PluginParametersDialog(self.item, self._manager, self.window())
+        exec_modal_with_dimmer(dialog, self.window())
 
     def update_theme(self, theme_mode: str | None = None) -> None:
         """Refresh icons for current theme."""
         self._up_btn.setIcon(get_icon("fa5s.arrow-up", color=get_theme_color("text_secondary", theme_mode=theme_mode), theme_mode=theme_mode))
         self._down_btn.setIcon(get_icon("fa5s.arrow-down", color=get_theme_color("text_secondary", theme_mode=theme_mode), theme_mode=theme_mode))
-        self._gui_btn.setIcon(get_icon("fa5s.window-restore", theme_mode=theme_mode))
+        if hasattr(self, "_settings_btn"):
+            self._settings_btn.setIcon(get_icon("fa5s.cog", color=get_theme_color("text_secondary", theme_mode=theme_mode), theme_mode=theme_mode))
 
 
 class VST3Panel(QWidget):
@@ -217,12 +379,13 @@ class VST3Panel(QWidget):
         self,
         bridge: ConfigBridge,
         manager: VST3Manager,
+        qt_bridge: VST3Bridge | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self._bridge = bridge
         self._manager = manager
-        self._qt_bridge = VST3Bridge(manager, self)
+        self._qt_bridge = qt_bridge if qt_bridge is not None else VST3Bridge(manager, self)
         self._qt_bridge.rack_changed.connect(self._rebuild_rack)
 
         self.setObjectName("VST3Panel")
@@ -405,7 +568,7 @@ class VST3Panel(QWidget):
         source_path = Path(path).resolve()
         valid, err = self._manager.validate_vst3_path(source_path)
         if not valid:
-            QMessageBox.critical(self, "Invalid VST3 Plugin", f"The selected file is not a valid VST3 plugin:\n\n{err}")
+            QMessageBox.critical(self.window(), "Invalid VST3 Plugin", f"The selected file is not a valid VST3 plugin:\n\n{err}")
             return
 
         # If external plugin, import a managed copy into user VST3 storage so Audix owns its copy
@@ -429,7 +592,7 @@ class VST3Panel(QWidget):
         if success and item:
             announce(f"Loaded {item.name}")
         else:
-            QMessageBox.critical(self, "Plugin Load Error", msg)
+            QMessageBox.critical(self.window(), "Plugin Load Error", msg)
             announce("Failed to load plugin")
 
     def _on_scan_clicked(self) -> None:
@@ -437,7 +600,7 @@ class VST3Panel(QWidget):
         found = self._manager.scan_standard_paths()
         if not found:
             QMessageBox.information(
-                self,
+                self.window(),
                 "Scan Complete",
                 "No VST3 plugins found in standard operating system directories.\n\n"
                 "You can still load plugin files directly using 'Add VST3 Plugin'.",
@@ -459,7 +622,7 @@ class VST3Panel(QWidget):
         if not items:
             return
         res = QMessageBox.question(
-            self,
+            self.window(),
             "Clear VST3 Rack",
             f"Are you sure you want to unload all {len(items)} plugin(s) from the rack?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
