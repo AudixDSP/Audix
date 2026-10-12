@@ -134,13 +134,30 @@ class ConfigManager:
 
     def get(self, *path: str, default: Any = None) -> Any:
         with self._lock:
+            keys: list[str] = []
+            for part in path:
+                if isinstance(part, str) and "." in part:
+                    keys.extend(part.split("."))
+                else:
+                    keys.append(str(part))
+
             value: Any = self._settings
             try:
-                for key in path:
+                for key in keys:
                     value = value[key]
                 return copy.deepcopy(value) if isinstance(value, (dict, list)) else value
             except (KeyError, TypeError, IndexError):
-                return default
+                # Fallback to single-source-of-truth defaults from config-default.json
+                def_val: Any = self._defaults
+                try:
+                    for key in keys:
+                        def_val = def_val[key]
+                    return copy.deepcopy(def_val) if isinstance(def_val, (dict, list)) else def_val
+                except (KeyError, TypeError, IndexError):
+                    if default is not None:
+                        return default
+                    self._logger.warning("Configuration key '%s' not found in settings or defaults.", ".".join(keys))
+                    return None
 
     def subscribe(self, listener: Callable[[str, Any], None]) -> None:
         self._listeners.append(listener)
@@ -337,6 +354,6 @@ class ConfigManager:
         with self._persist_cv:
             self._closing = True
             self._persist_cv.notify()
-        self._worker.join(timeout=self.get("persistence", "shutdown_timeout_ms", default=2000) / 1000)
+        self._worker.join(timeout=self.get("persistence", "shutdown_timeout_ms") / 1000)
 
 

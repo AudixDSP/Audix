@@ -325,6 +325,15 @@ processing loop:
 
 Automated tests verify only business logic (DSP mathematical filters, gain ramping, thread concurrency, and hardware fault recovery), data integrity (preset and configuration persistence), and pipeline stability; testing presentation layouts, static text, or cosmetic UI state is strictly prohibited.
 
+---
+
+## 13. Configuration Invariants & Single Source of Truth
+
+* **Single Source of Truth for Defaults:** Default configuration values are owned strictly and exclusively by `config-default.json`. Ad-hoc fallback defaults scattered across presentation (UI) modules or signal processing callers are strictly prohibited.
+* **Deterministic Configuration Resolution:** `ConfigManager.get()` and `ConfigBridge.get()` resolve configuration parameters from active runtime state, backed deterministically by `config-default.json`. Callers query keys directly without specifying local default fallbacks.
+* **Fail-Fast / Strict Schema Contract:** Querying undefined configuration keys that do not exist in `config-default.json` or active settings triggers a diagnostic warning to rapidly expose typos or schema discrepancies during development, preventing silent bug masking.
+
+
 
 
 

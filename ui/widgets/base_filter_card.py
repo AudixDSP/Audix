@@ -275,7 +275,7 @@ class BaseFilterCard(QFrame):
     # -- Accessibility & Focus Navigation Helpers ---------------------------
 
     def _update_container_accessibility(self) -> None:
-        announce = bool(self._bridge.get("ui", "accessibility", "announce_containers", default=False))
+        announce = bool(self._bridge.get("ui", "accessibility", "announce_containers"))
         self.setAccessibleName(f"{self._title} Filter Card" if announce else "")
 
     def _update_header_accessibility(self) -> None:
@@ -522,7 +522,7 @@ class BaseFilterCard(QFrame):
         """Create a ``ParamSlider``, add it to the card body, and wire it to
         ``ConfigManager`` via the bridge. Initial values are fetched dynamically from the backend bridge."""
         config_keys = self._config_prefix.split(".")
-        backend_val = self._bridge.get(*config_keys, param_name, default=default)
+        backend_val = self._bridge.get(*config_keys, param_name)
         initial_val = float(backend_val if backend_val is not None else default)
 
         slider = ParamSlider(
@@ -597,11 +597,11 @@ class BaseFilterCard(QFrame):
         """Read current config values into widgets."""
         try:
             enable_keys = self._enable_key.split(".")
-            self._toggle.set_checked_no_signal(bool(self._bridge.get(*enable_keys, default=False)))
+            self._toggle.set_checked_no_signal(bool(self._bridge.get(*enable_keys)))
 
             keys = self._config_prefix.split(".")
             for param_name, slider in self._sliders.items():
-                val = self._bridge.get(*keys, param_name, default=None)
+                val = self._bridge.get(*keys, param_name)
                 if val is not None:
                     slider.set_value(float(val))
         except (KeyError, TypeError):

@@ -86,7 +86,7 @@ class IRConvolutionCard(BaseFilterCard):
 
         # ── Mix Slider (Dry / Wet 0% - 100%) ───────────────────────────
         # Dynamically fetch backend/core configured default via bridge
-        current_mix = float(self._bridge.get("dsp", "ir_convolution", "mix", default=0.25))
+        current_mix = float(self._bridge.get("dsp", "ir_convolution", "mix"))
         self._mix_slider = self._add_slider(
             "Mix",
             "mix",
@@ -120,7 +120,7 @@ class IRConvolutionCard(BaseFilterCard):
 
     def _on_profiles_dir_changed(self, _path: str) -> None:
         """Dynamically repopulate profiles whenever files in IR profile directories change."""
-        current_file = str(self._bridge.get("dsp", "ir_convolution", "ir_file", default="") or "")
+        current_file = str(self._bridge.get("dsp", "ir_convolution", "ir_file") or "")
         self._populate_profiles(current_file=current_file)
 
     def get_focusable_options(self) -> list[QWidget]:
@@ -210,7 +210,7 @@ class IRConvolutionCard(BaseFilterCard):
 
         dialog = IRManagerDialog(self._bridge, self.window())
         exec_modal_with_dimmer(dialog, self.window())
-        current_file = str(self._bridge.get("dsp", "ir_convolution", "ir_file", default="") or "")
+        current_file = str(self._bridge.get("dsp", "ir_convolution", "ir_file") or "")
         self._populate_profiles(current_file=current_file)
 
     def _on_config_changed(self, path: str, value: Any) -> None:
@@ -249,7 +249,7 @@ class IRConvolutionCard(BaseFilterCard):
 
     def _load_ir_initial_state(self) -> None:
         self.load_initial_state()
-        ir_file = str(self._bridge.get("dsp", "ir_convolution", "ir_file", default="") or "")
+        ir_file = str(self._bridge.get("dsp", "ir_convolution", "ir_file") or "")
         self._populate_profiles(current_file=ir_file)
 
     def update_theme(self, theme_mode: str | None = None) -> None:

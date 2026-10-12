@@ -526,70 +526,70 @@ class SettingsPanel(QWidget):
         self._update_dirty_ui()
 
         # Host API
-        current_api = str(self._bridge.get("device", "host_api_name", default="WASAPI"))
+        current_api = str(self._bridge.get("device", "host_api_name"))
         for i in range(self._host_api_combo.count()):
             if current_api.lower() in self._host_api_combo.itemText(i).lower():
                 self._host_api_combo.setCurrentIndex(i)
                 break
 
         # Device failover poll
-        self._failover_poll_spin.setValue(int(self._bridge.get("device", "failover_poll_ms", default=1000)))
+        self._failover_poll_spin.setValue(int(self._bridge.get("device", "failover_poll_ms")))
 
         # Queue capacity
-        queue_cap = int(self._bridge.get("audio", "queue_capacity", default=64))
+        queue_cap = int(self._bridge.get("audio", "queue_capacity"))
         idx = self._queue_capacity_combo.findData(queue_cap)
         if idx >= 0:
             self._queue_capacity_combo.setCurrentIndex(idx)
 
         # Resampler converter
-        resampler = str(self._bridge.get("audio", "resampler_converter", default="sinc_fastest"))
+        resampler = str(self._bridge.get("audio", "resampler_converter"))
         idx = self._resampler_combo.findData(resampler)
         if idx >= 0:
             self._resampler_combo.setCurrentIndex(idx)
 
         # Stream latency
-        latency = str(self._bridge.get("audio", "stream_latency", default="low"))
+        latency = str(self._bridge.get("audio", "stream_latency"))
         idx = self._stream_latency_combo.findData(latency)
         if idx >= 0:
             self._stream_latency_combo.setCurrentIndex(idx)
 
         # Worker timeout
-        self._worker_timeout_spin.setValue(int(self._bridge.get("audio", "worker_poll_timeout_ms", default=100)))
+        self._worker_timeout_spin.setValue(int(self._bridge.get("audio", "worker_poll_timeout_ms")))
 
         # Theme
-        theme = str(self._bridge.get("ui", "theme", default=THEME_AUTO)).lower()
+        theme = str(self._bridge.get("ui", "theme")).lower()
         idx = self._theme_combo.findData(theme)
         if idx >= 0:
             self._theme_combo.setCurrentIndex(idx)
 
         # Behavior & Notifications
-        self._close_to_tray_cb.setChecked(bool(self._bridge.get("ui", "close_to_tray", default=False)))
-        self._start_minimized_cb.setChecked(bool(self._bridge.get("ui", "start_minimized_to_tray", default=False)))
-        self._notif_tray_cb.setChecked(bool(self._bridge.get("ui", "notifications", "tray_minimize", default=False)))
-        self._notif_mic_cb.setChecked(bool(self._bridge.get("ui", "notifications", "mic_mute_toggle", default=False)))
-        self._shutdown_timeout_spin.setValue(int(self._bridge.get("persistence", "shutdown_timeout_ms", default=2000)))
+        self._close_to_tray_cb.setChecked(bool(self._bridge.get("ui", "close_to_tray")))
+        self._start_minimized_cb.setChecked(bool(self._bridge.get("ui", "start_minimized_to_tray")))
+        self._notif_tray_cb.setChecked(bool(self._bridge.get("ui", "notifications", "tray_minimize")))
+        self._notif_mic_cb.setChecked(bool(self._bridge.get("ui", "notifications", "mic_mute_toggle")))
+        self._shutdown_timeout_spin.setValue(int(self._bridge.get("persistence", "shutdown_timeout_ms")))
 
         # Hotkeys
-        self._hotkey_edit.setText(str(self._bridge.get("ui", "mute_hotkey", default="ctrl+shift+alt+m")))
+        self._hotkey_edit.setText(str(self._bridge.get("ui", "mute_hotkey")))
 
         # Accessibility
         self._announce_tooltips_cb.setChecked(
-            bool(self._bridge.get("ui", "accessibility", "announce_tooltips", default=False))
+            bool(self._bridge.get("ui", "accessibility", "announce_tooltips"))
         )
         self._announce_containers_cb.setChecked(
-            bool(self._bridge.get("ui", "accessibility", "announce_containers", default=False))
+            bool(self._bridge.get("ui", "accessibility", "announce_containers"))
         )
         self._verbose_desc_cb.setChecked(
-            bool(self._bridge.get("ui", "accessibility", "verbose_descriptions", default=False))
+            bool(self._bridge.get("ui", "accessibility", "verbose_descriptions"))
         )
         self._high_contrast_focus_cb.setChecked(
-            bool(self._bridge.get("ui", "accessibility", "high_contrast_focus", default=True))
+            bool(self._bridge.get("ui", "accessibility", "high_contrast_focus"))
         )
         self._screen_reader_mode_cb.setChecked(
-            bool(self._bridge.get("ui", "accessibility", "screen_reader_mode", default=False))
+            bool(self._bridge.get("ui", "accessibility", "screen_reader_mode"))
         )
         self._show_focus_indicator_cb.setChecked(
-            bool(self._bridge.get("ui", "accessibility", "show_focus_indicator", default=False))
+            bool(self._bridge.get("ui", "accessibility", "show_focus_indicator"))
         )
 
         self._is_loading = False
@@ -648,89 +648,89 @@ class SettingsPanel(QWidget):
     # ── Signal Handlers ───────────────────────────────────────────────
 
     def _on_host_api_changed(self) -> None:
-        orig = str(self._bridge.get("device", "host_api_name", default="WASAPI"))
+        orig = str(self._bridge.get("device", "host_api_name"))
         selected = self._host_api_combo.currentText()
         self._mark_dirty("device.host_api_name", selected, orig)
 
     def _on_failover_poll_changed(self, val: int) -> None:
-        orig = int(self._bridge.get("device", "failover_poll_ms", default=1000))
+        orig = int(self._bridge.get("device", "failover_poll_ms"))
         self._mark_dirty("device.failover_poll_ms", int(val), orig)
 
     def _on_queue_capacity_changed(self) -> None:
-        orig = int(self._bridge.get("audio", "queue_capacity", default=64))
+        orig = int(self._bridge.get("audio", "queue_capacity"))
         val = self._queue_capacity_combo.currentData()
         if val is not None:
             self._mark_dirty("audio.queue_capacity", int(val), orig)
 
     def _on_resampler_changed(self) -> None:
-        orig = str(self._bridge.get("audio", "resampler_converter", default="sinc_fastest"))
+        orig = str(self._bridge.get("audio", "resampler_converter"))
         val = self._resampler_combo.currentData()
         if val is not None:
             self._mark_dirty("audio.resampler_converter", str(val), orig)
 
     def _on_stream_latency_changed(self) -> None:
-        orig = str(self._bridge.get("audio", "stream_latency", default="low"))
+        orig = str(self._bridge.get("audio", "stream_latency"))
         val = self._stream_latency_combo.currentData()
         if val is not None:
             self._mark_dirty("audio.stream_latency", str(val), orig)
 
     def _on_worker_timeout_changed(self, val: int) -> None:
-        orig = int(self._bridge.get("audio", "worker_poll_timeout_ms", default=100))
+        orig = int(self._bridge.get("audio", "worker_poll_timeout_ms"))
         self._mark_dirty("audio.worker_poll_timeout_ms", int(val), orig)
 
     def _on_theme_changed(self) -> None:
-        orig = str(self._bridge.get("ui", "theme", default=THEME_AUTO)).lower()
+        orig = str(self._bridge.get("ui", "theme")).lower()
         val = self._theme_combo.currentData()
         if val is not None:
             self._mark_dirty("ui.theme", str(val), orig)
 
     def _on_close_to_tray_toggled(self, checked: bool) -> None:
-        orig = bool(self._bridge.get("ui", "close_to_tray", default=False))
+        orig = bool(self._bridge.get("ui", "close_to_tray"))
         self._mark_dirty("ui.close_to_tray", bool(checked), orig)
 
     def _on_start_minimized_toggled(self, checked: bool) -> None:
-        orig = bool(self._bridge.get("ui", "start_minimized_to_tray", default=False))
+        orig = bool(self._bridge.get("ui", "start_minimized_to_tray"))
         self._mark_dirty("ui.start_minimized_to_tray", bool(checked), orig)
 
     def _on_notif_tray_toggled(self, checked: bool) -> None:
-        orig = bool(self._bridge.get("ui", "notifications", "tray_minimize", default=False))
+        orig = bool(self._bridge.get("ui", "notifications", "tray_minimize"))
         self._mark_dirty("ui.notifications.tray_minimize", bool(checked), orig)
 
     def _on_notif_mic_toggled(self, checked: bool) -> None:
-        orig = bool(self._bridge.get("ui", "notifications", "mic_mute_toggle", default=False))
+        orig = bool(self._bridge.get("ui", "notifications", "mic_mute_toggle"))
         self._mark_dirty("ui.notifications.mic_mute_toggle", bool(checked), orig)
 
     def _on_shutdown_timeout_changed(self, val: int) -> None:
-        orig = int(self._bridge.get("persistence", "shutdown_timeout_ms", default=2000))
+        orig = int(self._bridge.get("persistence", "shutdown_timeout_ms"))
         self._mark_dirty("persistence.shutdown_timeout_ms", int(val), orig)
 
     def _on_hotkey_changed(self, text: str) -> None:
-        orig = str(self._bridge.get("ui", "mute_hotkey", default="ctrl+shift+alt+m")).strip().lower()
+        orig = str(self._bridge.get("ui", "mute_hotkey")).strip().lower()
         clean = text.strip().lower()
         self._mark_dirty("ui.mute_hotkey", clean, orig)
 
     def _on_announce_tooltips_toggled(self, checked: bool) -> None:
-        orig = bool(self._bridge.get("ui", "accessibility", "announce_tooltips", default=False))
+        orig = bool(self._bridge.get("ui", "accessibility", "announce_tooltips"))
         self._mark_dirty("ui.accessibility.announce_tooltips", bool(checked), orig)
 
     def _on_announce_containers_toggled(self, checked: bool) -> None:
-        orig = bool(self._bridge.get("ui", "accessibility", "announce_containers", default=False))
+        orig = bool(self._bridge.get("ui", "accessibility", "announce_containers"))
         self._mark_dirty("ui.accessibility.announce_containers", bool(checked), orig)
 
     def _on_verbose_desc_toggled(self, checked: bool) -> None:
-        orig = bool(self._bridge.get("ui", "accessibility", "verbose_descriptions", default=False))
+        orig = bool(self._bridge.get("ui", "accessibility", "verbose_descriptions"))
         self._mark_dirty("ui.accessibility.verbose_descriptions", bool(checked), orig)
 
     def _on_high_contrast_focus_toggled(self, checked: bool) -> None:
-        orig = bool(self._bridge.get("ui", "accessibility", "high_contrast_focus", default=True))
+        orig = bool(self._bridge.get("ui", "accessibility", "high_contrast_focus"))
         self._mark_dirty("ui.accessibility.high_contrast_focus", bool(checked), orig)
 
     def _on_screen_reader_mode_toggled(self, checked: bool) -> None:
-        orig = bool(self._bridge.get("ui", "accessibility", "screen_reader_mode", default=False))
+        orig = bool(self._bridge.get("ui", "accessibility", "screen_reader_mode"))
         self._mark_dirty("ui.accessibility.screen_reader_mode", bool(checked), orig)
 
     def _on_show_focus_indicator_toggled(self, checked: bool) -> None:
-        orig = bool(self._bridge.get("ui", "accessibility", "show_focus_indicator", default=False))
+        orig = bool(self._bridge.get("ui", "accessibility", "show_focus_indicator"))
         self._mark_dirty("ui.accessibility.show_focus_indicator", bool(checked), orig)
 
     def _on_apply_recommended_profile(self) -> None:
@@ -746,32 +746,32 @@ class SettingsPanel(QWidget):
         self._mark_dirty(
             "ui.accessibility.announce_tooltips",
             False,
-            bool(self._bridge.get("ui", "accessibility", "announce_tooltips", default=False)),
+            bool(self._bridge.get("ui", "accessibility", "announce_tooltips")),
         )
         self._mark_dirty(
             "ui.accessibility.announce_containers",
             False,
-            bool(self._bridge.get("ui", "accessibility", "announce_containers", default=False)),
+            bool(self._bridge.get("ui", "accessibility", "announce_containers")),
         )
         self._mark_dirty(
             "ui.accessibility.verbose_descriptions",
             False,
-            bool(self._bridge.get("ui", "accessibility", "verbose_descriptions", default=False)),
+            bool(self._bridge.get("ui", "accessibility", "verbose_descriptions")),
         )
         self._mark_dirty(
             "ui.accessibility.high_contrast_focus",
             False,
-            bool(self._bridge.get("ui", "accessibility", "high_contrast_focus", default=True)),
+            bool(self._bridge.get("ui", "accessibility", "high_contrast_focus")),
         )
         self._mark_dirty(
             "ui.accessibility.show_focus_indicator",
             False,
-            bool(self._bridge.get("ui", "accessibility", "show_focus_indicator", default=False)),
+            bool(self._bridge.get("ui", "accessibility", "show_focus_indicator")),
         )
         self._mark_dirty(
             "ui.accessibility.screen_reader_mode",
             True,
-            bool(self._bridge.get("ui", "accessibility", "screen_reader_mode", default=False)),
+            bool(self._bridge.get("ui", "accessibility", "screen_reader_mode")),
         )
         announce("Recommended screen reader profile staged for saving", self)
 

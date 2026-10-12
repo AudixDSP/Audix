@@ -126,7 +126,7 @@ class VST3HostCard(BaseFilterCard):
 
     def _refresh_status(self) -> None:
         """Update the visual status badge, plugin count, and icon."""
-        master_enabled = bool(self._bridge.get("dsp", "vst3", "enabled", default=False))
+        master_enabled = bool(self._bridge.get("dsp", "vst3", "enabled"))
         if self._vst3_manager:
             master_enabled = self._vst3_manager.master_enabled
             items = self._vst3_manager.items
@@ -137,7 +137,7 @@ class VST3HostCard(BaseFilterCard):
             active = 0
 
         self._toggle.set_checked_no_signal(master_enabled)
-        initial_dw = float(self._bridge.get("dsp", "vst3", "dry_wet", default=1.0))
+        initial_dw = float(self._bridge.get("dsp", "vst3", "dry_wet"))
         self._dry_wet_slider.set_value(initial_dw)
 
         muted_col = get_theme_color("text_muted")

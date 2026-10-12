@@ -42,7 +42,7 @@ class AudioDevicesCard(QFrame):
     ) -> None:
         super().__init__(parent)
         self.setObjectName("FilterCard")
-        if bridge.get("ui", "accessibility", "announce_containers", default=False):
+        if bridge.get("ui", "accessibility", "announce_containers"):
             self.setAccessibleName("Audio Devices Card")
         self._dm = device_manager
         self._bridge = bridge
@@ -86,7 +86,7 @@ class AudioDevicesCard(QFrame):
             "Input Vol",
             0.0,
             1.0,
-            bridge.get("engine", "raw_input_gain", default=1.0),
+            bridge.get("engine", "raw_input_gain"),
             step=0.01,
             suffix="%",
             decimals=2,
@@ -116,7 +116,7 @@ class AudioDevicesCard(QFrame):
             "Output Vol",
             0.0,
             1.0,
-            bridge.get("engine", "output_gain", default=1.0),
+            bridge.get("engine", "output_gain"),
             step=0.01,
             suffix="%",
             decimals=2,
@@ -144,7 +144,7 @@ class AudioDevicesCard(QFrame):
         for idx, name in self._inputs.items():
             self._in_combo.addItem(name, idx)
 
-        saved_in_name = self._bridge.get("device", "saved_input_name", default=None)
+        saved_in_name = self._bridge.get("device", "saved_input_name")
         in_selected_idx = -1
         if saved_in_name:
             for i in range(self._in_combo.count()):
@@ -164,7 +164,7 @@ class AudioDevicesCard(QFrame):
         for idx, name in self._outputs.items():
             self._out_combo.addItem(name, idx)
 
-        saved_out_name = self._bridge.get("device", "saved_output_name", default=None)
+        saved_out_name = self._bridge.get("device", "saved_output_name")
         out_selected_idx = -1
         if saved_out_name:
             for i in range(self._out_combo.count()):
@@ -254,7 +254,7 @@ class ControlsAndPresetsCard(QFrame):
     ) -> None:
         super().__init__(parent)
         self.setObjectName("FilterCard")
-        if bridge.get("ui", "accessibility", "announce_containers", default=False):
+        if bridge.get("ui", "accessibility", "announce_containers"):
             self.setAccessibleName("Controls and Presets Card")
         self._bridge = bridge
 
@@ -319,7 +319,7 @@ class ControlsAndPresetsCard(QFrame):
         mono_row.addLayout(mono_col)
         mono_row.addStretch()
 
-        self._mono_toggle = ToggleSwitch(checked=bool(bridge.get("engine", "force_mono", default=False)))
+        self._mono_toggle = ToggleSwitch(checked=bool(bridge.get("engine", "force_mono")))
         self._mono_toggle.setAccessibleName("Force Mono Input")
         self._mono_toggle.toggled_signal.connect(
             lambda v: self._bridge.set("engine.force_mono", v)
@@ -341,7 +341,7 @@ class ControlsAndPresetsCard(QFrame):
         st_row.addLayout(st_col)
         st_row.addStretch()
 
-        st_enabled = bool(bridge.get("sidetone", "enabled", default=False))
+        st_enabled = bool(bridge.get("sidetone", "enabled"))
         self._sidetone_toggle = ToggleSwitch(checked=st_enabled)
         self._sidetone_toggle.setAccessibleName("Mic Sidetone Monitor")
         self._sidetone_toggle.toggled_signal.connect(
@@ -355,7 +355,7 @@ class ControlsAndPresetsCard(QFrame):
             "Sidetone Vol",
             0.0,
             1.0,
-            bridge.get("sidetone", "volume", default=1.0),
+            bridge.get("sidetone", "volume"),
             step=0.01,
             suffix="%",
             decimals=2,

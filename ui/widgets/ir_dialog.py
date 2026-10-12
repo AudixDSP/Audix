@@ -141,7 +141,7 @@ class IRManagerDialog(QDialog):
         self._ir_list.clear()
 
         profiles = list_available_ir_profiles()
-        active_file = str(self._bridge.get("dsp", "ir_convolution", "ir_file", default="") or "")
+        active_file = str(self._bridge.get("dsp", "ir_convolution", "ir_file") or "")
         active_stem = Path(active_file).stem if active_file else ""
 
         target_row = 0
@@ -296,7 +296,7 @@ class IRManagerDialog(QDialog):
         invalidate_wet_gain_cache(new_path)
 
         # If currently active, update active config to the new filename
-        active_file = str(self._bridge.get("dsp", "ir_convolution", "ir_file", default="") or "")
+        active_file = str(self._bridge.get("dsp", "ir_convolution", "ir_file") or "")
         if active_file in (fname, old_stem, os.fspath(resolved)):
             self._bridge.set("dsp.ir_convolution.ir_file", new_fname)
 
@@ -327,7 +327,7 @@ class IRManagerDialog(QDialog):
                 return
             invalidate_wet_gain_cache(resolved)
 
-        active_file = str(self._bridge.get("dsp", "ir_convolution", "ir_file", default="") or "")
+        active_file = str(self._bridge.get("dsp", "ir_convolution", "ir_file") or "")
         if active_file in (fname, stem, (os.fspath(resolved) if resolved else "")):
             self._bridge.set("dsp.ir_convolution.ir_file", "")
 

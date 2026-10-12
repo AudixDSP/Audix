@@ -240,23 +240,23 @@ class AccessibilityManager(QObject):
         super().__init__(parent)
         self._bridge = bridge
         self._announce_tooltips = bool(
-            bridge.get("ui", "accessibility", "announce_tooltips", default=False)
+            bridge.get("ui", "accessibility", "announce_tooltips")
         )
         self._announce_containers = bool(
-            bridge.get("ui", "accessibility", "announce_containers", default=False)
+            bridge.get("ui", "accessibility", "announce_containers")
         )
         self._verbose_descriptions = bool(
-            bridge.get("ui", "accessibility", "verbose_descriptions", default=False)
+            bridge.get("ui", "accessibility", "verbose_descriptions")
         )
         self._high_contrast_focus = bool(
-            bridge.get("ui", "accessibility", "high_contrast_focus", default=True)
+            bridge.get("ui", "accessibility", "high_contrast_focus")
         )
         self._screen_reader_mode = bool(
-            bridge.get("ui", "accessibility", "screen_reader_mode", default=False)
+            bridge.get("ui", "accessibility", "screen_reader_mode")
         )
         set_screen_reader_enabled(self._screen_reader_mode)
         self._show_focus_indicator = bool(
-            bridge.get("ui", "accessibility", "show_focus_indicator", default=False)
+            bridge.get("ui", "accessibility", "show_focus_indicator")
         )
 
         # Install global tooltip filter on QApplication instance

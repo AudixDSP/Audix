@@ -350,7 +350,7 @@ class MediaPlayerPanel(QWidget):
             "Mix Vol",
             0.0,
             1.0,
-            self._bridge.get("background_audio", "volume", default=1.0),
+            self._bridge.get("background_audio", "volume"),
             step=0.01,
             suffix="%",
             decimals=2,
@@ -374,14 +374,14 @@ class MediaPlayerPanel(QWidget):
         mon_header.addWidget(mon_lbl)
         mon_header.addStretch()
 
-        is_mon_enabled = bool(self._bridge.get("background_audio", "monitor_enabled", default=False))
+        is_mon_enabled = bool(self._bridge.get("background_audio", "monitor_enabled"))
         self._monitor_toggle = ToggleSwitch(checked=is_mon_enabled)
         self._monitor_toggle.setAccessibleName("Local Media Monitor Toggle")
         self._monitor_toggle.toggled_signal.connect(self._on_monitor_toggled)
         mon_header.addWidget(self._monitor_toggle)
         mon_col.addLayout(mon_header)
 
-        mon_vol = float(self._bridge.get("background_audio", "monitor_volume", default=1.0))
+        mon_vol = float(self._bridge.get("background_audio", "monitor_volume"))
         self._monitor_vol_slider = ParamSlider(
             "Monitor Vol",
             0.0,
@@ -422,14 +422,14 @@ class MediaPlayerPanel(QWidget):
         duck_lbl.setObjectName("SectionHeaderLabel")
         duck_header.addWidget(duck_lbl)
 
-        is_duck_enabled = bool(self._bridge.get("background_audio", "ducking", "enabled", default=False))
+        is_duck_enabled = bool(self._bridge.get("background_audio", "ducking", "enabled"))
         self._duck_toggle = ToggleSwitch(checked=is_duck_enabled)
         self._duck_toggle.setAccessibleName("Auto-Ducking")
         self._duck_toggle.toggled_signal.connect(self._on_duck_toggled)
         duck_header.addWidget(self._duck_toggle)
         duck_row.addLayout(duck_header)
 
-        duck_threshold = float(self._bridge.get("background_audio", "ducking", "threshold_db", default=-35.0))
+        duck_threshold = float(self._bridge.get("background_audio", "ducking", "threshold_db"))
         self._duck_threshold_slider = ParamSlider(
             "Threshold",
             -60.0,
@@ -447,7 +447,7 @@ class MediaPlayerPanel(QWidget):
         )
         duck_row.addWidget(self._duck_threshold_slider, stretch=1)
 
-        duck_attenuation = float(self._bridge.get("background_audio", "ducking", "attenuation_db", default=12.0))
+        duck_attenuation = float(self._bridge.get("background_audio", "ducking", "attenuation_db"))
         self._duck_attenuation_slider = ParamSlider(
             "Reduction",
             0.0,
