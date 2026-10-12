@@ -2,13 +2,16 @@
 from __future__ import annotations
 
 from typing import Any
+import qtawesome as qta
 from PyQt6.QtCore import Qt
-from PyQt6.QtGui import QFont, QGuiApplication
+from PyQt6.QtGui import QColor, QFont, QGuiApplication, QIcon
 from PyQt6.QtWidgets import QApplication, QWidget
 
 THEME_DARK = "dark"
 THEME_LIGHT = "light"
 THEME_AUTO = "auto"
+
+_CURRENT_THEME: str = THEME_DARK
 
 # ---------------------------------------------------------------------------
 # Colour palettes — reference tokens
@@ -474,6 +477,61 @@ QSlider::sub-page:horizontal {
     border-radius: 3px;
 }
 
+/* ── Param Slider Components ─────────────────────────────────────────── */
+
+QLabel#ParamLabel {
+    color: #8b949e;
+    font-size: 12px;
+    font-weight: 500;
+}
+
+QLabel#ParamLabel:disabled {
+    color: #484f58;
+}
+
+QLabel#ParamValueReadout {
+    background-color: #161b22;
+    color: #e6edf3;
+    font-size: 12px;
+    font-weight: 600;
+    border: 1px solid #30363d;
+    border-radius: 4px;
+    padding: 1px 4px;
+}
+
+QLabel#ParamValueReadout:hover {
+    border-color: #484f58;
+}
+
+QLabel#ParamValueReadout:disabled {
+    background-color: #0d1117;
+    color: #484f58;
+    border-color: #21262d;
+}
+
+QLabel#ParamUnit {
+    color: #8b949e;
+    font-size: 11px;
+    font-weight: 500;
+}
+
+QLabel#ParamUnit:disabled {
+    color: #484f58;
+}
+
+QSlider::groove:horizontal:disabled {
+    background: #21262d;
+}
+
+QSlider::handle:horizontal:disabled {
+    background: #484f58;
+    border: 2px solid #21262d;
+}
+
+QSlider::sub-page:horizontal:disabled {
+    background: #484f58;
+}
+
 /* ── Scrollbar ────────────────────────────────────────────────────────── */
 
 QScrollBar:vertical {
@@ -643,6 +701,187 @@ QSpinBox::up-button, QSpinBox::down-button {
 
 QSpinBox::up-button:hover, QSpinBox::down-button:hover {
     background-color: #30363d;
+}
+
+/* ── UI Typography & Cards Additional ─────────────────────────────────── */
+
+#PageTitle {
+    font-size: 18px;
+    font-weight: 800;
+    color: #e6edf3;
+}
+
+#PageSubtitle {
+    color: #8b949e;
+    font-size: 12px;
+}
+
+#DeviceSubLabel {
+    color: #8b949e;
+    font-size: 11px;
+}
+
+#CardSubSectionTitle {
+    color: #8b949e;
+    font-size: 12px;
+    font-weight: bold;
+}
+
+#CardFieldLabel {
+    color: #8b949e;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+#CardStatusLabel {
+    color: #8b949e;
+    font-size: 11px;
+}
+
+#TrackTitleLabel {
+    font-size: 14px;
+    font-weight: 700;
+    color: #e6edf3;
+}
+
+#TrackMetaLabel {
+    color: #8b949e;
+    font-size: 11px;
+}
+
+#TrackCountLabel {
+    color: #8b949e;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+#TimeLabel {
+    color: #8b949e;
+    font-size: 11px;
+    font-weight: 600;
+    min-width: 36px;
+}
+
+#SectionHeaderLabel {
+    color: #8b949e;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.5px;
+}
+
+#SectionDivider {
+    background-color: #21262d;
+    border: none;
+    max-height: 1px;
+    min-height: 1px;
+}
+
+#VST3IndexBadge {
+    background-color: #21262d;
+    color: #8b949e;
+    font-weight: bold;
+    font-size: 11px;
+    padding: 3px 6px;
+    border-radius: 4px;
+    border: 1px solid #30363d;
+}
+
+#VST3PluginTitle {
+    font-size: 14px;
+    font-weight: 700;
+    color: #e6edf3;
+}
+
+#VST3PluginSubtitle {
+    font-size: 11px;
+    color: #8b949e;
+}
+
+#VST3EmptyFrame {
+    background-color: #161b22;
+    border: 1px dashed #30363d;
+    border-radius: 8px;
+    padding: 36px;
+}
+
+#VST3EmptyText {
+    font-size: 14px;
+    font-weight: 700;
+    color: #8b949e;
+}
+
+#VST3EmptyDesc {
+    font-size: 12px;
+    color: #484f58;
+}
+
+#SettingsInfoFrame {
+    background-color: rgba(233, 69, 96, 0.08);
+    border: 1px solid rgba(233, 69, 96, 0.25);
+    border-radius: 6px;
+    padding: 8px;
+}
+
+#SettingsInfoText {
+    color: #e6edf3;
+    font-size: 12px;
+}
+
+#SettingsHintFrame {
+    background-color: rgba(255, 255, 255, 0.02);
+    border: 1px solid rgba(255, 255, 255, 0.06);
+    border-radius: 6px;
+    padding: 10px;
+}
+
+#SettingsHintText {
+    color: #8b949e;
+    font-size: 11px;
+}
+
+#SettingDesc {
+    color: #8b949e;
+    font-size: 11px;
+    margin-left: 24px;
+}
+
+QListWidget, #PresetListWidget {
+    background-color: #161b22;
+    color: #e6edf3;
+    border: 1px solid #30363d;
+    border-radius: 6px;
+    padding: 4px;
+    outline: none;
+}
+
+QListWidget::item, #PresetListWidget::item {
+    padding: 6px 8px;
+    border-radius: 4px;
+    margin: 1px 0;
+}
+
+QListWidget::item:selected, #PresetListWidget::item:selected {
+    background-color: #1c2333;
+    color: #e94560;
+    font-weight: 600;
+}
+
+QListWidget::item:hover:!selected, #PresetListWidget::item:hover:!selected {
+    background-color: #21262d;
+}
+
+QScrollArea {
+    background-color: transparent;
+    border: none;
+}
+
+QMessageBox {
+    background-color: #0d1117;
+    color: #e6edf3;
+}
+
+QMessageBox QLabel {
+    color: #e6edf3;
 }
 """
 
@@ -1070,6 +1309,61 @@ QSlider::sub-page:horizontal {
     border-radius: 3px;
 }
 
+/* ── Param Slider Components ─────────────────────────────────────────── */
+
+QLabel#ParamLabel {
+    color: #1f2328;
+    font-size: 12px;
+    font-weight: 500;
+}
+
+QLabel#ParamLabel:disabled {
+    color: #8c959f;
+}
+
+QLabel#ParamValueReadout {
+    background-color: #ffffff;
+    color: #1f2328;
+    font-size: 12px;
+    font-weight: 600;
+    border: 1px solid #d0d7de;
+    border-radius: 4px;
+    padding: 1px 4px;
+}
+
+QLabel#ParamValueReadout:hover {
+    border-color: #8c959f;
+}
+
+QLabel#ParamValueReadout:disabled {
+    background-color: #f6f8fa;
+    color: #8c959f;
+    border-color: #d0d7de;
+}
+
+QLabel#ParamUnit {
+    color: #656d76;
+    font-size: 11px;
+    font-weight: 500;
+}
+
+QLabel#ParamUnit:disabled {
+    color: #8c959f;
+}
+
+QSlider::groove:horizontal:disabled {
+    background: #eaeef2;
+}
+
+QSlider::handle:horizontal:disabled {
+    background: #8c959f;
+    border: 2px solid #eaeef2;
+}
+
+QSlider::sub-page:horizontal:disabled {
+    background: #8c959f;
+}
+
 /* ── Scrollbar ────────────────────────────────────────────────────────── */
 
 QScrollBar:vertical {
@@ -1240,6 +1534,187 @@ QSpinBox::up-button, QSpinBox::down-button {
 QSpinBox::up-button:hover, QSpinBox::down-button:hover {
     background-color: #eaeef2;
 }
+
+/* ── UI Typography & Cards Additional ─────────────────────────────────── */
+
+#PageTitle {
+    font-size: 18px;
+    font-weight: 800;
+    color: #1f2328;
+}
+
+#PageSubtitle {
+    color: #656d76;
+    font-size: 12px;
+}
+
+#DeviceSubLabel {
+    color: #656d76;
+    font-size: 11px;
+}
+
+#CardSubSectionTitle {
+    color: #1f2328;
+    font-size: 12px;
+    font-weight: bold;
+}
+
+#CardFieldLabel {
+    color: #1f2328;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+#CardStatusLabel {
+    color: #656d76;
+    font-size: 11px;
+}
+
+#TrackTitleLabel {
+    font-size: 14px;
+    font-weight: 700;
+    color: #1f2328;
+}
+
+#TrackMetaLabel {
+    color: #656d76;
+    font-size: 11px;
+}
+
+#TrackCountLabel {
+    color: #656d76;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+#TimeLabel {
+    color: #656d76;
+    font-size: 11px;
+    font-weight: 600;
+    min-width: 36px;
+}
+
+#SectionHeaderLabel {
+    color: #656d76;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.5px;
+}
+
+#SectionDivider {
+    background-color: #d0d7de;
+    border: none;
+    max-height: 1px;
+    min-height: 1px;
+}
+
+#VST3IndexBadge {
+    background-color: #f6f8fa;
+    color: #656d76;
+    font-weight: bold;
+    font-size: 11px;
+    padding: 3px 6px;
+    border-radius: 4px;
+    border: 1px solid #d0d7de;
+}
+
+#VST3PluginTitle {
+    font-size: 14px;
+    font-weight: 700;
+    color: #1f2328;
+}
+
+#VST3PluginSubtitle {
+    font-size: 11px;
+    color: #656d76;
+}
+
+#VST3EmptyFrame {
+    background-color: #ffffff;
+    border: 1px dashed #d0d7de;
+    border-radius: 8px;
+    padding: 36px;
+}
+
+#VST3EmptyText {
+    font-size: 14px;
+    font-weight: 700;
+    color: #656d76;
+}
+
+#VST3EmptyDesc {
+    font-size: 12px;
+    color: #8c959f;
+}
+
+#SettingsInfoFrame {
+    background-color: rgba(233, 69, 96, 0.06);
+    border: 1px solid rgba(233, 69, 96, 0.25);
+    border-radius: 6px;
+    padding: 8px;
+}
+
+#SettingsInfoText {
+    color: #1f2328;
+    font-size: 12px;
+}
+
+#SettingsHintFrame {
+    background-color: rgba(0, 0, 0, 0.02);
+    border: 1px solid rgba(0, 0, 0, 0.08);
+    border-radius: 6px;
+    padding: 10px;
+}
+
+#SettingsHintText {
+    color: #656d76;
+    font-size: 11px;
+}
+
+#SettingDesc {
+    color: #656d76;
+    font-size: 11px;
+    margin-left: 24px;
+}
+
+QListWidget, #PresetListWidget {
+    background-color: #ffffff;
+    color: #1f2328;
+    border: 1px solid #d0d7de;
+    border-radius: 6px;
+    padding: 4px;
+    outline: none;
+}
+
+QListWidget::item, #PresetListWidget::item {
+    padding: 6px 8px;
+    border-radius: 4px;
+    margin: 1px 0;
+}
+
+QListWidget::item:selected, #PresetListWidget::item:selected {
+    background-color: #ffebe9;
+    color: #e94560;
+    font-weight: 600;
+}
+
+QListWidget::item:hover:!selected, #PresetListWidget::item:hover:!selected {
+    background-color: #f6f8fa;
+}
+
+QScrollArea {
+    background-color: transparent;
+    border: none;
+}
+
+QMessageBox {
+    background-color: #f6f8fa;
+    color: #1f2328;
+}
+
+QMessageBox QLabel {
+    color: #1f2328;
+}
 """
 
 AUDIX_STYLESHEET = DARK_STYLESHEET
@@ -1259,19 +1734,46 @@ def is_system_dark() -> bool:
     return True
 
 
-def get_theme_stylesheet(theme_mode: str = THEME_AUTO) -> str:
-    """Return the QSS stylesheet for the requested theme mode ('dark', 'light', or 'auto')."""
+def resolve_theme(theme_mode: str = THEME_AUTO) -> str:
+    """Resolve 'auto' to 'dark' or 'light' based on the system color scheme."""
     mode = str(theme_mode).lower().strip()
     if mode == THEME_LIGHT:
-        return LIGHT_STYLESHEET
+        return THEME_LIGHT
     elif mode == THEME_DARK:
-        return DARK_STYLESHEET
+        return THEME_DARK
     else:
-        return DARK_STYLESHEET if is_system_dark() else LIGHT_STYLESHEET
+        return THEME_DARK if is_system_dark() else THEME_LIGHT
+
+
+def get_current_theme() -> str:
+    """Return the currently applied theme ('dark' or 'light')."""
+    return _CURRENT_THEME
+
+
+def get_theme_color(token: str, theme_mode: str | None = None) -> str:
+    """Return a hex color string for the requested token in the active or requested theme."""
+    mode = resolve_theme(theme_mode) if theme_mode else _CURRENT_THEME
+    palette = DARK_COLORS if mode == THEME_DARK else LIGHT_COLORS
+    return palette.get(token, DARK_COLORS.get(token, "#ffffff"))
+
+
+def get_icon(name: str, color: str | None = None, theme_mode: str | None = None) -> QIcon:
+    """Return a QIcon from QtAwesome styled with the appropriate theme color.
+
+    If color is None, uses text_primary for the resolved theme.
+    """
+    if color is None:
+        color = get_theme_color("text_primary", theme_mode=theme_mode)
+    return qta.icon(name, color=color)
+
+
+def get_theme_stylesheet(theme_mode: str = THEME_AUTO) -> str:
+    """Return the QSS stylesheet for the requested theme mode ('dark', 'light', or 'auto')."""
+    return DARK_STYLESHEET if resolve_theme(theme_mode) == THEME_DARK else LIGHT_STYLESHEET
 
 
 # Appended to stylesheet when show_focus_indicator is False — removes all focus borders/outlines.
-_NO_FOCUS_QSS = """
+_NO_FOCUS_DARK_QSS = """
 * { outline: none; }
 *:focus { outline: none; }
 QPushButton:focus { border-color: #30363d; }
@@ -1289,10 +1791,36 @@ QToolButton#ChevronButton:focus {
 }
 """
 
+_NO_FOCUS_LIGHT_QSS = """
+* { outline: none; }
+*:focus { outline: none; }
+QPushButton:focus { border-color: #d0d7de; }
+QComboBox:focus { border-color: #d0d7de; }
+QLineEdit:focus { border-color: #d0d7de; }
+QSpinBox:focus { border-color: #d0d7de; }
+QCheckBox:focus { outline: none; }
+QSlider:focus { outline: none; }
+#CardHeader:focus {
+    border: 2px solid transparent;
+    background-color: transparent;
+}
+QToolButton#ChevronButton:focus {
+    border-color: #d0d7de;
+}
+"""
+
+_NO_FOCUS_QSS = _NO_FOCUS_DARK_QSS
+
 # Appended when screen_reader_mode is True — ensures UIA-compatible role exposure.
-_SCREEN_READER_QSS = """
+_SCREEN_READER_DARK_QSS = """
 QGroupBox { border: 1px solid rgba(255,255,255,0.08); }
 """
+
+_SCREEN_READER_LIGHT_QSS = """
+QGroupBox { border: 1px solid rgba(0,0,0,0.12); }
+"""
+
+_SCREEN_READER_QSS = _SCREEN_READER_DARK_QSS
 
 
 def apply_theme(
@@ -1302,19 +1830,33 @@ def apply_theme(
     screen_reader_mode: bool = False,
 ) -> str:
     """Apply the selected theme stylesheet to the target widget or application."""
+    global _CURRENT_THEME
+    active_theme = resolve_theme(theme_mode)
+    _CURRENT_THEME = active_theme
+
     from ui.widgets.toggle_switch import ToggleSwitch
 
     ToggleSwitch.show_focus_indicator = bool(show_focus_indicator)
-    stylesheet = get_theme_stylesheet(theme_mode)
+    if active_theme == THEME_DARK:
+        ToggleSwitch._COLOR_ON = QColor("#2ea043")
+        ToggleSwitch._COLOR_OFF = QColor("#484f58")
+        ToggleSwitch._COLOR_HANDLE = QColor("#ffffff")
+    else:
+        ToggleSwitch._COLOR_ON = QColor("#1f883d")
+        ToggleSwitch._COLOR_OFF = QColor("#8c959f")
+        ToggleSwitch._COLOR_HANDLE = QColor("#ffffff")
+
+    stylesheet = DARK_STYLESHEET if active_theme == THEME_DARK else LIGHT_STYLESHEET
     if not show_focus_indicator:
-        stylesheet += _NO_FOCUS_QSS
+        stylesheet += _NO_FOCUS_DARK_QSS if active_theme == THEME_DARK else _NO_FOCUS_LIGHT_QSS
     if screen_reader_mode:
-        stylesheet += _SCREEN_READER_QSS
+        stylesheet += _SCREEN_READER_DARK_QSS if active_theme == THEME_DARK else _SCREEN_READER_LIGHT_QSS
+
     app = QApplication.instance()
-    if app is not None and app.font().pointSize() <= 0:
-        app.setFont(QFont("Segoe UI", 10))
-    if target is None:
-        target = app
-    if target is not None:
+    if app is not None:
+        if app.font().pointSize() <= 0:
+            app.setFont(QFont("Segoe UI", 10))
+        app.setStyleSheet(stylesheet)
+    if target is not None and target is not app:
         target.setStyleSheet(stylesheet)
-    return THEME_DARK if get_theme_stylesheet(theme_mode) == DARK_STYLESHEET else THEME_LIGHT
+    return active_theme

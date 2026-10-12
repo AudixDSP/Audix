@@ -10,6 +10,7 @@ from PyQt6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBox
 
 from core.vst3_manager import VST3Manager
 from ui.config_bridge import ConfigBridge
+from ui.theme import get_icon, get_theme_color
 from ui.widgets.base_filter_card import BaseFilterCard
 from ui.widgets.param_slider import ParamSlider
 
@@ -139,18 +140,23 @@ class VST3HostCard(BaseFilterCard):
         initial_dw = float(self._bridge.get("dsp", "vst3", "dry_wet", default=1.0))
         self._dry_wet_slider.set_value(initial_dw)
 
+        muted_col = get_theme_color("text_muted")
         if not master_enabled:
-            self._status_icon.setPixmap(qta.icon("fa5s.pause-circle", color="#8b949e").pixmap(14, 14))
+            self._status_icon.setPixmap(get_icon("fa5s.pause-circle", color=muted_col).pixmap(14, 14))
             self._status_label.setText(f"Bypassed ({total} plugin{'s' if total != 1 else ''} loaded)")
-            self._status_label.setStyleSheet("color: #8b949e; font-size: 12px; font-weight: 600;")
+            self._status_label.setStyleSheet(f"color: {muted_col}; font-size: 12px; font-weight: 600;")
         elif total == 0:
-            self._status_icon.setPixmap(qta.icon("fa5s.circle", color="#484f58").pixmap(12, 12))
+            self._status_icon.setPixmap(get_icon("fa5s.circle", color=muted_col).pixmap(12, 12))
             self._status_label.setText("No plugins loaded in rack")
-            self._status_label.setStyleSheet("color: #8b949e; font-size: 12px; font-weight: 600;")
+            self._status_label.setStyleSheet(f"color: {muted_col}; font-size: 12px; font-weight: 600;")
         else:
             self._status_icon.setPixmap(qta.icon("fa5s.check-circle", color="#2ea043").pixmap(14, 14))
             self._status_label.setText(f"Active ({active} of {total} plugin{'s' if total != 1 else ''} processing)")
             self._status_label.setStyleSheet("color: #2ea043; font-size: 12px; font-weight: 600;")
+
+    def update_theme(self, theme_mode: str | None = None) -> None:
+        """Refresh status colors and icons on theme change."""
+        self._refresh_status()
 
     def _navigate_to_vst3_rack(self) -> None:
         """Switch directly to the VST3 Host page in the sidebar and stack."""

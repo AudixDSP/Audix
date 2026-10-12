@@ -35,20 +35,6 @@ class ValueBox(QLabel):
         self.setAccessibleName("")
         self.setAccessibleDescription("")
 
-        self.setStyleSheet(
-            """
-            QLabel#ParamValueReadout {
-                background-color: #161b22;
-                color: #e6edf3;
-                font-size: 12px;
-                font-weight: 600;
-                border: 1px solid #30363d;
-                border-radius: 4px;
-                padding: 1px 4px;
-            }
-            """
-        )
-
     def setReadOnly(self, _ro: bool) -> None:  # noqa: N802
         pass
 
@@ -162,11 +148,11 @@ class ParamSlider(QWidget):
         fm = self.fontMetrics()
         min_label_w = max(90, fm.horizontalAdvance("M" * 12))
         self._label = QLabel(label)
+        self._label.setObjectName("ParamLabel")
         self._label.setAccessibleName("")
         self._label.setAccessibleDescription("")
         self._label.setMinimumWidth(min_label_w)
         self._label.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
-        self._label.setStyleSheet("color: #8b949e; font-size: 12px;")
         layout.addWidget(self._label)
 
         self._slider = AccessibleSlider(Qt.Orientation.Horizontal)
@@ -195,7 +181,6 @@ class ParamSlider(QWidget):
         trimmed_suffix = self._suffix.strip()
         self._unit_label = QLabel(trimmed_suffix)
         self._unit_label.setObjectName("ParamUnit")
-        self._unit_label.setStyleSheet("color: #8b949e; font-size: 11px; font-weight: 500;")
         self._unit_label.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
         self._unit_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         self._unit_label.setAccessibleName("")

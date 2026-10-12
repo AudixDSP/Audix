@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import qtawesome as qta
+from ui.theme import get_icon
 from PyQt6.QtCore import (
     QEasingCurve,
     QPropertyAnimation,
@@ -104,7 +105,7 @@ class RoutingSidebar(QWidget):
         self._hamburger_btn = QPushButton()
         self._hamburger_btn.setObjectName("HamburgerButton")
         self._hamburger_btn.setMinimumSize(36, 36)
-        self._hamburger_btn.setIcon(qta.icon("fa5s.bars", color="#e6edf3"))
+        self._hamburger_btn.setIcon(get_icon("fa5s.bars"))
         self._hamburger_btn.setIconSize(QSize(16, 16))
         self._hamburger_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self._hamburger_btn.setAccessibleName("Toggle Sidebar Navigation")
@@ -136,7 +137,7 @@ class RoutingSidebar(QWidget):
 
         for item_data in self._primary_items:
             item = QListWidgetItem(
-                qta.icon(item_data.icon_name, color="#e6edf3"),
+                get_icon(item_data.icon_name),
                 f"   {item_data.title}",
             )
             item.setSizeHint(QSize(0, 42))
@@ -184,13 +185,21 @@ class RoutingSidebar(QWidget):
         # Update primary navigation items text and tooltips
         for i, item_data in enumerate(self._primary_items):
             item = self._primary_nav.item(i)
-            item.setIcon(qta.icon(item_data.icon_name, color="#e6edf3"))
+            item.setIcon(get_icon(item_data.icon_name))
             if collapsed:
                 item.setText("")
                 item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             else:
                 item.setText(f"   {item_data.title}")
                 item.setTextAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+
+    def update_theme(self, theme_mode: str | None = None) -> None:
+        """Refresh sidebar icons for the active theme."""
+        self._hamburger_btn.setIcon(get_icon("fa5s.bars", theme_mode=theme_mode))
+        for i, item_data in enumerate(self._primary_items):
+            item = self._primary_nav.item(i)
+            if item is not None:
+                item.setIcon(get_icon(item_data.icon_name, theme_mode=theme_mode))
 
     @property
     def is_collapsed(self) -> bool:

@@ -7,6 +7,8 @@ from PyQt6.QtCore import QObject, QRectF, Qt, pyqtSignal
 from PyQt6.QtGui import QAction, QBrush, QColor, QIcon, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import QMenu, QSystemTrayIcon
 
+from ui.theme import get_icon
+
 
 def create_tray_icon(is_muted: bool = False, size: int = 64) -> QIcon:
     """Generate a crisp, scalable tray icon with Audix branding and mute indicator."""
@@ -87,17 +89,17 @@ class TrayManager(QObject):
         self._menu.addSeparator()
 
         self._show_hide_action = self._menu.addAction("Hide Window")
-        self._show_hide_action.setIcon(qta.icon("fa5s.window-minimize", color="#e6edf3"))
+        self._show_hide_action.setIcon(get_icon("fa5s.window-minimize"))
         self._show_hide_action.triggered.connect(self.toggle_window_requested.emit)
 
         self._mute_action = self._menu.addAction("Mute Mic")
-        self._mute_action.setIcon(qta.icon("fa5s.microphone-slash", color="#e6edf3"))
+        self._mute_action.setIcon(get_icon("fa5s.microphone-slash"))
         self._mute_action.triggered.connect(self.toggle_mute_requested.emit)
 
         self._menu.addSeparator()
 
         self._settings_action = self._menu.addAction("Settings...")
-        self._settings_action.setIcon(qta.icon("fa5s.cog", color="#e6edf3"))
+        self._settings_action.setIcon(get_icon("fa5s.cog"))
         self._settings_action.triggered.connect(self.open_settings_requested.emit)
 
         self._menu.addSeparator()
@@ -162,7 +164,7 @@ class TrayManager(QObject):
                     self._mute_action.setIcon(qta.icon("fa5s.microphone", color="#2ea043"))
                 else:
                     self._mute_action.setText("Mute Mic")
-                    self._mute_action.setIcon(qta.icon("fa5s.microphone-slash", color="#e6edf3"))
+                    self._mute_action.setIcon(get_icon("fa5s.microphone-slash"))
             except RuntimeError:
                 self._mute_action = None
 
@@ -178,12 +180,25 @@ class TrayManager(QObject):
                 return
             if is_visible:
                 self._show_hide_action.setText("Hide Window")
-                self._show_hide_action.setIcon(qta.icon("fa5s.window-minimize", color="#e6edf3"))
+                self._show_hide_action.setIcon(get_icon("fa5s.window-minimize"))
             else:
                 self._show_hide_action.setText("Show Window")
-                self._show_hide_action.setIcon(qta.icon("fa5s.window-restore", color="#e6edf3"))
+                self._show_hide_action.setIcon(get_icon("fa5s.window-restore"))
         except RuntimeError:
             self._show_hide_action = None
+
+    def update_theme(self, theme_mode: str | None = None) -> None:
+        """Update tray menu icons on theme change."""
+        if self._is_closed:
+            return
+        if self._show_hide_action is not None:
+            icon_name = "fa5s.window-minimize" if self._is_window_visible else "fa5s.window-restore"
+            self._show_hide_action.setIcon(get_icon(icon_name, theme_mode=theme_mode))
+        if self._mute_action is not None:
+            if not self._is_muted:
+                self._mute_action.setIcon(get_icon("fa5s.microphone-slash", theme_mode=theme_mode))
+        if self._settings_action is not None:
+            self._settings_action.setIcon(get_icon("fa5s.cog", theme_mode=theme_mode))
 
     @staticmethod
     def is_available() -> bool:

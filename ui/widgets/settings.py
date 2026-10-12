@@ -37,7 +37,7 @@ from PyQt6.QtWidgets import (
 from core.device_mgr import AudioDeviceManager
 from ui.accessibility import announce, block_wheel_scroll, install_combo_navigation_filter
 from ui.config_bridge import ConfigBridge
-from ui.theme import THEME_AUTO, THEME_DARK, THEME_LIGHT, apply_theme
+from ui.theme import THEME_AUTO, THEME_DARK, THEME_LIGHT, apply_theme, get_icon, get_theme_color
 
 
 class SettingsPanel(QWidget):
@@ -83,12 +83,12 @@ class SettingsPanel(QWidget):
         header_row = QHBoxLayout()
         header_row.setSpacing(10)
 
-        icon_lbl = QLabel()
-        icon_lbl.setPixmap(qta.icon("fa5s.cog", color="#e6edf3").pixmap(QSize(22, 22)))
-        header_row.addWidget(icon_lbl)
+        self._header_icon_lbl = QLabel()
+        self._header_icon_lbl.setPixmap(get_icon("fa5s.cog", color="#58a6ff").pixmap(QSize(22, 22)))
+        header_row.addWidget(self._header_icon_lbl)
 
         header_lbl = QLabel("Settings")
-        header_lbl.setStyleSheet("font-size: 20px; font-weight: 800; color: #e6edf3;")
+        header_lbl.setObjectName("PageTitle")
         header_row.addWidget(header_lbl)
         header_row.addStretch()
 
@@ -103,35 +103,35 @@ class SettingsPanel(QWidget):
         # 1. Audio Engine Tab
         self._tabs.addTab(
             self._create_audio_tab(),
-            qta.icon("fa5s.wave-square", color="#e6edf3"),
+            get_icon("fa5s.wave-square"),
             "Audio Engine",
         )
 
         # 2. Appearance Tab
         self._tabs.addTab(
             self._create_appearance_tab(),
-            qta.icon("fa5s.palette", color="#e6edf3"),
+            get_icon("fa5s.palette"),
             "Appearance",
         )
 
         # 3. System Behavior Tab
         self._tabs.addTab(
             self._create_behavior_tab(),
-            qta.icon("fa5s.desktop", color="#e6edf3"),
+            get_icon("fa5s.desktop"),
             "System Behavior",
         )
 
         # 4. Global Shortcuts Tab
         self._tabs.addTab(
             self._create_shortcuts_tab(),
-            qta.icon("fa5s.keyboard", color="#e6edf3"),
+            get_icon("fa5s.keyboard"),
             "Shortcuts",
         )
 
         # 5. Accessibility Tab
         self._tabs.addTab(
             self._create_accessibility_tab(),
-            qta.icon("fa5s.universal-access", color="#e6edf3"),
+            get_icon("fa5s.universal-access"),
             "Accessibility",
         )
 
@@ -144,7 +144,7 @@ class SettingsPanel(QWidget):
 
         self._reset_btn = QPushButton(" Restore Defaults")
         self._reset_btn.setObjectName("SettingsButton")
-        self._reset_btn.setIcon(qta.icon("fa5s.undo-alt", color="#e6edf3"))
+        self._reset_btn.setIcon(get_icon("fa5s.undo-alt"))
         self._reset_btn.setIconSize(QSize(13, 13))
         self._reset_btn.setAccessibleName("Restore Default Settings")
         self._reset_btn.clicked.connect(self._on_restore_defaults)
@@ -154,7 +154,7 @@ class SettingsPanel(QWidget):
 
         self._discard_btn = QPushButton(" Discard")
         self._discard_btn.setObjectName("SettingsButton")
-        self._discard_btn.setIcon(qta.icon("fa5s.times", color="#e6edf3"))
+        self._discard_btn.setIcon(get_icon("fa5s.times"))
         self._discard_btn.setIconSize(QSize(13, 13))
         self._discard_btn.setAccessibleName("Discard")
         self._discard_btn.setEnabled(False)
@@ -254,9 +254,7 @@ class SettingsPanel(QWidget):
 
         # Engine Architecture Info Box
         info_frame = QFrame()
-        info_frame.setStyleSheet(
-            "background-color: rgba(233, 69, 96, 0.08); border: 1px solid rgba(233, 69, 96, 0.25); border-radius: 6px; padding: 8px;"
-        )
+        info_frame.setObjectName("SettingsInfoFrame")
         info_layout = QHBoxLayout(info_frame)
         info_layout.setContentsMargins(10, 8, 10, 8)
         info_layout.setSpacing(8)
@@ -266,7 +264,7 @@ class SettingsPanel(QWidget):
         info_layout.addWidget(bolt_icon)
 
         info_text = QLabel("<b>DSP Pipeline:</b> 48 kHz · 32-bit Float · 10 ms fixed frames.")
-        info_text.setStyleSheet("color: #e6edf3; font-size: 12px;")
+        info_text.setObjectName("SettingsInfoText")
         info_layout.addWidget(info_text, stretch=1)
         layout.addWidget(info_frame)
 
@@ -362,19 +360,19 @@ class SettingsPanel(QWidget):
         btn_box = QHBoxLayout()
         btn_box.setSpacing(8)
 
-        open_config_btn = QPushButton(" Open Config Folder")
-        open_config_btn.setObjectName("SettingsButton")
-        open_config_btn.setIcon(qta.icon("fa5s.folder-open", color="#e6edf3"))
-        open_config_btn.setAccessibleName("Open Configuration Directory")
-        open_config_btn.clicked.connect(self._on_open_config_dir)
-        btn_box.addWidget(open_config_btn)
+        self._open_config_btn = QPushButton(" Open Config Folder")
+        self._open_config_btn.setObjectName("SettingsButton")
+        self._open_config_btn.setIcon(get_icon("fa5s.folder-open"))
+        self._open_config_btn.setAccessibleName("Open Configuration Directory")
+        self._open_config_btn.clicked.connect(self._on_open_config_dir)
+        btn_box.addWidget(self._open_config_btn)
 
-        open_presets_btn = QPushButton(" Open Presets Folder")
-        open_presets_btn.setObjectName("SettingsButton")
-        open_presets_btn.setIcon(qta.icon("fa5s.sliders-h", color="#e6edf3"))
-        open_presets_btn.setAccessibleName("Open Presets Directory")
-        open_presets_btn.clicked.connect(self._on_open_presets_dir)
-        btn_box.addWidget(open_presets_btn)
+        self._open_presets_btn = QPushButton(" Open Presets Folder")
+        self._open_presets_btn.setObjectName("SettingsButton")
+        self._open_presets_btn.setIcon(get_icon("fa5s.sliders-h"))
+        self._open_presets_btn.setAccessibleName("Open Presets Directory")
+        self._open_presets_btn.clicked.connect(self._on_open_presets_dir)
+        btn_box.addWidget(self._open_presets_btn)
 
         storage_lay.addRow("Storage Folders:", btn_box)
         layout.addWidget(storage_group)
@@ -404,19 +402,17 @@ class SettingsPanel(QWidget):
         layout.addWidget(hk_group)
 
         hint_frame = QFrame()
-        hint_frame.setStyleSheet(
-            "background-color: rgba(255, 255, 255, 0.02); border: 1px solid rgba(255, 255, 255, 0.06); border-radius: 6px; padding: 10px;"
-        )
+        hint_frame.setObjectName("SettingsHintFrame")
         hint_lay = QHBoxLayout(hint_frame)
         hint_lay.setContentsMargins(8, 6, 8, 6)
         hint_lay.setSpacing(8)
 
-        info_ic = QLabel()
-        info_ic.setPixmap(qta.icon("fa5s.info-circle", color="#8b949e").pixmap(QSize(14, 14)))
-        hint_lay.addWidget(info_ic)
+        self._hint_info_ic = QLabel()
+        self._hint_info_ic.setPixmap(get_icon("fa5s.info-circle", color=get_theme_color("text_muted")).pixmap(QSize(14, 14)))
+        hint_lay.addWidget(self._hint_info_ic)
 
         hint_text = QLabel("Global hotkeys work across all applications and fullscreen games.")
-        hint_text.setStyleSheet("color: #8b949e; font-size: 11px;")
+        hint_text.setObjectName("SettingsHintText")
         hint_text.setWordWrap(True)
         hint_lay.addWidget(hint_text, stretch=1)
         layout.addWidget(hint_frame)
@@ -445,7 +441,7 @@ class SettingsPanel(QWidget):
         lay_sr.addWidget(self._announce_tooltips_cb)
 
         tt_desc = QLabel("When disabled, mouse hover tooltips are silenced to prevent interruption during screen reader mouse review.")
-        tt_desc.setStyleSheet("color: #8b949e; font-size: 11px; margin-left: 24px;")
+        tt_desc.setObjectName("SettingDesc")
         lay_sr.addWidget(tt_desc)
 
         # 1.2 Announce Containers Checkbox
@@ -455,7 +451,7 @@ class SettingsPanel(QWidget):
         lay_sr.addWidget(self._announce_containers_cb)
 
         ac_desc = QLabel("When disabled, background card frames are silent, preventing repetitive grouping and section chatter.")
-        ac_desc.setStyleSheet("color: #8b949e; font-size: 11px; margin-left: 24px;")
+        ac_desc.setObjectName("SettingDesc")
         lay_sr.addWidget(ac_desc)
 
         # 1.3 Verbose Descriptions Checkbox
@@ -465,7 +461,7 @@ class SettingsPanel(QWidget):
         lay_sr.addWidget(self._verbose_desc_cb)
 
         vd_desc = QLabel("When disabled, screen readers announce only control names and states without reciting paragraphs.")
-        vd_desc.setStyleSheet("color: #8b949e; font-size: 11px; margin-left: 24px;")
+        vd_desc.setObjectName("SettingDesc")
         lay_sr.addWidget(vd_desc)
 
         layout.addWidget(group_sr)
@@ -482,7 +478,7 @@ class SettingsPanel(QWidget):
         lay_kb.addWidget(self._screen_reader_mode_cb)
 
         srm_desc = QLabel("Enables UIA-compatible accessibility roles for full screen reader support (NVDA, JAWS, Narrator).")
-        srm_desc.setStyleSheet("color: #8b949e; font-size: 11px; margin-left: 24px;")
+        srm_desc.setObjectName("SettingDesc")
         lay_kb.addWidget(srm_desc)
 
         self._show_focus_indicator_cb = QCheckBox("Show keyboard focus indicator")
@@ -491,7 +487,7 @@ class SettingsPanel(QWidget):
         lay_kb.addWidget(self._show_focus_indicator_cb)
 
         fi_desc = QLabel("Shows a visible border around the currently focused control when navigating with the keyboard.")
-        fi_desc.setStyleSheet("color: #8b949e; font-size: 11px; margin-left: 24px;")
+        fi_desc.setObjectName("SettingDesc")
         lay_kb.addWidget(fi_desc)
 
         self._high_contrast_focus_cb = QCheckBox("High-contrast keyboard focus indicators")
@@ -500,7 +496,7 @@ class SettingsPanel(QWidget):
         lay_kb.addWidget(self._high_contrast_focus_cb)
 
         foc_desc = QLabel("Highlights focused controls with a prominent high-contrast border for keyboard navigation.")
-        foc_desc.setStyleSheet("color: #8b949e; font-size: 11px; margin-left: 24px;")
+        foc_desc.setObjectName("SettingDesc")
         lay_kb.addWidget(foc_desc)
 
         self._btn_apply_profile = QPushButton("Apply Recommended Screen Reader Profile")
@@ -567,7 +563,7 @@ class SettingsPanel(QWidget):
             self._theme_combo.setCurrentIndex(idx)
 
         # Behavior & Notifications
-        self._close_to_tray_cb.setChecked(bool(self._bridge.get("ui", "close_to_tray", default=True)))
+        self._close_to_tray_cb.setChecked(bool(self._bridge.get("ui", "close_to_tray", default=False)))
         self._start_minimized_cb.setChecked(bool(self._bridge.get("ui", "start_minimized_to_tray", default=False)))
         self._notif_tray_cb.setChecked(bool(self._bridge.get("ui", "notifications", "tray_minimize", default=False)))
         self._notif_mic_cb.setChecked(bool(self._bridge.get("ui", "notifications", "mic_mute_toggle", default=False)))
@@ -631,9 +627,13 @@ class SettingsPanel(QWidget):
 
         # If theme was among the saved changes, ensure top-level window updates immediately
         if "ui.theme" in changes_to_apply:
+            new_theme = str(changes_to_apply["ui.theme"])
             top_level = self.window()
             if top_level is not None:
-                apply_theme(top_level, str(changes_to_apply["ui.theme"]))
+                apply_theme(top_level, new_theme)
+                if hasattr(top_level, "update_theme"):
+                    top_level.update_theme(new_theme)
+            self.update_theme(new_theme)
 
         announce("Settings saved successfully", self)
 
@@ -685,7 +685,7 @@ class SettingsPanel(QWidget):
             self._mark_dirty("ui.theme", str(val), orig)
 
     def _on_close_to_tray_toggled(self, checked: bool) -> None:
-        orig = bool(self._bridge.get("ui", "close_to_tray", default=True))
+        orig = bool(self._bridge.get("ui", "close_to_tray", default=False))
         self._mark_dirty("ui.close_to_tray", bool(checked), orig)
 
     def _on_start_minimized_toggled(self, checked: bool) -> None:
@@ -813,6 +813,7 @@ class SettingsPanel(QWidget):
                     self._is_loading = True
                     self._theme_combo.setCurrentIndex(idx)
                     self._is_loading = False
+                self.update_theme(mode)
             elif path == "ui.accessibility.announce_tooltips":
                 self._is_loading = True
                 self._announce_tooltips_cb.setChecked(bool(value))
@@ -850,6 +851,33 @@ class SettingsPanel(QWidget):
                 self._hotkey_edit.setText(str(value))
                 self._is_loading = False
 
+    def update_theme(self, theme_mode: str | None = None) -> None:
+        """Update icons and child elements on theme switch."""
+        if hasattr(self, "_header_icon_lbl"):
+            self._header_icon_lbl.setPixmap(get_icon("fa5s.cog", color="#58a6ff", theme_mode=theme_mode).pixmap(QSize(22, 22)))
+        if hasattr(self, "_tabs"):
+            tab_icons = [
+                "fa5s.wave-square",
+                "fa5s.palette",
+                "fa5s.desktop",
+                "fa5s.keyboard",
+                "fa5s.universal-access",
+            ]
+            for idx, icon_name in enumerate(tab_icons):
+                if idx < self._tabs.count():
+                    self._tabs.setTabIcon(idx, get_icon(icon_name, theme_mode=theme_mode))
+        if hasattr(self, "_reset_btn"):
+            self._reset_btn.setIcon(get_icon("fa5s.undo-alt", theme_mode=theme_mode))
+        if hasattr(self, "_discard_btn"):
+            self._discard_btn.setIcon(get_icon("fa5s.times", theme_mode=theme_mode))
+        if hasattr(self, "_open_config_btn"):
+            self._open_config_btn.setIcon(get_icon("fa5s.folder-open", theme_mode=theme_mode))
+        if hasattr(self, "_open_presets_btn"):
+            self._open_presets_btn.setIcon(get_icon("fa5s.sliders-h", theme_mode=theme_mode))
+        if hasattr(self, "_hint_info_ic"):
+            muted_col = get_theme_color("text_muted", theme_mode=theme_mode)
+            self._hint_info_ic.setPixmap(get_icon("fa5s.info-circle", color=muted_col, theme_mode=theme_mode).pixmap(QSize(14, 14)))
+
 
 class SettingsDialog(QDialog):
     """Settings modal dialog wrapper."""
@@ -875,3 +903,8 @@ class SettingsDialog(QDialog):
         btn_box = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
         btn_box.rejected.connect(self.accept)
         layout.addWidget(btn_box)
+
+    def update_theme(self, theme_mode: str | None = None) -> None:
+        """Propagate theme update to inner panel."""
+        if hasattr(self, "_panel"):
+            self._panel.update_theme(theme_mode)

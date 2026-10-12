@@ -34,7 +34,7 @@ from core.vst3_manager import VST3Manager
 from ui.accessibility import AccessibilityManager, announce
 from ui.config_bridge import ConfigBridge
 from ui.hotkey_manager import HotkeyManager
-from ui.theme import THEME_AUTO, apply_theme
+from ui.theme import THEME_AUTO, apply_theme, get_icon
 from ui.tray_manager import TrayManager
 from ui.widgets.animated_stack import AnimatedStackedWidget
 from ui.widgets.dsp_rack import DSPCore
@@ -328,7 +328,27 @@ class AudixMainWindow(QMainWindow):
 
     def _on_system_color_scheme_changed(self) -> None:
         if self._theme_mode == THEME_AUTO:
-            apply_theme(self, THEME_AUTO)
+            apply_theme(self, THEME_AUTO, self._show_focus_indicator, self._screen_reader_mode)
+            self.update_theme(THEME_AUTO)
+
+    def update_theme(self, theme_mode: str | None = None) -> None:
+        """Propagate theme update across all navigation, cards, and child widgets."""
+        if hasattr(self, "_restart_btn"):
+            self._restart_btn.setIcon(get_icon("fa5s.redo-alt", color="#58a6ff", theme_mode=theme_mode))
+        if hasattr(self, "_sidebar") and hasattr(self._sidebar, "update_theme"):
+            self._sidebar.update_theme(theme_mode)
+        if hasattr(self, "_rack") and hasattr(self._rack, "update_theme"):
+            self._rack.update_theme(theme_mode)
+        if hasattr(self, "_vst3_panel") and hasattr(self._vst3_panel, "update_theme"):
+            self._vst3_panel.update_theme(theme_mode)
+        if hasattr(self, "_media_player") and hasattr(self._media_player, "update_theme"):
+            self._media_player.update_theme(theme_mode)
+        if hasattr(self, "_settings_panel") and hasattr(self._settings_panel, "update_theme"):
+            self._settings_panel.update_theme(theme_mode)
+        if hasattr(self, "_tray_manager") and hasattr(self._tray_manager, "update_theme"):
+            self._tray_manager.update_theme(theme_mode)
+        if getattr(self, "_settings_dialog", None) is not None and hasattr(self._settings_dialog, "update_theme"):
+            self._settings_dialog.update_theme(theme_mode)
 
     def _on_config_changed(self, path: str, value: Any) -> None:
         if path == "":
@@ -337,6 +357,7 @@ class AudixMainWindow(QMainWindow):
         elif path == "ui.theme":
             self._theme_mode = str(value)
             apply_theme(self, self._theme_mode, self._show_focus_indicator, self._screen_reader_mode)
+            self.update_theme(self._theme_mode)
         elif path == "ui.accessibility.show_focus_indicator":
             self._show_focus_indicator = bool(value)
             apply_theme(self, self._theme_mode, self._show_focus_indicator, self._screen_reader_mode)
@@ -499,7 +520,7 @@ class AudixMainWindow(QMainWindow):
             event.accept()
             return
 
-        close_to_tray = bool(self._bridge.get("ui", "close_to_tray", default=True))
+        close_to_tray = bool(self._bridge.get("ui", "close_to_tray", default=False))
         tray_available = self._tray_manager.is_available() if self._tray_manager is not None else False
 
         if close_to_tray and tray_available:

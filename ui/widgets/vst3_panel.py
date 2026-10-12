@@ -24,6 +24,7 @@ from PyQt6.QtWidgets import (
 from core.vst3_manager import VST3Item, VST3Manager
 from ui.accessibility import announce
 from ui.config_bridge import ConfigBridge
+from ui.theme import get_icon, get_theme_color
 from ui.widgets.param_slider import ParamSlider
 from ui.widgets.toggle_switch import ToggleSwitch
 
@@ -74,10 +75,6 @@ class VST3RackCard(QFrame):
         # Order Index Badge
         idx_badge = QLabel(f"#{index + 1}")
         idx_badge.setObjectName("VST3IndexBadge")
-        idx_badge.setStyleSheet(
-            "background-color: #21262d; color: #8b949e; font-weight: bold; "
-            "font-size: 11px; padding: 3px 6px; border-radius: 4px; border: 1px solid #30363d;"
-        )
         top_row.addWidget(idx_badge)
 
         # Enable / Bypass Switch
@@ -92,14 +89,13 @@ class VST3RackCard(QFrame):
 
         self._title_label = QLabel(item.name)
         self._title_label.setObjectName("VST3PluginTitle")
-        self._title_label.setStyleSheet("font-size: 14px; font-weight: 700; color: #e6edf3;")
         meta_box.addWidget(self._title_label)
 
         sub_text = f"{item.vendor} • {item.category}"
         if item.latency_samples > 0:
             sub_text += f" • {item.latency_samples} smp latency"
         self._sub_label = QLabel(sub_text)
-        self._sub_label.setStyleSheet("font-size: 11px; color: #8b949e;")
+        self._sub_label.setObjectName("VST3PluginSubtitle")
         meta_box.addWidget(self._sub_label)
 
         top_row.addLayout(meta_box)
@@ -107,7 +103,7 @@ class VST3RackCard(QFrame):
 
         # Move Up Button
         self._up_btn = QPushButton()
-        self._up_btn.setIcon(qta.icon("fa5s.arrow-up", color="#8b949e"))
+        self._up_btn.setIcon(get_icon("fa5s.arrow-up", color=get_theme_color("text_secondary")))
         self._up_btn.setIconSize(QSize(12, 12))
         self._up_btn.setFixedSize(28, 28)
         self._up_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
@@ -118,7 +114,7 @@ class VST3RackCard(QFrame):
 
         # Move Down Button
         self._down_btn = QPushButton()
-        self._down_btn.setIcon(qta.icon("fa5s.arrow-down", color="#8b949e"))
+        self._down_btn.setIcon(get_icon("fa5s.arrow-down", color=get_theme_color("text_secondary")))
         self._down_btn.setIconSize(QSize(12, 12))
         self._down_btn.setFixedSize(28, 28)
         self._down_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
@@ -130,7 +126,7 @@ class VST3RackCard(QFrame):
         # Open GUI Button (Requirement 3)
         self._gui_btn = QPushButton(" GUI")
         self._gui_btn.setObjectName("SettingsButton")
-        self._gui_btn.setIcon(qta.icon("fa5s.window-restore", color="#e6edf3"))
+        self._gui_btn.setIcon(get_icon("fa5s.window-restore"))
         self._gui_btn.setIconSize(QSize(13, 13))
         self._gui_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self._gui_btn.setAccessibleName("Plugin GUI")
@@ -194,7 +190,7 @@ class VST3RackCard(QFrame):
 
         def on_close() -> None:
             self._gui_btn.setText(" GUI")
-            self._gui_btn.setIcon(qta.icon("fa5s.window-restore", color="#e6edf3"))
+            self._gui_btn.setIcon(get_icon("fa5s.window-restore"))
             self._gui_btn.setEnabled(True)
 
         success, err = self._manager.open_plugin_editor(self.item.item_id, on_close=on_close)
@@ -206,6 +202,12 @@ class VST3RackCard(QFrame):
                 "Plugin Editor",
                 f"Could not open native GUI for {self.item.name}:\n\n{err}",
             )
+
+    def update_theme(self, theme_mode: str | None = None) -> None:
+        """Refresh icons for current theme."""
+        self._up_btn.setIcon(get_icon("fa5s.arrow-up", color=get_theme_color("text_secondary", theme_mode=theme_mode), theme_mode=theme_mode))
+        self._down_btn.setIcon(get_icon("fa5s.arrow-down", color=get_theme_color("text_secondary", theme_mode=theme_mode), theme_mode=theme_mode))
+        self._gui_btn.setIcon(get_icon("fa5s.window-restore", theme_mode=theme_mode))
 
 
 class VST3Panel(QWidget):
@@ -248,7 +250,7 @@ class VST3Panel(QWidget):
         title_box = QVBoxLayout()
         title_box.setSpacing(2)
         h_title = QLabel("VST3 Plugin Rack")
-        h_title.setStyleSheet("font-size: 16px; font-weight: 800; color: #e6edf3; letter-spacing: 1px;")
+        h_title.setObjectName("PageTitle")
         title_box.addWidget(h_title)
         title_row.addLayout(title_box)
 
@@ -294,7 +296,7 @@ class VST3Panel(QWidget):
         # Scan System Button
         self._scan_btn = QPushButton("  Scan System")
         self._scan_btn.setObjectName("SettingsButton")
-        self._scan_btn.setIcon(qta.icon("fa5s.search", color="#e6edf3"))
+        self._scan_btn.setIcon(get_icon("fa5s.search"))
         self._scan_btn.setIconSize(QSize(13, 13))
         self._scan_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self._scan_btn.setAccessibleName("Scan system")
@@ -304,7 +306,7 @@ class VST3Panel(QWidget):
         # Open VST3 Storage Folder Button
         self._folder_btn = QPushButton("  Open Folder")
         self._folder_btn.setObjectName("SettingsButton")
-        self._folder_btn.setIcon(qta.icon("fa5s.folder", color="#e6edf3"))
+        self._folder_btn.setIcon(get_icon("fa5s.folder"))
         self._folder_btn.setIconSize(QSize(13, 13))
         self._folder_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self._folder_btn.setAccessibleName("Open folder")
@@ -316,7 +318,7 @@ class VST3Panel(QWidget):
         # Clear Rack Button
         self._clear_btn = QPushButton("  Clear Rack")
         self._clear_btn.setObjectName("SettingsButton")
-        self._clear_btn.setIcon(qta.icon("fa5s.trash-alt", color="#8b949e"))
+        self._clear_btn.setIcon(get_icon("fa5s.trash-alt", color=get_theme_color("text_secondary")))
         self._clear_btn.setIconSize(QSize(12, 12))
         self._clear_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self._clear_btn.setAccessibleName("Clear rack")
@@ -342,26 +344,23 @@ class VST3Panel(QWidget):
         # Empty State Widget
         self._empty_widget = QFrame()
         self._empty_widget.setObjectName("VST3EmptyFrame")
-        self._empty_widget.setStyleSheet(
-            "background-color: #161b22; border: 1px dashed #30363d; border-radius: 8px; padding: 36px;"
-        )
         empty_lay = QVBoxLayout(self._empty_widget)
         empty_lay.setAlignment(Qt.AlignmentFlag.AlignCenter)
         empty_lay.setSpacing(8)
 
-        empty_icon = QLabel()
-        empty_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        empty_icon.setPixmap(qta.icon("fa5s.plug", color="#484f58").pixmap(32, 32))
-        empty_lay.addWidget(empty_icon)
+        self._empty_icon = QLabel()
+        self._empty_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._empty_icon.setPixmap(get_icon("fa5s.plug", color=get_theme_color("text_muted")).pixmap(32, 32))
+        empty_lay.addWidget(self._empty_icon)
 
         empty_txt = QLabel("No VST3 plugins active in rack")
+        empty_txt.setObjectName("VST3EmptyText")
         empty_txt.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        empty_txt.setStyleSheet("font-size: 14px; font-weight: 700; color: #8b949e;")
         empty_lay.addWidget(empty_txt)
 
         empty_desc = QLabel("Click '+ Add VST3 Plugin' or 'Scan System' to load 64-bit audio effect plugins.")
+        empty_desc.setObjectName("VST3EmptyDesc")
         empty_desc.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        empty_desc.setStyleSheet("font-size: 12px; color: #484f58;")
         empty_lay.addWidget(empty_desc)
 
         self._rack_lay.addWidget(self._empty_widget)
@@ -446,7 +445,6 @@ class VST3Panel(QWidget):
             return
 
         menu = QMenu(self)
-        menu.setStyleSheet("QMenu { background-color: #161b22; color: #e6edf3; border: 1px solid #30363d; }")
 
         for p in found:
             act = menu.addAction(p.stem)
@@ -488,3 +486,14 @@ class VST3Panel(QWidget):
         for idx, it in enumerate(items):
             card = VST3RackCard(it, idx, total, self._manager, parent=self._rack_container)
             self._cards_layout.addWidget(card)
+
+    def update_theme(self, theme_mode: str | None = None) -> None:
+        """Refresh VST3 panel icons for the active theme."""
+        self._scan_btn.setIcon(get_icon("fa5s.search", theme_mode=theme_mode))
+        self._folder_btn.setIcon(get_icon("fa5s.folder", theme_mode=theme_mode))
+        self._clear_btn.setIcon(get_icon("fa5s.trash-alt", color=get_theme_color("text_secondary", theme_mode=theme_mode), theme_mode=theme_mode))
+        self._empty_icon.setPixmap(get_icon("fa5s.plug", color=get_theme_color("text_muted", theme_mode=theme_mode), theme_mode=theme_mode).pixmap(32, 32))
+        for i in range(self._cards_layout.count()):
+            child = self._cards_layout.itemAt(i)
+            if child and child.widget() and hasattr(child.widget(), "update_theme"):
+                child.widget().update_theme(theme_mode)

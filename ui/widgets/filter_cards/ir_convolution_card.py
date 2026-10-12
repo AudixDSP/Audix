@@ -27,6 +27,7 @@ from dsp.filters.ir_convolution import (
 )
 from ui.accessibility import install_combo_navigation_filter
 from ui.config_bridge import ConfigBridge
+from ui.theme import get_icon, get_theme_color
 from ui.widgets.base_filter_card import BaseFilterCard
 
 
@@ -57,7 +58,7 @@ class IRConvolutionCard(BaseFilterCard):
         profile_row.setSpacing(8)
 
         self._profile_label = QLabel("Profile:")
-        self._profile_label.setStyleSheet("color: #8b949e; font-size: 12px; font-weight: 600;")
+        self._profile_label.setObjectName("CardFieldLabel")
         self._profile_label.setFixedWidth(52)
         profile_row.addWidget(self._profile_label)
 
@@ -70,7 +71,7 @@ class IRConvolutionCard(BaseFilterCard):
 
         self._manage_btn = QPushButton(" Manage IRC", self._body)
         self._manage_btn.setObjectName("SettingsButton")
-        self._manage_btn.setIcon(qta.icon("fa5s.cog", color="#8b949e"))
+        self._manage_btn.setIcon(get_icon("fa5s.cog", color=get_theme_color("text_muted")))
         self._manage_btn.setIconSize(QSize(13, 13))
         self._manage_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self._manage_btn.setAccessibleName("Manage IRC")
@@ -79,7 +80,7 @@ class IRConvolutionCard(BaseFilterCard):
         self._body_layout.addLayout(profile_row)
 
         self._status_label = QLabel(self._body)
-        self._status_label.setStyleSheet("color: #8b949e; font-size: 11px;")
+        self._status_label.setObjectName("CardStatusLabel")
         self._status_label.setVisible(False)
         self._body_layout.addWidget(self._status_label)
 
@@ -172,7 +173,7 @@ class IRConvolutionCard(BaseFilterCard):
 
         if not current_file:
             self._status_label.setText("No IR profile selected (bypassed)")
-            self._status_label.setStyleSheet("color: #8b949e; font-size: 11px;")
+            self._status_label.setStyleSheet("")
             self._status_label.setVisible(True)
             self._profile_combo.setToolTip("No impulse response selected")
             return
@@ -250,3 +251,10 @@ class IRConvolutionCard(BaseFilterCard):
         self.load_initial_state()
         ir_file = str(self._bridge.get("dsp", "ir_convolution", "ir_file", default="") or "")
         self._populate_profiles(current_file=ir_file)
+
+    def update_theme(self, theme_mode: str | None = None) -> None:
+        """Update icons and styling on theme change."""
+        if hasattr(self, "_manage_btn"):
+            muted_col = get_theme_color("text_muted", theme_mode=theme_mode)
+            self._manage_btn.setIcon(get_icon("fa5s.cog", color=muted_col, theme_mode=theme_mode))
+

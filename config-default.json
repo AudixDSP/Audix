@@ -72,7 +72,7 @@
   "ui": {
     "clear_screen": true,
     "theme": "auto",
-    "close_to_tray": true,
+    "close_to_tray": false,
     "start_minimized_to_tray": false,
     "mute_hotkey": "ctrl+shift+alt+m",
     "notifications": {

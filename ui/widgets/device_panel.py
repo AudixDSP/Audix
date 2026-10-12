@@ -23,6 +23,7 @@ from PyQt6.QtWidgets import (
 from core.device_mgr import AudioDeviceManager
 from ui.accessibility import exec_modal_with_dimmer, install_combo_navigation_filter
 from ui.config_bridge import ConfigBridge
+from ui.theme import get_icon
 from ui.widgets.param_slider import ParamSlider
 from ui.widgets.preset_dialog import PresetManagerDialog
 from ui.widgets.toggle_switch import ToggleSwitch
@@ -58,13 +59,12 @@ class AudioDevicesCard(QFrame):
         header_row.setContentsMargins(0, 0, 0, 0)
         header_row.setSpacing(8)
 
-        icon_lbl = QLabel()
-        icon_lbl.setPixmap(qta.icon("fa5s.microphone", color="#e6edf3").pixmap(QSize(14, 14)))
-        header_row.addWidget(icon_lbl)
+        self._icon_lbl = QLabel()
+        self._icon_lbl.setPixmap(get_icon("fa5s.microphone").pixmap(QSize(14, 14)))
+        header_row.addWidget(self._icon_lbl)
 
         title_lbl = QLabel("AUDIO DEVICES")
         title_lbl.setObjectName("FilterTitle")
-        title_lbl.setStyleSheet("font-size: 13px; font-weight: 700; letter-spacing: 1px;")
         header_row.addWidget(title_lbl)
         header_row.addStretch()
         card_lay.addLayout(header_row)
@@ -239,6 +239,10 @@ class AudioDevicesCard(QFrame):
     def selected_output_device(self) -> int | None:
         return self._out_combo.currentData()
 
+    def update_theme(self, theme_mode: str | None = None) -> None:
+        """Refresh icons for the active theme."""
+        self._icon_lbl.setPixmap(get_icon("fa5s.microphone", theme_mode=theme_mode).pixmap(QSize(14, 14)))
+
 
 class ControlsAndPresetsCard(QFrame):
     """Right column card containing Preset Combobox, Edit Modal button, Force Mono, and Sidetone."""
@@ -263,13 +267,12 @@ class ControlsAndPresetsCard(QFrame):
         header_row.setContentsMargins(0, 0, 0, 0)
         header_row.setSpacing(8)
 
-        icon_lbl = QLabel()
-        icon_lbl.setPixmap(qta.icon("fa5s.sliders-h", color="#e6edf3").pixmap(QSize(14, 14)))
-        header_row.addWidget(icon_lbl)
+        self._icon_lbl = QLabel()
+        self._icon_lbl.setPixmap(get_icon("fa5s.sliders-h").pixmap(QSize(14, 14)))
+        header_row.addWidget(self._icon_lbl)
 
         title_lbl = QLabel("PRESETS & ROUTING")
         title_lbl.setObjectName("FilterTitle")
-        title_lbl.setStyleSheet("font-size: 13px; font-weight: 700; letter-spacing: 1px;")
         header_row.addWidget(title_lbl)
         header_row.addStretch()
         card_lay.addLayout(header_row)
@@ -293,7 +296,7 @@ class ControlsAndPresetsCard(QFrame):
 
         self._edit_btn = QPushButton(" Edit")
         self._edit_btn.setObjectName("PresetEditButton")
-        self._edit_btn.setIcon(qta.icon("fa5s.edit", color="#e6edf3"))
+        self._edit_btn.setIcon(get_icon("fa5s.edit"))
         self._edit_btn.setIconSize(QSize(13, 13))
         self._edit_btn.setAccessibleName("Manage Presets")
         self._edit_btn.clicked.connect(self._on_edit_presets_clicked)
@@ -311,7 +314,7 @@ class ControlsAndPresetsCard(QFrame):
         mono_lbl.setObjectName("DeviceLabel")
         mono_col.addWidget(mono_lbl)
         mono_sub = QLabel("Mix to mono")
-        mono_sub.setStyleSheet("color: #8b949e; font-size: 11px;")
+        mono_sub.setObjectName("DeviceSubLabel")
         mono_col.addWidget(mono_sub)
         mono_row.addLayout(mono_col)
         mono_row.addStretch()
@@ -333,7 +336,7 @@ class ControlsAndPresetsCard(QFrame):
         st_lbl.setObjectName("DeviceLabel")
         st_col.addWidget(st_lbl)
         st_sub = QLabel("Direct mic monitoring")
-        st_sub.setStyleSheet("color: #8b949e; font-size: 11px;")
+        st_sub.setObjectName("DeviceSubLabel")
         st_col.addWidget(st_sub)
         st_row.addLayout(st_col)
         st_row.addStretch()
@@ -419,6 +422,11 @@ class ControlsAndPresetsCard(QFrame):
                 pass
             self._populate_presets()
 
+    def update_theme(self, theme_mode: str | None = None) -> None:
+        """Refresh icons for the active theme."""
+        self._icon_lbl.setPixmap(get_icon("fa5s.sliders-h", theme_mode=theme_mode).pixmap(QSize(14, 14)))
+        self._edit_btn.setIcon(get_icon("fa5s.edit", theme_mode=theme_mode))
+
 
 class DeviceSettingsPanel(QWidget):
     """Container grouping AudioDevicesCard (Left) and ControlsAndPresetsCard (Right) side-by-side."""
@@ -452,3 +460,8 @@ class DeviceSettingsPanel(QWidget):
 
     def selected_output(self) -> int | None:
         return self.device_card.selected_output_device()
+
+    def update_theme(self, theme_mode: str | None = None) -> None:
+        """Propagate theme update to both child cards."""
+        self.device_card.update_theme(theme_mode)
+        self.controls_card.update_theme(theme_mode)

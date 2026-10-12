@@ -40,6 +40,7 @@ from dsp.filters.ir_convolution import (
 )
 
 from ui.config_bridge import ConfigBridge
+from ui.theme import get_icon, get_theme_color
 
 
 class IRManagerDialog(QDialog):
@@ -71,7 +72,7 @@ class IRManagerDialog(QDialog):
         header_row.addWidget(icon_lbl)
 
         title_lbl = QLabel("IRC Profiles")
-        title_lbl.setStyleSheet("font-size: 15px; font-weight: 700; color: #e6edf3;")
+        title_lbl.setObjectName("PageTitle")
         header_row.addWidget(title_lbl)
         header_row.addStretch()
 
@@ -103,14 +104,14 @@ class IRManagerDialog(QDialog):
 
         self._import_btn = QPushButton(" Import")
         self._import_btn.setObjectName("SettingsButton")
-        self._import_btn.setIcon(qta.icon("fa5s.plus", color="#e6edf3"))
+        self._import_btn.setIcon(get_icon("fa5s.plus"))
         self._import_btn.setIconSize(QSize(13, 13))
         self._import_btn.clicked.connect(self._on_import_clicked)
         btn_col.addWidget(self._import_btn)
 
         self._rename_btn = QPushButton(" Rename")
         self._rename_btn.setObjectName("SettingsButton")
-        self._rename_btn.setIcon(qta.icon("fa5s.edit", color="#e6edf3"))
+        self._rename_btn.setIcon(get_icon("fa5s.edit"))
         self._rename_btn.setIconSize(QSize(13, 13))
         self._rename_btn.clicked.connect(self._on_rename_clicked)
         btn_col.addWidget(self._rename_btn)
@@ -162,9 +163,9 @@ class IRManagerDialog(QDialog):
             if is_active:
                 item.setIcon(qta.icon("fa5s.check-circle", color="#2ea043"))
             elif not user_owned:
-                item.setIcon(qta.icon("fa5s.lock", color="#8b949e"))
+                item.setIcon(get_icon("fa5s.lock", color=get_theme_color("text_muted")))
             else:
-                item.setIcon(qta.icon("fa5s.file-audio", color="#8b949e"))
+                item.setIcon(get_icon("fa5s.file-audio", color=get_theme_color("text_muted")))
             self._ir_list.addItem(item)
 
             if current_sel_name and (fname == current_sel_name or stem == current_sel_name):
@@ -331,3 +332,12 @@ class IRManagerDialog(QDialog):
             self._bridge.set("dsp.ir_convolution.ir_file", "")
 
         self._populate_list()
+
+    def update_theme(self, theme_mode: str | None = None) -> None:
+        """Update icons and items on theme switch."""
+        if hasattr(self, "_import_btn"):
+            self._import_btn.setIcon(get_icon("fa5s.plus", theme_mode=theme_mode))
+        if hasattr(self, "_rename_btn"):
+            self._rename_btn.setIcon(get_icon("fa5s.edit", theme_mode=theme_mode))
+        self._populate_list()
+

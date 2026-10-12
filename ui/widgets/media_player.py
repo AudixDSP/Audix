@@ -26,6 +26,7 @@ from PyQt6.QtWidgets import (
 from core.background_audio import BackgroundAudioController, RepeatMode
 from ui.accessibility import block_wheel_scroll
 from ui.config_bridge import ConfigBridge
+from ui.theme import get_icon, get_theme_color
 from ui.widgets.param_slider import ParamSlider
 from ui.widgets.toggle_switch import ToggleSwitch
 
@@ -150,11 +151,11 @@ class MediaPlayerPanel(QWidget):
         title_col = QVBoxLayout()
         title_col.setSpacing(2)
         title_lbl = QLabel("Media Player")
-        title_lbl.setStyleSheet("font-size: 18px; font-weight: 800; color: #e6edf3;")
+        title_lbl.setObjectName("PageTitle")
         title_col.addWidget(title_lbl)
 
         desc_lbl = QLabel("Mix background music & sound effects into your mic stream")
-        desc_lbl.setStyleSheet("color: #8b949e; font-size: 12px;")
+        desc_lbl.setObjectName("PageSubtitle")
         title_col.addWidget(desc_lbl)
         header_row.addLayout(title_col)
         header_row.addStretch()
@@ -167,7 +168,7 @@ class MediaPlayerPanel(QWidget):
 
         self._add_files_btn = QPushButton(" Add Audio Files...")
         self._add_files_btn.setObjectName("SettingsButton")
-        self._add_files_btn.setIcon(qta.icon("fa5s.folder-open", color="#e6edf3"))
+        self._add_files_btn.setIcon(get_icon("fa5s.folder-open"))
         self._add_files_btn.setIconSize(QSize(13, 13))
         self._add_files_btn.setAccessibleName("Add Audio Files to Playlist")
         self._add_files_btn.clicked.connect(self._on_add_files)
@@ -175,7 +176,7 @@ class MediaPlayerPanel(QWidget):
 
         self._remove_btn = QPushButton(" Remove")
         self._remove_btn.setObjectName("SettingsButton")
-        self._remove_btn.setIcon(qta.icon("fa5s.trash-alt", color="#e6edf3"))
+        self._remove_btn.setIcon(get_icon("fa5s.trash-alt"))
         self._remove_btn.setIconSize(QSize(13, 13))
         self._remove_btn.setAccessibleName("Remove Selected Audio File")
         self._remove_btn.clicked.connect(self._on_remove_selected)
@@ -183,7 +184,7 @@ class MediaPlayerPanel(QWidget):
 
         self._move_up_btn = QPushButton(" Move Up")
         self._move_up_btn.setObjectName("SettingsButton")
-        self._move_up_btn.setIcon(qta.icon("fa5s.arrow-up", color="#e6edf3"))
+        self._move_up_btn.setIcon(get_icon("fa5s.arrow-up"))
         self._move_up_btn.setIconSize(QSize(13, 13))
         self._move_up_btn.setAccessibleName("Move Selected Track Up")
         self._move_up_btn.clicked.connect(self._on_move_up)
@@ -191,7 +192,7 @@ class MediaPlayerPanel(QWidget):
 
         self._move_down_btn = QPushButton(" Move Down")
         self._move_down_btn.setObjectName("SettingsButton")
-        self._move_down_btn.setIcon(qta.icon("fa5s.arrow-down", color="#e6edf3"))
+        self._move_down_btn.setIcon(get_icon("fa5s.arrow-down"))
         self._move_down_btn.setIconSize(QSize(13, 13))
         self._move_down_btn.setAccessibleName("Move Selected Track Down")
         self._move_down_btn.clicked.connect(self._on_move_down)
@@ -201,7 +202,7 @@ class MediaPlayerPanel(QWidget):
 
         self._clear_btn = QPushButton(" Clear Playlist")
         self._clear_btn.setObjectName("SettingsButton")
-        self._clear_btn.setIcon(qta.icon("fa5s.times", color="#e6edf3"))
+        self._clear_btn.setIcon(get_icon("fa5s.times"))
         self._clear_btn.setIconSize(QSize(13, 13))
         self._clear_btn.setAccessibleName("Clear Entire Playlist")
         self._clear_btn.clicked.connect(self._controller.clear_playlist)
@@ -238,17 +239,16 @@ class MediaPlayerPanel(QWidget):
 
         self._track_title = QLabel("No track selected")
         self._track_title.setObjectName("FilterTitle")
-        self._track_title.setStyleSheet("font-size: 14px; font-weight: 700;")
         track_info_col.addWidget(self._track_title)
 
         self._track_meta = QLabel("Add audio files to playlist")
-        self._track_meta.setStyleSheet("color: #8b949e; font-size: 11px;")
+        self._track_meta.setObjectName("TrackMetaLabel")
         track_info_col.addWidget(self._track_meta)
         info_row.addLayout(track_info_col)
         info_row.addStretch()
 
         self._track_count_lbl = QLabel("0 tracks")
-        self._track_count_lbl.setStyleSheet("color: #8b949e; font-size: 12px; font-weight: 600;")
+        self._track_count_lbl.setObjectName("TrackCountLabel")
         info_row.addWidget(self._track_count_lbl)
         card_layout.addLayout(info_row)
 
@@ -257,7 +257,7 @@ class MediaPlayerPanel(QWidget):
         seek_row.setSpacing(10)
 
         self._time_elapsed_lbl = QLabel("00:00")
-        self._time_elapsed_lbl.setStyleSheet("color: #8b949e; font-size: 11px; font-weight: 600; min-width: 36px;")
+        self._time_elapsed_lbl.setObjectName("TimeLabel")
         seek_row.addWidget(self._time_elapsed_lbl)
 
         self._seek_slider = QSlider(Qt.Orientation.Horizontal)
@@ -271,7 +271,7 @@ class MediaPlayerPanel(QWidget):
         seek_row.addWidget(self._seek_slider, stretch=1)
 
         self._time_total_lbl = QLabel("00:00")
-        self._time_total_lbl.setStyleSheet("color: #8b949e; font-size: 11px; font-weight: 600; min-width: 36px;")
+        self._time_total_lbl.setObjectName("TimeLabel")
         seek_row.addWidget(self._time_total_lbl)
         card_layout.addLayout(seek_row)
 
@@ -282,7 +282,7 @@ class MediaPlayerPanel(QWidget):
         # Repeat Button
         self._repeat_btn = QPushButton(" Off")
         self._repeat_btn.setObjectName("SettingsButton")
-        self._repeat_btn.setIcon(qta.icon("fa5s.redo", color="#e6edf3"))
+        self._repeat_btn.setIcon(get_icon("fa5s.redo"))
         self._repeat_btn.setIconSize(QSize(13, 13))
         self._repeat_btn.setAccessibleName("Toggle Repeat Mode")
         self._repeat_btn.clicked.connect(self._on_toggle_repeat)
@@ -291,7 +291,7 @@ class MediaPlayerPanel(QWidget):
         # Shuffle Button
         self._shuffle_btn = QPushButton(" Shuffle")
         self._shuffle_btn.setObjectName("SettingsButton")
-        self._shuffle_btn.setIcon(qta.icon("fa5s.random", color="#e6edf3"))
+        self._shuffle_btn.setIcon(get_icon("fa5s.random"))
         self._shuffle_btn.setIconSize(QSize(13, 13))
         self._shuffle_btn.setAccessibleName("Toggle Shuffle Mode")
         self._shuffle_btn.clicked.connect(self._on_toggle_shuffle)
@@ -302,7 +302,7 @@ class MediaPlayerPanel(QWidget):
         # Previous Track
         self._prev_btn = QPushButton()
         self._prev_btn.setObjectName("SettingsButton")
-        self._prev_btn.setIcon(qta.icon("fa5s.step-backward", color="#e6edf3"))
+        self._prev_btn.setIcon(get_icon("fa5s.step-backward"))
         self._prev_btn.setIconSize(QSize(13, 13))
         self._prev_btn.setMinimumSize(36, 34)
         self._prev_btn.setAccessibleName("Previous Track")
@@ -322,7 +322,7 @@ class MediaPlayerPanel(QWidget):
         # Next Track
         self._next_btn = QPushButton()
         self._next_btn.setObjectName("SettingsButton")
-        self._next_btn.setIcon(qta.icon("fa5s.step-forward", color="#e6edf3"))
+        self._next_btn.setIcon(get_icon("fa5s.step-forward"))
         self._next_btn.setIconSize(QSize(13, 13))
         self._next_btn.setMinimumSize(36, 34)
         self._next_btn.setAccessibleName("Next Track")
@@ -341,7 +341,7 @@ class MediaPlayerPanel(QWidget):
         mix_header = QHBoxLayout()
         mix_header.setSpacing(6)
         mix_lbl = QLabel("STREAM MIX")
-        mix_lbl.setStyleSheet("color: #8b949e; font-size: 11px; font-weight: 700; letter-spacing: 0.5px;")
+        mix_lbl.setObjectName("SectionHeaderLabel")
         mix_header.addWidget(mix_lbl)
         mix_header.addStretch()
         mix_col.addLayout(mix_header)
@@ -370,7 +370,7 @@ class MediaPlayerPanel(QWidget):
         mon_header = QHBoxLayout()
         mon_header.setSpacing(8)
         mon_lbl = QLabel("LOCAL MONITOR")
-        mon_lbl.setStyleSheet("color: #8b949e; font-size: 11px; font-weight: 700; letter-spacing: 0.5px;")
+        mon_lbl.setObjectName("SectionHeaderLabel")
         mon_header.addWidget(mon_lbl)
         mon_header.addStretch()
 
@@ -409,7 +409,7 @@ class MediaPlayerPanel(QWidget):
         # Divider line
         divider = QFrame()
         divider.setFrameShape(QFrame.Shape.HLine)
-        divider.setStyleSheet("color: #21262d; background-color: #21262d; max-height: 1px;")
+        divider.setObjectName("SectionDivider")
         card_layout.addWidget(divider)
 
         # Auto-Ducking Row
@@ -419,7 +419,7 @@ class MediaPlayerPanel(QWidget):
         duck_header = QHBoxLayout()
         duck_header.setSpacing(8)
         duck_lbl = QLabel("AUTO-DUCKING")
-        duck_lbl.setStyleSheet("color: #8b949e; font-size: 11px; font-weight: 700; letter-spacing: 0.5px;")
+        duck_lbl.setObjectName("SectionHeaderLabel")
         duck_header.addWidget(duck_lbl)
 
         is_duck_enabled = bool(self._bridge.get("background_audio", "ducking", "enabled", default=False))
@@ -582,7 +582,7 @@ class MediaPlayerPanel(QWidget):
                     status_item.setIcon(qta.icon("fa5s.play", color="#2ea043"))
                     status_item.setText("")
                 elif r == curr_idx and status["is_paused"]:
-                    status_item.setIcon(qta.icon("fa5s.pause", color="#8b949e"))
+                    status_item.setIcon(qta.icon("fa5s.pause", color=get_theme_color("text_secondary")))
                     status_item.setText("")
                 else:
                     status_item.setIcon(QIcon())
@@ -699,3 +699,15 @@ class MediaPlayerPanel(QWidget):
                         self._controller.set_ducking_attenuation(d_atten)
             except (KeyError, TypeError):
                 pass
+
+    def update_theme(self, theme_mode: str | None = None) -> None:
+        """Refresh media player icons for active theme."""
+        self._add_files_btn.setIcon(get_icon("fa5s.folder-open", theme_mode=theme_mode))
+        self._remove_btn.setIcon(get_icon("fa5s.trash-alt", theme_mode=theme_mode))
+        self._move_up_btn.setIcon(get_icon("fa5s.arrow-up", theme_mode=theme_mode))
+        self._move_down_btn.setIcon(get_icon("fa5s.arrow-down", theme_mode=theme_mode))
+        self._clear_btn.setIcon(get_icon("fa5s.times", theme_mode=theme_mode))
+        self._repeat_btn.setIcon(get_icon("fa5s.redo", theme_mode=theme_mode))
+        self._shuffle_btn.setIcon(get_icon("fa5s.random", theme_mode=theme_mode))
+        self._prev_btn.setIcon(get_icon("fa5s.step-backward", theme_mode=theme_mode))
+        self._next_btn.setIcon(get_icon("fa5s.step-forward", theme_mode=theme_mode))

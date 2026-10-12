@@ -110,3 +110,11 @@ class DSPCore(QScrollArea):
         if self._device_settings is not None:
             self._device_settings.refresh_devices()
 
+    def update_theme(self, theme_mode: str | None = None) -> None:
+        """Propagate theme update to device settings and child cards."""
+        if self._device_settings is not None:
+            self._device_settings.update_theme(theme_mode)
+        for card in self._cards:
+            if hasattr(card, "update_theme"):
+                card.update_theme(theme_mode)
+

@@ -36,7 +36,7 @@ class RNNoiseCard(BaseFilterCard):
         # ── VAD Voice Gate Sub-Controls inside body ──
         vad_row = QHBoxLayout()
         vad_label = QLabel("VAD Voice Gate")
-        vad_label.setStyleSheet("color: #8b949e; font-size: 12px; font-weight: bold;")
+        vad_label.setObjectName("CardSubSectionTitle")
         vad_row.addWidget(vad_label)
         vad_row.addStretch()
 

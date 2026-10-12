@@ -76,7 +76,10 @@ class RotatingChevron(QWidget):
         painter.translate(8.0, 8.0)
         painter.rotate(self._angle)
 
-        pen = QPen(self._color, 1.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+        col = self.palette().color(self.foregroundRole())
+        if not col.isValid() or col.alpha() == 0:
+            col = self._color
+        pen = QPen(col, 1.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
         painter.setPen(pen)
 
         path = QPainterPath()
