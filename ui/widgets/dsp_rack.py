@@ -10,6 +10,7 @@ from ui.widgets.device_panel import DeviceSettingsPanel
 from ui.widgets.filter_cards import (
     AGCCard,
     CompressorCard,
+    DeepFilterCard,
     DeEsserCard,
     HighPassCard,
     IRConvolutionCard,
@@ -36,6 +37,7 @@ class DSPCore(QScrollArea):
         TransientRemovalCard,
         NoiseGateCard,
         RNNoiseCard,
+        DeepFilterCard,
         IRConvolutionCard,
         VST3HostCard,
         DeEsserCard,

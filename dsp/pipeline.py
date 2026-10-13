@@ -8,6 +8,7 @@ from dsp.filters import (
     AutoGainControl,
     Compressor,
     DeEsser,
+    DeepFilterNet,
     HighPassFilter,
     IRConvolutionFilter,
     SmartNoiseGate,
@@ -34,10 +35,11 @@ class DSPPipeline:
         frame_samples: int,
         config,
         rnnoise: BaseFilter,
+        deepfilter: BaseFilter | None = None,
         vst3_filter: BaseFilter | None = None,
         ir_filter: BaseFilter | None = None,
     ) -> "DSPPipeline":
-        """Create the fixed post-mixer chain; RNNoise stays in its existing slot."""
+        """Create the fixed post-mixer chain; RNNoise and DeepFilterNet share the noise-suppression slot."""
         def settings(name: str):
             return config.get("dsp", name) if config else {}
 
@@ -49,11 +51,22 @@ class DSPPipeline:
             vst3_settings = settings("vst3") if config else {}
             vst3_filter = VST3HostFilter(frame_samples, channels, sample_rate, vst3_settings)
 
+        if deepfilter is None:
+            df_cfg = settings("deepfilter") if config else {}
+            deepfilter = DeepFilterNet(
+                frame_samples,
+                enabled=bool(config.get("dsp", "deepfilter_enabled")) if config else False,
+                model_name=str(df_cfg.get("model_name", "DeepFilterNet3-LL")),
+                atten_lim_db=float(df_cfg.get("atten_lim_db", 100.0)),
+                post_filter_beta=float(df_cfg.get("post_filter_beta", 0.0)),
+            )
+
         filters: list[BaseFilter] = [
             HighPassFilter(frame_samples, channels, sample_rate, settings("highpass")),
             TransientRemoval(frame_samples, channels, sample_rate, settings("transient_removal")),
             SmartNoiseGate(frame_samples, channels, sample_rate, settings("noise_gate")),
             rnnoise,
+            deepfilter,
             ir_filter,
             vst3_filter,
             DeEsser(frame_samples, channels, sample_rate, settings("deesser")),
@@ -65,6 +78,7 @@ class DSPPipeline:
             if hasattr(audio_filter, "warm_up"):
                 audio_filter.warm_up()
         return cls(filters, True, config.get("dsp", "vad_gate_enabled"), config.get("dsp", "vad_threshold"))
+
 
     def configure(self, path: str, value) -> None:
         if path == "":
