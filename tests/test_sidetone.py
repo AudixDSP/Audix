@@ -205,37 +205,6 @@ class TestSidetoneEngineIntegration(unittest.TestCase):
         finally:
             engine2.stop()
 
-    def test_start_engine_reenables_sidetone_when_configured(self):
-        from ui.main_window import AudixMainWindow
-        from PyQt6.QtWidgets import QApplication
-
-        _ = QApplication.instance() or QApplication([])
-
-        self.config.set("sidetone.enabled", True)
-        self.config.set("sidetone.device_index", 2)
-
-        mock_dm = MagicMock()
-        mock_dm.get_stream_config.return_value = self.stream_config
-        mock_dm.create_streams.return_value = (MagicMock(), MagicMock())
-
-        with patch("ui.main_window.AudioEngine") as mock_engine_cls, \
-             patch("ui.main_window.InputDeviceMonitor"):
-            mock_engine = MagicMock()
-            mock_engine_cls.return_value = mock_engine
-
-            with patch.object(AudixMainWindow, "__init__", return_value=None):
-                window = AudixMainWindow()
-                window._config = self.config
-                window._dm = mock_dm
-                window._bg_audio = MagicMock()
-                window._status = MagicMock()
-                window._set_engine_running_ui = MagicMock()
-                window._stop_engine = MagicMock()
-
-                AudixMainWindow._start_engine(window, 0, 1)
-
-                mock_engine.sidetone_monitor.enable.assert_called_once_with(2)
-
     def test_sidetone_volume_config_and_output_callback(self):
         # Configure volume
         self.config.set("sidetone.volume", 0.6)

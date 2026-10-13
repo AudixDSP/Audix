@@ -56,6 +56,8 @@ class SoftLimiter(PreallocatedFrameFilter):
         self.sample_rate = sample_rate
         self._gain = np.ones(channels, dtype=np.float32)
         self._params = _create_limiter_params(settings["enabled"], settings["threshold"], settings["release_ms"], sample_rate)
+        if self.enabled:
+            self.trigger_prepare()
 
     @property
     def enabled(self) -> bool:
@@ -84,11 +86,14 @@ class SoftLimiter(PreallocatedFrameFilter):
 
         new_params = _create_limiter_params(enabled, threshold, release_ms, self.sample_rate)
         if new_params.enabled != params.enabled:
-            self.reset()
+            if new_params.enabled:
+                self._reset_pending = True
+        if new_params.enabled and not self.is_ready:
+            self.trigger_prepare()
         self._params = new_params
 
-    def warm_up(self) -> None:
-        """Warm up Numba JIT kernel ahead of time with zeroed buffers."""
+    def _prepare(self) -> None:
+        """Compile Numba JIT kernel ahead of time with zeroed buffers."""
         dummy = np.zeros((self.frame_samples, self.channels), dtype=np.float32)
         _limiter_frame(
             dummy,
@@ -100,9 +105,12 @@ class SoftLimiter(PreallocatedFrameFilter):
         self.reset()
 
     def process(self, frame, far_end_ref=None):
+        if self._reset_pending and self.is_ready:
+            self._reset_pending = False
+            self.reset()
         params = self._params
         matrix, mono = self._matrix(frame)
-        if not params.enabled:
+        if not params.enabled or not self.is_ready:
             np.copyto(self._output, matrix)
             return self._result(mono, sanitize=False), 0.0
         _limiter_frame(

@@ -30,6 +30,7 @@ class TestDSPFilterStateLifecycle(unittest.TestCase):
             "noise_gate_floor_db": -80.0,
         }
         agc = AutoGainControl(480, 1, 48000, settings)
+        agc.wait_until_ready()
         loud = np.ones((480, 1), dtype=np.float32) * 0.9
         for _ in range(5):
             agc.process(loud)
@@ -37,12 +38,16 @@ class TestDSPFilterStateLifecycle(unittest.TestCase):
         self.assertGreater(agc._rms_squared[0], 0.0)
 
         agc.configure("dsp.agc.enabled", False)
-        self.assertEqual(agc._gain[0], 1.0)
-        self.assertEqual(agc._rms_squared[0], 0.0)
+        self.assertFalse(agc._reset_pending)
 
         agc._gain.fill(0.2)
         agc._rms_squared.fill(0.5)
         agc.configure("dsp.agc.enabled", True)
+        self.assertTrue(agc._reset_pending)
+
+        silent = np.zeros((480, 1), dtype=np.float32)
+        agc.process(silent)
+        self.assertFalse(agc._reset_pending)
         self.assertEqual(agc._gain[0], 1.0)
         self.assertEqual(agc._rms_squared[0], 0.0)
 
@@ -58,23 +63,44 @@ class TestDSPFilterStateLifecycle(unittest.TestCase):
             "rms_window_ms": 10.0,
         }
         comp = Compressor(480, 1, 48000, settings)
+        comp.wait_until_ready()
         loud = np.ones((480, 1), dtype=np.float32) * 0.9
         for _ in range(5):
             comp.process(loud)
         self.assertNotEqual(comp._gain[0], 1.0)
 
         comp.configure("dsp.compressor.enabled", False)
+        self.assertFalse(comp._reset_pending)
+
+        comp._gain.fill(0.2)
+        comp._rms_squared.fill(0.5)
+        comp.configure("dsp.compressor.enabled", True)
+        self.assertTrue(comp._reset_pending)
+
+        silent = np.zeros((480, 1), dtype=np.float32)
+        comp.process(silent)
+        self.assertFalse(comp._reset_pending)
         self.assertEqual(comp._gain[0], 1.0)
         self.assertEqual(comp._rms_squared[0], 0.0)
 
     def test_limiter_reset_on_toggle(self) -> None:
         settings = {"enabled": True, "threshold": 0.5, "release_ms": 20.0}
         lim = SoftLimiter(480, 1, 48000, settings)
+        lim.wait_until_ready()
         loud = np.ones((480, 1), dtype=np.float32) * 0.9
         lim.process(loud)
         self.assertLess(lim._gain[0], 1.0)
 
         lim.configure("dsp.limiter.enabled", False)
+        self.assertFalse(lim._reset_pending)
+
+        lim._gain.fill(0.5)
+        lim.configure("dsp.limiter.enabled", True)
+        self.assertTrue(lim._reset_pending)
+
+        silent = np.zeros((480, 1), dtype=np.float32)
+        lim.process(silent)
+        self.assertFalse(lim._reset_pending)
         self.assertEqual(lim._gain[0], 1.0)
 
     def test_noise_gate_reset_on_toggle(self) -> None:
@@ -87,11 +113,22 @@ class TestDSPFilterStateLifecycle(unittest.TestCase):
             "release_ms": 100.0,
         }
         gate = SmartNoiseGate(480, 1, 48000, settings)
+        gate.wait_until_ready()
         loud = np.ones((480, 1), dtype=np.float32) * 0.8
         gate.process(loud)
         self.assertGreater(gate._hold[0], 0)
 
         gate.configure("dsp.noise_gate.enabled", False)
+        self.assertFalse(gate._reset_pending)
+
+        gate._hold.fill(100)
+        gate._rms_squared.fill(0.5)
+        gate.configure("dsp.noise_gate.enabled", True)
+        self.assertTrue(gate._reset_pending)
+
+        silent = np.zeros((480, 1), dtype=np.float32)
+        gate.process(silent)
+        self.assertFalse(gate._reset_pending)
         self.assertEqual(gate._hold[0], 0)
         self.assertEqual(gate._rms_squared[0], 0.0)
         self.assertEqual(gate._gain[0], gate._params.floor_gain)
@@ -107,12 +144,21 @@ class TestDSPFilterStateLifecycle(unittest.TestCase):
             "release_ms": 50.0,
         }
         de = DeEsser(480, 1, 48000, settings)
+        de.wait_until_ready()
         de._z1.fill(0.5)
         de._z2.fill(0.3)
         de._band_power.fill(0.7)
         de._gain.fill(0.2)
 
         de.configure("dsp.deesser.enabled", False)
+        self.assertFalse(de._reset_pending)
+
+        de.configure("dsp.deesser.enabled", True)
+        self.assertTrue(de._reset_pending)
+
+        silent = np.zeros((480, 1), dtype=np.float32)
+        de.process(silent)
+        self.assertFalse(de._reset_pending)
         self.assertEqual(de._z1[0], 0.0)
         self.assertEqual(de._z2[0], 0.0)
         self.assertEqual(de._band_power[0], 0.0)
@@ -121,10 +167,19 @@ class TestDSPFilterStateLifecycle(unittest.TestCase):
     def test_highpass_reset_on_toggle(self) -> None:
         settings = {"enabled": True, "cutoff_hz": 80.0, "q": 0.707}
         hp = HighPassFilter(480, 1, 48000, settings)
+        hp.wait_until_ready()
         hp._z1.fill(0.5)
         hp._z2.fill(0.5)
 
         hp.configure("dsp.highpass.enabled", False)
+        self.assertFalse(hp._reset_pending)
+
+        hp.configure("dsp.highpass.enabled", True)
+        self.assertTrue(hp._reset_pending)
+
+        silent = np.zeros((480, 1), dtype=np.float32)
+        hp.process(silent)
+        self.assertFalse(hp._reset_pending)
         self.assertEqual(hp._z1[0], 0.0)
         self.assertEqual(hp._z2[0], 0.0)
 
@@ -138,19 +193,39 @@ class TestDSPFilterStateLifecycle(unittest.TestCase):
             "max_attenuation_db": 18.0,
         }
         tr = TransientRemoval(480, 1, 48000, settings)
+        tr.wait_until_ready()
         tr._gain.fill(0.3)
         tr._rms_squared.fill(0.8)
 
         tr.configure("dsp.transient_removal.enabled", False)
+        self.assertFalse(tr._reset_pending)
+
+        tr.configure("dsp.transient_removal.enabled", True)
+        self.assertTrue(tr._reset_pending)
+
+        silent = np.zeros((480, 1), dtype=np.float32)
+        tr.process(silent)
+        self.assertFalse(tr._reset_pending)
         self.assertEqual(tr._gain[0], 1.0)
         self.assertEqual(tr._rms_squared[0], 0.0)
 
+    def test_vst3_host_reset_on_toggle(self) -> None:
+        from dsp.filters.vst3_host import VST3HostFilter
+        host = VST3HostFilter(480, 1, 48000, {"enabled": False})
+        self.assertFalse(host._reset_pending)
+        host.configure("dsp.vst3.enabled", True)
+        self.assertTrue(host._reset_pending)
+        silent = np.zeros((480, 1), dtype=np.float32)
+        host.process(silent)
+        self.assertFalse(host._reset_pending)
+
     def test_rnnoise_reset_on_toggle(self) -> None:
         rnnoise = RNNoiseFilter(480, enabled=False)
-        rnnoise._loaded = True
+        rnnoise._is_ready = True
         rnnoise.reset = MagicMock()
 
         rnnoise.configure("dsp.rnnoise_enabled", True)
+        rnnoise.process(np.zeros((480,), dtype=np.float32))
         rnnoise.reset.assert_called_once()
 
 
@@ -197,16 +272,16 @@ class TestDSPJITWarmUp(unittest.TestCase):
             if hasattr(flt, "_z1"):
                 self.assertEqual(flt._z1[0], 0.0)
 
-    def test_pipeline_create_standard_calls_warm_up(self) -> None:
+    def test_pipeline_create_standard_initialization(self) -> None:
         config = ConfigManager.load()
         config.factory_reset()
         mock_rnnoise = MagicMock(spec=RNNoiseFilter)
         mock_rnnoise.reports_vad = True
         mock_rnnoise.enabled = False
 
-        with patch.object(AutoGainControl, "warm_up") as mock_warmup:
-            _ = DSPPipeline.create_standard(1, 48000, 480, config, mock_rnnoise)
-            mock_warmup.assert_called_once()
+        pipeline = DSPPipeline.create_standard(1, 48000, 480, config, mock_rnnoise)
+        self.assertIsNotNone(pipeline)
+        self.assertEqual(len(pipeline.filters), 11)
 
         config.close()
 

@@ -271,6 +271,14 @@ class AudioEngine:
                 # Signal the output callback to perform its part of the reset.
                 self._reset_output_requested.set()
             try:
+                # Live-edge catch-up guarantee (§4.3 / §5):
+                # If the input queue has accumulated backlog (e.g. from an OS spike, filter load, or GC pause),
+                # drop stale frames so the pipeline remains strictly locked to real-time live input (< 30ms latency).
+                while self.input_queue.size > 2:
+                    try:
+                        self.input_queue.get_nowait()
+                    except queue.Empty:
+                        break
                 chunk, chunk_rows = self.input_queue.get(timeout=self._worker_poll_timeout)
             except queue.Empty:
                 continue

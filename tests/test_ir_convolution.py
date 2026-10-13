@@ -1028,11 +1028,12 @@ class TestPipelineIRSlot(unittest.TestCase):
                 ir_idx = pipeline.filters.index(ir_filters[0])
                 vst_idx = pipeline.filters.index(vst_filters[0])
 
-                self.assertEqual(ir_idx, 4)
-                self.assertEqual(vst_idx, 5)
+                self.assertEqual(ir_idx, 5)
+                self.assertEqual(vst_idx, 6)
                 self.assertEqual(pipeline.filters[3], mock_rnnoise)
-                self.assertEqual(pipeline.filters[4], ir_filters[0])
-                self.assertEqual(pipeline.filters[5], vst_filters[0])
+                self.assertEqual(pipeline.filters[4].__class__.__name__, "DeepFilterNet")
+                self.assertEqual(pipeline.filters[5], ir_filters[0])
+                self.assertEqual(pipeline.filters[6], vst_filters[0])
             finally:
                 config.close()
 

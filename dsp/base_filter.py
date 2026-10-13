@@ -1,28 +1,83 @@
-"""Interface contract for canonical-frame DSP nodes."""
+"""Unified interface contract for canonical-frame DSP nodes."""
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+import threading
 from typing import Optional
 
 import numpy as np
 
 
 class BaseFilter(ABC):
-    """Transforms a 480-sample float32 frame, optionally using far-end audio."""
+    """Unified interface contract for all canonical-frame DSP nodes.
 
-    # Subclasses that produce voice-activity-detection probabilities
-    # should override this to True so the pipeline can evaluate the
-    # VAD gate without tight-coupling to a specific filter class.
+    Every filter in Audix shares this exact lifecycle:
+    - is_ready indicates if the filter is ready to process audio frames.
+      While False, process() passes frames through bit-exactly with zero delay and zero allocations.
+    - trigger_prepare() initiates non-blocking background preparation/compilation.
+    - wait_until_ready() allows synchronization in tests and pre-warming routines.
+    - warm_up() executes synchronous preparation, immediately marking the filter ready.
+    """
+
     reports_vad: bool = False
+    enabled: bool = False
+
+    def __init__(self) -> None:
+        self._is_ready: bool = False
+        self._is_preparing: bool = False
+        self._prep_lock = threading.Lock()
+        self._prep_thread: threading.Thread | None = None
+        self._reset_pending: bool = False
+
+    @property
+    def is_ready(self) -> bool:
+        """Return True if the filter is initialized and ready to process audio."""
+        return self._is_ready
+
+    def trigger_prepare(self) -> None:
+        """Trigger background preparation in a dedicated worker thread."""
+        with self._prep_lock:
+            if self._is_ready or self._is_preparing:
+                return
+            self._is_preparing = True
+
+        def _worker() -> None:
+            try:
+                self._prepare()
+                with self._prep_lock:
+                    self._is_ready = True
+            except Exception:
+                pass
+            finally:
+                with self._prep_lock:
+                    self._is_preparing = False
+
+        t = threading.Thread(target=_worker, name=f"{self.__class__.__name__}-prep", daemon=True)
+        self._prep_thread = t
+        t.start()
+
+    def wait_until_ready(self, timeout: float = 5.0) -> bool:
+        """Wait for background preparation to finish (for tests / synchronization)."""
+        t = getattr(self, "_prep_thread", None)
+        if t is not None and t.is_alive():
+            t.join(timeout=timeout)
+        return self._is_ready
+
+    def warm_up(self) -> None:
+        """Synchronously prepare resources, immediately marking the filter ready."""
+        self._prepare()
+        with self._prep_lock:
+            self._is_ready = True
+
+    def _prepare(self) -> None:
+        """Subclasses override this to perform compilation, model loading, etc."""
+        self._is_ready = True
 
     @abstractmethod
     def process(
         self, frame: np.ndarray, far_end_ref: Optional[np.ndarray] = None
     ) -> tuple[np.ndarray, float]:
         """Return the processed canonical frame and an optional activity metric."""
-
-    def __init__(self) -> None:
-        pass
 
     def reset(self) -> None:
         """Reset state accumulated between frames."""
@@ -32,9 +87,6 @@ class BaseFilter(ABC):
 
     def configure(self, path: str, value) -> None:
         """Apply a non-real-time parameter mutation."""
-
-    def warm_up(self) -> None:
-        """Warm up execution kernels if needed."""
 
 
 class PreallocatedFrameFilter(BaseFilter):
@@ -56,9 +108,6 @@ class PreallocatedFrameFilter(BaseFilter):
         return matrix, mono
 
     def _result(self, mono: bool, sanitize: bool = True) -> np.ndarray:
-        # Sanitize invalid numeric results before returning to the caller to
-        # protect downstream consumers from NaN/inf values originating from
-        # parameter edge cases or native code.
         if sanitize:
             np.nan_to_num(self._output, copy=False, nan=0.0, posinf=0.0, neginf=0.0)
         return self._output[:, 0] if mono else self._output

@@ -22,18 +22,20 @@ class RNNoiseFilter(BaseFilter):
         super().__init__()
         self._frame_samples = frame_samples
         self.enabled = enabled
-        self._loaded = False
         self._state = None
         self._pcm_in = None
         self._pcm_out = None
         self._ptr_in = None
         self._ptr_out = None
+        self._fn_create = None
+        self._fn_process = None
+        self._fn_destroy = None
 
         if self.enabled:
-            self._ensure_loaded()
+            self.trigger_prepare()
 
-    def _ensure_loaded(self) -> None:
-        if self._loaded:
+    def _prepare(self) -> None:
+        if self._state:
             return
         self._load_library()
         self._state = self._fn_create(None)
@@ -43,7 +45,6 @@ class RNNoiseFilter(BaseFilter):
         self._pcm_out = np.zeros(self._frame_samples, dtype=np.float32)
         self._ptr_in = self._pcm_in.ctypes.data_as(ctypes.POINTER(ctypes.c_float))
         self._ptr_out = self._pcm_out.ctypes.data_as(ctypes.POINTER(ctypes.c_float))
-        self._loaded = True
 
     def _load_library(self) -> None:
         system, arch = platform.system().lower(), platform.machine().lower()
@@ -75,9 +76,13 @@ class RNNoiseFilter(BaseFilter):
             self._fn_destroy.argtypes, self._fn_destroy.restype = [ctypes.c_void_p], None
 
     def process(self, frame: np.ndarray, far_end_ref=None) -> tuple[np.ndarray, float]:
+        if self._reset_pending and self.is_ready:
+            self._reset_pending = False
+            self.reset()
+
         if frame.shape[0] != self._frame_samples:
             raise ValueError(f"RNNoise expects {self._frame_samples} samples, got {frame.shape[0]}")
-        if not self.enabled or not self._loaded or not self._state:
+        if not self.enabled or not self.is_ready or not self._state:
             return frame, 0.0
 
         np.multiply(frame, 32767.0, out=self._pcm_in)
@@ -87,11 +92,8 @@ class RNNoiseFilter(BaseFilter):
         try:
             probability = self._fn_process(state, self._ptr_out, self._ptr_in)
         except Exception:
-            # On C-level errors, output silence rather than a frozen buffer
-            # from the previous frame (which causes robotic looping artifacts).
             self._pcm_out.fill(0.0)
             probability = 0.0
-        # Protect against NaN/inf from native code.
         if not np.isfinite(probability):
             probability = 0.0
         np.multiply(self._pcm_out, 1.0 / 32767.0, out=self._pcm_out)
@@ -107,33 +109,29 @@ class RNNoiseFilter(BaseFilter):
         else:
             return
 
-        if new_enabled and not self._loaded:
-            try:
-                self._ensure_loaded()
-            except Exception as e:
-                logger = get_logger(__name__)
-                logger.exception(f"Lazy loading RNNoise failed: {e}")
-                self.enabled = False
-                return
+        if new_enabled and not self.is_ready:
+            self.trigger_prepare()
 
         if new_enabled != self.enabled:
-            self.reset()
-        self.enabled = new_enabled
+            if new_enabled:
+                self._reset_pending = True
+            self.enabled = new_enabled
 
     def reset(self) -> None:
-        if not self._loaded:
+        if not self.is_ready:
             return
         if self._state and self._fn_destroy:
             try:
                 self._fn_destroy(self._state)
             except Exception:
                 pass
-        self._state = self._fn_create(None)
-        if not self._state:
-            raise RuntimeError("RNNoise reset failed.")
+        if self._fn_create:
+            self._state = self._fn_create(None)
+            if not self._state:
+                raise RuntimeError("RNNoise reset failed.")
 
     def release(self) -> None:
-        if not self._loaded:
+        if not self.is_ready:
             return
         state, self._state = self._state, None
         if state and self._fn_destroy:
@@ -141,6 +139,7 @@ class RNNoiseFilter(BaseFilter):
                 self._fn_destroy(state)
             except Exception:
                 pass
+        self._is_ready = False
 
     def __del__(self) -> None:
         try:

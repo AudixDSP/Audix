@@ -272,6 +272,7 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
 
         if ir_file:
             self._asset = self._create_asset(ir_file)
+        self._is_ready = True
 
     @property
     def enabled(self) -> bool:
@@ -423,7 +424,7 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
         self, frame: np.ndarray, far_end_ref: np.ndarray | None = None
     ) -> tuple[np.ndarray, float]:
         """Process a 10 ms canonical frame through the impulse response convolution."""
-        if self._reset_pending:
+        if self._reset_pending and self.is_ready:
             self._reset_pending = False
             self.reset()
 

@@ -74,10 +74,18 @@ class DSPPipeline:
             Compressor(frame_samples, channels, sample_rate, settings("compressor")),
             SoftLimiter(frame_samples, channels, sample_rate, settings("limiter")),
         ]
-        for audio_filter in filters:
-            if hasattr(audio_filter, "warm_up"):
-                audio_filter.warm_up()
+        # Enabled filters asynchronously compile/load in background threads without blocking startup.
         return cls(filters, True, config.get("dsp", "vad_gate_enabled"), config.get("dsp", "vad_threshold"))
+
+    def warm_up(self, wait: bool = False) -> None:
+        """Trigger preparation across pipeline filters without blocking audio streaming."""
+        for audio_filter in self.filters:
+            if hasattr(audio_filter, "trigger_prepare"):
+                audio_filter.trigger_prepare()
+                if wait and hasattr(audio_filter, "wait_until_ready"):
+                    audio_filter.wait_until_ready()
+            elif hasattr(audio_filter, "warm_up"):
+                audio_filter.warm_up()
 
 
     def configure(self, path: str, value) -> None:

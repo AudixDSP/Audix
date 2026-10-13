@@ -441,10 +441,11 @@ class TestPipelineIntegration(unittest.TestCase):
 
         # Verify placement: right after IRConvolution (which is after RNNoise) and before DeEsser
         vst_idx = pipeline.filters.index(vst_filters[0])
-        self.assertEqual(vst_idx, 5)
+        self.assertEqual(vst_idx, 6)
         self.assertEqual(pipeline.filters[3], mock_rnnoise)
-        self.assertEqual(pipeline.filters[4].__class__.__name__, "IRConvolutionFilter")
-        self.assertEqual(pipeline.filters[6].__class__.__name__, "DeEsser")
+        self.assertEqual(pipeline.filters[4].__class__.__name__, "DeepFilterNet")
+        self.assertEqual(pipeline.filters[5].__class__.__name__, "IRConvolutionFilter")
+        self.assertEqual(pipeline.filters[7].__class__.__name__, "DeEsser")
         config.close()
 
     def test_pipeline_process_with_vst3_node(self) -> None:

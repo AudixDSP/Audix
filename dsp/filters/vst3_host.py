@@ -55,6 +55,7 @@ class VST3HostFilter(PreallocatedFrameFilter):
 
         # Atomic reference to immutable sequence of VST3PluginInstance (COW)
         self._plugins: tuple[VST3PluginInstance, ...] = ()
+        self._is_ready = True
 
     @property
     def plugins(self) -> tuple[VST3PluginInstance, ...]:
@@ -63,10 +64,15 @@ class VST3HostFilter(PreallocatedFrameFilter):
     def set_plugins(self, plugins: Sequence[VST3PluginInstance]) -> None:
         """Atomically swap the active plugin chain from control context."""
         self._plugins = tuple(plugins)
+        self._reset_pending = True
 
     def process(
         self, frame: np.ndarray, far_end_ref: np.ndarray | None = None
     ) -> tuple[np.ndarray, float]:
+        if self._reset_pending and self.is_ready:
+            self._reset_pending = False
+            self.reset()
+
         matrix, mono = self._matrix(frame)
         active_chain = self._plugins
 
@@ -166,6 +172,7 @@ class VST3HostFilter(PreallocatedFrameFilter):
 
     def configure(self, path: str, value) -> None:
         """Apply a non-real-time parameter mutation in O(1) lock-free time (§7.3)."""
+        old_enabled = self.enabled
         if path == "":
             if isinstance(value, dict) and "dsp" in value and "vst3" in value["dsp"]:
                 vst_cfg = value["dsp"]["vst3"]
@@ -183,6 +190,10 @@ class VST3HostFilter(PreallocatedFrameFilter):
                     self.enabled = bool(value["enabled"])
                 if "dry_wet" in value:
                     self.dry_wet = float(np.clip(value["dry_wet"], 0.0, 1.0))
+
+        if self.enabled != old_enabled:
+            if self.enabled:
+                self._reset_pending = True
 
     def warm_up(self) -> None:
         """Warm up execution kernels outside the audio thread (§7.4)."""
