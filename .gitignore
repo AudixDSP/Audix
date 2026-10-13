@@ -14,8 +14,13 @@ venv/
 env/
 
 # --- Media & Logs ---
-/lib/
 *.log
+
+# --- Binaries & Pretrained Models ---
+bin/**/*.dll
+assets/models/*.tar.gz
+!bin/**/.gitkeep
+!assets/models/**/.gitkeep
 
 # --- OS / System Files ---
 .DS_Store

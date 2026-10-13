@@ -48,14 +48,14 @@ class RNNoiseFilter(BaseFilter):
     def _load_library(self) -> None:
         system, arch = platform.system().lower(), platform.machine().lower()
         if system == "windows":
-            relative_path = Path("lib/win/x64/rnnoise.dll")
+            relative_path = Path("bin/win_x64/rnnoise.dll")
         elif system == "darwin":
-            relative_path = Path("lib/mac/librnnoise.dylib")
+            relative_path = Path("bin/mac/librnnoise.dylib")
         elif system == "linux":
             if arch in ("aarch64", "arm64", "armv8l") or "arm" in arch:
-                relative_path = Path("lib/linux/arm64/librnnoise.so")
+                relative_path = Path("bin/linux/arm64/librnnoise.so")
             else:
-                relative_path = Path("lib/linux/x64/librnnoise.so")
+                relative_path = Path("bin/linux/x64/librnnoise.so")
         else:
             raise RuntimeError(f"Unsupported OS: {system}")
 

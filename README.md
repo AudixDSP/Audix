@@ -43,7 +43,7 @@ Audix System Topology
     └── logger.py          # Non-Blocking Logger
 ```
 
-For detailed architectural invariants, data flow diagrams, and extension contracts, see [ARCHITECTURE.md](./ARCHITECTURE.md).
+For detailed architectural invariants, data flow diagrams, and extension contracts, see [ARCHITECTURE.md](./docs/architecture/ARCHITECTURE.md).
 
 ---
 
