@@ -1,15 +1,16 @@
-"""DeepFilterNet noise suppression - native libDF ctypes binding."""
+"""DeepFilterNet noise suppression - native libDF ctypes binding with unified lifecycle."""
 from __future__ import annotations
 
 import ctypes
+from dataclasses import dataclass
 import os
-import platform
 from pathlib import Path
-from typing import Optional
+import platform
+from typing import Any, Optional
 
 import numpy as np
 
-from dsp.base_filter import BaseFilter
+from dsp.base_filter import BaseFilter, PrepareExecutor, FilterState
 from utils.config import bundled_root
 from utils.logger import get_logger
 
@@ -38,8 +39,83 @@ def resolve_model_path(model_name: str) -> Path | None:
     return candidate if candidate.is_file() else None
 
 
+@dataclass(frozen=True)
+class DeepFilterParams:
+    atten_lim_db: float = 100.0
+    post_filter_beta: float = 0.0
+
+
+class DeepFilterRuntime:
+    """Encapsulates native df.dll model handle, buffers, and state parameters."""
+
+    def __init__(
+        self,
+        handle: Any,
+        model_name: str,
+        frame_samples: int,
+        lib: Any,
+        params: DeepFilterParams,
+    ) -> None:
+        self.handle = handle
+        self.model_name = model_name
+        self.frame_samples = frame_samples
+        self.lib = lib
+        self.pcm_in = np.zeros(frame_samples, dtype=np.float32)
+        self.pcm_out = np.zeros(frame_samples, dtype=np.float32)
+        self.ptr_in = self.pcm_in.ctypes.data_as(ctypes.POINTER(ctypes.c_float))
+        self.ptr_out = self.pcm_out.ctypes.data_as(ctypes.POINTER(ctypes.c_float))
+        self._current_params = params
+        self._closed = False
+        self._sync_parameters(params)
+
+    def _sync_parameters(self, params: DeepFilterParams) -> None:
+        if self._closed or not self.handle or not self.lib:
+            return
+        if hasattr(self.lib, "df_set_atten_lim"):
+            try:
+                self.lib.df_set_atten_lim(self.handle, ctypes.c_float(params.atten_lim_db))
+            except Exception:
+                pass
+        if hasattr(self.lib, "df_set_post_filter_beta") and params.post_filter_beta != 0.0:
+            try:
+                self.lib.df_set_post_filter_beta(self.handle, ctypes.c_float(params.post_filter_beta))
+            except Exception:
+                pass
+        self._current_params = params
+
+    def sync_params_if_needed(self, params: DeepFilterParams) -> None:
+        if params != self._current_params:
+            self._sync_parameters(params)
+
+    def process(self, frame: np.ndarray) -> tuple[np.ndarray, float]:
+        if self._closed or not self.handle or not self.lib:
+            return frame, 0.0
+        np.clip(frame, -0.9999, 0.9999, out=self.pcm_in)
+        try:
+            snr = self.lib.df_process_frame(self.handle, self.ptr_in, self.ptr_out)
+        except Exception:
+            self.pcm_out.fill(0.0)
+            snr = 0.0
+        if not np.isfinite(float(snr)):
+            snr = 0.0
+        np.nan_to_num(self.pcm_out, copy=False, nan=0.0, posinf=0.0, neginf=0.0)
+        return self.pcm_out, float(snr)
+
+    def close(self) -> None:
+        if not self._closed and self.handle and self.lib:
+            if hasattr(self.lib, "df_free"):
+                try:
+                    self.lib.df_free(self.handle)
+                except Exception:
+                    pass
+            self.handle = None
+            self._closed = True
+
+
 class DeepFilterNet(BaseFilter):
-    """Wrapper for the native DeepFilterNet library (df.dll) via ctypes."""
+    """Wrapper for native DeepFilterNet library (df.dll) via unified lifecycle."""
+
+    filter_key: str = "deepfilter"
 
     def __init__(
         self,
@@ -53,38 +129,45 @@ class DeepFilterNet(BaseFilter):
         self._frame_samples = frame_samples
         self.enabled = enabled
         self._model_name = model_name
-        self._atten_lim_db = float(atten_lim_db)
-        self._post_filter_beta = float(post_filter_beta)
 
-        self._lib: ctypes.CDLL | None = None
-        self._state: ctypes.c_void_p | None = None
+        self._pending_params = DeepFilterParams(
+            atten_lim_db=float(atten_lim_db),
+            post_filter_beta=float(post_filter_beta),
+        )
 
-        self._pcm_in: np.ndarray | None = None
-        self._pcm_out: np.ndarray | None = None
-        self._ptr_in: ctypes.POINTER | None = None
-        self._ptr_out: ctypes.POINTER | None = None
+        self._lib: Any = None
+        self._spare_rt: Optional[DeepFilterRuntime] = None
+        self._spare_gen: int = 0
+        self._spare_consumed_gen: int = 0
 
         if self.enabled:
-            self.trigger_prepare()
+            self.request_prepare()
 
-    def _prepare(self) -> None:
-        """Load native library, instantiate model state, and allocate pre-allocated buffers."""
-        if self._lib is None:
-            self._load_library()
-        if self._state is None:
-            self._state = self._create_state(self._model_name)
-            if not self._state:
-                raise RuntimeError(
-                    f"DeepFilterNet: df_create returned NULL for model '{self._model_name}'."
-                )
-            self._sync_state_parameters()
-        if self._pcm_in is None:
-            self._pcm_in = np.zeros(self._frame_samples, dtype=np.float32)
-            self._pcm_out = np.zeros(self._frame_samples, dtype=np.float32)
-            self._ptr_in = self._pcm_in.ctypes.data_as(ctypes.POINTER(ctypes.c_float))
-            self._ptr_out = self._pcm_out.ctypes.data_as(ctypes.POINTER(ctypes.c_float))
+    @property
+    def model_name(self) -> str:
+        return self._model_name
+
+    @property
+    def _state(self) -> Any:
+        # Backward compatibility for tests inspecting _state
+        rt = self._rt or self._pending_rt
+        return rt.handle if rt is not None else None
+
+    @_state.setter
+    def _state(self, val: Any) -> None:
+        # Compatibility hook for tests setting state mock
+        if val is not None and (self._rt is None or getattr(self._rt, "handle", None) != val):
+            rt = DeepFilterRuntime(val, self._model_name, self._frame_samples, self._lib, self._pending_params)
+            self._rt = rt
+            self._pending_rt = rt
+        elif val is None and self._rt is not None:
+            self._rt = None
+            self._pending_rt = None
 
     def _load_library(self) -> None:
+        if self._lib is not None:
+            return
+
         system = platform.system().lower()
         if system == "windows":
             relative = _DLL_REL_PATH
@@ -108,7 +191,6 @@ class DeepFilterNet(BaseFilter):
             )
 
         lib = ctypes.CDLL(os.fspath(library_path))
-
         lib.df_create.argtypes = [ctypes.c_char_p, ctypes.c_float, ctypes.c_char_p]
         lib.df_create.restype = ctypes.c_void_p
 
@@ -133,150 +215,102 @@ class DeepFilterNet(BaseFilter):
 
         self._lib = lib
 
-    def _create_state(self, model_name: str | None = None) -> ctypes.c_void_p | None:
-        target = model_name or self._model_name
-        model_path = resolve_model_path(target)
+    def _create_native_handle(self, model_name: str) -> Any:
+        model_path = resolve_model_path(model_name)
         if model_path is None:
             raise FileNotFoundError(
-                f"DeepFilterNet model archive not found: {target}.tar.gz "
+                f"DeepFilterNet model archive not found: {model_name}.tar.gz "
                 f"(looked in {bundled_root() / _MODELS_SUBDIR})"
             )
-        path_bytes: bytes = os.fsencode(model_path)
-        state = self._lib.df_create(
+        path_bytes = os.fsencode(model_path)
+        handle = self._lib.df_create(
             path_bytes,
-            ctypes.c_float(self._atten_lim_db),
+            ctypes.c_float(self._pending_params.atten_lim_db),
             b"warn",
         )
-        return state or None
+        if not handle:
+            raise RuntimeError(f"DeepFilterNet: df_create returned NULL for model '{model_name}'.")
+        return handle
 
-    def _sync_state_parameters(self) -> None:
-        if not self._state or not self._lib:
-            return
+    def _create_runtime_instance(self, model_name: str) -> DeepFilterRuntime:
+        handle = self._create_native_handle(model_name)
+        return DeepFilterRuntime(
+            handle=handle,
+            model_name=model_name,
+            frame_samples=self._frame_samples,
+            lib=self._lib,
+            params=self._pending_params,
+        )
+
+    def _build_runtime(self, gen: int) -> DeepFilterRuntime:
+        """Executed on PrepareExecutor worker thread."""
+        self._load_library()
+        target_model = self._model_name
+        rt = self._create_runtime_instance(target_model)
+        # Attempt to build spare runtime for RT reset swap
         try:
-            self._lib.df_set_atten_lim(self._state, ctypes.c_float(self._atten_lim_db))
+            spare = self._create_runtime_instance(target_model)
+            self._spare_rt = spare
+            self._spare_gen += 1
+            self._spare_consumed_gen = 0
         except Exception:
             pass
-        if self._post_filter_beta != 0.0:
+        return rt
+
+    def _replenish_spare(self) -> None:
+        """Executed on PrepareExecutor worker thread to build next spare."""
+        if self._spare_rt is None and self._lib is not None:
             try:
-                self._lib.df_set_post_filter_beta(self._state, ctypes.c_float(self._post_filter_beta))
+                spare = self._create_runtime_instance(self._model_name)
+                self._spare_rt = spare
+                self._spare_gen += 1
             except Exception:
                 pass
 
-    def process(self, frame: np.ndarray, far_end_ref: Optional[np.ndarray] = None) -> tuple[np.ndarray, float]:
-        if self._reset_pending and self.is_ready:
-            self._reset_pending = False
-            self.reset()
+    def _apply_parameters(self, params: dict[str, Any]) -> None:
+        new_model = str(params.get("model_name", self._model_name))
+        new_atten = float(params.get("atten_lim_db", self._pending_params.atten_lim_db))
+        new_beta = float(params.get("post_filter_beta", self._pending_params.post_filter_beta))
 
-        if not self.enabled or not self.is_ready or not self._state:
-            return frame, 0.0
+        self._pending_params = DeepFilterParams(
+            atten_lim_db=new_atten,
+            post_filter_beta=new_beta,
+        )
 
-        np.clip(frame, -0.9999, 0.9999, out=self._pcm_in)
-
-        try:
-            snr = self._lib.df_process_frame(self._state, self._ptr_in, self._ptr_out)
-        except Exception:
-            self._pcm_out.fill(0.0)
-            snr = 0.0
-
-        if not np.isfinite(float(snr)):
-            snr = 0.0
-
-        np.nan_to_num(self._pcm_out, copy=False, nan=0.0, posinf=0.0, neginf=0.0)
-        return self._pcm_out, float(snr)
-
-    def configure(self, path: str, value) -> None:
-        if path == "":
-            if not isinstance(value, dict):
-                return
-            dsp = value.get("dsp", {})
-            df_cfg = dsp.get("deepfilter", {})
-            new_enabled = bool(dsp.get("deepfilter_enabled", self.enabled))
-            new_model = str(df_cfg.get("model_name", self._model_name))
-            new_atten = float(df_cfg.get("atten_lim_db", self._atten_lim_db))
-            new_beta = float(df_cfg.get("post_filter_beta", self._post_filter_beta))
-        elif path == "dsp.deepfilter_enabled":
-            new_enabled = bool(value)
-            new_model = self._model_name
-            new_atten = self._atten_lim_db
-            new_beta = self._post_filter_beta
-        elif path == "dsp.deepfilter.model_name":
-            new_enabled = self.enabled
-            new_model = str(value)
-            new_atten = self._atten_lim_db
-            new_beta = self._post_filter_beta
-        elif path == "dsp.deepfilter.atten_lim_db":
-            new_enabled = self.enabled
-            new_model = self._model_name
-            new_atten = float(value)
-            new_beta = self._post_filter_beta
-        elif path == "dsp.deepfilter.post_filter_beta":
-            new_enabled = self.enabled
-            new_model = self._model_name
-            new_atten = self._atten_lim_db
-            new_beta = float(value)
-        else:
-            return
-
-        model_changed = new_model != self._model_name
-        if model_changed:
+        if new_model != self._model_name:
             self._model_name = new_model
-            self._free_state()
-            self._is_ready = False
-            if new_enabled:
-                self.trigger_prepare()
+            # Re-prepare with make-before-break (old runtime remains active on audio thread)
+            self.request_prepare()
 
-        if new_enabled and not self.is_ready:
-            self.trigger_prepare()
+    def _handle_active_reset(self, rt: Any) -> None:
+        """Swap to pre-built spare runtime without audio-thread allocation."""
+        if self._spare_rt is not None and self._spare_gen != self._spare_consumed_gen:
+            spare = self._spare_rt
+            self._spare_consumed_gen = self._spare_gen
+            self._spare_rt = None
+            old_rt = self._rt
+            self._rt = spare
+            self._pending_rt = spare
+            if old_rt is not None:
+                self._graveyard.put_nowait(old_rt)
+            PrepareExecutor.shared().submit_spare_replenish(self)
+        elif rt is not None and hasattr(rt, "pcm_in"):
+            rt.pcm_in.fill(0.0)
+            rt.pcm_out.fill(0.0)
 
-        if new_enabled != self.enabled:
-            if new_enabled:
-                self._reset_pending = True
-            self.enabled = new_enabled
+    def _process_active(
+        self, rt: Any, frame: np.ndarray, far_end_ref: Optional[np.ndarray] = None
+    ) -> tuple[np.ndarray, Optional[float]]:
+        # Consume non-realtime parameter snapshots lock-free at frame boundary
+        rt.sync_params_if_needed(self._pending_params)
+        return rt.process(frame)
 
-        if new_atten != self._atten_lim_db:
-            self._atten_lim_db = new_atten
-            if self.is_ready and self._state and self._lib:
-                try:
-                    self._lib.df_set_atten_lim(self._state, ctypes.c_float(self._atten_lim_db))
-                except Exception:
-                    pass
-
-        if new_beta != self._post_filter_beta:
-            self._post_filter_beta = new_beta
-            if self.is_ready and self._state and self._lib:
-                try:
-                    self._lib.df_set_post_filter_beta(self._state, ctypes.c_float(self._post_filter_beta))
-                except Exception:
-                    pass
-
-    def reset(self) -> None:
-        if not self.is_ready or self._lib is None or not self._state:
-            return
-        if self._pcm_in is not None:
-            self._pcm_in.fill(0.0)
-        if self._pcm_out is not None:
-            self._pcm_out.fill(0.0)
-        self._sync_state_parameters()
+    def _free_runtime(self, rt: Any) -> None:
+        if rt is not None and hasattr(rt, "close"):
+            rt.close()
 
     def release(self) -> None:
-        self._free_state()
-        self._lib = None
-        self._pcm_in = None
-        self._pcm_out = None
-        self._ptr_in = None
-        self._ptr_out = None
-        self._is_ready = False
-
-    def __del__(self) -> None:
-        try:
-            self.release()
-        except Exception:
-            pass
-
-    def _free_state(self) -> None:
-        state, self._state = self._state, None
-        if state and self._lib:
-            try:
-                self._lib.df_free(state)
-            except Exception:
-                pass
+        super().release()
+        if self._spare_rt is not None:
+            spare, self._spare_rt = self._spare_rt, None
+            self._free_runtime(spare)

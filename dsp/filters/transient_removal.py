@@ -140,6 +140,11 @@ class TransientRemoval(PreallocatedFrameFilter):
         )
         return self._result(mono), 0.0
 
+    def _handle_active_reset(self, rt: Any) -> None:
+        self._rms_squared.fill(0.0)
+        self._gain.fill(1.0)
+
     def reset(self) -> None:
+        super().reset()
         self._rms_squared.fill(0.0)
         self._gain.fill(1.0)

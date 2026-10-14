@@ -58,6 +58,12 @@ class PrepareExecutor:
             self._registered_filters.add(flt)
         self._queue.put((flt, gen))
 
+    def submit_spare_replenish(self, flt: BaseFilter) -> None:
+        """Submit background task to replenish spare runtime without altering lifecycle state."""
+        with self._reg_lock:
+            self._registered_filters.add(flt)
+        self._queue.put((flt, "spare"))
+
     def _drain_all_graveyards(self) -> None:
         with self._reg_lock:
             filters = list(self._registered_filters)
@@ -76,6 +82,14 @@ class PrepareExecutor:
                 continue
 
             try:
+                if gen == "spare":
+                    if flt.state != FilterState.RELEASED:
+                        try:
+                            flt._replenish_spare()
+                        except Exception as e:
+                            self._logger.warning("Replenish spare failed for %s: %s", flt.__class__.__name__, e)
+                    continue
+
                 # Discard stale generations or released filters immediately
                 if flt.state == FilterState.RELEASED or gen != flt._cfg_gen:
                     continue
@@ -107,8 +121,6 @@ class BaseFilter(ABC):
     latency_samples: int = 0
 
     def __init__(self) -> None:
-        self._state: FilterState = FilterState.UNPREPARED
-        self._last_error: Optional[str] = None
         self._state_lock = threading.Lock()
         self._logger = get_logger(f"dsp.{self.__class__.__name__}")
 
@@ -119,13 +131,20 @@ class BaseFilter(ABC):
         self._reset_gen: int = 0     # Written only by control thread
         self._reset_seen: int = 0    # Written only by Tier-2 audio thread
 
+        self._lifecycle_state: FilterState = FilterState.UNPREPARED
+        self._last_error: Optional[str] = None
+
         # Graveyard queue for non-realtime destruction off audio thread
         self._graveyard: queue.SimpleQueue[Any] = queue.SimpleQueue()
 
     @property
     def state(self) -> FilterState:
         """Return the current lifecycle state."""
-        return self._state
+        return self._lifecycle_state
+
+    @state.setter
+    def state(self, value: FilterState) -> None:
+        self._lifecycle_state = value
 
     @property
     def last_error(self) -> Optional[str]:
@@ -135,7 +154,7 @@ class BaseFilter(ABC):
     @property
     def is_ready(self) -> bool:
         """Return True if the filter has finished preparation and is ready."""
-        return self._state == FilterState.READY
+        return self._lifecycle_state == FilterState.READY
 
     @property
     def is_active(self) -> bool:
@@ -150,7 +169,7 @@ class BaseFilter(ABC):
     @_is_ready.setter
     def _is_ready(self, value: bool) -> None:
         with self._state_lock:
-            self._state = FilterState.READY if value else FilterState.UNPREPARED
+            self._lifecycle_state = FilterState.READY if value else FilterState.UNPREPARED
 
     @property
     def _reset_pending(self) -> bool:
@@ -168,7 +187,7 @@ class BaseFilter(ABC):
     def request_prepare(self) -> None:
         """Coalescing, non-blocking request for background preparation."""
         with self._state_lock:
-            if self._state == FilterState.RELEASED:
+            if self._lifecycle_state == FilterState.RELEASED:
                 return
             self._cfg_gen += 1
             gen = self._cfg_gen
@@ -182,7 +201,7 @@ class BaseFilter(ABC):
         """Explicitly retry preparation after a FilterState.FAILED failure."""
         with self._state_lock:
             self._last_error = None
-            self._state = FilterState.UNPREPARED
+            self._lifecycle_state = FilterState.UNPREPARED
         self.request_prepare()
 
     def request_reset(self) -> None:
@@ -193,7 +212,7 @@ class BaseFilter(ABC):
         """Wait for background preparation to finish (for tests / synchronization)."""
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
-            if self._state in (FilterState.READY, FilterState.FAILED, FilterState.RELEASED):
+            if self._lifecycle_state in (FilterState.READY, FilterState.FAILED, FilterState.RELEASED):
                 break
             time.sleep(0.005)
         return self.is_ready
@@ -203,29 +222,29 @@ class BaseFilter(ABC):
         with self._state_lock:
             self._cfg_gen += 1
             gen = self._cfg_gen
-            self._state = FilterState.PREPARING
+            self._lifecycle_state = FilterState.PREPARING
 
         try:
             rt = self._build_runtime(gen)
             with self._state_lock:
-                if gen == self._cfg_gen and self._state != FilterState.RELEASED:
+                if gen == self._cfg_gen and self._lifecycle_state != FilterState.RELEASED:
                     self._pending_rt = rt
                     self._rt = rt  # Immediately available for synchronous test execution
-                    self._state = FilterState.READY
+                    self._lifecycle_state = FilterState.READY
                     self._last_error = None
                 else:
                     if rt is not None:
                         self._graveyard.put(rt)
         except Exception as exc:
             with self._state_lock:
-                self._state = FilterState.FAILED
+                self._lifecycle_state = FilterState.FAILED
                 self._last_error = str(exc)
             raise
 
     def release(self) -> None:
         """Release allocated resources during pipeline teardown."""
         with self._state_lock:
-            self._state = FilterState.RELEASED
+            self._lifecycle_state = FilterState.RELEASED
         if self._rt is not None:
             old_rt, self._rt = self._rt, None
             self._free_runtime(old_rt)
@@ -247,16 +266,16 @@ class BaseFilter(ABC):
     def _run_prepare(self, gen: int) -> None:
         """Executed exclusively on PrepareExecutor background worker thread."""
         with self._state_lock:
-            if self._state == FilterState.RELEASED or gen != self._cfg_gen:
+            if self._lifecycle_state == FilterState.RELEASED or gen != self._cfg_gen:
                 return
-            self._state = FilterState.PREPARING
+            self._lifecycle_state = FilterState.PREPARING
 
         try:
             rt = self._build_runtime(gen)
         except Exception as exc:
             with self._state_lock:
-                if gen == self._cfg_gen and self._state != FilterState.RELEASED:
-                    self._state = FilterState.FAILED
+                if gen == self._cfg_gen and self._lifecycle_state != FilterState.RELEASED:
+                    self._lifecycle_state = FilterState.FAILED
                     self._last_error = str(exc)
                     self._logger.exception(
                         "Prepare failed for %s (gen %d): %s",
@@ -265,12 +284,12 @@ class BaseFilter(ABC):
             return
 
         with self._state_lock:
-            if gen != self._cfg_gen or self._state == FilterState.RELEASED:
+            if gen != self._cfg_gen or self._lifecycle_state == FilterState.RELEASED:
                 if rt is not None:
                     self._graveyard.put(rt)
                 return
             self._pending_rt = rt
-            self._state = FilterState.READY
+            self._lifecycle_state = FilterState.READY
             self._last_error = None
 
     # --- Declarative Template Configuration ---
@@ -371,7 +390,8 @@ class BaseFilter(ABC):
             self._reset_seen = self._reset_gen
             if self._rt is not None:
                 self._handle_active_reset(self._rt)
-            self.reset()
+            if "reset" in self.__dict__:
+                self.__dict__["reset"]()
 
         # 3. Steady-state bypass verification
         if not self.enabled or self._rt is None:
@@ -391,6 +411,10 @@ class BaseFilter(ABC):
                 rt.reset()
             except Exception:
                 pass
+
+    def _replenish_spare(self) -> None:
+        """Subclasses maintaining spare runtimes override this."""
+        pass
 
     def _process_bypass(self, frame: np.ndarray) -> tuple[np.ndarray, Optional[float]]:
         """Bit-exact pass-through in bypass state (§7.4)."""
@@ -423,7 +447,8 @@ class BaseFilter(ABC):
                     pass
 
     def reset(self) -> None:
-        """Reset state accumulated between frames."""
+        """Reset state accumulated between frames across threads."""
+        self.request_reset()
 
 
 class PreallocatedFrameFilter(BaseFilter):

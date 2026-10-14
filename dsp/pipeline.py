@@ -105,7 +105,11 @@ class DSPPipeline:
         result, probability, has_probability = frame, 0.0, False
         for audio_filter in self.filters:
             result, filter_probability = audio_filter.process(result, far_end_ref)
-            if getattr(audio_filter, "reports_vad", False) and audio_filter.enabled:
+            if (
+                getattr(audio_filter, "reports_vad", False)
+                and getattr(audio_filter, "is_active", audio_filter.enabled)
+                and filter_probability is not None
+            ):
                 probability, has_probability = filter_probability, True
         if apply_vad_gate and self.vad_gate_enabled and has_probability and probability < self.vad_threshold:
             # Zero the existing buffer in-place rather than allocating a new
