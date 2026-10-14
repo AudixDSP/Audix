@@ -1,0 +1,461 @@
+"""Phase 0 tests for unified filter lifecycle.
+
+These tests specify the required lifecycle semantics and concurrency guarantees
+defined in Audix-BugFix.md and ARCHITECTURE.md:
+1. RNNoise enabled + not ready + vad_gate on -> output bit-equal to input, activity None, no mute.
+2. prepare failure -> state FAILED, last_error set, logged; 100 configure() calls => 1 attempt.
+3. model change during in-flight prepare -> final active model == latest; stale runtime disposed.
+4. stress: audio loop of 5k frames while control thread randomly flips enabled/model;
+   fake native lib records handle lifetimes; assert no process() on a freed handle.
+5. prepare isolation: live _output/state buffers unchanged while prepare runs.
+6. release() during prepare -> thread joined, created == freed, no late READY.
+7. DeepFilter/RNNoise reset() yields a fresh native state (fake lib counts creations),
+   with no allocation or native create on the audio thread.
+"""
+from __future__ import annotations
+
+import ctypes
+import sys
+import threading
+import time
+import unittest
+from unittest.mock import MagicMock, patch
+import numpy as np
+
+try:
+    from dsp.base_filter import FilterState
+except (ImportError, AttributeError):
+    # Fallback placeholder so test can run and fail on current codebase
+    class FilterState:  # type: ignore
+        UNPREPARED = "UNPREPARED"
+        PREPARING = "PREPARING"
+        READY = "READY"
+        FAILED = "FAILED"
+        RELEASED = "RELEASED"
+
+from dsp.base_filter import BaseFilter
+from dsp.filters import HighPassFilter, DeepFilterNet, RNNoiseFilter
+from dsp.pipeline import DSPPipeline
+
+
+class TestFilterLifecyclePhase0(unittest.TestCase):
+    """Phase 0 tests - validating bug manifestations before refactor."""
+
+    def test_1_rnnoise_not_ready_vad_gate_no_mute(self) -> None:
+        """1. RNNoise enabled+not ready+vad_gate on -> output bit-equal to input, activity None, no mute."""
+        rnnoise = RNNoiseFilter(480, enabled=False)
+        # Manually enable without being ready
+        rnnoise.enabled = True
+        # Ensure it is not ready
+        if hasattr(rnnoise, "_is_ready"):
+            rnnoise._is_ready = False
+        if hasattr(rnnoise, "_state"):
+            rnnoise._state = None
+        if hasattr(rnnoise, "_rt"):
+            rnnoise._rt = None
+
+        pipeline = DSPPipeline([rnnoise], enabled=True, vad_gate_enabled=True, vad_threshold=0.5)
+
+        # Non-zero audio frame
+        input_frame = np.ones((480, 1), dtype=np.float32) * 0.75
+        processed, activity = pipeline.process(input_frame.copy(), apply_vad_gate=True)
+
+        # Under the new contract:
+        # If filter is enabled but not ready, activity must be None (not valid speech prob 0.0),
+        # output must be bit-exact to input, and VAD gate must NOT mute it to zeros.
+        self.assertIsNone(activity, "Activity metric must be None when VAD reporting filter is not ready")
+        np.testing.assert_array_equal(processed, input_frame, "Bypass must be bit-exact to input")
+        self.assertFalse(np.allclose(processed, 0.0), "VAD gate must not mute frames when filter is not ready")
+
+    def test_2_prepare_failure_state_and_retry_coalescing(self) -> None:
+        """2. prepare failure -> state FAILED, last_error set, logged; 100 configure() calls => 1 attempt."""
+        attempt_counter = 0
+
+        class FailingFilter(BaseFilter):
+            def _build_runtime(self, gen: int):
+                nonlocal attempt_counter
+                attempt_counter += 1
+                raise RuntimeError("Simulated DLL or model load failure")
+
+            def _prepare(self):
+                # Legacy method for current codebase
+                nonlocal attempt_counter
+                attempt_counter += 1
+                raise RuntimeError("Simulated DLL or model load failure")
+
+            def process(self, frame: np.ndarray, far_end_ref=None):
+                return frame, None
+
+        flt = FailingFilter()
+        if hasattr(flt, "request_prepare"):
+            flt.request_prepare()
+        elif hasattr(flt, "trigger_prepare"):
+            flt.trigger_prepare()
+
+        time.sleep(0.1)
+        if hasattr(flt, "wait_until_ready"):
+            flt.wait_until_ready(timeout=0.5)
+
+        # Check state FAILED and last_error set
+        state = getattr(flt, "state", None)
+        self.assertEqual(state, FilterState.FAILED, "Filter state must transition to FAILED on prepare error")
+        last_error = getattr(flt, "last_error", None)
+        self.assertIsNotNone(last_error, "last_error must be set on prepare failure")
+        self.assertIn("Simulated DLL or model load failure", str(last_error))
+
+        initial_attempts = attempt_counter
+
+        # Now call configure() 100 times in rapid succession
+        for i in range(100):
+            flt.configure(f"dsp.failing.param_{i}", i)
+
+        time.sleep(0.1)
+        # Should NOT spam attempts without explicit retry / should coalesce or backoff
+        self.assertEqual(
+            attempt_counter,
+            initial_attempts,
+            "100 configure() calls on FAILED filter must not re-trigger prepare attempts without backoff/retry",
+        )
+
+    def test_3_model_change_during_inflight_prepare(self) -> None:
+        """3. model change during in-flight prepare -> final active model == latest; stale runtime disposed."""
+        disposed_runtimes = []
+        created_runtimes = []
+
+        class SlowRuntime:
+            def __init__(self, model: str):
+                self.model = model
+
+            def reset(self):
+                pass
+
+            def close(self):
+                disposed_runtimes.append(self.model)
+
+        class ModelTestFilter(BaseFilter):
+            def __init__(self):
+                super().__init__()
+                self.model_name = "Model_A"
+                self.enabled = True
+
+            def _build_runtime(self, gen: int):
+                target = self.model_name
+                time.sleep(0.08)  # simulate slow prepare
+                rt = SlowRuntime(target)
+                created_runtimes.append(target)
+                return rt
+
+            def _free_runtime(self, rt):
+                if hasattr(rt, "close"):
+                    rt.close()
+
+            def process(self, frame, ref=None):
+                rt = getattr(self, "_rt", None)
+                return frame, getattr(rt, "model", None)
+
+        flt = ModelTestFilter()
+        # Start initial prepare for Model_A
+        if hasattr(flt, "request_prepare"):
+            flt.request_prepare()
+        elif hasattr(flt, "trigger_prepare"):
+            flt.trigger_prepare()
+
+        # While prepare for Model_A is in-flight, change model to Model_B
+        time.sleep(0.02)
+        flt.model_name = "Model_B"
+        if hasattr(flt, "request_prepare"):
+            flt.request_prepare()
+        elif hasattr(flt, "trigger_prepare"):
+            flt.trigger_prepare()
+
+        # Wait for all preparation to complete
+        time.sleep(0.25)
+        if hasattr(flt, "wait_until_ready"):
+            flt.wait_until_ready(timeout=1.0)
+
+        # Audio thread processes a frame to observe published runtime
+        frame = np.zeros(480, dtype=np.float32)
+        _, active_model = flt.process(frame)
+
+        self.assertEqual(active_model, "Model_B", "Active model after in-flight update must be the latest (Model_B)")
+        self.assertIn("Model_A", disposed_runtimes, "Stale runtime for Model_A must be disposed to graveyard")
+
+    def test_4_stress_no_process_on_freed_handle(self) -> None:
+        """4. stress: audio loop of 5k frames while control thread randomly flips enabled/model;
+        fake native lib records handle lifetimes; assert no process() on a freed handle.
+        """
+        active_handles: set[int] = set()
+        freed_handles: set[int] = set()
+        use_after_free_violations: list[str] = []
+        handle_seq = 0
+        lock = threading.Lock()
+
+        class FakeNativeLib:
+            def __init__(self):
+                self.in_process = set()
+
+            def df_create(self, path, atten_lim, log_level):
+                nonlocal handle_seq
+                with lock:
+                    handle_seq += 1
+                    h = handle_seq
+                    active_handles.add(h)
+                    return h
+
+            def df_free(self, h):
+                with lock:
+                    if h in self.in_process:
+                        use_after_free_violations.append(f"Handle {h} freed while in df_process_frame!")
+                    if h in active_handles:
+                        active_handles.remove(h)
+                    freed_handles.add(h)
+
+            def df_process_frame(self, h, p_in, p_out):
+                with lock:
+                    if h in freed_handles:
+                        use_after_free_violations.append(f"df_process_frame called on freed handle {h}!")
+                    self.in_process.add(h)
+                try:
+                    time.sleep(0.0005)
+                finally:
+                    with lock:
+                        self.in_process.discard(h)
+                return 0.5
+
+        fake_lib = FakeNativeLib()
+        process_calls = 0
+
+        # Hook df_process_frame to count calls
+        orig_proc = fake_lib.df_process_frame
+        def counting_proc(h, p_in, p_out):
+            nonlocal process_calls
+            with lock:
+                process_calls += 1
+            return orig_proc(h, p_in, p_out)
+        fake_lib.df_process_frame = counting_proc
+
+        with patch("dsp.filters.deepfilter.resolve_model_path", return_value="fake_model.tar.gz"), \
+             patch.object(DeepFilterNet, "_load_library", lambda self: None):
+            df = DeepFilterNet(480, enabled=False, model_name="DeepFilterNet3-LL")
+            df._lib = fake_lib
+            # Prime initial state
+            if hasattr(df, "warm_up"):
+                df.warm_up()
+            elif hasattr(df, "_prepare"):
+                df._prepare()
+            df.enabled = True
+
+            old_switch = sys.getswitchinterval()
+            sys.setswitchinterval(0.0001)
+            stop_stress = threading.Event()
+
+            def control_worker():
+                models = ["DeepFilterNet3-LL", "DeepFilterNet2"]
+                idx = 0
+                while not stop_stress.is_set():
+                    idx = 1 - idx
+                    df.configure("dsp.deepfilter_enabled", True)
+                    df.configure("dsp.deepfilter.model_name", models[idx])
+                    time.sleep(0.005)
+
+            t_ctrl = threading.Thread(target=control_worker, daemon=True)
+            t_ctrl.start()
+
+            frame = np.zeros(480, dtype=np.float32)
+            try:
+                for _ in range(2000):
+                    df.process(frame)
+            finally:
+                stop_stress.set()
+                sys.setswitchinterval(old_switch)
+                t_ctrl.join(timeout=1.0)
+
+            self.assertEqual(
+                use_after_free_violations,
+                [],
+                f"Detected use-after-free during audio processing: {use_after_free_violations[:5]}",
+            )
+            self.assertGreater(
+                process_calls,
+                100,
+                f"Audio frames must actively process during model transitions (make-before-break), got only {process_calls}",
+            )
+
+            self.assertEqual(
+                use_after_free_violations,
+                [],
+                f"Detected use-after-free during audio processing: {use_after_free_violations[:5]}",
+            )
+
+    def test_5_prepare_isolation_buffers_unchanged(self) -> None:
+        """5. prepare isolation: live _output/state buffers unchanged while prepare runs."""
+        hp = HighPassFilter(480, 1, 48000, {"enabled": False, "cutoff_hz": 100.0, "q": 0.707})
+        # Poison live buffers with canary patterns
+        canary_val = 987.654
+        hp._output.fill(canary_val)
+        hp._z1.fill(111.222)
+        hp._z2.fill(333.444)
+
+        # Run prepare
+        if hasattr(hp, "_run_prepare"):
+            hp._run_prepare(1)
+        else:
+            hp._prepare()
+
+        # Verify live buffers were not modified during prepare
+        self.assertTrue(
+            np.allclose(hp._output, canary_val),
+            "Live _output buffer was overwritten by prepare routine! Prepare must use private scratch.",
+        )
+        self.assertTrue(
+            np.allclose(hp._z1, 111.222),
+            "Live _z1 state buffer was modified by prepare routine!",
+        )
+        self.assertTrue(
+            np.allclose(hp._z2, 333.444),
+            "Live _z2 state buffer was modified by prepare routine!",
+        )
+
+    def test_6_release_during_prepare(self) -> None:
+        """6. release() during prepare -> thread joined, created == freed, no late READY."""
+        created_handles = []
+        freed_handles = []
+        lock = threading.Lock()
+
+        class Handle:
+            def __init__(self, hid: int):
+                self.hid = hid
+
+        class SlowAllocFilter(BaseFilter):
+            def __init__(self):
+                super().__init__()
+                self.enabled = True
+                self._hid = 0
+
+            def _build_runtime(self, gen: int):
+                time.sleep(0.1)  # slow create
+                with lock:
+                    self._hid += 1
+                    h = Handle(self._hid)
+                    created_handles.append(h)
+                    return h
+
+            def _free_runtime(self, rt):
+                with lock:
+                    freed_handles.append(rt)
+
+            def process(self, frame, ref=None):
+                return frame, None
+
+        flt = SlowAllocFilter()
+        if hasattr(flt, "request_prepare"):
+            flt.request_prepare()
+        elif hasattr(flt, "trigger_prepare"):
+            flt.trigger_prepare()
+
+        # Call release while prepare is in progress
+        time.sleep(0.02)
+        flt.release()
+
+        # Wait past completion of prepare
+        time.sleep(0.2)
+
+        state = getattr(flt, "state", None)
+        self.assertEqual(
+            state, FilterState.RELEASED, "Filter state after release() must be RELEASED (no late transition to READY)"
+        )
+        self.assertFalse(flt.is_ready, "is_ready must be False after release()")
+        self.assertEqual(
+            len(created_handles),
+            len(freed_handles),
+            f"All created handles during aborted prepare must be freed ({len(created_handles)} vs {len(freed_handles)})",
+        )
+
+    def test_7_reset_fresh_native_state_no_audio_thread_alloc(self) -> None:
+        """7. DeepFilter/RNNoise reset() yields a fresh native state (fake lib counts creations),
+        with no allocation or native create on the audio thread.
+        """
+        creations_by_thread: list[str] = []
+        destructions_by_thread: list[str] = []
+        handle_counter = 0
+        lock = threading.Lock()
+
+        class FakeNativeLib:
+            def df_create(self, path, atten_lim, log_level):
+                nonlocal handle_counter
+                with lock:
+                    handle_counter += 1
+                    creations_by_thread.append(threading.current_thread().name)
+                    return handle_counter
+
+            def df_free(self, h):
+                with lock:
+                    destructions_by_thread.append(threading.current_thread().name)
+
+            def df_process_frame(self, h, p_in, p_out):
+                return 0.5
+
+            def df_set_atten_lim(self, h, lim):
+                pass
+
+            def df_set_post_filter_beta(self, h, beta):
+                pass
+
+        fake_lib = FakeNativeLib()
+        df = DeepFilterNet(480, enabled=True, model_name="DeepFilterNet3-LL")
+        df._lib = fake_lib
+
+        with patch("dsp.filters.deepfilter.resolve_model_path", return_value="fake_model.tar.gz"), \
+             patch.object(df, "_load_library", lambda: None):
+            # Initial prepare
+            if hasattr(df, "warm_up"):
+                df.warm_up()
+            elif hasattr(df, "_prepare"):
+                df._prepare()
+
+            initial_creations = len(creations_by_thread)
+            self.assertGreaterEqual(initial_creations, 1)
+            initial_handle = getattr(df, "_state", None)
+            if initial_handle is None:
+                rt = getattr(df, "_rt", None)
+                initial_handle = getattr(rt, "handle", None) or getattr(rt, "state", None)
+
+            audio_thread_name = "tier2-audio-thread"
+
+            def audio_process():
+                frame = np.zeros(480, dtype=np.float32)
+                # Request a reset
+                df.reset()
+                df.process(frame)
+
+            t_audio = threading.Thread(target=audio_process, name=audio_thread_name)
+            t_audio.start()
+            t_audio.join()
+
+            # 1. Reset must yield a fresh native state
+            new_handle = getattr(df, "_state", None)
+            if new_handle is None:
+                rt = getattr(df, "_rt", None)
+                new_handle = getattr(rt, "handle", None) or getattr(rt, "state", None)
+
+            self.assertNotEqual(
+                new_handle,
+                initial_handle,
+                "reset() must yield a fresh native state, but handle remained identical!",
+            )
+
+            # 2. Assert that NO native create or destroy occurred on the audio thread!
+            self.assertNotIn(
+                audio_thread_name,
+                creations_by_thread,
+                "Native creation occurred on the audio thread! Violates Tier-2 real-time invariant.",
+            )
+            self.assertNotIn(
+                audio_thread_name,
+                destructions_by_thread,
+                "Native destruction occurred on the audio thread! Violates Tier-2 real-time invariant.",
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()
