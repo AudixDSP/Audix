@@ -190,7 +190,11 @@ class VST3HostFilter(PreallocatedFrameFilter):
     def release(self) -> None:
         """Release allocated resources during pipeline teardown (§7.3)."""
         super().release()
-        for item in self._plugins:
+        plugins_to_release = list(self._plugins)
+        for item in self._pending_plugins:
+            if item not in plugins_to_release:
+                plugins_to_release.append(item)
+        for item in plugins_to_release:
             if item.plugin is not None and hasattr(item.plugin, "release"):
                 try:
                     item.plugin.release()
@@ -235,10 +239,3 @@ class VST3HostFilter(PreallocatedFrameFilter):
         if self.enabled != old_enabled:
             if self.enabled:
                 self.request_reset()
-
-    def warm_up(self) -> None:
-        """Warm up execution kernels outside the audio thread (§7.4)."""
-        if self._pending_plugins:
-            self._plugins = self._pending_plugins
-            self._rt = self._plugins
-        super().warm_up()

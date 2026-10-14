@@ -178,20 +178,33 @@ To resolve clock drift caused by independent capture (ADC) and render (DAC) phys
 * **Asynchronous Estimation Task:** Clock skew estimation is computed periodically in a background worker context over a rolling history buffer of reference and input audio.
 * **Real-Time Resampling:** The computed drift ratio is made available to Tier-2 via atomic value updates. Tier-2 applies fractional resampling to the far-end reference buffer in deterministic $O(1)$ time immediately prior to AEC processing.
 
-### 7.3 Abstract Filter Contract
+### 7.3 Abstract Filter Contract & Unified Lifecycle
 
-All DSP nodes must conform to a standardized interface providing four core lifecycle operations:
+All DSP nodes must inherit from `BaseFilter` and conform to a standardized interface providing a unified lifecycle state machine and four core operations:
 
-1. **Process (`process`):** Accepts input frame buffers (and optional reference buffers) and produces processed canonical outputs along with telemetry metrics.
-2. **Reset (`reset`):** Idempotently clears internal delay lines, filter taps, history states, and accumulated statistics. There is exactly one reset lifecycle operation. Implementations must 
-not split this into multiple inconsistently-invoked variants (e.g., a 
-no-op default `reset()` alongside a separate, rarely-called 
-`reset_state()`) — this exact split has previously caused filter 
-memory to silently survive an intended reset.
-3. **Configure (`configure`):** Consumes parameter updates in $O(1)$ lock-free time.
-4. **Release (`release`):** Releases allocated resources during pipeline tear-down.
+#### 7.3.1 Filter Lifecycle State Machine
+Every filter operates under an explicit five-state machine:
+* `UNPREPARED`: Initial state before compilation or resource loading.
+* `PREPARING`: Background asset loading or JIT kernel compilation in progress on `PrepareExecutor`.
+* `READY`: Runtime assets compiled/loaded and published for real-time Tier-2 consumption.
+* `FAILED`: Preparation encountered an error. The failure reason is retained in `filter.last_error` and logged; retry requests coalesce with exponential backoff.
+* `RELEASED`: Filter and its resources have been permanently torn down.
 
-### 7.3.1 Non-Canonical Window Handling
+#### 7.3.2 Concurrency & Single-Writer Ownership Rules
+To eliminate locks and race conditions on the Tier-2 audio thread:
+* **Single-Writer Variables:** Every cross-thread variable has exactly one writer. The control thread writes `_pending_rt` and increments generation counters (`_cfg_gen`, `_reset_gen`). The Tier-2 audio thread exclusively writes `_rt` and `_reset_seen` lock-free at safe frame boundaries.
+* **Generation-Token Preparation:** Reconfiguration increments `_cfg_gen`. Background jobs check generation tokens upon completion, preventing stale in-flight results from overwriting newer configurations.
+* **Make-Before-Break Runtime Swapping:** When changing models or parameters requiring new runtimes, the prior runtime continues processing frames until the new runtime is ready, avoiding audio dropouts.
+* **Graveyard Destruction Queue:** Native handles and retired runtimes are never freed on the Tier-2 audio thread. The audio thread retires old runtimes to `_graveyard`, which is drained and freed by `PrepareExecutor` or teardown routines off the audio thread.
+* **Active Status:** `is_active` evaluates as `enabled and runtime is not None`. DSP pipelines and VAD evaluations strictly query `is_active` rather than raw `enabled` flags.
+
+#### 7.3.3 Core Operations
+1. **Process (`process`):** Accepts input frame buffers (and optional reference buffers) and produces processed canonical outputs along with telemetry metrics. When transitioning between bypass and active states mid-stream, executes a 1-frame linear crossfade (§7.4).
+2. **Reset (`reset`):** Cross-thread reset coordination using generation counters (`request_reset()` / `_reset_gen`). The audio thread consumes the reset at the next frame boundary, idempotently clearing delay lines, filter taps, history states, and spare native runtimes without allocating memory on Tier-2.
+3. **Configure (`configure`):** Template declarative parameter parsing and enabled-edge handling in `BaseFilter`. Consumes updates in $O(1)$ lock-free time outside the audio thread.
+4. **Release (`release`):** Releases allocated resources during pipeline teardown, setting state to `RELEASED` and draining retired runtimes.
+
+### 7.3.4 Non-Canonical Window Handling
 
 Some DSP nodes require an internal processing window larger than the 
 canonical 480-sample frame (e.g., FFT-based noise suppression, AEC 
@@ -212,18 +225,11 @@ A DSP module is approved for integration into the Audix framework only if it sat
 * Zero dynamic memory allocations during steady-state processing inside `process()`.
 * Fully lock-free operation during parameter updates and state updates.
 * Execution within optimized/compiled native execution contexts free of runtime interpreter blocking.
-* **Bit-Exact Pass-Through Verification in Bypass State:** When disabled or in bypass state, the filter node must perform a bit-exact identity pass-through of IEEE 754 floating-point samples (via direct buffer pointer swap or zero-copy buffer transfer) without applying numerical arithmetic transformations that could introduce floating-point noise or FMA drift.
-* **JIT Kernel Pre-compilation & Warm-up:** Any native or JIT-accelerated processing kernels (e.g. Numba, Cython, or ahead-of-time compiled C/C++ routines) must provide an idempotent pre-compilation routine (`warm_up()`). This ensures that compilation latency occurs exclusively during pipeline assembly (§11 step 3) outside the real-time audio thread, preventing first-frame stalls, underflows, or audio clicks when filters are first engaged. Post warm-up, all filter internal state variables (gains, RMS histories, delay lines) must remain clean and pristine.
-
-* **Third-Party Plugin Nodes (VST3, etc.):** External plugin formats 
-  are integrated as ordinary filter nodes conforming to the same 
-  contract (§7.3) — Audix calls them synchronously within the pipeline 
-  like any other node. Because their internal implementation is 
-  outside Audix's control, the zero-allocation/lock-free criteria 
-  above are the plugin author's responsibility, not Audix's: if a 
-  third-party plugin allocates, blocks, or misbehaves internally, the 
-  resulting latency or glitch originates from that plugin, not from 
-  the Audix pipeline itself.
+* **Bit-Exact Pass-Through Verification in Bypass State:** When disabled or in steady-state bypass (`not is_active`), the filter node must perform a bit-exact identity pass-through of IEEE 754 floating-point samples (via direct buffer pointer swap or zero-copy buffer transfer) without applying numerical arithmetic transformations that could introduce floating-point noise or FMA drift.
+* **Bypass <-> Active One-Frame Crossfade:** When transitioning between bypass and active states (either Bypass → Active upon becoming ready/enabled, or Active → Bypass upon disable), `BaseFilter` performs a 1-frame (canonical 480-sample) linear crossfade between dry and wet buffers using pre-allocated scratch memory. This guarantees zero audio clicks or phase discontinuities while preserving zero memory allocations on Tier-2.
+* **JIT Kernel Pre-compilation & Warm-up Semantics:** Any native or JIT-accelerated processing kernels (e.g. Numba, Cython, or ahead-of-time compiled C/C++ routines) provide an idempotent pre-compilation routine (`warm_up()`). `warm_up()` compiles kernels on private scratch arrays and immediately marks the filter `READY`, ensuring synchronous determinism in test suites and offline validation. Post warm-up, all filter internal state variables remain clean and pristine.
+* **Eager vs. Lazy Prepare Strategy:** During pipeline assembly (§11 step 3), `DSPPipeline.prepare()` eagerly prepares all light filters (Numba kernels) outside the audio thread before audio streaming begins. Heavy filters (neural models such as RNNoise and DeepFilterNet, IR convolution assets, and VST3 plugins) are prepared lazily upon feature enablement.
+* **Third-Party Plugin Nodes (VST3, etc.):** External plugin formats are integrated as ordinary filter nodes conforming to the same contract (§7.3) — Audix calls them synchronously within the pipeline like any other node. Loader routines prime third-party plugins with silent blocks prior to publication to eliminate first-frame allocation latency.
 
 ### 7.5 Impulse Response (IR) Convolution Architecture & Lifecycle Contract
 
@@ -299,7 +305,7 @@ IR convolution (`dsp/filters/ir_convolution.py`) provides cabinet/room acoustic 
 
 1. **Initialization:** Load default and user configuration layers; validate formatting constraints.
 2. **Hardware Discovery:** Query system audio driver capabilities and available channels.
-3. **Pipeline Construction:** Allocate SPSC boundary queues, resamplers, and canonical processing buffers.
+3. **Pipeline Construction & Eager Preparation:** Allocate SPSC boundary queues, resamplers, and canonical processing buffers. Construct DSP pipelines and execute eager preparation of all light processing kernels via `DSPPipeline.prepare()` outside the real-time audio thread prior to stream activation, guaranteeing zero JIT compilation stalls during live streaming.
 4. **Engine Launch:** Spawn Tier-2 processing worker, background estimation tasks, and memory cleanup tasks.
 5. **Stream Activation:** Connect Tier-1 driver callbacks to boundary queues.
 6. **Active Processing Loop:** Tier-2 processes frames driven by audio clock availability while UI polls telemetry asynchronously.

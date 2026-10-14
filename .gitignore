@@ -16,11 +16,15 @@ env/
 # --- Media & Logs ---
 *.log
 
-# --- Binaries & Pretrained Models ---
+# --- Binaries, Pretrained Models & IR Profiles ---
 bin/**/*.dll
 assets/models/*.tar.gz
+assets/ir_profiles/*.wav
+assets/ir_profiles/*.irc
+*.irc
 !bin/**/.gitkeep
 !assets/models/**/.gitkeep
+!assets/ir_profiles/**/.gitkeep
 
 # --- OS / System Files ---
 .DS_Store
