@@ -36,6 +36,8 @@ except (ImportError, AttributeError):
 from dsp.base_filter import BaseFilter
 from dsp.filters import HighPassFilter, DeepFilterNet, RNNoiseFilter
 from dsp.pipeline import DSPPipeline
+from core.engine import AudioEngine
+from utils.config import ConfigManager
 
 
 class TestFilterLifecyclePhase0(unittest.TestCase):
@@ -454,6 +456,146 @@ class TestFilterLifecyclePhase0(unittest.TestCase):
                 destructions_by_thread,
                 "Native destruction occurred on the audio thread! Violates Tier-2 real-time invariant.",
             )
+
+
+class TestPhase4PipelineEngine(unittest.TestCase):
+    """Phase 4 tests: Pipeline eager prepare, crossfading, engine telemetry, and multi-channel VAD."""
+
+    def test_pipeline_eager_prepare(self) -> None:
+        """Light filters eagerly prepare at pipeline construction; heavy filters prepare only on enable."""
+        config = ConfigManager.load()
+        config.factory_reset()
+        rnnoise = RNNoiseFilter(480, enabled=False)
+        pipeline = DSPPipeline.create_standard(1, 48000, 480, config, rnnoise)
+
+        # Light filters must have been eagerly submitted for prepare (PREPARING or READY)
+        for flt in pipeline.filters:
+            if not getattr(flt, "is_heavy", False):
+                self.assertIn(flt.state, (FilterState.PREPARING, FilterState.READY))
+
+        # Heavy filters disabled at startup must NOT be eagerly prepared
+        self.assertEqual(rnnoise.state, FilterState.UNPREPARED)
+        df_flt = next(f for f in pipeline.filters if isinstance(f, DeepFilterNet))
+        self.assertEqual(df_flt.state, FilterState.UNPREPARED)
+
+        config.close()
+
+    def test_crossfade_bypass_to_active_and_active_to_bypass(self) -> None:
+        """1-frame linear crossfade between bypass and active states with bit-exact steady states."""
+        class RampFilter(BaseFilter):
+            def __init__(self):
+                super().__init__(frame_samples=480, channels=1)
+
+            def _process_active(self, rt, frame, far_end_ref=None):
+                out = np.ones_like(frame) * 1.0
+                return out, None
+
+        flt = RampFilter()
+        dry_frame = np.zeros(480, dtype=np.float32)
+
+        # 1. Steady-state bypass before prepare: bit-exact identity
+        out, _ = flt.process(dry_frame.copy())
+        np.testing.assert_array_equal(out, dry_frame)
+
+        # Prepare filter and enable it
+        flt.warm_up()
+        # Mark as transitioning from prior bypass state
+        flt._was_active = False
+        flt.enabled = True
+
+        # 2. Transition frame: Bypass -> Active
+        out_trans, _ = flt.process(dry_frame.copy())
+        # Sample 0 is dry (0.0), subsequent samples linearly ramp to ~1.0
+        self.assertAlmostEqual(out_trans[0], 0.0, places=5)
+        self.assertGreater(out_trans[-1], 0.99)
+        self.assertTrue(np.all(out_trans >= 0.0) and np.all(out_trans <= 1.0))
+
+        # 3. Steady-state active
+        out_active, _ = flt.process(dry_frame.copy())
+        np.testing.assert_allclose(out_active, 1.0)
+
+        # 4. Disable: Active -> Bypass transition frame
+        flt.enabled = False
+        out_down, _ = flt.process(dry_frame.copy())
+        self.assertAlmostEqual(out_down[0], 1.0, places=5)
+        self.assertLess(out_down[-1], 0.01)
+
+        # 5. Steady-state bypass after disable: bit-exact identity
+        out_bypass, _ = flt.process(dry_frame.copy())
+        np.testing.assert_array_equal(out_bypass, dry_frame)
+
+    def test_engine_telemetry(self) -> None:
+        """Engine telemetry counters: dropped_frames, max_process_ms, xruns."""
+        config = ConfigManager.load()
+        config.factory_reset()
+        sc = {
+            "input_rate": 48000.0,
+            "output_rate": 48000.0,
+            "input_block": 480,
+            "output_block": 480,
+            "in_channels": 1,
+            "out_channels": 1,
+        }
+        engine = AudioEngine(sc, config)
+        try:
+            self.assertEqual(engine.dropped_frames, 0)
+            self.assertEqual(engine.max_process_ms, 0.0)
+            self.assertEqual(engine.xruns, 0)
+
+            # Driver callback reports xruns
+            engine.input_callback(np.zeros((480, 1), dtype=np.float32), 480, None, status=1)
+            self.assertEqual(engine.xruns, 1)
+            engine.output_callback(np.zeros((480, 1), dtype=np.float32), 480, None, status=1)
+            self.assertEqual(engine.xruns, 2)
+
+            # Driver drops frames on channel mismatch / capacity
+            engine.input_callback(np.zeros((480, 99), dtype=np.float32), 480, None, status=0)
+            self.assertGreater(engine.dropped_frames, 0)
+
+            # Process a frame to record max_process_ms
+            chunk = np.zeros((480, 1), dtype=np.float32)
+            engine._process_mono(chunk, 480)
+            self.assertGreater(engine.max_process_ms, 0.0)
+
+            # Reset telemetry
+            engine.reset_telemetry()
+            self.assertEqual(engine.dropped_frames, 0)
+            self.assertEqual(engine.max_process_ms, 0.0)
+            self.assertEqual(engine.xruns, 0)
+        finally:
+            engine.stop()
+            config.close()
+
+    def test_process_multi_vad_averaging(self) -> None:
+        """Multi-channel VAD averaging: inactive channels returning None do not dilute speech probability."""
+        config = ConfigManager.load()
+        config.factory_reset()
+        config.set("dsp.vad_gate_enabled", True)
+        config.set("dsp.vad_threshold", 0.5)
+
+        sc = {
+            "input_rate": 48000.0,
+            "output_rate": 48000.0,
+            "input_block": 480,
+            "output_block": 480,
+            "in_channels": 2,
+            "out_channels": 2,
+        }
+        engine = AudioEngine(sc, config)
+        try:
+            # Channel 0 active speech (prob 0.8), Channel 1 inactive (prob None)
+            engine._pipelines[0].process = MagicMock(return_value=(np.ones(480, dtype=np.float32) * 0.7, 0.8))
+            engine._pipelines[1].process = MagicMock(return_value=(np.ones(480, dtype=np.float32) * 0.7, None))
+
+            chunk = np.ones((480, 2), dtype=np.float32)
+            engine._process_multi(chunk, 480)
+
+            # Should NOT be muted because average probability is 0.8 / 1 = 0.8 >= 0.5
+            # If channel 1 incorrectly returned 0.0, average would be 0.4 < 0.5 and mute to 0.0
+            self.assertFalse(np.allclose(engine._multi_processed, 0.0))
+        finally:
+            engine.stop()
+            config.close()
 
 
 if __name__ == "__main__":

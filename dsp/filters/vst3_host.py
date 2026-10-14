@@ -31,6 +31,8 @@ class VST3HostFilter(PreallocatedFrameFilter):
     - When bypassed or empty, performs bit-exact identity pass-through.
     """
 
+    is_heavy: bool = True
+
     def __init__(
         self,
         frame_samples: int,

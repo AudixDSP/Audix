@@ -75,18 +75,30 @@ class DSPPipeline:
             SoftLimiter(frame_samples, channels, sample_rate, settings("limiter")),
         ]
         # Enabled filters asynchronously compile/load in background threads without blocking startup.
-        return cls(filters, True, config.get("dsp", "vad_gate_enabled"), config.get("dsp", "vad_threshold"))
+        pipeline = cls(filters, True, config.get("dsp", "vad_gate_enabled"), config.get("dsp", "vad_threshold"))
+        pipeline.prepare()
+        return pipeline
+
+    def prepare(self) -> None:
+        """Eagerly prepare all light filters; heavy filters prepare only on enable."""
+        for audio_filter in self.filters:
+            if getattr(audio_filter, "is_heavy", False):
+                if getattr(audio_filter, "enabled", False):
+                    if hasattr(audio_filter, "request_prepare"):
+                        audio_filter.request_prepare()
+            else:
+                if hasattr(audio_filter, "request_prepare"):
+                    audio_filter.request_prepare()
 
     def warm_up(self, wait: bool = False) -> None:
-        """Trigger preparation across pipeline filters without blocking audio streaming."""
+        """Trigger preparation across pipeline filters."""
         for audio_filter in self.filters:
-            if hasattr(audio_filter, "trigger_prepare"):
-                audio_filter.trigger_prepare()
+            if hasattr(audio_filter, "warm_up"):
+                audio_filter.warm_up()
+            elif hasattr(audio_filter, "request_prepare"):
+                audio_filter.request_prepare()
                 if wait and hasattr(audio_filter, "wait_until_ready"):
                     audio_filter.wait_until_ready()
-            elif hasattr(audio_filter, "warm_up"):
-                audio_filter.warm_up()
-
 
     def configure(self, path: str, value) -> None:
         if path == "":
@@ -102,7 +114,8 @@ class DSPPipeline:
             audio_filter.configure(path, value)
 
     def process(self, frame: np.ndarray, far_end_ref=None, apply_vad_gate: bool = True) -> tuple[np.ndarray, float | None]:
-        result, probability, has_probability = frame, 0.0, False
+        result = frame
+        vad_sum, vad_count = 0.0, 0
         for audio_filter in self.filters:
             result, filter_probability = audio_filter.process(result, far_end_ref)
             if (
@@ -110,13 +123,15 @@ class DSPPipeline:
                 and getattr(audio_filter, "is_active", audio_filter.enabled)
                 and filter_probability is not None
             ):
-                probability, has_probability = filter_probability, True
-        if apply_vad_gate and self.vad_gate_enabled and has_probability and probability < self.vad_threshold:
+                vad_sum += filter_probability
+                vad_count += 1
+        probability = (vad_sum / vad_count) if vad_count > 0 else None
+        if apply_vad_gate and self.vad_gate_enabled and probability is not None and probability < self.vad_threshold:
             # Zero the existing buffer in-place rather than allocating a new
             # array, as the frame is a pre-allocated buffer owned by engine.py.
             # This satisfies the zero-allocation steady-state rule (§7.4).
             result.fill(0.0)
-        return result, probability if has_probability else None
+        return result, probability
 
     def reset(self) -> None:
         for audio_filter in self.filters:

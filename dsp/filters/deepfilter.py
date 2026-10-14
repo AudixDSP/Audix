@@ -116,6 +116,7 @@ class DeepFilterNet(BaseFilter):
     """Wrapper for native DeepFilterNet library (df.dll) via unified lifecycle."""
 
     filter_key: str = "deepfilter"
+    is_heavy: bool = True
 
     def __init__(
         self,
@@ -125,7 +126,7 @@ class DeepFilterNet(BaseFilter):
         atten_lim_db: float = 100.0,
         post_filter_beta: float = 0.0,
     ) -> None:
-        super().__init__()
+        super().__init__(frame_samples=frame_samples, channels=1)
         self._frame_samples = frame_samples
         self.enabled = enabled
         self._model_name = model_name

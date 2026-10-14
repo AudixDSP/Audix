@@ -434,6 +434,7 @@ class AudixMainWindow(QMainWindow):
                 background_audio=self._bg_audio,
                 vst3_manager=self.__dict__.get("_vst3_manager", None),
             )
+            self._engine.prepare()
 
             if self._config.get("sidetone", "enabled"):
                 self._engine.sidetone_monitor.enable(self._config.get("sidetone", "device_index"))

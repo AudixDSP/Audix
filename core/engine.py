@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import threading
 import queue
+import time
 
 import numpy as np
 
@@ -124,9 +125,20 @@ class AudioEngine:
         self._input_stream = None
         self.running = threading.Event()
         self.running.set()
+        # Telemetry metrics counters (§7.4, §9)
+        self._dropped_frames: int = 0
+        self._max_process_ms: float = 0.0
+        self._xruns: int = 0
+        self.prepare()
+
         self.worker = threading.Thread(target=self._processing_loop, name="audio-core", daemon=True)
         config.subscribe(self._apply_config_change)
         self.worker.start()
+
+    def prepare(self) -> None:
+        """Prepare all pipelines prior to stream start."""
+        for pipeline in self._pipelines:
+            pipeline.prepare()
 
     def _apply_config_change(self, path: str, value) -> None:
         """Copy UI mutations into callback/DSP-owned scalar state without I/O."""
@@ -211,13 +223,19 @@ class AudioEngine:
 
     # The callbacks only transfer audio to/from bounded queues; they never run DSP.
     def input_callback(self, indata, frames, time, status) -> None:
+        if status:
+            self._xruns += 1
         reserved = self.input_queue.reserve_write()
         valid_frames = min(frames, reserved.shape[0])
         if valid_frames > 0 and indata.shape[1] == reserved.shape[1]:
             reserved[:valid_frames, :] = indata[:valid_frames, :]
             self.input_queue.commit_write(valid_frames)
+        else:
+            self._dropped_frames += 1
 
     def output_callback(self, outdata, frames, time, status) -> None:
+        if status:
+            self._xruns += 1
         # Check if a reset was requested by the UI thread. If so, drain the output queue
         # and reset pending state. This must happen here (not in the UI thread) because
         # output_queue and _pending_* are owned by this callback and _processing_loop,
@@ -277,6 +295,7 @@ class AudioEngine:
                 while self.input_queue.size > 2:
                     try:
                         self.input_queue.get_nowait()
+                        self._dropped_frames += 1
                     except queue.Empty:
                         break
                 chunk, chunk_rows = self.input_queue.get(timeout=self._worker_poll_timeout)
@@ -284,10 +303,14 @@ class AudioEngine:
                 continue
             mono = self.force_mono or self.input_channels == 1 or self.output_channels == 1
             try:
+                t0 = time.perf_counter()
                 if mono:
                     self._process_mono(chunk, chunk_rows)
                 else:
                     self._process_multi(chunk, chunk_rows)
+                elapsed_ms = (time.perf_counter() - t0) * 1000.0
+                if elapsed_ms > self._max_process_ms:
+                    self._max_process_ms = elapsed_ms
             except Exception as e:
                 self._logger.exception(f"Audio processing error in engine loop: {e}")
                 self._fill_output_silence()
@@ -362,6 +385,7 @@ class AudioEngine:
         return self._config.get("engine", "input_gain_step", default=0.01)
 
     def _process_mono(self, chunk: np.ndarray, chunk_rows: int) -> None:
+        t0 = time.perf_counter()
         if self.input_channels == 1:
             mono = chunk[:chunk_rows, 0]
         else:
@@ -423,13 +447,17 @@ class AudioEngine:
                     reserved[: native.shape[0], 1:] = reserved[: native.shape[0], :1]
                 self.output_queue.commit_write(native.shape[0])
             else:
-                # Output queue backpressure: drop the rendered output frame rather
-                # than retrying the same input and busy-spin in the processing loop.
-                pass
+                # Output queue backpressure: drop the rendered output frame
+                self._dropped_frames += 1
             self._mono_accum_head = (self._mono_accum_head + self._frame_samples) % self._mono_accum_capacity
             self._mono_accum_length -= self._frame_samples
 
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        if elapsed_ms > self._max_process_ms:
+            self._max_process_ms = elapsed_ms
+
     def _process_multi(self, chunk: np.ndarray, chunk_rows: int) -> None:
+        t0 = time.perf_counter()
         incoming = chunk[:chunk_rows, :self.channels]
         if self.input_rate != self._target_rate:
             resampled = self._input_resampler.process(incoming, self._input_to_48k, out=self._multi_resampler_output)
@@ -486,11 +514,14 @@ class AudioEngine:
                     reserved[: native.shape[0], self.channels:] = reserved[: native.shape[0], :1]
                 self.output_queue.commit_write(native.shape[0])
             else:
-                # Output queue backpressure: drop the rendered output frame rather
-                # than retrying the same input and busy-spin in the processing loop.
-                pass
+                # Output queue backpressure: drop the rendered output frame
+                self._dropped_frames += 1
             self._multi_accum_head = (self._multi_accum_head + self._frame_samples) % self._multi_accum_capacity
             self._multi_accum_length -= self._frame_samples
+
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        if elapsed_ms > self._max_process_ms:
+            self._max_process_ms = elapsed_ms
 
     def reset_state(self) -> None:
         # Signal the processing and output-callback threads to reset their respective
@@ -597,6 +628,27 @@ class AudioEngine:
     @property
     def background_audio(self) -> BackgroundAudioController:
         return self._background_audio
+
+    @property
+    def dropped_frames(self) -> int:
+        """Total count of audio frames dropped due to queue backpressure or overflow."""
+        return self._dropped_frames
+
+    @property
+    def max_process_ms(self) -> float:
+        """Peak execution duration in milliseconds for processing a single frame."""
+        return self._max_process_ms
+
+    @property
+    def xruns(self) -> int:
+        """Total count of hardware buffer underflow / overflow events reported by audio driver."""
+        return self._xruns
+
+    def reset_telemetry(self) -> None:
+        """Reset telemetry metric counters to zero."""
+        self._dropped_frames = 0
+        self._max_process_ms = 0.0
+        self._xruns = 0
 
 
 # Compatibility for integrations that imported the previous monolithic class.

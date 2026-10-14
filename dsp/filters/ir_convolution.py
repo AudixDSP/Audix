@@ -223,22 +223,9 @@ def resolve_ir_path(path_or_name: str | Path | None) -> Path | None:
 
 
 class IRConvolutionFilter(PreallocatedFrameFilter):
-    """Impulse Response Convolution DSP filter node based on pedalboard.Convolution.
+    """Impulse Response Convolution DSP filter node based on pedalboard.Convolution."""
 
-    Allocation & Concurrency characteristics:
-    - Internal state, scratch, and blending buffers are pre-allocated at construction.
-    - Note on allocation: pedalboard.Convolution.process() delegates to JUCE and
-      allocates a new NumPy array per block. Audix pipeline buffers themselves are
-      reused without reallocation on Tier-2 (§1.1, §7.4).
-    - Wet path gain calibration: pedalboard normalises loaded IRs to ~0.125 (-18.06 dB)
-      gain. On load, Audix probes the impulse response to measure its true L2 gain and
-      calibrates the wet path to unit energy gain, ensuring the mix control acts as a
-      true linear dry/wet blend without uncompensated attenuation.
-    - Peak levels: Calibrating wet gain to unit energy may increase peak amplitudes
-      relative to dry signal; peak suppression is handled downstream by SoftLimiter.
-    - Parameter updates are published lock-free outside real-time execution.
-    - When bypassed, disabled, or mix is 0%, performs bit-exact identity pass-through.
-    """
+    is_heavy: bool = True
 
     def __init__(
         self,

@@ -119,10 +119,23 @@ class BaseFilter(ABC):
     enabled: bool = False
     filter_key: str = ""
     latency_samples: int = 0
+    is_heavy: bool = False
 
-    def __init__(self) -> None:
+    def __init__(self, frame_samples: int = 480, channels: int = 1) -> None:
         self._state_lock = threading.Lock()
         self._logger = get_logger(f"dsp.{self.__class__.__name__}")
+        self.frame_samples = frame_samples
+        self.channels = channels
+
+        # Crossfade pre-allocated resources (zero allocations on Tier-2)
+        shape = (frame_samples, channels) if channels > 1 else (frame_samples,)
+        self._fade_scratch = np.zeros(shape, dtype=np.float32)
+        self._fade_temp = np.zeros(shape, dtype=np.float32)
+        ramp_1d = np.linspace(0.0, 1.0, frame_samples, endpoint=False, dtype=np.float32)
+        self._fade_in_ramp = ramp_1d[:, np.newaxis] if channels > 1 else ramp_1d
+        self._fade_out_ramp = (1.0 - ramp_1d)[:, np.newaxis] if channels > 1 else (1.0 - ramp_1d)
+        self._was_active: bool = False
+        self._has_processed: bool = False
 
         # Generation counters (Single-Writer rule)
         self._cfg_gen: int = 0       # Written only by control thread
@@ -233,6 +246,8 @@ class BaseFilter(ABC):
                     self._rt = rt  # Immediately available for synchronous test execution
                     self._lifecycle_state = FilterState.READY
                     self._last_error = None
+                    self._was_active = True
+                    self._has_processed = True
                 else:
                     if rt is not None:
                         self._graveyard.put(rt)
@@ -246,6 +261,8 @@ class BaseFilter(ABC):
         """Release allocated resources during pipeline teardown."""
         with self._state_lock:
             self._lifecycle_state = FilterState.RELEASED
+            self._was_active = False
+            self._has_processed = False
         if self._rt is not None:
             old_rt, self._rt = self._rt, None
             self._free_runtime(old_rt)
@@ -376,6 +393,7 @@ class BaseFilter(ABC):
         Strict invariants:
         - No locks, no heap allocations, no native create/destroy, no uncaught exceptions.
         - Steady-state bypass remains bit-exact identity pass-through.
+        - 1-frame linear crossfade between bypass and active states.
         - Single-writer swap: _pending_rt read lock-free and retired runtimes put to graveyard.
         """
         # 1. Non-blocking runtime swap (make-before-break)
@@ -394,16 +412,87 @@ class BaseFilter(ABC):
             if "reset" in self.__dict__:
                 self.__dict__["reset"]()
 
-        # 3. Steady-state bypass verification
-        if not self.enabled or self._rt is None:
+        is_active = self.enabled and self._rt is not None
+
+        # Initial frame fast-path: if filter was pre-prepared and active on very first frame,
+        # skip crossfade directly into steady-state active.
+        if not self._has_processed:
+            self._has_processed = True
+            if is_active:
+                self._was_active = True
+                try:
+                    return self._process_active(self._rt, frame, far_end_ref)
+                except Exception as exc:
+                    self._logger.warning("Error during active frame processing: %s", exc)
+                    self._was_active = False
+                    return self._process_bypass(frame)
+            else:
+                self._was_active = False
+                return self._process_bypass(frame)
+
+        # 3. Steady-state bypass verification (bit-exact pass-through)
+        if not is_active and not self._was_active:
             return self._process_bypass(frame)
 
-        # 4. Active processing delegation
-        try:
-            return self._process_active(self._rt, frame, far_end_ref)
-        except Exception as exc:
-            self._logger.warning("Error during active frame processing: %s", exc)
-            return self._process_bypass(frame)
+        # 4. Steady-state active processing
+        if is_active and self._was_active:
+            try:
+                return self._process_active(self._rt, frame, far_end_ref)
+            except Exception as exc:
+                self._logger.warning("Error during active frame processing: %s", exc)
+                self._was_active = False
+                return self._process_bypass(frame)
+
+        # 5. Transition: Bypass -> Active (1-frame crossfade dry -> wet)
+        if is_active and not self._was_active:
+            try:
+                wet, prob = self._process_active(self._rt, frame, far_end_ref)
+                self._was_active = True
+                out = self._crossfade_frames(dry=frame, wet=wet, fade_in=True)
+                return out, prob
+            except Exception as exc:
+                self._logger.warning("Error during active transition processing: %s", exc)
+                self._was_active = False
+                return self._process_bypass(frame)
+
+        # 6. Transition: Active -> Bypass (1-frame crossfade wet -> dry)
+        # Reached when not is_active and self._was_active
+        self._was_active = False
+        if self._rt is not None:
+            try:
+                wet, _ = self._process_active(self._rt, frame, far_end_ref)
+                out = self._crossfade_frames(dry=frame, wet=wet, fade_in=False)
+                return out, None
+            except Exception:
+                return self._process_bypass(frame)
+        return self._process_bypass(frame)
+
+    def _crossfade_frames(self, dry: np.ndarray, wet: np.ndarray, fade_in: bool) -> np.ndarray:
+        """Linearly crossfade between dry and wet over one canonical frame.
+        
+        Zero allocations when shapes match pre-allocated scratch buffers.
+        """
+        if dry.shape == self._fade_scratch.shape and wet.shape == self._fade_scratch.shape:
+            if fade_in:
+                # dry * (1 - ramp) + wet * ramp
+                np.multiply(dry, self._fade_out_ramp, out=self._fade_scratch)
+                np.multiply(wet, self._fade_in_ramp, out=self._fade_temp)
+                np.add(self._fade_scratch, self._fade_temp, out=self._fade_scratch)
+            else:
+                # wet * (1 - ramp) + dry * ramp
+                np.multiply(wet, self._fade_out_ramp, out=self._fade_scratch)
+                np.multiply(dry, self._fade_in_ramp, out=self._fade_temp)
+                np.add(self._fade_scratch, self._fade_temp, out=self._fade_scratch)
+            return self._fade_scratch
+        else:
+            n = dry.shape[0]
+            ramp = np.linspace(0.0, 1.0, n, endpoint=False, dtype=dry.dtype)
+            if dry.ndim > 1:
+                ramp = ramp[:, np.newaxis]
+            if fade_in:
+                return dry * (1.0 - ramp) + wet * ramp
+            else:
+                return wet * (1.0 - ramp) + dry * ramp
 
     def _handle_active_reset(self, rt: Any) -> None:
         """Reset the active runtime on Tier-2."""
@@ -456,7 +545,7 @@ class PreallocatedFrameFilter(BaseFilter):
     """Common fixed-frame storage for filters that support mono or N channels."""
 
     def __init__(self, frame_samples: int, channels: int) -> None:
-        super().__init__()
+        super().__init__(frame_samples=frame_samples, channels=channels)
         self.frame_samples = frame_samples
         self.channels = channels
         self._output = np.empty((frame_samples, channels), dtype=np.float32)
