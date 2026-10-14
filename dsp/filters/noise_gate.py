@@ -1,11 +1,14 @@
-"""Envelope noise gate with per-channel attack, hold, and release state."""
+"""Stateful downward expander (noise gate) with hysteresis and hold times."""
 from __future__ import annotations
 
 from dataclasses import dataclass
 import math
+from typing import Any, Optional
 import numpy as np
 from numba import njit
 from dsp.base_filter import PreallocatedFrameFilter
+
+_COMPILED_KERNELS: set[tuple[str, int, int]] = set()
 
 
 @dataclass(frozen=True)
@@ -58,10 +61,9 @@ def _noise_gate_frame(matrix, output, gain, hold, rms_squared, threshold, floor_
     for index in range(rows):
         for channel in range(channels):
             sample = matrix[index, channel]
-            power = sample * sample
-            detector_coefficient = attack if power > rms_squared[channel] else release
-            rms_squared[channel] = power + detector_coefficient * (rms_squared[channel] - power)
-            if math.sqrt(max(0.0, rms_squared[channel])) >= threshold:
+            rms_squared[channel] = 0.95 * rms_squared[channel] + 0.05 * sample * sample
+            rms = math.sqrt(max(0.0, rms_squared[channel]))
+            if rms >= threshold:
                 hold[channel] = hold_samples
                 target = 1.0
                 coefficient = attack
@@ -77,82 +79,60 @@ def _noise_gate_frame(matrix, output, gain, hold, rms_squared, threshold, floor_
 
 
 class SmartNoiseGate(PreallocatedFrameFilter):
-    def __init__(self, frame_samples, channels, sample_rate, settings) -> None:
+    filter_key: str = "noise_gate"
+
+    def __init__(self, frame_samples: int, channels: int, sample_rate: int, settings: dict) -> None:
         super().__init__(frame_samples, channels)
         self.sample_rate = sample_rate
         self._gain = np.zeros(channels, dtype=np.float32)
         self._hold = np.zeros(channels, dtype=np.int32)
         self._rms_squared = np.zeros(channels, dtype=np.float32)
-        self._params = _create_noise_gate_params(settings["enabled"], settings, sample_rate)
+        self.enabled = bool(settings.get("enabled", False))
+        self._params = _create_noise_gate_params(self.enabled, settings, sample_rate)
         self._gain.fill(self._params.floor_gain)
         if self.enabled:
-            self.trigger_prepare()
+            self.request_prepare()
 
-    @property
-    def enabled(self) -> bool:
-        return self._params.enabled
-
-    def configure(self, path, value) -> None:
-        params = self._params
-        enabled = params.enabled
+    def _apply_parameters(self, params: dict[str, Any]) -> None:
         settings_dict = {
-            "threshold_db": params.threshold_db,
-            "floor_db": params.floor_db,
-            "attack_ms": params.attack_ms,
-            "hold_ms": params.hold_ms,
-            "release_ms": params.release_ms,
+            "threshold_db": params.get("threshold_db", self._params.threshold_db),
+            "floor_db": params.get("floor_db", self._params.floor_db),
+            "attack_ms": params.get("attack_ms", self._params.attack_ms),
+            "hold_ms": params.get("hold_ms", self._params.hold_ms),
+            "release_ms": params.get("release_ms", self._params.release_ms),
         }
+        self._params = _create_noise_gate_params(self.enabled, settings_dict, self.sample_rate)
 
-        if path == "":
-            if isinstance(value, dict) and "dsp" in value and "noise_gate" in value["dsp"]:
-                ng = value["dsp"]["noise_gate"]
-                enabled = ng.get("enabled", enabled)
-                for k in settings_dict:
-                    if k in ng:
-                        settings_dict[k] = ng[k]
-        elif path == "dsp.noise_gate.enabled":
-            enabled = value
-        elif path.startswith("dsp.noise_gate."):
-            key = path.rsplit(".", 1)[1]
-            if key in settings_dict:
-                settings_dict[key] = value
-        else:
-            return
+    def _build_runtime(self, gen: int) -> Any:
+        """Compile Numba JIT kernel ahead of time on private scratch arrays."""
+        key = ("noise_gate", self.frame_samples, self.channels)
+        if key not in _COMPILED_KERNELS:
+            scratch_in = np.zeros((self.frame_samples, self.channels), dtype=np.float32)
+            scratch_out = np.zeros((self.frame_samples, self.channels), dtype=np.float32)
+            scratch_gain = np.zeros(self.channels, dtype=np.float32)
+            scratch_gain.fill(self._params.floor_gain)
+            scratch_hold = np.zeros(self.channels, dtype=np.int32)
+            scratch_rms = np.zeros(self.channels, dtype=np.float32)
+            _noise_gate_frame(
+                scratch_in,
+                scratch_out,
+                scratch_gain,
+                scratch_hold,
+                scratch_rms,
+                np.float32(self._params.threshold),
+                np.float32(self._params.floor_gain),
+                np.float32(self._params.attack),
+                np.float32(self._params.release),
+                np.int32(self._params.hold_samples),
+            )
+            _COMPILED_KERNELS.add(key)
+        return True
 
-        new_params = _create_noise_gate_params(enabled, settings_dict, self.sample_rate)
-        if new_params.enabled != params.enabled:
-            if new_params.enabled:
-                self._reset_pending = True
-        if new_params.enabled and not self.is_ready:
-            self.trigger_prepare()
-        self._params = new_params
-
-    def _prepare(self) -> None:
-        """Compile Numba JIT kernel ahead of time with zeroed buffers."""
-        dummy = np.zeros((self.frame_samples, self.channels), dtype=np.float32)
-        _noise_gate_frame(
-            dummy,
-            self._output,
-            self._gain,
-            self._hold,
-            self._rms_squared,
-            np.float32(self._params.threshold),
-            np.float32(self._params.floor_gain),
-            np.float32(self._params.attack),
-            np.float32(self._params.release),
-            np.int32(self._params.hold_samples),
-        )
-        self.reset()
-
-    def process(self, frame, far_end_ref=None):
-        if self._reset_pending and self.is_ready:
-            self._reset_pending = False
-            self.reset()
+    def _process_active(
+        self, rt: Any, frame: np.ndarray, far_end_ref: Optional[np.ndarray] = None
+    ) -> tuple[np.ndarray, Optional[float]]:
         params = self._params
         matrix, mono = self._matrix(frame)
-        if not params.enabled or not self.is_ready:
-            np.copyto(self._output, matrix)
-            return self._result(mono, sanitize=False), 0.0
         _noise_gate_frame(
             matrix,
             self._output,
@@ -168,6 +148,6 @@ class SmartNoiseGate(PreallocatedFrameFilter):
         return self._result(mono), 0.0
 
     def reset(self) -> None:
+        self._rms_squared.fill(0.0)
         self._gain.fill(self._params.floor_gain)
         self._hold.fill(0)
-        self._rms_squared.fill(0.0)

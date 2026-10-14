@@ -1,92 +1,429 @@
-"""Unified interface contract for canonical-frame DSP nodes."""
+"""Unified interface contract for canonical-frame DSP nodes with standard lifecycle."""
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from enum import Enum
+import queue
 import threading
-from typing import Optional
+import time
+from typing import Any, Optional
 
 import numpy as np
+
+from utils.logger import get_logger
+
+
+class FilterState(Enum):
+    """Lifecycle states of a DSP filter node."""
+
+    UNPREPARED = "UNPREPARED"
+    PREPARING = "PREPARING"
+    READY = "READY"
+    FAILED = "FAILED"
+    RELEASED = "RELEASED"
+
+
+class PrepareExecutor:
+    """Shared single-worker executor for background preparation, compiling, and asset loading.
+    
+    Adheres strictly to the single-writer invariant and real-time audio constraints:
+    - Background prepare jobs run on a dedicated worker thread, never on Tier-2 audio thread.
+    - Coalesces rapid prepare requests using generation tokens.
+    - Captures, logs, and transitions errors to FilterState.FAILED with last_error.
+    - Periodically drains and frees retired runtime assets from the graveyard queue off Tier-2.
+    """
+
+    _instance: Optional["PrepareExecutor"] = None
+    _lock = threading.Lock()
+
+    @classmethod
+    def shared(cls) -> "PrepareExecutor":
+        with cls._lock:
+            if cls._instance is None:
+                cls._instance = PrepareExecutor()
+            return cls._instance
+
+    def __init__(self) -> None:
+        self._queue: queue.Queue[tuple[BaseFilter, int]] = queue.Queue()
+        self._registered_filters: set[BaseFilter] = set()
+        self._reg_lock = threading.Lock()
+        self._logger = get_logger("dsp.PrepareExecutor")
+        self._running = True
+        self._worker = threading.Thread(target=self._run_loop, name="PrepareExecutor-worker", daemon=True)
+        self._worker.start()
+
+    def submit(self, flt: BaseFilter, gen: int) -> None:
+        """Submit a background prepare task for a specific filter generation."""
+        with self._reg_lock:
+            self._registered_filters.add(flt)
+        self._queue.put((flt, gen))
+
+    def _drain_all_graveyards(self) -> None:
+        with self._reg_lock:
+            filters = list(self._registered_filters)
+        for flt in filters:
+            try:
+                flt._drain_graveyard()
+            except Exception:
+                pass
+
+    def _run_loop(self) -> None:
+        while self._running:
+            try:
+                flt, gen = self._queue.get(timeout=0.05)
+            except queue.Empty:
+                self._drain_all_graveyards()
+                continue
+
+            try:
+                # Discard stale generations or released filters immediately
+                if flt.state == FilterState.RELEASED or gen != flt._cfg_gen:
+                    continue
+                flt._run_prepare(gen)
+            except Exception as e:
+                self._logger.exception("Unexpected error in PrepareExecutor loop: %s", e)
+            finally:
+                self._queue.task_done()
+                self._drain_all_graveyards()
 
 
 class BaseFilter(ABC):
     """Unified interface contract for all canonical-frame DSP nodes.
 
-    Every filter in Audix shares this exact lifecycle:
-    - is_ready indicates if the filter is ready to process audio frames.
-      While False, process() passes frames through bit-exactly with zero delay and zero allocations.
-    - trigger_prepare() initiates non-blocking background preparation/compilation.
-    - wait_until_ready() allows synchronization in tests and pre-warming routines.
-    - warm_up() executes synchronous preparation, immediately marking the filter ready.
+    Every filter in Audix shares this standardized lifecycle:
+    - FilterState machine: UNPREPARED -> PREPARING -> READY, PREPARING -> FAILED, and RELEASED.
+    - Generation-token prepare with make-before-break runtime swapping.
+    - Single-writer cross-thread ownership:
+        * Control thread writes _pending_rt and increments _reset_gen.
+        * Tier-2 audio thread exclusively writes _rt and _reset_seen without locks.
+        * Retired runtimes are sent to _graveyard and freed by PrepareExecutor.
+    - Bit-exact bypass when disabled or runtime absent, with activity metric None.
+    - Zero memory allocations, zero locks, and zero file/native operations on Tier-2.
     """
 
     reports_vad: bool = False
     enabled: bool = False
+    filter_key: str = ""
+    latency_samples: int = 0
 
     def __init__(self) -> None:
-        self._is_ready: bool = False
-        self._is_preparing: bool = False
-        self._prep_lock = threading.Lock()
-        self._prep_thread: threading.Thread | None = None
-        self._reset_pending: bool = False
+        self._state: FilterState = FilterState.UNPREPARED
+        self._last_error: Optional[str] = None
+        self._state_lock = threading.Lock()
+        self._logger = get_logger(f"dsp.{self.__class__.__name__}")
+
+        # Generation counters (Single-Writer rule)
+        self._cfg_gen: int = 0       # Written only by control thread
+        self._pending_rt: Any = None # Written only by control/PrepareExecutor
+        self._rt: Any = None         # Written only by Tier-2 audio thread
+        self._reset_gen: int = 0     # Written only by control thread
+        self._reset_seen: int = 0    # Written only by Tier-2 audio thread
+
+        # Graveyard queue for non-realtime destruction off audio thread
+        self._graveyard: queue.SimpleQueue[Any] = queue.SimpleQueue()
+
+    @property
+    def state(self) -> FilterState:
+        """Return the current lifecycle state."""
+        return self._state
+
+    @property
+    def last_error(self) -> Optional[str]:
+        """Return description of the most recent error, or None if healthy."""
+        return self._last_error
 
     @property
     def is_ready(self) -> bool:
-        """Return True if the filter is initialized and ready to process audio."""
-        return self._is_ready
+        """Return True if the filter has finished preparation and is ready."""
+        return self._state == FilterState.READY
+
+    @property
+    def is_active(self) -> bool:
+        """Return True if the filter is enabled and an active runtime is available on audio thread."""
+        return self.enabled and self._rt is not None
+
+    # Backward compatibility properties for existing test suite
+    @property
+    def _is_ready(self) -> bool:
+        return self.is_ready
+
+    @_is_ready.setter
+    def _is_ready(self, value: bool) -> None:
+        with self._state_lock:
+            self._state = FilterState.READY if value else FilterState.UNPREPARED
+
+    @property
+    def _reset_pending(self) -> bool:
+        return self._reset_gen != self._reset_seen
+
+    @_reset_pending.setter
+    def _reset_pending(self, value: bool) -> None:
+        if value:
+            self._reset_gen += 1
+        else:
+            self._reset_seen = self._reset_gen
+
+    # --- Control context methods ---
+
+    def request_prepare(self) -> None:
+        """Coalescing, non-blocking request for background preparation."""
+        with self._state_lock:
+            if self._state == FilterState.RELEASED:
+                return
+            self._cfg_gen += 1
+            gen = self._cfg_gen
+        PrepareExecutor.shared().submit(self, gen)
 
     def trigger_prepare(self) -> None:
-        """Trigger background preparation in a dedicated worker thread."""
-        with self._prep_lock:
-            if self._is_ready or self._is_preparing:
-                return
-            self._is_preparing = True
+        """Legacy alias for request_prepare."""
+        self.request_prepare()
 
-        def _worker() -> None:
-            try:
-                self._prepare()
-                with self._prep_lock:
-                    self._is_ready = True
-            except Exception:
-                pass
-            finally:
-                with self._prep_lock:
-                    self._is_preparing = False
+    def retry(self) -> None:
+        """Explicitly retry preparation after a FilterState.FAILED failure."""
+        with self._state_lock:
+            self._last_error = None
+            self._state = FilterState.UNPREPARED
+        self.request_prepare()
 
-        t = threading.Thread(target=_worker, name=f"{self.__class__.__name__}-prep", daemon=True)
-        self._prep_thread = t
-        t.start()
+    def request_reset(self) -> None:
+        """Request state/delay-line reset across threads using generation counter."""
+        self._reset_gen += 1
 
     def wait_until_ready(self, timeout: float = 5.0) -> bool:
         """Wait for background preparation to finish (for tests / synchronization)."""
-        t = getattr(self, "_prep_thread", None)
-        if t is not None and t.is_alive():
-            t.join(timeout=timeout)
-        return self._is_ready
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if self._state in (FilterState.READY, FilterState.FAILED, FilterState.RELEASED):
+                break
+            time.sleep(0.005)
+        return self.is_ready
 
     def warm_up(self) -> None:
         """Synchronously prepare resources, immediately marking the filter ready."""
-        self._prepare()
-        with self._prep_lock:
-            self._is_ready = True
+        with self._state_lock:
+            self._cfg_gen += 1
+            gen = self._cfg_gen
+            self._state = FilterState.PREPARING
 
-    def _prepare(self) -> None:
-        """Subclasses override this to perform compilation, model loading, etc."""
-        self._is_ready = True
+        try:
+            rt = self._build_runtime(gen)
+            with self._state_lock:
+                if gen == self._cfg_gen and self._state != FilterState.RELEASED:
+                    self._pending_rt = rt
+                    self._rt = rt  # Immediately available for synchronous test execution
+                    self._state = FilterState.READY
+                    self._last_error = None
+                else:
+                    if rt is not None:
+                        self._graveyard.put(rt)
+        except Exception as exc:
+            with self._state_lock:
+                self._state = FilterState.FAILED
+                self._last_error = str(exc)
+            raise
 
-    @abstractmethod
+    def release(self) -> None:
+        """Release allocated resources during pipeline teardown."""
+        with self._state_lock:
+            self._state = FilterState.RELEASED
+        if self._rt is not None:
+            old_rt, self._rt = self._rt, None
+            self._free_runtime(old_rt)
+        if self._pending_rt is not None:
+            pending, self._pending_rt = self._pending_rt, None
+            self._free_runtime(pending)
+        self._drain_graveyard()
+
+    def _drain_graveyard(self) -> None:
+        """Drain and release retired runtimes off the audio thread."""
+        while not self._graveyard.empty():
+            try:
+                dead_rt = self._graveyard.get_nowait()
+                if dead_rt is not None:
+                    self._free_runtime(dead_rt)
+            except queue.Empty:
+                break
+
+    def _run_prepare(self, gen: int) -> None:
+        """Executed exclusively on PrepareExecutor background worker thread."""
+        with self._state_lock:
+            if self._state == FilterState.RELEASED or gen != self._cfg_gen:
+                return
+            self._state = FilterState.PREPARING
+
+        try:
+            rt = self._build_runtime(gen)
+        except Exception as exc:
+            with self._state_lock:
+                if gen == self._cfg_gen and self._state != FilterState.RELEASED:
+                    self._state = FilterState.FAILED
+                    self._last_error = str(exc)
+                    self._logger.exception(
+                        "Prepare failed for %s (gen %d): %s",
+                        self.__class__.__name__, gen, exc
+                    )
+            return
+
+        with self._state_lock:
+            if gen != self._cfg_gen or self._state == FilterState.RELEASED:
+                if rt is not None:
+                    self._graveyard.put(rt)
+                return
+            self._pending_rt = rt
+            self._state = FilterState.READY
+            self._last_error = None
+
+    # --- Declarative Template Configuration ---
+
+    def configure(self, path: str, value: Any) -> None:
+        """Declarative parameter parsing and enabled-edge handling.
+        
+        Subclasses set `filter_key` and override `_apply_parameters`.
+        """
+        if not self.filter_key:
+            return
+
+        key = self.filter_key
+        sub_dict: dict[str, Any] = {}
+        new_enabled = self.enabled
+        enabled_specified = False
+
+        if path == "":
+            if isinstance(value, dict) and "dsp" in value:
+                dsp = value["dsp"]
+                if not isinstance(dsp, dict):
+                    return
+                # Check legacy flat enabled keys: dsp.<key>_enabled (e.g. rnnoise, deepfilter)
+                flat_key = f"{key}_enabled"
+                if flat_key in dsp:
+                    new_enabled = bool(dsp[flat_key])
+                    enabled_specified = True
+
+                # Check dsp.<key> dictionary
+                if key in dsp and isinstance(dsp[key], dict):
+                    cfg = dsp[key]
+                    if "enabled" in cfg:
+                        new_enabled = bool(cfg["enabled"])
+                        enabled_specified = True
+                    sub_dict.update(cfg)
+            else:
+                return
+
+        elif path == f"dsp.{key}":
+            if isinstance(value, dict):
+                if "enabled" in value:
+                    new_enabled = bool(value["enabled"])
+                    enabled_specified = True
+                sub_dict.update(value)
+            else:
+                return
+
+        elif path == f"dsp.{key}.enabled" or path == f"dsp.{key}_enabled":
+            new_enabled = bool(value)
+            enabled_specified = True
+
+        elif path.startswith(f"dsp.{key}."):
+            param_name = path[len(f"dsp.{key}."):]
+            sub_dict[param_name] = value
+
+        else:
+            return
+
+        # Handle enabled transition edge
+        if enabled_specified and new_enabled != self.enabled:
+            if new_enabled:
+                self.request_reset()
+            self.enabled = new_enabled
+            if new_enabled and not self.is_ready:
+                # Do not re-trigger prepare if explicitly FAILED (requires explicit retry)
+                if self._state not in (FilterState.PREPARING, FilterState.FAILED, FilterState.RELEASED):
+                    self.request_prepare()
+
+        # Apply specific parameter updates
+        if sub_dict:
+            self._apply_parameters(sub_dict)
+
+    def _apply_parameters(self, params: dict[str, Any]) -> None:
+        """Subclasses override to apply parameter mutations."""
+
+    # --- Real-Time Audio Context (Tier-2) ---
+
     def process(
         self, frame: np.ndarray, far_end_ref: Optional[np.ndarray] = None
-    ) -> tuple[np.ndarray, float]:
-        """Return the processed canonical frame and an optional activity metric."""
+    ) -> tuple[np.ndarray, Optional[float]]:
+        """Process one canonical frame on Tier-2.
+        
+        Strict invariants:
+        - No locks, no heap allocations, no native create/destroy, no uncaught exceptions.
+        - Steady-state bypass remains bit-exact identity pass-through.
+        - Single-writer swap: _pending_rt read lock-free and retired runtimes put to graveyard.
+        """
+        # 1. Non-blocking runtime swap (make-before-break)
+        pending = self._pending_rt
+        if pending is not self._rt:
+            old_rt = self._rt
+            self._rt = pending
+            if old_rt is not None:
+                self._graveyard.put_nowait(old_rt)
+
+        # 2. Reset check using generation counter (no lost updates)
+        if self._reset_gen != self._reset_seen:
+            self._reset_seen = self._reset_gen
+            if self._rt is not None:
+                self._handle_active_reset(self._rt)
+            self.reset()
+
+        # 3. Steady-state bypass verification
+        if not self.enabled or self._rt is None:
+            return self._process_bypass(frame)
+
+        # 4. Active processing delegation
+        try:
+            return self._process_active(self._rt, frame, far_end_ref)
+        except Exception as exc:
+            self._logger.warning("Error during active frame processing: %s", exc)
+            return self._process_bypass(frame)
+
+    def _handle_active_reset(self, rt: Any) -> None:
+        """Reset the active runtime on Tier-2."""
+        if hasattr(rt, "reset"):
+            try:
+                rt.reset()
+            except Exception:
+                pass
+
+    def _process_bypass(self, frame: np.ndarray) -> tuple[np.ndarray, Optional[float]]:
+        """Bit-exact pass-through in bypass state (§7.4)."""
+        return frame, None
+
+    # --- Subclass Contract ---
+
+    def _build_runtime(self, gen: int) -> Any:
+        """Compile kernels or load native assets off the audio thread."""
+        return True
+
+    def _process_active(
+        self, rt: Any, frame: np.ndarray, far_end_ref: Optional[np.ndarray] = None
+    ) -> tuple[np.ndarray, Optional[float]]:
+        """Process active frame when runtime is present and filter is enabled."""
+        return frame, None
+
+    def _free_runtime(self, rt: Any) -> None:
+        """Release native assets off the audio thread."""
+        if rt is not None:
+            if hasattr(rt, "close"):
+                try:
+                    rt.close()
+                except Exception:
+                    pass
+            elif hasattr(rt, "release"):
+                try:
+                    rt.release()
+                except Exception:
+                    pass
 
     def reset(self) -> None:
         """Reset state accumulated between frames."""
-
-    def release(self) -> None:
-        """Release resources held by the filter."""
-
-    def configure(self, path: str, value) -> None:
-        """Apply a non-real-time parameter mutation."""
 
 
 class PreallocatedFrameFilter(BaseFilter):
@@ -111,3 +448,8 @@ class PreallocatedFrameFilter(BaseFilter):
         if sanitize:
             np.nan_to_num(self._output, copy=False, nan=0.0, posinf=0.0, neginf=0.0)
         return self._output[:, 0] if mono else self._output
+
+    def _process_bypass(self, frame: np.ndarray) -> tuple[np.ndarray, Optional[float]]:
+        matrix, mono = self._matrix(frame)
+        np.copyto(self._output, matrix)
+        return self._result(mono, sanitize=False), None

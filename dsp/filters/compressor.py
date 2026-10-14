@@ -1,11 +1,14 @@
-"""RMS compressor with independent per-channel detector and gain states."""
+"""Downward dynamic range compressor with soft knee and independent channels."""
 from __future__ import annotations
 
 from dataclasses import dataclass
 import math
+from typing import Any, Optional
 import numpy as np
 from numba import njit
 from dsp.base_filter import PreallocatedFrameFilter
+
+_COMPILED_KERNELS: set[tuple[str, int, int]] = set()
 
 
 @dataclass(frozen=True)
@@ -28,8 +31,8 @@ class CompressorParams:
 
 def _create_compressor_params(enabled: bool, settings: dict, sample_rate: int) -> CompressorParams:
     threshold_db = float(settings["threshold_db"])
-    ratio = max(1.0, float(settings["ratio"]))
-    knee_width_db = max(0.1, float(settings["knee_width_db"]))
+    ratio = float(settings["ratio"])
+    knee_width_db = float(settings["knee_width_db"])
     makeup_gain_db = float(settings["makeup_gain_db"])
     attack_ms = float(settings["attack_ms"])
     release_ms = float(settings["release_ms"])
@@ -37,8 +40,8 @@ def _create_compressor_params(enabled: bool, settings: dict, sample_rate: int) -
 
     attack = math.exp(-1.0 / max(1.0, attack_ms * sample_rate / 1000.0))
     release = math.exp(-1.0 / max(1.0, release_ms * sample_rate / 1000.0))
-    compression_slope = 1.0 - 1.0 / ratio
-    knee_half = knee_width_db * 0.5
+    compression_slope = 1.0 - (1.0 / max(1.0, ratio))
+    knee_half = max(0.0, knee_width_db * 0.5)
     makeup_gain = 10.0 ** (makeup_gain_db / 20.0)
     rms_response = math.exp(-1.0 / max(1.0, rms_window_ms * sample_rate / 1000.0))
 
@@ -61,7 +64,9 @@ def _create_compressor_params(enabled: bool, settings: dict, sample_rate: int) -
 
 
 @njit(fastmath=True, cache=True)
-def _compressor_frame(matrix, output, rms_squared, gain, threshold, attack, release, compression_slope, knee_half, makeup_gain, rms_response, knee_width):
+def _compressor_frame(
+    matrix, output, rms_squared, gain, threshold, attack, release, compression_slope, knee_half, makeup_gain, rms_response, knee_width
+):
     rows = matrix.shape[0]
     channels = matrix.shape[1]
     for index in range(rows):
@@ -85,84 +90,60 @@ def _compressor_frame(matrix, output, rms_squared, gain, threshold, attack, rele
 
 
 class Compressor(PreallocatedFrameFilter):
-    def __init__(self, frame_samples, channels, sample_rate, settings) -> None:
+    filter_key: str = "compressor"
+
+    def __init__(self, frame_samples: int, channels: int, sample_rate: int, settings: dict) -> None:
         super().__init__(frame_samples, channels)
         self.sample_rate = sample_rate
         self._rms_squared = np.zeros(channels, dtype=np.float32)
         self._gain = np.ones(channels, dtype=np.float32)
-        self._params = _create_compressor_params(settings["enabled"], settings, sample_rate)
+        self.enabled = bool(settings.get("enabled", False))
+        self._params = _create_compressor_params(self.enabled, settings, sample_rate)
         if self.enabled:
-            self.trigger_prepare()
+            self.request_prepare()
 
-    @property
-    def enabled(self) -> bool:
-        return self._params.enabled
-
-    def configure(self, path, value) -> None:
-        params = self._params
-        enabled = params.enabled
+    def _apply_parameters(self, params: dict[str, Any]) -> None:
         settings_dict = {
-            "threshold_db": params.threshold_db,
-            "ratio": params.ratio,
-            "knee_width_db": params.knee_width_db,
-            "makeup_gain_db": params.makeup_gain_db,
-            "attack_ms": params.attack_ms,
-            "release_ms": params.release_ms,
-            "rms_window_ms": params.rms_window_ms,
+            "threshold_db": params.get("threshold_db", self._params.threshold_db),
+            "ratio": params.get("ratio", self._params.ratio),
+            "knee_width_db": params.get("knee_width_db", self._params.knee_width_db),
+            "makeup_gain_db": params.get("makeup_gain_db", self._params.makeup_gain_db),
+            "attack_ms": params.get("attack_ms", self._params.attack_ms),
+            "release_ms": params.get("release_ms", self._params.release_ms),
+            "rms_window_ms": params.get("rms_window_ms", self._params.rms_window_ms),
         }
+        self._params = _create_compressor_params(self.enabled, settings_dict, self.sample_rate)
 
-        if path == "":
-            if isinstance(value, dict) and "dsp" in value and "compressor" in value["dsp"]:
-                comp = value["dsp"]["compressor"]
-                enabled = comp.get("enabled", enabled)
-                for k in settings_dict:
-                    if k in comp:
-                        settings_dict[k] = comp[k]
-        elif path == "dsp.compressor.enabled":
-            enabled = value
-        elif path.startswith("dsp.compressor."):
-            key = path.rsplit(".", 1)[1]
-            if key in settings_dict:
-                settings_dict[key] = value
-        else:
-            return
+    def _build_runtime(self, gen: int) -> Any:
+        """Compile Numba JIT kernel ahead of time on private scratch arrays."""
+        key = ("compressor", self.frame_samples, self.channels)
+        if key not in _COMPILED_KERNELS:
+            scratch_in = np.zeros((self.frame_samples, self.channels), dtype=np.float32)
+            scratch_out = np.zeros((self.frame_samples, self.channels), dtype=np.float32)
+            scratch_rms = np.zeros(self.channels, dtype=np.float32)
+            scratch_gain = np.ones(self.channels, dtype=np.float32)
+            _compressor_frame(
+                scratch_in,
+                scratch_out,
+                scratch_rms,
+                scratch_gain,
+                np.float32(self._params.threshold_db),
+                np.float32(self._params.attack),
+                np.float32(self._params.release),
+                np.float32(self._params.compression_slope),
+                np.float32(self._params.knee_half),
+                np.float32(self._params.makeup_gain),
+                np.float32(self._params.rms_response),
+                np.float32(self._params.knee_width_db),
+            )
+            _COMPILED_KERNELS.add(key)
+        return True
 
-        new_params = _create_compressor_params(enabled, settings_dict, self.sample_rate)
-        if new_params.enabled != params.enabled:
-            if new_params.enabled:
-                self._reset_pending = True
-        if new_params.enabled and not self.is_ready:
-            self.trigger_prepare()
-        self._params = new_params
-
-    def _prepare(self) -> None:
-        """Compile Numba JIT kernel ahead of time with zeroed buffers."""
-        dummy = np.zeros((self.frame_samples, self.channels), dtype=np.float32)
-        _compressor_frame(
-            dummy,
-            self._output,
-            self._rms_squared,
-            self._gain,
-            np.float32(self._params.threshold_db),
-            np.float32(self._params.attack),
-            np.float32(self._params.release),
-            np.float32(self._params.compression_slope),
-            np.float32(self._params.knee_half),
-            np.float32(self._params.makeup_gain),
-            np.float32(self._params.rms_response),
-            np.float32(self._params.knee_width_db),
-        )
-        self.reset()
-
-    def process(self, frame, far_end_ref=None):
-        if self._reset_pending and self.is_ready:
-            self._reset_pending = False
-            self.reset()
+    def _process_active(
+        self, rt: Any, frame: np.ndarray, far_end_ref: Optional[np.ndarray] = None
+    ) -> tuple[np.ndarray, Optional[float]]:
         params = self._params
         matrix, mono = self._matrix(frame)
-        if not params.enabled or not self.is_ready:
-            np.copyto(self._output, matrix)
-            return self._result(mono, sanitize=False), 0.0
         _compressor_frame(
             matrix,
             self._output,

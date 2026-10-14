@@ -1,11 +1,14 @@
-"""Band-pass detector with fast gain reduction for sibilance."""
+"""Band-pass sidechain de-esser with RBJ BPF detection and wideband gain reduction."""
 from __future__ import annotations
 
 from dataclasses import dataclass
 import math
+from typing import Any, Optional
 import numpy as np
 from numba import njit
 from dsp.base_filter import PreallocatedFrameFilter
+
+_COMPILED_KERNELS: set[tuple[str, int, int]] = set()
 
 
 @dataclass(frozen=True)
@@ -28,21 +31,29 @@ class DeEsserParams:
 
 
 def _create_deesser_params(enabled: bool, settings: dict, sample_rate: int) -> DeEsserParams:
-    low_hz = max(100.0, float(settings["low_hz"]))
-    high_hz = max(low_hz + 10.0, float(settings["high_hz"]))
+    low_hz = float(settings["low_hz"])
+    high_hz = float(settings["high_hz"])
     threshold_db = float(settings["threshold_db"])
-    ratio = max(1.01, float(settings["ratio"]))
+    ratio = float(settings["ratio"])
     attack_ms = float(settings["attack_ms"])
     release_ms = float(settings["release_ms"])
 
-    center = math.sqrt(low_hz * high_hz)
-    q = center / (high_hz - low_hz)
-    omega = 2.0 * math.pi * center / sample_rate
+    center_hz = math.sqrt(max(10.0, low_hz) * max(10.0, high_hz))
+    bandwidth_hz = max(10.0, high_hz - low_hz)
+    q = max(0.1, center_hz / bandwidth_hz)
+
+    omega = 2.0 * math.pi * center_hz / sample_rate
     alpha = math.sin(omega) / (2.0 * q)
+    cosine = math.cos(omega)
     scale = 1.0 / (1.0 + alpha)
-    b0, b2, a1, a2 = alpha * scale, -alpha * scale, -2.0 * math.cos(omega) * scale, (1.0 - alpha) * scale
+
+    b0 = alpha * scale
+    b2 = -alpha * scale
+    a1 = -2.0 * cosine * scale
+    a2 = (1.0 - alpha) * scale
+
     threshold = 10.0 ** (threshold_db / 20.0)
-    ratio_exponent = 1.0 / ratio - 1.0
+    ratio_exponent = (1.0 / max(1.0, ratio)) - 1.0
     attack = math.exp(-1.0 / max(1.0, attack_ms * sample_rate / 1000.0))
     release = math.exp(-1.0 / max(1.0, release_ms * sample_rate / 1000.0))
 
@@ -89,86 +100,65 @@ def _deesser_frame(matrix, output, z1, z2, band_power, gain, b0, b2, a1, a2, thr
 
 
 class DeEsser(PreallocatedFrameFilter):
-    def __init__(self, frame_samples, channels, sample_rate, settings) -> None:
+    filter_key: str = "deesser"
+
+    def __init__(self, frame_samples: int, channels: int, sample_rate: int, settings: dict) -> None:
         super().__init__(frame_samples, channels)
         self.sample_rate = sample_rate
-        self._z1, self._z2 = np.zeros(channels, dtype=np.float32), np.zeros(channels, dtype=np.float32)
+        self._z1 = np.zeros(channels, dtype=np.float32)
+        self._z2 = np.zeros(channels, dtype=np.float32)
         self._band_power = np.zeros(channels, dtype=np.float32)
         self._gain = np.ones(channels, dtype=np.float32)
-        self._params = _create_deesser_params(settings["enabled"], settings, sample_rate)
+        self.enabled = bool(settings.get("enabled", False))
+        self._params = _create_deesser_params(self.enabled, settings, sample_rate)
         if self.enabled:
-            self.trigger_prepare()
+            self.request_prepare()
 
-    @property
-    def enabled(self) -> bool:
-        return self._params.enabled
-
-    def configure(self, path, value) -> None:
-        params = self._params
-        enabled = params.enabled
+    def _apply_parameters(self, params: dict[str, Any]) -> None:
         settings_dict = {
-            "low_hz": params.low_hz,
-            "high_hz": params.high_hz,
-            "threshold_db": params.threshold_db,
-            "ratio": params.ratio,
-            "attack_ms": params.attack_ms,
-            "release_ms": params.release_ms,
+            "low_hz": params.get("low_hz", self._params.low_hz),
+            "high_hz": params.get("high_hz", self._params.high_hz),
+            "threshold_db": params.get("threshold_db", self._params.threshold_db),
+            "ratio": params.get("ratio", self._params.ratio),
+            "attack_ms": params.get("attack_ms", self._params.attack_ms),
+            "release_ms": params.get("release_ms", self._params.release_ms),
         }
+        self._params = _create_deesser_params(self.enabled, settings_dict, self.sample_rate)
 
-        if path == "":
-            if isinstance(value, dict) and "dsp" in value and "deesser" in value["dsp"]:
-                de = value["dsp"]["deesser"]
-                enabled = de.get("enabled", enabled)
-                for k in settings_dict:
-                    if k in de:
-                        settings_dict[k] = de[k]
-        elif path == "dsp.deesser.enabled":
-            enabled = value
-        elif path.startswith("dsp.deesser."):
-            key = path.rsplit(".", 1)[1]
-            if key in settings_dict:
-                settings_dict[key] = value
-        else:
-            return
+    def _build_runtime(self, gen: int) -> Any:
+        """Compile Numba JIT kernel ahead of time on private scratch arrays."""
+        key = ("deesser", self.frame_samples, self.channels)
+        if key not in _COMPILED_KERNELS:
+            scratch_in = np.zeros((self.frame_samples, self.channels), dtype=np.float32)
+            scratch_out = np.zeros((self.frame_samples, self.channels), dtype=np.float32)
+            scratch_z1 = np.zeros(self.channels, dtype=np.float32)
+            scratch_z2 = np.zeros(self.channels, dtype=np.float32)
+            scratch_bp = np.zeros(self.channels, dtype=np.float32)
+            scratch_gain = np.ones(self.channels, dtype=np.float32)
+            _deesser_frame(
+                scratch_in,
+                scratch_out,
+                scratch_z1,
+                scratch_z2,
+                scratch_bp,
+                scratch_gain,
+                np.float32(self._params.b0),
+                np.float32(self._params.b2),
+                np.float32(self._params.a1),
+                np.float32(self._params.a2),
+                np.float32(self._params.threshold),
+                np.float32(self._params.ratio_exponent),
+                np.float32(self._params.attack),
+                np.float32(self._params.release),
+            )
+            _COMPILED_KERNELS.add(key)
+        return True
 
-        new_params = _create_deesser_params(enabled, settings_dict, self.sample_rate)
-        if new_params.enabled != params.enabled:
-            if new_params.enabled:
-                self._reset_pending = True
-        if new_params.enabled and not self.is_ready:
-            self.trigger_prepare()
-        self._params = new_params
-
-    def _prepare(self) -> None:
-        """Compile Numba JIT kernel ahead of time with zeroed buffers."""
-        dummy = np.zeros((self.frame_samples, self.channels), dtype=np.float32)
-        _deesser_frame(
-            dummy,
-            self._output,
-            self._z1,
-            self._z2,
-            self._band_power,
-            self._gain,
-            np.float32(self._params.b0),
-            np.float32(self._params.b2),
-            np.float32(self._params.a1),
-            np.float32(self._params.a2),
-            np.float32(self._params.threshold),
-            np.float32(self._params.ratio_exponent),
-            np.float32(self._params.attack),
-            np.float32(self._params.release),
-        )
-        self.reset()
-
-    def process(self, frame, far_end_ref=None):
-        if self._reset_pending and self.is_ready:
-            self._reset_pending = False
-            self.reset()
+    def _process_active(
+        self, rt: Any, frame: np.ndarray, far_end_ref: Optional[np.ndarray] = None
+    ) -> tuple[np.ndarray, Optional[float]]:
         params = self._params
         matrix, mono = self._matrix(frame)
-        if not params.enabled or not self.is_ready:
-            np.copyto(self._output, matrix)
-            return self._result(mono, sanitize=False), 0.0
         _deesser_frame(
             matrix,
             self._output,

@@ -3,10 +3,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import math
+from typing import Any, Optional
 import numpy as np
 from numba import njit
 
 from dsp.base_filter import PreallocatedFrameFilter
+
+_COMPILED_KERNELS: set[tuple[str, int, int]] = set()
 
 
 @dataclass(frozen=True)
@@ -56,75 +59,55 @@ def _highpass_frame(matrix, output, z1, z2, b0, b1, b2, a1, a2):
 
 
 class HighPassFilter(PreallocatedFrameFilter):
-    def __init__(self, frame_samples, channels, sample_rate, settings) -> None:
+    filter_key: str = "highpass"
+
+    def __init__(self, frame_samples: int, channels: int, sample_rate: int, settings: dict) -> None:
         super().__init__(frame_samples, channels)
         self.sample_rate = sample_rate
         self._z1 = np.zeros(channels, dtype=np.float32)
         self._z2 = np.zeros(channels, dtype=np.float32)
+        self.enabled = bool(settings.get("enabled", False))
         self._params = _create_highpass_params(
-            settings["enabled"], settings["cutoff_hz"], settings["q"], sample_rate
+            self.enabled,
+            settings.get("cutoff_hz", 80.0),
+            settings.get("q", 0.707),
+            sample_rate,
         )
         if self.enabled:
-            self.trigger_prepare()
+            self.request_prepare()
 
-    @property
-    def enabled(self) -> bool:
-        return self._params.enabled
+    def _apply_parameters(self, params: dict[str, Any]) -> None:
+        cutoff = params.get("cutoff_hz", self._params.cutoff_hz)
+        q = params.get("q", self._params.q)
+        self._params = _create_highpass_params(self.enabled, cutoff, q, self.sample_rate)
 
-    def configure(self, path: str, value) -> None:
-        params = self._params
-        enabled = params.enabled
-        cutoff_hz = params.cutoff_hz
-        q = params.q
+    def _build_runtime(self, gen: int) -> Any:
+        """Compile Numba JIT kernel ahead of time on private scratch arrays."""
+        key = ("highpass", self.frame_samples, self.channels)
+        if key not in _COMPILED_KERNELS:
+            scratch_in = np.zeros((self.frame_samples, self.channels), dtype=np.float32)
+            scratch_out = np.zeros((self.frame_samples, self.channels), dtype=np.float32)
+            scratch_z1 = np.zeros(self.channels, dtype=np.float32)
+            scratch_z2 = np.zeros(self.channels, dtype=np.float32)
+            _highpass_frame(
+                scratch_in,
+                scratch_out,
+                scratch_z1,
+                scratch_z2,
+                np.float32(self._params.b0),
+                np.float32(self._params.b1),
+                np.float32(self._params.b2),
+                np.float32(self._params.a1),
+                np.float32(self._params.a2),
+            )
+            _COMPILED_KERNELS.add(key)
+        return True
 
-        if path == "":
-            if isinstance(value, dict) and "dsp" in value and "highpass" in value["dsp"]:
-                hp = value["dsp"]["highpass"]
-                enabled = hp.get("enabled", enabled)
-                cutoff_hz = hp.get("cutoff_hz", cutoff_hz)
-                q = hp.get("q", q)
-        elif path == "dsp.highpass.enabled":
-            enabled = value
-        elif path == "dsp.highpass.cutoff_hz":
-            cutoff_hz = value
-        elif path == "dsp.highpass.q":
-            q = value
-        else:
-            return
-
-        new_params = _create_highpass_params(enabled, cutoff_hz, q, self.sample_rate)
-        if new_params.enabled != params.enabled:
-            if new_params.enabled:
-                self._reset_pending = True
-        if new_params.enabled and not self.is_ready:
-            self.trigger_prepare()
-        self._params = new_params
-
-    def _prepare(self) -> None:
-        """Compile Numba JIT kernel ahead of time with zeroed buffers."""
-        dummy = np.zeros((self.frame_samples, self.channels), dtype=np.float32)
-        _highpass_frame(
-            dummy,
-            self._output,
-            self._z1,
-            self._z2,
-            np.float32(self._params.b0),
-            np.float32(self._params.b1),
-            np.float32(self._params.b2),
-            np.float32(self._params.a1),
-            np.float32(self._params.a2),
-        )
-        self.reset()
-
-    def process(self, frame, far_end_ref=None):
-        if self._reset_pending and self.is_ready:
-            self._reset_pending = False
-            self.reset()
+    def _process_active(
+        self, rt: Any, frame: np.ndarray, far_end_ref: Optional[np.ndarray] = None
+    ) -> tuple[np.ndarray, Optional[float]]:
         params = self._params
         matrix, mono = self._matrix(frame)
-        if not params.enabled or not self.is_ready:
-            np.copyto(self._output, matrix)
-            return self._result(mono, sanitize=False), 0.0
         _highpass_frame(
             matrix,
             self._output,

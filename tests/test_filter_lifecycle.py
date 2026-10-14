@@ -149,8 +149,7 @@ class TestFilterLifecyclePhase0(unittest.TestCase):
                 if hasattr(rt, "close"):
                     rt.close()
 
-            def process(self, frame, ref=None):
-                rt = getattr(self, "_rt", None)
+            def _process_active(self, rt, frame, ref=None):
                 return frame, getattr(rt, "model", None)
 
         flt = ModelTestFilter()

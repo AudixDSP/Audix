@@ -3,9 +3,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import math
+from typing import Any, Optional
 import numpy as np
 from numba import njit
 from dsp.base_filter import PreallocatedFrameFilter
+
+_COMPILED_KERNELS: set[tuple[str, int, int]] = set()
 
 
 @dataclass(frozen=True)
@@ -75,79 +78,55 @@ def _transient_removal_frame(matrix, output, rms_squared, gain, attack, release,
 
 
 class TransientRemoval(PreallocatedFrameFilter):
-    def __init__(self, frame_samples, channels, sample_rate, settings) -> None:
+    filter_key: str = "transient_removal"
+
+    def __init__(self, frame_samples: int, channels: int, sample_rate: int, settings: dict) -> None:
         super().__init__(frame_samples, channels)
         self.sample_rate = sample_rate
         self._rms_squared = np.zeros(channels, dtype=np.float32)
         self._gain = np.ones(channels, dtype=np.float32)
-        self._params = _create_transient_removal_params(settings["enabled"], settings, sample_rate)
+        self.enabled = bool(settings.get("enabled", False))
+        self._params = _create_transient_removal_params(self.enabled, settings, sample_rate)
         if self.enabled:
-            self.trigger_prepare()
+            self.request_prepare()
 
-    @property
-    def enabled(self) -> bool:
-        return self._params.enabled
-
-    def configure(self, path, value) -> None:
-        params = self._params
-        enabled = params.enabled
+    def _apply_parameters(self, params: dict[str, Any]) -> None:
         settings_dict = {
-            "attack_ms": params.attack_ms,
-            "release_ms": params.release_ms,
-            "threshold_ratio": params.threshold_ratio,
-            "rms_window_ms": params.rms_window_ms,
-            "max_attenuation_db": params.max_attenuation_db,
+            "attack_ms": params.get("attack_ms", self._params.attack_ms),
+            "release_ms": params.get("release_ms", self._params.release_ms),
+            "threshold_ratio": params.get("threshold_ratio", self._params.threshold_ratio),
+            "rms_window_ms": params.get("rms_window_ms", self._params.rms_window_ms),
+            "max_attenuation_db": params.get("max_attenuation_db", self._params.max_attenuation_db),
         }
+        self._params = _create_transient_removal_params(self.enabled, settings_dict, self.sample_rate)
 
-        if path == "":
-            if isinstance(value, dict) and "dsp" in value and "transient_removal" in value["dsp"]:
-                tr = value["dsp"]["transient_removal"]
-                enabled = tr.get("enabled", enabled)
-                for k in settings_dict:
-                    if k in tr:
-                        settings_dict[k] = tr[k]
-        elif path == "dsp.transient_removal.enabled":
-            enabled = value
-        elif path.startswith("dsp.transient_removal."):
-            key = path.rsplit(".", 1)[1]
-            if key in settings_dict:
-                settings_dict[key] = value
-        else:
-            return
+    def _build_runtime(self, gen: int) -> Any:
+        """Compile Numba JIT kernel ahead of time on private scratch arrays."""
+        key = ("transient_removal", self.frame_samples, self.channels)
+        if key not in _COMPILED_KERNELS:
+            scratch_in = np.zeros((self.frame_samples, self.channels), dtype=np.float32)
+            scratch_out = np.zeros((self.frame_samples, self.channels), dtype=np.float32)
+            scratch_rms = np.zeros(self.channels, dtype=np.float32)
+            scratch_gain = np.ones(self.channels, dtype=np.float32)
+            _transient_removal_frame(
+                scratch_in,
+                scratch_out,
+                scratch_rms,
+                scratch_gain,
+                np.float32(self._params.attack),
+                np.float32(self._params.release),
+                np.float32(self._params.rms_response),
+                np.float32(self._params.minimum_gain),
+                np.float32(self._params.threshold_ratio),
+            )
+            _COMPILED_KERNELS.add(key)
+        return True
 
-        new_params = _create_transient_removal_params(enabled, settings_dict, self.sample_rate)
-        if new_params.enabled != params.enabled:
-            if new_params.enabled:
-                self._reset_pending = True
-        if new_params.enabled and not self.is_ready:
-            self.trigger_prepare()
-        self._params = new_params
-
-    def _prepare(self) -> None:
-        """Compile Numba JIT kernel ahead of time with zeroed buffers."""
-        dummy = np.zeros((self.frame_samples, self.channels), dtype=np.float32)
-        _transient_removal_frame(
-            dummy,
-            self._output,
-            self._rms_squared,
-            self._gain,
-            np.float32(self._params.attack),
-            np.float32(self._params.release),
-            np.float32(self._params.rms_response),
-            np.float32(self._params.minimum_gain),
-            np.float32(self._params.threshold_ratio),
-        )
-        self.reset()
-
-    def process(self, frame, far_end_ref=None):
-        if self._reset_pending and self.is_ready:
-            self._reset_pending = False
-            self.reset()
+    def _process_active(
+        self, rt: Any, frame: np.ndarray, far_end_ref: Optional[np.ndarray] = None
+    ) -> tuple[np.ndarray, Optional[float]]:
         params = self._params
         matrix, mono = self._matrix(frame)
-        if not params.enabled or not self.is_ready:
-            np.copyto(self._output, matrix)
-            return self._result(mono, sanitize=False), 0.0
         _transient_removal_frame(
             matrix,
             self._output,
