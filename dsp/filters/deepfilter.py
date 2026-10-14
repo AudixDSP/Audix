@@ -116,7 +116,7 @@ class DeepFilterNet(BaseFilter):
     """Wrapper for native DeepFilterNet library (df.dll) via unified lifecycle."""
 
     filter_key: str = "deepfilter"
-    is_heavy: bool = True
+    is_prewarm: bool = False
 
     def __init__(
         self,

@@ -55,6 +55,7 @@ def _limiter_frame(matrix, output, gain, threshold, release):
 
 class SoftLimiter(PreallocatedFrameFilter):
     filter_key: str = "limiter"
+    is_prewarm: bool = False
 
     def __init__(self, frame_samples: int, channels: int, sample_rate: int, settings: dict) -> None:
         super().__init__(frame_samples, channels)

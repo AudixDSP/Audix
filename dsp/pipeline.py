@@ -80,15 +80,11 @@ class DSPPipeline:
         return pipeline
 
     def prepare(self) -> None:
-        """Eagerly prepare all light filters; heavy filters prepare only on enable."""
+        """Prepare filters that are enabled or explicitly marked for is_prewarm."""
         for audio_filter in self.filters:
-            if getattr(audio_filter, "is_heavy", False):
-                if getattr(audio_filter, "enabled", False):
-                    if hasattr(audio_filter, "request_prepare"):
-                        audio_filter.request_prepare()
-            else:
-                if hasattr(audio_filter, "request_prepare"):
-                    audio_filter.request_prepare()
+            should_prepare = getattr(audio_filter, "enabled", False) or getattr(audio_filter, "is_prewarm", False)
+            if should_prepare and hasattr(audio_filter, "request_prepare"):
+                audio_filter.request_prepare()
 
     def warm_up(self, wait: bool = False) -> None:
         """Trigger preparation across pipeline filters."""

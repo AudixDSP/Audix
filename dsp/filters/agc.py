@@ -78,6 +78,7 @@ def _agc_frame(matrix, output, rms_squared, gain, target, max_gain, attack, rele
 
 class AutoGainControl(PreallocatedFrameFilter):
     filter_key: str = "agc"
+    is_prewarm: bool = False
 
     def __init__(self, frame_samples: int, channels: int, sample_rate: int, settings: dict) -> None:
         super().__init__(frame_samples, channels)

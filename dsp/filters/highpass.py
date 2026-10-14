@@ -60,6 +60,7 @@ def _highpass_frame(matrix, output, z1, z2, b0, b1, b2, a1, a2):
 
 class HighPassFilter(PreallocatedFrameFilter):
     filter_key: str = "highpass"
+    is_prewarm: bool = False
 
     def __init__(self, frame_samples: int, channels: int, sample_rate: int, settings: dict) -> None:
         super().__init__(frame_samples, channels)

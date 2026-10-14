@@ -63,7 +63,7 @@ class RNNoiseFilter(BaseFilter):
 
     reports_vad: bool = True
     filter_key: str = "rnnoise"
-    is_heavy: bool = True
+    is_prewarm: bool = False
 
     def __init__(self, frame_samples: int, enabled: bool) -> None:
         super().__init__(frame_samples=frame_samples, channels=1)

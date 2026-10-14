@@ -225,7 +225,8 @@ def resolve_ir_path(path_or_name: str | Path | None) -> Path | None:
 class IRConvolutionFilter(PreallocatedFrameFilter):
     """Impulse Response Convolution DSP filter node based on pedalboard.Convolution."""
 
-    is_heavy: bool = True
+    filter_key: str = "ir_convolution"
+    is_prewarm: bool = False
 
     def __init__(
         self,
@@ -436,18 +437,6 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
         self._asset = asset
         if asset.error is not None:
             raise RuntimeError(asset.error)
-
-        # Prime with silent blocks before publish to avoid first-block audio glitches
-        if asset.conv is not None:
-            prime_buf = np.zeros((self.channels, self.frame_samples), dtype=np.float32)
-            try:
-                for _ in range(2):
-                    asset.conv.process(prime_buf, self.sample_rate, reset=False)
-                if hasattr(asset.conv, "reset"):
-                    asset.conv.reset()
-            except Exception as exc:
-                self._logger.warning("Priming IR convolution failed: %s", exc)
-
         return asset
 
     def _free_runtime(self, rt: Any) -> None:

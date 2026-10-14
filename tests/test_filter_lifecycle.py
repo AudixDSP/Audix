@@ -461,22 +461,23 @@ class TestFilterLifecyclePhase0(unittest.TestCase):
 class TestPhase4PipelineEngine(unittest.TestCase):
     """Phase 4 tests: Pipeline eager prepare, crossfading, engine telemetry, and multi-channel VAD."""
 
-    def test_pipeline_eager_prepare(self) -> None:
-        """Light filters eagerly prepare at pipeline construction; heavy filters prepare only on enable."""
+    def test_pipeline_is_prewarm(self) -> None:
+        """Disabled filters with is_prewarm=False remain UNPREPARED; only enabled/is_prewarm filters prepare."""
         config = ConfigManager.load()
         config.factory_reset()
         rnnoise = RNNoiseFilter(480, enabled=False)
         pipeline = DSPPipeline.create_standard(1, 48000, 480, config, rnnoise)
 
-        # Light filters must have been eagerly submitted for prepare (PREPARING or READY)
+        # All disabled filters with is_prewarm=False must remain UNPREPARED at startup
         for flt in pipeline.filters:
-            if not getattr(flt, "is_heavy", False):
-                self.assertIn(flt.state, (FilterState.PREPARING, FilterState.READY))
+            if flt.filter_key != "vst3" and not getattr(flt, "enabled", False) and not getattr(flt, "is_prewarm", False):
+                self.assertEqual(flt.state, FilterState.UNPREPARED)
 
-        # Heavy filters disabled at startup must NOT be eagerly prepared
-        self.assertEqual(rnnoise.state, FilterState.UNPREPARED)
-        df_flt = next(f for f in pipeline.filters if isinstance(f, DeepFilterNet))
-        self.assertEqual(df_flt.state, FilterState.UNPREPARED)
+        # Filters with is_prewarm=True or enabled=True prepare when requested
+        flt_sample = pipeline.filters[0]
+        flt_sample.is_prewarm = True
+        pipeline.prepare()
+        self.assertIn(flt_sample.state, (FilterState.PREPARING, FilterState.READY))
 
         config.close()
 

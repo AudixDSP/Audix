@@ -79,6 +79,7 @@ def _transient_removal_frame(matrix, output, rms_squared, gain, attack, release,
 
 class TransientRemoval(PreallocatedFrameFilter):
     filter_key: str = "transient_removal"
+    is_prewarm: bool = False
 
     def __init__(self, frame_samples: int, channels: int, sample_rate: int, settings: dict) -> None:
         super().__init__(frame_samples, channels)

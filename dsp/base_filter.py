@@ -119,7 +119,7 @@ class BaseFilter(ABC):
     enabled: bool = False
     filter_key: str = ""
     latency_samples: int = 0
-    is_heavy: bool = False
+    is_prewarm: bool = False
 
     def __init__(self, frame_samples: int = 480, channels: int = 1) -> None:
         self._state_lock = threading.Lock()
@@ -373,7 +373,7 @@ class BaseFilter(ABC):
             self.enabled = new_enabled
             if new_enabled and not self.is_ready:
                 # Do not re-trigger prepare if explicitly FAILED (requires explicit retry)
-                if self._state not in (FilterState.PREPARING, FilterState.FAILED, FilterState.RELEASED):
+                if self._lifecycle_state not in (FilterState.PREPARING, FilterState.FAILED, FilterState.RELEASED):
                     self.request_prepare()
 
         # Apply specific parameter updates
