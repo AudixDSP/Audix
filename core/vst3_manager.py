@@ -13,6 +13,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
+import numpy as np
+
 from dsp.filters.vst3_host import VST3HostFilter, VST3PluginInstance
 from utils.logger import get_logger
 
@@ -496,16 +498,10 @@ class VST3Manager:
     def remove_plugin(self, item_id: str) -> None:
         self.close_plugin_editor(item_id)
         with self._lock:
-            removed = None
             for i, it in enumerate(self._items):
                 if it.item_id == item_id:
-                    removed = self._items.pop(i)
+                    self._items.pop(i)
                     break
-            if removed and removed.plugin and hasattr(removed.plugin, "release"):
-                try:
-                    removed.plugin.release()
-                except Exception:
-                    pass
             self._sync_filters_locked()
         self._save_rack_config()
         self._notify_changes()
@@ -513,12 +509,6 @@ class VST3Manager:
     def clear_rack(self) -> None:
         self.close_plugin_editor()
         with self._lock:
-            for it in self._items:
-                if it.plugin and hasattr(it.plugin, "release"):
-                    try:
-                        it.plugin.release()
-                    except Exception:
-                        pass
             self._items.clear()
             self._sync_filters_locked()
         self._save_rack_config()
@@ -637,6 +627,16 @@ class VST3Manager:
             category = getattr(plugin_inst, "category", None) or "Effect"
             latency = getattr(plugin_inst, "reported_latency_samples", 0)
             has_editor = hasattr(plugin_inst, "show_editor")
+
+            # Prime newly loaded plugin with silent process blocks before publishing to audio thread
+            try:
+                prime_buf = np.zeros((2, 480), dtype=np.float32)
+                for _ in range(2):
+                    plugin_inst.process(prime_buf, 48000, reset=False)
+                if hasattr(plugin_inst, "reset"):
+                    plugin_inst.reset()
+            except Exception as e:
+                self._logger.warning(f"Plugin priming warning for '{name}': {e}")
 
             item = VST3Item(
                 item_id=str(uuid.uuid4()),

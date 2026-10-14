@@ -191,6 +191,7 @@ class BaseFilter(ABC):
                 return
             self._cfg_gen += 1
             gen = self._cfg_gen
+            self._lifecycle_state = FilterState.PREPARING
         PrepareExecutor.shared().submit(self, gen)
 
     def trigger_prepare(self) -> None:

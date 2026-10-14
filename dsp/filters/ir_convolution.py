@@ -10,7 +10,7 @@ from typing import Any
 import numpy as np
 import pedalboard
 
-from dsp.base_filter import PreallocatedFrameFilter
+from dsp.base_filter import PreallocatedFrameFilter, FilterState
 from utils.config import bundled_root
 from utils.logger import get_logger
 
@@ -249,6 +249,7 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
     ) -> None:
         super().__init__(frame_samples, channels)
         self.sample_rate = sample_rate
+        self.filter_key = "ir_convolution"
         self._logger = get_logger(__name__)
 
         cfg = settings or {}
@@ -258,8 +259,7 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
         ir_file = str(cfg.get("ir_file", "") or "")
 
         self._params = IRParams(enabled=enabled, mix=mix, ir_file=ir_file)
-        self._asset = _IRAsset()
-        self._reset_pending = False
+        self._asset = _IRAsset(requested_file=ir_file)
         self._rt_error: str | None = None
         self._last_log_time: float = 0.0
 
@@ -271,8 +271,20 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
         self._conv_output = np.empty((frame_samples, channels), dtype=np.float32)
 
         if ir_file:
-            self._asset = self._create_asset(ir_file)
-        self._is_ready = True
+            self.request_prepare()
+
+    @property
+    def _asset(self) -> _IRAsset:
+        rt = self._rt or self._pending_rt
+        if isinstance(rt, _IRAsset) and rt.conv is not None:
+            return rt
+        return self.__dict__.get("_asset_val", _IRAsset())
+
+    @_asset.setter
+    def _asset(self, val: _IRAsset) -> None:
+        self.__dict__["_asset_val"] = val
+        self._rt = val
+        self._pending_rt = val
 
     @property
     def enabled(self) -> bool:
@@ -296,31 +308,50 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
     @property
     def loaded_file(self) -> str | None:
         """Return path of the currently loaded impulse response file."""
+        if self._lifecycle_state == FilterState.PREPARING:
+            self.wait_until_ready(timeout=1.0)
+        rt = self._rt or self._pending_rt
+        if rt is not None and getattr(rt, "loaded_file", None):
+            return rt.loaded_file
         return self._asset.loaded_file
 
     @property
     def _conv(self) -> Any:
-        return self._asset.conv
+        if self._asset.conv is not None:
+            return self._asset.conv
+        rt = self._rt or self._pending_rt
+        return getattr(rt, "conv", None) if rt is not None else None
 
     @property
     def _wet_gain(self) -> float:
-        return self._asset.wet_gain
+        if self._asset.conv is not None:
+            return self._asset.wet_gain
+        rt = self._rt or self._pending_rt
+        return getattr(rt, "wet_gain", 1.0) if rt is not None else 1.0
 
     @property
     def status(self) -> str:
         """Return the current operational status of the filter node (§7.3)."""
+        if self._lifecycle_state == FilterState.PREPARING:
+            self.wait_until_ready(timeout=1.0)
+
         if not self._params.enabled:
             return "disabled"
-        if self._asset.error is not None or self._rt_error is not None:
+        if self.last_error is not None or self._lifecycle_state == FilterState.FAILED:
             return "error"
-        if not self._params.ir_file or self._asset.conv is None:
+        if not self._params.ir_file:
+            return "no_ir"
+        conv = self._conv
+        if conv is None:
             return "no_ir"
         return "ready"
 
     @property
     def last_error(self) -> str | None:
         """Return description of the most recent error, or None if healthy."""
-        return self._rt_error or self._asset.error
+        if self._lifecycle_state == FilterState.PREPARING:
+            self.wait_until_ready(timeout=1.0)
+        return self._rt_error or self._last_error or self._asset.error
 
     def _measure_wet_gain(self, path: str, mtime: float | None = None) -> float:
         """Measure the wet-path gain by probing impulse response energy through pedalboard."""
@@ -406,6 +437,40 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
             return _IRAsset(conv=None, wet_gain=1.0, loaded_file=os.fspath(resolved), mtime=mtime, error=err, requested_file=ir_path_or_name)
 
 
+    def _build_runtime(self, gen: int) -> _IRAsset:
+        """Build and prime IR asset off the UI/ctor thread on PrepareExecutor."""
+        ir_file = self._params.ir_file
+        if not ir_file:
+            asset = _IRAsset(conv=None, wet_gain=1.0, loaded_file=None, mtime=None, error=None, requested_file="")
+            self._asset = asset
+            return asset
+
+        asset = self._create_asset(ir_file)
+        self._asset = asset
+        if asset.error is not None:
+            raise RuntimeError(asset.error)
+
+        # Prime with silent blocks before publish to avoid first-block audio glitches
+        if asset.conv is not None:
+            prime_buf = np.zeros((self.channels, self.frame_samples), dtype=np.float32)
+            try:
+                for _ in range(2):
+                    asset.conv.process(prime_buf, self.sample_rate, reset=False)
+                if hasattr(asset.conv, "reset"):
+                    asset.conv.reset()
+            except Exception as exc:
+                self._logger.warning("Priming IR convolution failed: %s", exc)
+
+        return asset
+
+    def _free_runtime(self, rt: Any) -> None:
+        if rt is not None and hasattr(rt, "conv") and rt.conv is not None:
+            if hasattr(rt.conv, "reset"):
+                try:
+                    rt.conv.reset()
+                except Exception:
+                    pass
+
     def _load_ir(self, ir_path_or_name: str) -> bool:
         """Backward-compatible loader that creates and publishes a new _IRAsset."""
         asset = self._create_asset(ir_path_or_name)
@@ -424,9 +489,19 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
         self, frame: np.ndarray, far_end_ref: np.ndarray | None = None
     ) -> tuple[np.ndarray, float]:
         """Process a 10 ms canonical frame through the impulse response convolution."""
-        if self._reset_pending and self.is_ready:
-            self._reset_pending = False
-            self.reset()
+        # Non-blocking runtime swap (make-before-break)
+        pending = self._pending_rt
+        if pending is not self._rt:
+            old_rt = self._rt
+            self._rt = pending
+            if isinstance(pending, _IRAsset):
+                self._asset = pending
+            if old_rt is not None:
+                self._graveyard.put_nowait(old_rt)
+
+        if self._reset_gen != self._reset_seen:
+            self._reset_seen = self._reset_gen
+            self._handle_active_reset(self._rt)
 
         params = self._params
         asset = self._asset
@@ -493,13 +568,11 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
         self._rt_error = None
         return self._result(mono, sanitize=True), 0.0
 
-    def reset(self) -> None:
-        """Idempotently clear internal convolution delay lines and buffers (§7.3)."""
-        # Note: _reset_pending is exclusively consumed and cleared by process() on Tier-2
-        # to prevent lost reset flags if configure() sets the pending flag concurrently.
+    def _handle_active_reset(self, rt: Any) -> None:
+        """Idempotently clear internal convolution delay lines and buffers on Tier-2."""
         self._rt_error = None
-        asset = self._asset
-        if asset.conv is not None and hasattr(asset.conv, "reset"):
+        asset = rt if isinstance(rt, _IRAsset) else self._asset
+        if asset is not None and asset.conv is not None and hasattr(asset.conv, "reset"):
             try:
                 asset.conv.reset()
             except Exception:
@@ -510,9 +583,15 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
         self._conv_output.fill(0.0)
         self._output.fill(0.0)
 
+    def reset(self) -> None:
+        """Idempotently clear internal convolution delay lines and buffers (§7.3)."""
+        super().reset()
+        self._handle_active_reset(self._rt)
+
     def release(self) -> None:
         """Release allocated resources during pipeline teardown (§7.3)."""
-        self.reset()
+        super().release()
+        self._handle_active_reset(None)
         self._asset = _IRAsset()
         self._params = IRParams()
 
@@ -553,6 +632,8 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
                 ir_file=current_params.ir_file,
             )
             self._publish(new_params, new_asset, needs_reset=needs_reset)
+            if new_enabled and current_params.ir_file and not self.is_ready:
+                self.request_prepare()
 
         elif path == "dsp.ir_convolution.mix":
             mix_val = float(value)
@@ -587,6 +668,8 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
                     ir_file=new_file,
                 )
                 self._publish(new_params, new_asset, needs_reset=True)
+                if new_file:
+                    self.request_prepare()
             else:
                 new_params = IRParams(
                     enabled=current_params.enabled,
@@ -629,6 +712,9 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
             ir_file=new_file,
         )
         self._publish(new_params, new_asset, needs_reset=needs_reset)
+        if file_changed or (new_enabled and not self.is_ready):
+            if new_file:
+                self.request_prepare()
 
     def _publish(self, new_params: IRParams, new_asset: _IRAsset, needs_reset: bool) -> None:
         if new_asset is not self._asset:
@@ -636,21 +722,5 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
             self._rt_error = None
         self._params = new_params
         if needs_reset:
-            self._reset_pending = True
-
-    def warm_up(self) -> None:
-        """Warm up execution kernels outside the audio thread (§7.4)."""
-        dummy = np.zeros((self.frame_samples, self.channels), dtype=np.float32)
-        np.copyto(self._output, dummy)
-        np.copyto(self._dry_buffer, dummy)
-        np.copyto(self._conv_output, dummy)
-        np.copyto(self._plugin_input, dummy.T)
-        np.copyto(self._blend_scratch, dummy)
-        asset = self._asset
-        if asset.conv is not None:
-            try:
-                asset.conv.process(self._plugin_input, self.sample_rate, reset=False)
-                asset.conv.reset()
-            except Exception:
-                pass
+            self.request_reset()
 

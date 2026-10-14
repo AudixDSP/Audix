@@ -68,6 +68,25 @@ class TestIRConvolutionFilter(unittest.TestCase):
         if hasattr(cls, "_temp_user"):
             cls._temp_user.cleanup()
 
+    def setUp(self):
+        orig_init = IRConvolutionFilter.__init__
+        def auto_wait_init(slf, *args, **kwargs):
+            orig_init(slf, *args, **kwargs)
+            slf.wait_until_ready(timeout=2.0)
+        self._init_patch = patch.object(IRConvolutionFilter, "__init__", auto_wait_init)
+        self._init_patch.start()
+
+        orig_conf = IRConvolutionFilter.configure
+        def auto_wait_conf(slf, path, val):
+            orig_conf(slf, path, val)
+            slf.wait_until_ready(timeout=2.0)
+        self._conf_patch = patch.object(IRConvolutionFilter, "configure", auto_wait_conf)
+        self._conf_patch.start()
+
+    def tearDown(self):
+        self._init_patch.stop()
+        self._conf_patch.stop()
+
     def test_preallocated_frame_filter_inheritance(self):
         flt = IRConvolutionFilter(480, 1, 48000)
         self.assertIsInstance(flt, PreallocatedFrameFilter)

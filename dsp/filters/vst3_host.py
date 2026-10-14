@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from typing import Any, Sequence
 import numpy as np
 
-from dsp.base_filter import PreallocatedFrameFilter
+from dsp.base_filter import PreallocatedFrameFilter, FilterState
 from utils.logger import get_logger
 
 
@@ -40,6 +40,7 @@ class VST3HostFilter(PreallocatedFrameFilter):
     ) -> None:
         super().__init__(frame_samples, channels)
         self.sample_rate = sample_rate
+        self.filter_key = "vst3"
         self._logger = get_logger(__name__)
 
         # Configuration scalars
@@ -54,24 +55,40 @@ class VST3HostFilter(PreallocatedFrameFilter):
         self._blend_scratch = np.empty((frame_samples, channels), dtype=np.float32)
 
         # Atomic reference to immutable sequence of VST3PluginInstance (COW)
+        self._pending_plugins: tuple[VST3PluginInstance, ...] = ()
         self._plugins: tuple[VST3PluginInstance, ...] = ()
-        self._is_ready = True
+        self._rt = self._plugins
+        self._lifecycle_state = FilterState.READY
 
     @property
     def plugins(self) -> tuple[VST3PluginInstance, ...]:
-        return self._plugins
+        return self._pending_plugins if self._pending_plugins else self._plugins
 
     def set_plugins(self, plugins: Sequence[VST3PluginInstance]) -> None:
         """Atomically swap the active plugin chain from control context."""
-        self._plugins = tuple(plugins)
-        self._reset_pending = True
+        new_plugins = tuple(plugins)
+        self._pending_plugins = new_plugins
+        self._pending_rt = new_plugins
+        self.request_reset()
 
     def process(
         self, frame: np.ndarray, far_end_ref: np.ndarray | None = None
     ) -> tuple[np.ndarray, float]:
-        if self._reset_pending and self.is_ready:
-            self._reset_pending = False
-            self.reset()
+        # Non-blocking runtime swap (make-before-break)
+        pending = self._pending_plugins
+        if pending is not self._plugins:
+            old_plugins = self._plugins
+            self._plugins = pending
+            self._rt = pending
+            # Keep removed plugins alive until audio thread has swapped past them
+            if old_plugins:
+                for item in old_plugins:
+                    if item.plugin is not None and not any(p.plugin is item.plugin for p in pending):
+                        self._graveyard.put_nowait(item.plugin)
+
+        if self._reset_gen != self._reset_seen:
+            self._reset_seen = self._reset_gen
+            self._handle_active_reset(self._plugins)
 
         matrix, mono = self._matrix(frame)
         active_chain = self._plugins
@@ -127,9 +144,9 @@ class VST3HostFilter(PreallocatedFrameFilter):
                                 np.copyto(self._output, sub)
                             any_processed = True
 
-            except Exception:
-                # Per §7.4: third-party plugin misbehavior must never stall or crash Tier-2
-                pass
+            except Exception as exc:
+                self._last_error = f"VST3 plugin '{item.name}' process error: {exc}"
+                self._logger.warning("VST3 plugin '%s' process failed: %s", item.name, exc)
 
         if not any_processed:
             np.copyto(self._output, self._dry_buffer)
@@ -147,9 +164,12 @@ class VST3HostFilter(PreallocatedFrameFilter):
 
         return self._result(mono, sanitize=True), 0.0
 
-    def reset(self) -> None:
-        """Idempotently clear internal filter delay lines and plugin states (§7.3)."""
-        for item in self._plugins:
+    def _handle_active_reset(self, rt: Any) -> None:
+        """Idempotently clear internal filter delay lines and plugin states on Tier-2 (§7.3)."""
+        chain = self._plugins if self._plugins else self._pending_plugins
+        if isinstance(rt, tuple) and rt:
+            chain = rt
+        for item in chain:
             if item.plugin is not None and hasattr(item.plugin, "reset"):
                 try:
                     item.plugin.reset()
@@ -160,8 +180,14 @@ class VST3HostFilter(PreallocatedFrameFilter):
         self._blend_scratch.fill(0.0)
         self._output.fill(0.0)
 
+    def reset(self) -> None:
+        """Idempotently clear internal filter delay lines and plugin states (§7.3)."""
+        super().reset()
+        self._handle_active_reset(self._plugins)
+
     def release(self) -> None:
         """Release allocated resources during pipeline teardown (§7.3)."""
+        super().release()
         for item in self._plugins:
             if item.plugin is not None and hasattr(item.plugin, "release"):
                 try:
@@ -169,6 +195,19 @@ class VST3HostFilter(PreallocatedFrameFilter):
                 except Exception:
                     pass
         self._plugins = ()
+        self._pending_plugins = ()
+
+    def _free_runtime(self, rt: Any) -> None:
+        """Release native pedalboard plugin instances drained from graveyard."""
+        if rt is not None and hasattr(rt, "release"):
+            try:
+                rt.release()
+            except Exception:
+                pass
+
+    @property
+    def last_error(self) -> str | None:
+        return self._last_error
 
     def configure(self, path: str, value) -> None:
         """Apply a non-real-time parameter mutation in O(1) lock-free time (§7.3)."""
@@ -193,12 +232,11 @@ class VST3HostFilter(PreallocatedFrameFilter):
 
         if self.enabled != old_enabled:
             if self.enabled:
-                self._reset_pending = True
+                self.request_reset()
 
     def warm_up(self) -> None:
         """Warm up execution kernels outside the audio thread (§7.4)."""
-        dummy = np.zeros((self.frame_samples, self.channels), dtype=np.float32)
-        np.copyto(self._output, dummy)
-        np.copyto(self._dry_buffer, dummy)
-        np.copyto(self._plugin_input, dummy.T)
-        np.copyto(self._blend_scratch, dummy)
+        if self._pending_plugins:
+            self._plugins = self._pending_plugins
+            self._rt = self._plugins
+        super().warm_up()
