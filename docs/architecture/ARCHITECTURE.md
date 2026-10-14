@@ -167,10 +167,12 @@ To guarantee glitch-free real-time operation, system implementation must meet th
 
 The filter sequence is strictly ordered based on signal dependency requirements:
 1. **High-Pass Filtering:** Removes sub-audible DC and rumble components prior to adaptive filtering.
-2. **AEC Clock Drift Compensation:** Dynamically aligns reference signals relative to capture inputs before echo subtraction.
-3. **Acoustic Echo Cancellation (AEC):** Subsumes far-end acoustic reflections before non-linear noise suppression alters signal dynamics.
-4. **Noise Gate & Suppression:** Applies voice activity detection and noise reduction on cleaned primary signals.
-5. **Dynamics & Shaping:** AGC, Compression, and Limiting apply to the finalized, suppressed audio stream.
+2. **Transient Removal & Smart Noise Gate:** Attenuates impulsive transients and gated floor noise on raw capture.
+3. **DeepFilterNet (High-Fidelity Complex Spectral Suppression):** Deep complex spectrogram filtering applied prior to recurrent band masking to preserve natural voice harmonics and eliminate non-stationary noise.
+4. **RNNoise (Lightweight Recurrent Suppression & VAD):** Auxiliary/lightweight recurrent suppression and robust voice activity detection (VAD).
+5. **Impulse Response (IR) Convolution:** Cabinet/room acoustic coloration and spatial shaping.
+6. **VST3 Host Filter:** Downstream user VST3 plugin processing.
+7. **Dynamics & Shaping:** DeEsser, AGC, Compression, and Limiting apply to the finalized, suppressed audio stream.
 
 ### 7.2 AEC Clock Drift Correction Architecture
 
@@ -228,7 +230,7 @@ A DSP module is approved for integration into the Audix framework only if it sat
 * **Bit-Exact Pass-Through Verification in Bypass State:** When disabled or in steady-state bypass (`not is_active`), the filter node must perform a bit-exact identity pass-through of IEEE 754 floating-point samples (via direct buffer pointer swap or zero-copy buffer transfer) without applying numerical arithmetic transformations that could introduce floating-point noise or FMA drift.
 * **Bypass <-> Active One-Frame Crossfade:** When transitioning between bypass and active states (either Bypass → Active upon becoming ready/enabled, or Active → Bypass upon disable), `BaseFilter` performs a 1-frame (canonical 480-sample) linear crossfade between dry and wet buffers using pre-allocated scratch memory. This guarantees zero audio clicks or phase discontinuities while preserving zero memory allocations on Tier-2.
 * **JIT Kernel Pre-compilation & Warm-up Semantics:** Any native or JIT-accelerated processing kernels (e.g. Numba, Cython, or ahead-of-time compiled C/C++ routines) provide an idempotent pre-compilation routine (`warm_up()`). `warm_up()` compiles kernels on private scratch arrays and immediately marks the filter `READY`, ensuring synchronous determinism in test suites and offline validation. Post warm-up, all filter internal state variables remain clean and pristine.
-* **Eager vs. Lazy Prepare Strategy:** During pipeline assembly (§11 step 3), `DSPPipeline.prepare()` eagerly prepares all light filters (Numba kernels) outside the audio thread before audio streaming begins. Heavy filters (neural models such as RNNoise and DeepFilterNet, IR convolution assets, and VST3 plugins) are prepared lazily upon feature enablement.
+* **Eager vs. Lazy Prepare Strategy:** During pipeline assembly (§11 step 3), `DSPPipeline.prepare()` eagerly prepares all light filters (Numba kernels) outside the audio thread before audio streaming begins. Heavy filters (neural models such as DeepFilterNet and RNNoise, IR convolution assets, and VST3 plugins) are prepared lazily upon feature enablement.
 * **Third-Party Plugin Nodes (VST3, etc.):** External plugin formats are integrated as ordinary filter nodes conforming to the same contract (§7.3) — Audix calls them synchronously within the pipeline like any other node. Loader routines prime third-party plugins with silent blocks prior to publication to eliminate first-frame allocation latency.
 
 ### 7.5 Impulse Response (IR) Convolution Architecture & Lifecycle Contract

@@ -154,8 +154,19 @@ class AudioDevicesCard(QFrame):
 
         if in_selected_idx >= 0:
             self._in_combo.setCurrentIndex(in_selected_idx)
-        elif self._in_combo.count() > 0:
-            self._in_combo.setCurrentIndex(0)
+        else:
+            default_in_dev = self._dm.default_input_device_index()
+            if default_in_dev is not None and default_in_dev in self._inputs:
+                idx = self._in_combo.findData(default_in_dev)
+                if idx >= 0:
+                    self._in_combo.setCurrentIndex(idx)
+            elif self._in_combo.count() > 0:
+                self._in_combo.setCurrentIndex(0)
+
+        # Persist detected OS default input device name on initial launch
+        if not saved_in_name and self._in_combo.currentText():
+            self._bridge.set("device.saved_input_name", self._in_combo.currentText())
+
         self._in_combo.blockSignals(False)
 
         # Populate Outputs
@@ -182,6 +193,11 @@ class AudioDevicesCard(QFrame):
                     self._out_combo.setCurrentIndex(idx)
             elif self._out_combo.count() > 0:
                 self._out_combo.setCurrentIndex(0)
+
+        # Persist detected OS default output device name on initial launch
+        if not saved_out_name and self._out_combo.currentText():
+            self._bridge.set("device.saved_output_name", self._out_combo.currentText())
+
         self._out_combo.blockSignals(False)
 
         self._is_populating = False

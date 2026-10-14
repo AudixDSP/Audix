@@ -33,6 +33,64 @@ class AudioDeviceManager:
             return exact
         return next((api["index"] for api in host_apis if needle in api["name"].lower()), None)
 
+    def default_input_device_index(self) -> int | None:
+        host_api_index = self.default_host_api_index()
+        if host_api_index is not None:
+            try:
+                for api in self.list_host_apis():
+                    if api["index"] == host_api_index:
+                        dev = api.get("default_input_device")
+                        if dev is not None and dev >= 0:
+                            return int(dev)
+            except Exception:
+                pass
+
+        default_name = ""
+        try:
+            device_info = sd.query_devices(kind="input")
+            if device_info:
+                default_name = device_info.get("name", "")
+        except Exception:
+            pass
+
+        if not default_name:
+            try:
+                default_dev = sd.default.device
+                if isinstance(default_dev, (list, tuple)) and len(default_dev) > 0:
+                    dev_idx = default_dev[0]
+                    if dev_idx is not None and dev_idx >= 0:
+                        default_name = sd.query_devices(dev_idx).get("name", "")
+            except Exception:
+                pass
+
+        if default_name:
+            norm_target = default_name.strip().lower()
+            try:
+                all_devices = list(sd.query_devices())
+                if host_api_index is not None:
+                    for idx, dev in enumerate(all_devices):
+                        if dev.get("hostapi") == host_api_index and dev.get("max_input_channels", 0) > 0:
+                            dname = dev.get("name", "").strip().lower()
+                            if norm_target in dname or dname in norm_target:
+                                return idx
+                for idx, dev in enumerate(all_devices):
+                    if dev.get("max_input_channels", 0) > 0:
+                        dname = dev.get("name", "").strip().lower()
+                        if norm_target in dname or dname in norm_target:
+                            return idx
+            except Exception:
+                pass
+
+        try:
+            default_dev = sd.default.device
+            if isinstance(default_dev, (list, tuple)) and len(default_dev) > 0:
+                dev = default_dev[0]
+                if dev is not None and dev >= 0:
+                    return int(dev)
+        except Exception:
+            pass
+        return None
+
     def default_output_device_index(self) -> int | None:
         host_api_index = self.default_host_api_index()
         if host_api_index is not None:
@@ -44,23 +102,49 @@ class AudioDeviceManager:
                             return int(dev)
             except Exception:
                 pass
+
+        default_name = ""
+        try:
+            device_info = sd.query_devices(kind="output")
+            if device_info:
+                default_name = device_info.get("name", "")
+        except Exception:
+            pass
+
+        if not default_name:
+            try:
+                default_dev = sd.default.device
+                if isinstance(default_dev, (list, tuple)) and len(default_dev) > 1:
+                    dev_idx = default_dev[1]
+                    if dev_idx is not None and dev_idx >= 0:
+                        default_name = sd.query_devices(dev_idx).get("name", "")
+            except Exception:
+                pass
+
+        if default_name:
+            norm_target = default_name.strip().lower()
+            try:
+                all_devices = list(sd.query_devices())
+                if host_api_index is not None:
+                    for idx, dev in enumerate(all_devices):
+                        if dev.get("hostapi") == host_api_index and dev.get("max_output_channels", 0) > 0:
+                            dname = dev.get("name", "").strip().lower()
+                            if norm_target in dname or dname in norm_target:
+                                return idx
+                for idx, dev in enumerate(all_devices):
+                    if dev.get("max_output_channels", 0) > 0:
+                        dname = dev.get("name", "").strip().lower()
+                        if norm_target in dname or dname in norm_target:
+                            return idx
+            except Exception:
+                pass
+
         try:
             default_dev = sd.default.device
             if isinstance(default_dev, (list, tuple)) and len(default_dev) > 1:
                 dev = default_dev[1]
                 if dev is not None and dev >= 0:
                     return int(dev)
-        except Exception:
-            pass
-        try:
-            device_info = sd.query_devices(kind="output")
-            if device_info:
-                # sd.query_devices(kind=...) omits "index"; find it by matching
-                # the returned device name against the full enumerated list.
-                default_name = device_info.get("name", "")
-                for idx, dev in enumerate(sd.query_devices()):
-                    if dev["name"] == default_name and dev["max_output_channels"] > 0:
-                        return idx
         except Exception:
             pass
         return None

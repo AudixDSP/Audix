@@ -39,7 +39,7 @@ class DSPPipeline:
         vst3_filter: BaseFilter | None = None,
         ir_filter: BaseFilter | None = None,
     ) -> "DSPPipeline":
-        """Create the fixed post-mixer chain; RNNoise and DeepFilterNet share the noise-suppression slot."""
+        """Create the fixed post-mixer chain; DeepFilterNet and RNNoise share the noise-suppression slot."""
         def settings(name: str):
             return config.get("dsp", name) if config else {}
 
@@ -65,8 +65,8 @@ class DSPPipeline:
             HighPassFilter(frame_samples, channels, sample_rate, settings("highpass")),
             TransientRemoval(frame_samples, channels, sample_rate, settings("transient_removal")),
             SmartNoiseGate(frame_samples, channels, sample_rate, settings("noise_gate")),
-            rnnoise,
             deepfilter,
+            rnnoise,
             ir_filter,
             vst3_filter,
             DeEsser(frame_samples, channels, sample_rate, settings("deesser")),

@@ -11,7 +11,7 @@ from core.buffer import BoundedFrameQueue
 from core.background_audio import BackgroundAudioController
 from core.device_mgr import AudioDeviceManager
 from core.sidetone import SidetoneMonitor
-from dsp.filters import RNNoiseFilter
+from dsp.filters import DeepFilterNet, RNNoiseFilter
 from dsp.pipeline import DSPPipeline
 from utils.logger import get_logger
 from utils.resampler import StreamingResampler
@@ -358,6 +358,13 @@ class AudioEngine:
             processed *= gain
 
     @property
+    def deepfilter_enabled(self) -> bool:
+        for audio_filter in self._pipelines[0].filters:
+            if isinstance(audio_filter, DeepFilterNet):
+                return audio_filter.enabled
+        return False
+
+    @property
     def rnnoise_enabled(self) -> bool:
         for audio_filter in self._pipelines[0].filters:
             if isinstance(audio_filter, RNNoiseFilter):
@@ -543,7 +550,7 @@ class AudioEngine:
         """
         keys = path.split(".")
         self._config.set(path, not self._config.get(*keys))
-        if path == "dsp.rnnoise_enabled":
+        if path in ("dsp.rnnoise_enabled", "dsp.deepfilter_enabled"):
             self.reset_state()
 
     def adjust_raw_input_gain(self, delta: float) -> None:

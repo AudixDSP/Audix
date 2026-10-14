@@ -37,10 +37,6 @@ class TestIRConvolutionFilter(unittest.TestCase):
             patch("dsp.filters.ir_convolution.get_bundled_ir_profiles_dir", return_value=cls.profiles_dir),
             patch("dsp.filters.ir_convolution.get_ir_profiles_dir", return_value=cls.profiles_dir),
             patch("dsp.filters.ir_convolution.get_user_ir_profiles_dir", return_value=cls.user_dir),
-            patch("ui.widgets.filter_cards.ir_convolution_card.get_ir_profiles_dir", return_value=cls.profiles_dir),
-            patch("ui.widgets.filter_cards.ir_convolution_card.get_user_ir_profiles_dir", return_value=cls.user_dir),
-            patch("ui.widgets.ir_dialog.get_ir_profiles_dir", return_value=cls.profiles_dir),
-            patch("ui.widgets.ir_dialog.get_user_ir_profiles_dir", return_value=cls.user_dir),
         ]
         for p in cls._patches:
             p.start()
@@ -822,10 +818,6 @@ class TestIRAssetDiscoveryAndResolution(unittest.TestCase):
             patch("dsp.filters.ir_convolution.get_bundled_ir_profiles_dir", return_value=cls.profiles_dir),
             patch("dsp.filters.ir_convolution.get_ir_profiles_dir", return_value=cls.profiles_dir),
             patch("dsp.filters.ir_convolution.get_user_ir_profiles_dir", return_value=cls.user_dir),
-            patch("ui.widgets.filter_cards.ir_convolution_card.get_ir_profiles_dir", return_value=cls.profiles_dir),
-            patch("ui.widgets.filter_cards.ir_convolution_card.get_user_ir_profiles_dir", return_value=cls.user_dir),
-            patch("ui.widgets.ir_dialog.get_ir_profiles_dir", return_value=cls.profiles_dir),
-            patch("ui.widgets.ir_dialog.get_user_ir_profiles_dir", return_value=cls.user_dir),
         ]
         for p in cls._patches:
             p.start()
@@ -1049,8 +1041,8 @@ class TestPipelineIRSlot(unittest.TestCase):
 
                 self.assertEqual(ir_idx, 5)
                 self.assertEqual(vst_idx, 6)
-                self.assertEqual(pipeline.filters[3], mock_rnnoise)
-                self.assertEqual(pipeline.filters[4].__class__.__name__, "DeepFilterNet")
+                self.assertEqual(pipeline.filters[3].__class__.__name__, "DeepFilterNet")
+                self.assertEqual(pipeline.filters[4], mock_rnnoise)
                 self.assertEqual(pipeline.filters[5], ir_filters[0])
                 self.assertEqual(pipeline.filters[6], vst_filters[0])
             finally:

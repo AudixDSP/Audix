@@ -98,6 +98,33 @@ class TestAudioDeviceManager(unittest.TestCase):
 
         mock_input.close.assert_called_once()
 
+    @patch("core.device_mgr.sd.query_hostapis")
+    def test_default_input_and_output_device_index_from_host_api(self, mock_hostapis):
+        mock_hostapis.return_value = [
+            {"name": "MME", "default_input_device": 1, "default_output_device": 2},
+            {"name": "Windows WASAPI", "default_input_device": 10, "default_output_device": 20},
+        ]
+        in_idx = self.mgr.default_input_device_index()
+        out_idx = self.mgr.default_output_device_index()
+        self.assertEqual(in_idx, 10)
+        self.assertEqual(out_idx, 20)
+
+    @patch("core.device_mgr.sd.query_devices")
+    @patch("core.device_mgr.sd.query_hostapis")
+    def test_default_device_name_fallback(self, mock_hostapis, mock_query_devices):
+        mock_hostapis.return_value = [
+            {"name": "Windows WASAPI", "default_input_device": -1, "default_output_device": -1},
+        ]
+        mock_query_devices.side_effect = lambda *args, **kwargs: (
+            {"name": "My USB Mic"} if kwargs.get("kind") == "input"
+            else [
+                {"name": "Unrelated", "hostapi": 0, "max_input_channels": 2},
+                {"name": "My USB Mic (WASAPI)", "hostapi": 0, "max_input_channels": 2},
+            ]
+        )
+        in_idx = self.mgr.default_input_device_index()
+        self.assertEqual(in_idx, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

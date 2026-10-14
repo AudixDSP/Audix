@@ -3,8 +3,8 @@
 from .highpass_card import HighPassCard
 from .transient_removal_card import TransientRemovalCard
 from .noise_gate_card import NoiseGateCard
-from .rnnoise_card import RNNoiseCard
 from .deepfilter_card import DeepFilterCard
+from .rnnoise_card import RNNoiseCard
 from .ir_convolution_card import IRConvolutionCard
 from .vst3_card import VST3HostCard
 from .deesser_card import DeEsserCard
@@ -16,8 +16,8 @@ __all__ = [
     "HighPassCard",
     "TransientRemovalCard",
     "NoiseGateCard",
-    "RNNoiseCard",
     "DeepFilterCard",
+    "RNNoiseCard",
     "IRConvolutionCard",
     "VST3HostCard",
     "DeEsserCard",
