@@ -2,39 +2,92 @@
 from __future__ import annotations
 
 from PyQt6.QtCore import QRegularExpression, Qt, pyqtSignal
-from PyQt6.QtGui import QKeyEvent, QRegularExpressionValidator
+from PyQt6.QtGui import QFocusEvent, QKeyEvent, QRegularExpressionValidator
 from PyQt6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QSizePolicy,
     QSlider,
+    QStackedWidget,
     QWidget,
 )
 
 
-class ValueBox(QLabel):
-    """Read-only parameter value readout badge beside the slider."""
+class ValueBox(QStackedWidget):
+    """Dual-mode parameter value box: displays as a styled readout label, and transforms
+    into an editable numeric text box upon double-click or Enter key on the slider.
+    """
 
     editingFinished = pyqtSignal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setObjectName("ParamValueReadout")
+        self.setObjectName("ParamValueStack")
         fm = self.fontMetrics()
         min_w = fm.horizontalAdvance("-0000.00") + 16
         self.setMinimumWidth(min_w)
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
-        self.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
 
-        # Hide from accessibility tree so NVDA doesn't read redundant text changes;
-        # slider value is announced explicitly via the slider itself.
-        self.setAccessibleName("")
-        self.setAccessibleDescription("")
+        # 1. Readout Label (View Mode)
+        self._label = QLabel("", self)
+        self._label.setObjectName("ParamValueReadout")
+        self._label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self._label.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._label.setAccessibleName("")
+        self._label.setAccessibleDescription("")
 
-    def setReadOnly(self, _ro: bool) -> None:  # noqa: N802
-        pass
+        # 2. Line Edit (Edit Mode)
+        self._edit = QLineEdit("", self)
+        self._edit.setObjectName("ParamValueReadout")
+        self._edit.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self._edit.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self._edit.setAccessibleName("Parameter Value Input")
+
+        self.addWidget(self._label)
+        self.addWidget(self._edit)
+        self.setCurrentIndex(0)
+
+        self._edit.editingFinished.connect(self._on_edit_finished)
+
+    def text(self) -> str:
+        """Return the current displayed text."""
+        if self.currentIndex() == 1:
+            return self._edit.text()
+        return self._label.text()
+
+    def setText(self, text: str) -> None:  # noqa: N802
+        """Set text on both readout and line edit."""
+        self._label.setText(text)
+        if self.currentIndex() == 0:
+            self._edit.setText(text)
+
+    def setReadOnly(self, ro: bool) -> None:  # noqa: N802
+        self._edit.setReadOnly(ro)
+
+    def is_editing(self) -> bool:
+        return self.currentIndex() == 1
+
+    def start_edit(self) -> None:
+        """Switch to edit mode, focus line edit, and select all text."""
+        self._edit.setText(self._label.text())
+        self.setCurrentIndex(1)
+        self._edit.setFocus(Qt.FocusReason.OtherFocusReason)
+        self._edit.selectAll()
+
+    def finish_edit(self) -> None:
+        """Switch back to display label mode and emit editingFinished."""
+        if self.currentIndex() == 1:
+            self.editingFinished.emit()
+            self.setCurrentIndex(0)
+
+    def _on_edit_finished(self) -> None:
+        if self.currentIndex() == 1:
+            self.finish_edit()
+
+    def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802
+        self.start_edit()
+        event.accept()
 
     def wheelEvent(self, event) -> None:  # noqa: N802
         event.ignore()
@@ -42,10 +95,16 @@ class ValueBox(QLabel):
 
 class AccessibleSlider(QSlider):
     """Custom slider that reserves Up / Down arrow keys for navigating between options,
-    while Left / Right arrow keys adjust the parameter value."""
+    while Left / Right arrow keys adjust the parameter value, and Enter activates direct numeric entry."""
 
     def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802
-        if event.key() == Qt.Key.Key_Down:
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            parent = self.parentWidget()
+            if isinstance(parent, ParamSlider):
+                parent.value_box_widget.start_edit()
+                event.accept()
+                return
+        elif event.key() == Qt.Key.Key_Down:
             card = self._find_card()
             if card and hasattr(card, "navigate_option_down"):
                 if card.navigate_option_down(self):
@@ -191,6 +250,7 @@ class ParamSlider(QWidget):
 
         self._update_readout(default)
         self._slider.valueChanged.connect(self._on_slider_changed)
+        self._value_box.editingFinished.connect(self._on_text_edited)
 
     def setAccessibleName(self, name: str) -> None:  # noqa: N802
         super().setAccessibleName("")

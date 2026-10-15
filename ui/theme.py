@@ -476,7 +476,7 @@ QLabel#ParamLabel:disabled {
     color: #484f58;
 }
 
-QLabel#ParamValueReadout {
+QLabel#ParamValueReadout, QLineEdit#ParamValueReadout {
     background-color: #161b22;
     color: #e6edf3;
     font-size: 12px;
@@ -486,11 +486,15 @@ QLabel#ParamValueReadout {
     padding: 1px 4px;
 }
 
-QLabel#ParamValueReadout:hover {
+QLabel#ParamValueReadout:hover, QLineEdit#ParamValueReadout:hover {
     border-color: #484f58;
 }
 
-QLabel#ParamValueReadout:disabled {
+QLineEdit#ParamValueReadout:focus {
+    border-color: #e94560;
+}
+
+QLabel#ParamValueReadout:disabled, QLineEdit#ParamValueReadout:disabled {
     background-color: #0d1117;
     color: #484f58;
     border-color: #21262d;
@@ -1295,7 +1299,7 @@ QLabel#ParamLabel:disabled {
     color: #8c959f;
 }
 
-QLabel#ParamValueReadout {
+QLabel#ParamValueReadout, QLineEdit#ParamValueReadout {
     background-color: #ffffff;
     color: #1f2328;
     font-size: 12px;
@@ -1305,11 +1309,15 @@ QLabel#ParamValueReadout {
     padding: 1px 4px;
 }
 
-QLabel#ParamValueReadout:hover {
+QLabel#ParamValueReadout:hover, QLineEdit#ParamValueReadout:hover {
     border-color: #8c959f;
 }
 
-QLabel#ParamValueReadout:disabled {
+QLineEdit#ParamValueReadout:focus {
+    border-color: #e94560;
+}
+
+QLabel#ParamValueReadout:disabled, QLineEdit#ParamValueReadout:disabled {
     background-color: #f6f8fa;
     color: #8c959f;
     border-color: #d0d7de;
