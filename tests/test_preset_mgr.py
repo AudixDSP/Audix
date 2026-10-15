@@ -158,6 +158,24 @@ class TestConfigManagerPresetIntegration(unittest.TestCase):
         finally:
             reloaded.close()
 
+    def test_delta_overrides_saved_to_disk(self) -> None:
+        """Verify that only modified keys (delta) are written to config.json."""
+        # Only change one specific setting
+        self.config.set("ui.start_minimized_to_tray", True)
+        self.config.close()
+
+        with self.config_path.open("r", encoding="utf-8") as f:
+            saved_json = json.load(f)
+
+        # Baseline default has start_minimized_to_tray: false
+        # The saved json should ONLY have the delta: {"ui": {"start_minimized_to_tray": True}}
+        self.assertIn("ui", saved_json)
+        self.assertEqual(saved_json["ui"], {"start_minimized_to_tray": True})
+        # Keys that were not modified should not be present in saved_json
+        self.assertNotIn("audio", saved_json)
+        self.assertNotIn("background_audio", saved_json)
+        self.assertNotIn("dsp", saved_json)
+
 
 if __name__ == "__main__":
     unittest.main()

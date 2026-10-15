@@ -43,6 +43,24 @@ def _merge(defaults: dict[str, Any], overrides: dict[str, Any]) -> dict[str, Any
     return result
 
 
+def _diff(defaults: dict[str, Any], current: dict[str, Any]) -> dict[str, Any]:
+    """Recursively compute delta overrides between baseline defaults and current settings.
+
+    Only keys with modified values or new keys not present in defaults are returned.
+    """
+    delta: dict[str, Any] = {}
+    for key, val in current.items():
+        if key not in defaults:
+            delta[key] = copy.deepcopy(val)
+        elif isinstance(val, dict) and isinstance(defaults.get(key), dict):
+            sub_diff = _diff(defaults[key], val)
+            if sub_diff:
+                delta[key] = sub_diff
+        elif val != defaults[key]:
+            delta[key] = copy.deepcopy(val)
+    return delta
+
+
 class ConfigManager:
     """Owns configuration outside real-time threads.
 
@@ -342,9 +360,11 @@ class ConfigManager:
                     self.path.with_suffix(".tmp").unlink(missing_ok=True)
                 elif snapshot is not None:
                     self.path.parent.mkdir(parents=True, exist_ok=True)
+                    # Persist only user delta overrides compared to baseline defaults
+                    delta = _diff(self._defaults, snapshot)
                     temporary = self.path.with_suffix(".tmp")
                     with temporary.open("w", encoding="utf-8") as destination:
-                        json.dump(snapshot, destination, indent=2, sort_keys=True)
+                        json.dump(delta, destination, indent=2, sort_keys=True)
                         destination.write("\n")
                     temporary.replace(self.path)
             except Exception as exc:
