@@ -4,7 +4,7 @@ import ctypes
 from ctypes import byref, c_int, c_void_p, wintypes
 from typing import TYPE_CHECKING
 from PyQt6.QtCore import QCoreApplication, QEvent, QObject, Qt, pyqtSignal
-from PyQt6.QtWidgets import QComboBox, QWidget
+from PyQt6.QtWidgets import QComboBox, QPushButton, QWidget
 
 if TYPE_CHECKING:
     from ui.config_bridge import ConfigBridge
@@ -56,55 +56,12 @@ def announce(text: str, widget: QWidget | None = None) -> None:
     if not text or not is_screen_reader_enabled():
         return
 
-    # 1. Direct screen reader speech engine (NVDA, JAWS, Narrator/SAPI)
     try:
         spk = _get_speaker()
         if spk is not None:
             spk.speak(text, interrupt=True)
     except Exception:
         pass
-
-    # 2. Windows UI Automation Live Notification
-    try:
-        uia = ctypes.windll.UIAutomationCore
-        oleaut32 = ctypes.windll.oleaut32
-
-        hwnd = 0
-        if widget is not None:
-            top = widget.window()
-            if top is not None:
-                hwnd = int(top.winId())
-        if not hwnd:
-            hwnd = ctypes.windll.user32.GetForegroundWindow()
-        if hwnd:
-            SysAllocString = oleaut32.SysAllocString
-            SysAllocString.restype = c_void_p
-            SysAllocString.argtypes = [ctypes.c_wchar_p]
-            SysFreeString = oleaut32.SysFreeString
-            SysFreeString.argtypes = [c_void_p]
-
-            uia.UiaRaiseNotificationEvent.argtypes = [c_void_p, c_int, c_int, c_void_p, c_void_p]
-            uia.UiaRaiseNotificationEvent.restype = c_int
-
-            pProvider = c_void_p()
-            hr = uia.UiaHostProviderFromHwnd(wintypes.HWND(hwnd), byref(pProvider))
-            if hr == 0 and pProvider.value:
-                bstr = SysAllocString(text)
-                act_bstr = SysAllocString("AudixLiveNotification")
-                uia.UiaRaiseNotificationEvent(pProvider, 2, 2, bstr, act_bstr)
-                SysFreeString(bstr)
-                SysFreeString(act_bstr)
-    except Exception:
-        pass
-
-    # 3. NotifyWinEvent state change hook
-    if widget is not None:
-        try:
-            w_hwnd = int(widget.winId())
-            user32 = ctypes.windll.user32
-            user32.NotifyWinEvent(0x800A, wintypes.HWND(w_hwnd), -4, 0)
-        except Exception:
-            pass
 
 
 
@@ -227,6 +184,31 @@ def block_wheel_scroll(widget: QWidget) -> None:
     widget.wheelEvent = lambda event: event.ignore()
 
 
+class StandardButtonNavigationFilter(QObject):
+    """Prevents standalone QPushButton widgets from treating arrow keys as Tab (focusNextPrevChild).
+
+    By default, Qt's QAbstractButton maps Up/Left to focusNextPrevChild(false)
+    and Down/Right to focusNextPrevChild(true), which causes standalone buttons
+    (Start Engine, Stop Engine, Hamburger, Manage Presets, Manage IRC, etc.)
+    to leak focus across unrelated window panels. In standard accessible software,
+    standalone buttons are traversed via Tab/Shift+Tab and activated via Space/Enter;
+    arrow keys must never move focus out of their context.
+    """
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if event.type() == QEvent.Type.KeyPress:
+            if isinstance(watched, QPushButton):
+                if event.key() in (
+                    Qt.Key.Key_Up,
+                    Qt.Key.Key_Down,
+                    Qt.Key.Key_Left,
+                    Qt.Key.Key_Right,
+                ):
+                    event.accept()
+                    return True
+        return super().eventFilter(watched, event)
+
+
 class AccessibilityManager(QObject):
     """Manages global accessibility preferences:
     - announce_tooltips: toggles whether tooltips pop up and are read by screen readers.
@@ -260,11 +242,13 @@ class AccessibilityManager(QObject):
             bridge.get("ui", "accessibility", "show_focus_indicator")
         )
 
-        # Install global tooltip filter on QApplication instance
+        # Install global event filters on QApplication instance
         self._tooltip_filter = TooltipFilter(lambda: self._announce_tooltips, self)
+        self._button_nav_filter = StandardButtonNavigationFilter(self)
         app = QCoreApplication.instance()
         if app is not None:
             app.installEventFilter(self._tooltip_filter)
+            app.installEventFilter(self._button_nav_filter)
 
         bridge.config_changed.connect(self._on_config_changed)
 

@@ -56,12 +56,15 @@ class DSPCore(QScrollArea):
     ) -> None:
         super().__init__(parent)
         self.setObjectName("DSPCore")
+        self.setAccessibleName("DSP Core")
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.setWidgetResizable(True)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
 
         container = QWidget()
         container.setObjectName("RackContainer")
+        container.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         layout = QVBoxLayout(container)
         layout.setContentsMargins(16, 16, 16, 16)
         layout.setSpacing(12)

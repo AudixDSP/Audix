@@ -12,8 +12,6 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from ui.accessibility import announce
-
 
 class ValueBox(QLabel):
     """Read-only parameter value readout badge beside the slider."""
@@ -206,7 +204,7 @@ class ParamSlider(QWidget):
         self._slider.setAccessibleDescription(desc)
 
     def accessibleDescription(self) -> str:  # noqa: N802
-        return ""
+        return self._slider.accessibleDescription()
 
     @property
     def slider_widget(self) -> QSlider:

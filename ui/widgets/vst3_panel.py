@@ -420,7 +420,7 @@ class VST3Panel(QWidget):
         self._add_btn.setIcon(qta.icon("fa5s.folder-open", color="#ffffff"))
         self._add_btn.setIconSize(QSize(13, 13))
         self._add_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        self._add_btn.setAccessibleName("Add plugin")
+        self._add_btn.setAccessibleName("Add Plugin")
         self._add_btn.clicked.connect(self._on_add_plugin_clicked)
         action_row.addWidget(self._add_btn)
 
@@ -430,7 +430,7 @@ class VST3Panel(QWidget):
         self._scan_btn.setIcon(get_icon("fa5s.search"))
         self._scan_btn.setIconSize(QSize(13, 13))
         self._scan_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        self._scan_btn.setAccessibleName("Scan system")
+        self._scan_btn.setAccessibleName("Scan Plugins")
         self._scan_btn.clicked.connect(self._on_scan_clicked)
         action_row.addWidget(self._scan_btn)
 
@@ -440,7 +440,7 @@ class VST3Panel(QWidget):
         self._folder_btn.setIcon(get_icon("fa5s.folder"))
         self._folder_btn.setIconSize(QSize(13, 13))
         self._folder_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        self._folder_btn.setAccessibleName("Open folder")
+        self._folder_btn.setAccessibleName("Open Plugins Folder")
         self._folder_btn.clicked.connect(self._on_open_folder_clicked)
         action_row.addWidget(self._folder_btn)
 
@@ -452,7 +452,7 @@ class VST3Panel(QWidget):
         self._clear_btn.setIcon(get_icon("fa5s.trash-alt", color=get_theme_color("text_secondary")))
         self._clear_btn.setIconSize(QSize(12, 12))
         self._clear_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        self._clear_btn.setAccessibleName("Clear rack")
+        self._clear_btn.setAccessibleName("Clear Rack")
         self._clear_btn.clicked.connect(self._on_clear_clicked)
         action_row.addWidget(self._clear_btn)
 
@@ -465,9 +465,11 @@ class VST3Panel(QWidget):
         self._scroll.setWidgetResizable(True)
         self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self._scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self._scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
 
         self._rack_container = QWidget()
         self._rack_container.setObjectName("RackContainer")
+        self._rack_container.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self._rack_lay = QVBoxLayout(self._rack_container)
         self._rack_lay.setContentsMargins(0, 0, 0, 0)
         self._rack_lay.setSpacing(10)
@@ -475,6 +477,8 @@ class VST3Panel(QWidget):
         # Empty State Widget
         self._empty_widget = QFrame()
         self._empty_widget.setObjectName("VST3EmptyFrame")
+        self._empty_widget.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._empty_widget.setAccessibleName("Empty Plugin Rack")
         empty_lay = QVBoxLayout(self._empty_widget)
         empty_lay.setAlignment(Qt.AlignmentFlag.AlignCenter)
         empty_lay.setSpacing(8)

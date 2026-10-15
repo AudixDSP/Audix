@@ -37,8 +37,9 @@ class NavigationItem:
 class NavItemDelegate(QStyledItemDelegate):
     """Modern delegate rendering a rounded selection background and a vertical accent pill."""
 
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
+    def __init__(self, sidebar: RoutingSidebar | None = None) -> None:
+        super().__init__(sidebar)
+        self._sidebar = sidebar
         self._accent_color = QColor("#e94560")
         self._selected_bg = QColor(28, 35, 51)
         self._hover_bg = QColor(33, 38, 45)
@@ -50,14 +51,16 @@ class NavItemDelegate(QStyledItemDelegate):
         rect = option.rect.toRectF()
         is_selected = bool(option.state & QStyle.StateFlag.State_Selected)
         is_hover = bool(option.state & QStyle.StateFlag.State_MouseOver)
+        is_active = (self._sidebar is not None and index.row() == getattr(self._sidebar, "_active_row", 0))
 
         # Draw rounded background
         inner_rect = rect.adjusted(4.0, 2.0, -4.0, -2.0)
-        if is_selected:
+        if is_selected or is_active:
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(QBrush(self._selected_bg))
             painter.drawRoundedRect(inner_rect, 6.0, 6.0)
 
+        if is_active:
             # Draw left vertical accent pill (Windows 11 Fluent indicator)
             pill_rect = QRectF(inner_rect.left() + 2.0, inner_rect.top() + 6.0, 3.0, inner_rect.height() - 12.0)
             painter.setBrush(QBrush(self._accent_color))
@@ -85,7 +88,9 @@ class RoutingSidebar(QWidget):
         super().__init__(parent)
         self._is_collapsed = False
         self._width = self.EXPANDED_WIDTH
+        self._active_row = 0
         self.setObjectName("Sidebar")
+        self.setAccessibleName("Navigation")
         self.setFixedWidth(self.EXPANDED_WIDTH)
 
         # Fast, snappy width animation
@@ -108,8 +113,7 @@ class RoutingSidebar(QWidget):
         self._hamburger_btn.setIcon(get_icon("fa5s.bars"))
         self._hamburger_btn.setIconSize(QSize(16, 16))
         self._hamburger_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        self._hamburger_btn.setAccessibleName("Toggle Sidebar Navigation")
-        self._hamburger_btn.setToolTip("Expand / Collapse Sidebar")
+        self._hamburger_btn.setAccessibleName("Toggle Sidebar")
         self._hamburger_btn.clicked.connect(self.toggle_collapse)
         top_row.addWidget(self._hamburger_btn)
 
@@ -123,9 +127,9 @@ class RoutingSidebar(QWidget):
         # ── Primary Navigation List (DSP Core / Media Player / VST3 Host / Settings)
         self._primary_nav = QListWidget()
         self._primary_nav.setObjectName("BusList")
-        self._primary_nav.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._primary_nav.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self._primary_nav.setIconSize(QSize(18, 18))
-        self._primary_nav.setAccessibleName("Main Navigation Pages")
+        self._primary_nav.setAccessibleName("Navigation")
         self._primary_nav.setItemDelegate(NavItemDelegate(self))
 
         self._primary_items = [
@@ -141,11 +145,12 @@ class RoutingSidebar(QWidget):
                 f"   {item_data.title}",
             )
             item.setSizeHint(QSize(0, 42))
-            item.setToolTip(item_data.tooltip)
+            item.setData(Qt.ItemDataRole.AccessibleTextRole, item_data.title)
             self._primary_nav.addItem(item)
 
         self._primary_nav.setCurrentRow(0)
-        self._primary_nav.currentRowChanged.connect(self._on_primary_row_changed)
+        self._primary_nav.itemClicked.connect(self._on_primary_item_activated)
+        self._primary_nav.itemActivated.connect(self._on_primary_item_activated)
         layout.addWidget(self._primary_nav)
 
         layout.addStretch()
@@ -192,6 +197,7 @@ class RoutingSidebar(QWidget):
             else:
                 item.setText(f"   {item_data.title}")
                 item.setTextAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+            item.setData(Qt.ItemDataRole.AccessibleTextRole, item_data.title)
 
     def update_theme(self, theme_mode: str | None = None) -> None:
         """Refresh sidebar icons for the active theme."""
@@ -207,8 +213,12 @@ class RoutingSidebar(QWidget):
 
     # -- Navigation item click handling -------------------------------------
 
-    def _on_primary_row_changed(self, row: int) -> None:
+    def _on_primary_item_activated(self, item: QListWidgetItem) -> None:
+        row = self._primary_nav.row(item)
         if 0 <= row < len(self._primary_items):
+            self._active_row = row
+            self._primary_nav.setCurrentRow(row)
+            self._primary_nav.viewport().update()
             page_idx = self._primary_items[row].page_index
             if page_idx is not None:
                 self.page_changed.emit(page_idx)
@@ -217,5 +227,7 @@ class RoutingSidebar(QWidget):
         """Set active page index programmatically."""
         for i, item_data in enumerate(self._primary_items):
             if item_data.page_index == page_index:
+                self._active_row = i
                 self._primary_nav.setCurrentRow(i)
+                self._primary_nav.viewport().update()
                 break

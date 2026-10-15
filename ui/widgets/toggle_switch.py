@@ -102,7 +102,27 @@ class ToggleSwitch(QAbstractButton):
             self._on_clicked()
             event.accept()
             return
+        elif event.key() == Qt.Key.Key_Down:
+            container = self._find_container()
+            if container and hasattr(container, "navigate_option_down"):
+                if container.navigate_option_down(self):
+                    event.accept()
+                    return
+        elif event.key() == Qt.Key.Key_Up:
+            container = self._find_container()
+            if container and hasattr(container, "navigate_option_up"):
+                if container.navigate_option_up(self):
+                    event.accept()
+                    return
         super().keyPressEvent(event)
+
+    def _find_container(self):
+        w = self.parentWidget()
+        while w is not None:
+            if hasattr(w, "navigate_option_down"):
+                return w
+            w = w.parentWidget()
+        return None
 
     # -- painting -----------------------------------------------------------
 

@@ -29,7 +29,32 @@ from ui.widgets.preset_dialog import PresetManagerDialog
 from ui.widgets.toggle_switch import ToggleSwitch
 
 
-class AudioDevicesCard(QFrame):
+class BaseSettingsCard(QFrame):
+    """Base panel card providing self-contained linear arrow navigation for its options."""
+
+    def get_focusable_options(self) -> list[QWidget]:
+        return []
+
+    def navigate_option_down(self, current_widget: QWidget) -> bool:
+        options = self.get_focusable_options()
+        if current_widget in options:
+            idx = options.index(current_widget)
+            if idx + 1 < len(options):
+                options[idx + 1].setFocus(Qt.FocusReason.TabFocusReason)
+            return True
+        return False
+
+    def navigate_option_up(self, current_widget: QWidget) -> bool:
+        options = self.get_focusable_options()
+        if current_widget in options:
+            idx = options.index(current_widget)
+            if idx - 1 >= 0:
+                options[idx - 1].setFocus(Qt.FocusReason.TabFocusReason)
+            return True
+        return False
+
+
+class AudioDevicesCard(BaseSettingsCard):
     """Left column card containing Input Device, Output Device, and Input Gain slider."""
 
     device_changed = pyqtSignal(int)
@@ -42,8 +67,7 @@ class AudioDevicesCard(QFrame):
     ) -> None:
         super().__init__(parent)
         self.setObjectName("FilterCard")
-        if bridge.get("ui", "accessibility", "announce_containers"):
-            self.setAccessibleName("Audio Devices Card")
+        self.setAccessibleName("Audio Devices")
         self._dm = device_manager
         self._bridge = bridge
         self._inputs: dict[int, str] = {}
@@ -77,7 +101,7 @@ class AudioDevicesCard(QFrame):
         in_col.addWidget(in_lbl)
 
         self._in_combo = QComboBox()
-        self._in_combo.setAccessibleName("Input Audio Device")
+        self._in_combo.setAccessibleName("Input Device")
         install_combo_navigation_filter(self._in_combo)
         self._in_combo.currentIndexChanged.connect(self._on_input_device_changed)
         in_col.addWidget(self._in_combo)
@@ -99,7 +123,7 @@ class AudioDevicesCard(QFrame):
         in_col.addWidget(self._raw_gain)
         card_lay.addLayout(in_col)
 
-        # ── 2. Output Device Selection & Output Gain ──────────────────
+        # ── 2. Output Device Selection & Output Gain ───────────────────
         out_col = QVBoxLayout()
         out_col.setSpacing(4)
         out_lbl = QLabel("Output Device")
@@ -107,7 +131,7 @@ class AudioDevicesCard(QFrame):
         out_col.addWidget(out_lbl)
 
         self._out_combo = QComboBox()
-        self._out_combo.setAccessibleName("Output Audio Device")
+        self._out_combo.setAccessibleName("Output Device")
         install_combo_navigation_filter(self._out_combo)
         self._out_combo.currentIndexChanged.connect(self._on_output_device_changed)
         out_col.addWidget(self._out_combo)
@@ -132,6 +156,14 @@ class AudioDevicesCard(QFrame):
 
         self._populate()
         self._bridge.config_changed.connect(self._on_config_changed)
+
+    def get_focusable_options(self) -> list[QWidget]:
+        return [
+            self._in_combo,
+            self._raw_gain.slider_widget,
+            self._out_combo,
+            self._out_gain.slider_widget,
+        ]
 
     def _populate(self) -> None:
         self._is_populating = True
@@ -237,7 +269,7 @@ class AudioDevicesCard(QFrame):
         elif path in ("engine.output_gain", "engine.input_gain"):
             self._out_gain.set_value(float(value))
         elif path == "ui.accessibility.announce_containers":
-            self.setAccessibleName("Audio Devices Card" if bool(value) else "")
+            self.setAccessibleName("Audio Devices")
         elif path == "":
             try:
                 if "raw_input_gain" in value["engine"]:
@@ -260,7 +292,7 @@ class AudioDevicesCard(QFrame):
         self._icon_lbl.setPixmap(get_icon("fa5s.microphone", theme_mode=theme_mode).pixmap(QSize(14, 14)))
 
 
-class ControlsAndPresetsCard(QFrame):
+class ControlsAndPresetsCard(BaseSettingsCard):
     """Right column card containing Preset Combobox, Edit Modal button, Force Mono, and Sidetone."""
 
     def __init__(
@@ -270,8 +302,7 @@ class ControlsAndPresetsCard(QFrame):
     ) -> None:
         super().__init__(parent)
         self.setObjectName("FilterCard")
-        if bridge.get("ui", "accessibility", "announce_containers"):
-            self.setAccessibleName("Controls and Presets Card")
+        self.setAccessibleName("Presets & Routing")
         self._bridge = bridge
 
         card_lay = QVBoxLayout(self)
@@ -305,7 +336,7 @@ class ControlsAndPresetsCard(QFrame):
 
         self._preset_combo = QComboBox()
         self._preset_combo.setObjectName("PresetCombo")
-        self._preset_combo.setAccessibleName("Active Preset Profile")
+        self._preset_combo.setAccessibleName("Active Preset")
         install_combo_navigation_filter(self._preset_combo)
         self._preset_combo.currentIndexChanged.connect(self._on_preset_changed)
         preset_row.addWidget(self._preset_combo, stretch=1)
@@ -336,7 +367,7 @@ class ControlsAndPresetsCard(QFrame):
         mono_row.addStretch()
 
         self._mono_toggle = ToggleSwitch(checked=bool(bridge.get("engine", "force_mono")))
-        self._mono_toggle.setAccessibleName("Force Mono Input")
+        self._mono_toggle.setAccessibleName("Force Mono")
         self._mono_toggle.toggled_signal.connect(
             lambda v: self._bridge.set("engine.force_mono", v)
         )
@@ -359,7 +390,7 @@ class ControlsAndPresetsCard(QFrame):
 
         st_enabled = bool(bridge.get("sidetone", "enabled"))
         self._sidetone_toggle = ToggleSwitch(checked=st_enabled)
-        self._sidetone_toggle.setAccessibleName("Mic Sidetone Monitor")
+        self._sidetone_toggle.setAccessibleName("Sidetone")
         self._sidetone_toggle.toggled_signal.connect(
             lambda v: self._bridge.set("sidetone.enabled", v)
         )
@@ -378,11 +409,9 @@ class ControlsAndPresetsCard(QFrame):
             display_as_percent=True,
         )
         self._sidetone_volume.setAccessibleName("Sidetone Volume")
-        self._sidetone_volume.setEnabled(st_enabled)
         self._sidetone_volume.value_changed.connect(
             lambda v: self._bridge.set("sidetone.volume", v)
         )
-        self._sidetone_toggle.toggled_signal.connect(self._sidetone_volume.setEnabled)
         card_lay.addWidget(self._sidetone_volume)
 
         card_lay.addStretch()
@@ -390,6 +419,14 @@ class ControlsAndPresetsCard(QFrame):
         self._populate_presets()
         self._bridge.preset_list_changed.connect(self._populate_presets)
         self._bridge.config_changed.connect(self._on_config_changed)
+
+    def get_focusable_options(self) -> list[QWidget]:
+        return [
+            self._preset_combo,
+            self._mono_toggle,
+            self._sidetone_toggle,
+            self._sidetone_volume.slider_widget,
+        ]
 
     def _populate_presets(self) -> None:
         self._preset_combo.blockSignals(True)
@@ -417,21 +454,17 @@ class ControlsAndPresetsCard(QFrame):
         if path == "engine.force_mono":
             self._mono_toggle.set_checked_no_signal(bool(value))
         elif path == "sidetone.enabled":
-            st_on = bool(value)
-            self._sidetone_toggle.set_checked_no_signal(st_on)
-            self._sidetone_volume.setEnabled(st_on)
+            self._sidetone_toggle.set_checked_no_signal(bool(value))
         elif path == "sidetone.volume":
             self._sidetone_volume.set_value(float(value))
         elif path == "active_preset":
             self._populate_presets()
         elif path == "ui.accessibility.announce_containers":
-            self.setAccessibleName("Controls and Presets Card" if bool(value) else "")
+            self.setAccessibleName("Presets & Routing")
         elif path == "":
             try:
                 self._mono_toggle.set_checked_no_signal(bool(value["engine"]["force_mono"]))
-                st_on = bool(value["sidetone"]["enabled"])
-                self._sidetone_toggle.set_checked_no_signal(st_on)
-                self._sidetone_volume.setEnabled(st_on)
+                self._sidetone_toggle.set_checked_no_signal(bool(value["sidetone"]["enabled"]))
                 if "volume" in value["sidetone"]:
                     self._sidetone_volume.set_value(float(value["sidetone"]["volume"]))
             except (KeyError, TypeError):

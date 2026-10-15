@@ -117,6 +117,7 @@ class AudixMainWindow(QMainWindow):
         # ── Global Permanent Header Bar ───────────────────────────────
         header_bar = QFrame()
         header_bar.setObjectName("TopBar")
+        header_bar.setAccessibleName("Audio Engine")
         header_bar.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         header_lay = QHBoxLayout(header_bar)
         header_lay.setContentsMargins(20, 8, 20, 8)
@@ -197,6 +198,7 @@ class AudixMainWindow(QMainWindow):
         # 2. Stacked Content Views (0: DSP Rack, 1: VST3 Host, 2: Media Player, 3: Settings)
         self._stack = AnimatedStackedWidget()
         self._stack.setObjectName("ContentStack")
+        self._stack.setAccessibleName("Main Content")
 
         # Page 0: DSP Core (contains Input/Output settings cards & filter chain)
         self._rack = DSPCore(
@@ -205,18 +207,22 @@ class AudixMainWindow(QMainWindow):
             vst3_manager=self._vst3_manager,
             on_open_vst3=lambda: self._sidebar.select_page(1),
         )
+        self._rack.setAccessibleName("DSP Core")
         self._stack.addWidget(self._rack)
 
         # Page 1: VST3 Host Panel
         self._vst3_panel = VST3Panel(self._bridge, self._vst3_manager, qt_bridge=self._vst3_bridge)
+        self._vst3_panel.setAccessibleName("VST3 Host")
         self._stack.addWidget(self._vst3_panel)
 
         # Page 2: Media Player Panel
         self._media_player = MediaPlayerPanel(self._bridge, self._bg_audio)
+        self._media_player.setAccessibleName("Media Player")
         self._stack.addWidget(self._media_player)
 
         # Page 3: Settings Panel
         self._settings_panel = SettingsPanel(self._bridge, self._dm)
+        self._settings_panel.setAccessibleName("Settings")
         self._stack.addWidget(self._settings_panel)
 
         content.addWidget(self._stack, stretch=1)

@@ -56,7 +56,7 @@ class SettingsPanel(QWidget):
         self._pending_changes: dict[str, Any] = {}
 
         self.setObjectName("SettingsPanel")
-        self.setAccessibleName("Application Settings Panel")
+        self.setAccessibleName("Settings")
 
         self._setup_ui()
         self._load_from_config()
@@ -72,9 +72,11 @@ class SettingsPanel(QWidget):
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         scroll.setObjectName("RackContainer")
+        scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
 
         container = QWidget()
         container.setObjectName("RackContainer")
+        container.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         main_layout = QVBoxLayout(container)
         main_layout.setContentsMargins(24, 20, 24, 20)
         main_layout.setSpacing(16)
@@ -146,7 +148,7 @@ class SettingsPanel(QWidget):
         self._reset_btn.setObjectName("SettingsButton")
         self._reset_btn.setIcon(get_icon("fa5s.undo-alt"))
         self._reset_btn.setIconSize(QSize(13, 13))
-        self._reset_btn.setAccessibleName("Restore Default Settings")
+        self._reset_btn.setAccessibleName("Restore Defaults")
         self._reset_btn.clicked.connect(self._on_restore_defaults)
         btn_row.addWidget(self._reset_btn)
 
@@ -363,14 +365,14 @@ class SettingsPanel(QWidget):
         self._open_config_btn = QPushButton(" Open Config Folder")
         self._open_config_btn.setObjectName("SettingsButton")
         self._open_config_btn.setIcon(get_icon("fa5s.folder-open"))
-        self._open_config_btn.setAccessibleName("Open Configuration Directory")
+        self._open_config_btn.setAccessibleName("Open Config Folder")
         self._open_config_btn.clicked.connect(self._on_open_config_dir)
         btn_box.addWidget(self._open_config_btn)
 
         self._open_presets_btn = QPushButton(" Open Presets Folder")
         self._open_presets_btn.setObjectName("SettingsButton")
         self._open_presets_btn.setIcon(get_icon("fa5s.sliders-h"))
-        self._open_presets_btn.setAccessibleName("Open Presets Directory")
+        self._open_presets_btn.setAccessibleName("Open Presets Folder")
         self._open_presets_btn.clicked.connect(self._on_open_presets_dir)
         btn_box.addWidget(self._open_presets_btn)
 
@@ -446,7 +448,7 @@ class SettingsPanel(QWidget):
 
         # 1.2 Announce Containers Checkbox
         self._announce_containers_cb = QCheckBox("Announce card and section groupings (Announce Containers)")
-        self._announce_containers_cb.setAccessibleName("Announce Card and Section Containers")
+        self._announce_containers_cb.setAccessibleName("Announce Containers")
         self._announce_containers_cb.toggled.connect(self._on_announce_containers_toggled)
         lay_sr.addWidget(self._announce_containers_cb)
 

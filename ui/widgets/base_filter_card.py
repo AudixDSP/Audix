@@ -98,6 +98,7 @@ class CardHeaderWidget(QAbstractButton):
         self.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.setCheckable(True)
 
     def paintEvent(self, event) -> None:  # noqa: N802
         opt = QStyleOption()
@@ -117,11 +118,16 @@ class CardHeaderWidget(QAbstractButton):
                 card.set_expanded(False)
             event.accept()
             return
-        elif event.key() in (Qt.Key.Key_Space, Qt.Key.Key_Return, Qt.Key.Key_Enter):
+        elif event.key() == Qt.Key.Key_Space:
+            if hasattr(card, "toggle_filter"):
+                card.toggle_filter()
+            event.accept()
+            return
+        elif event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             if hasattr(card, "toggle_expanded"):
                 card.toggle_expanded()
-                event.accept()
-                return
+            event.accept()
+            return
         elif event.key() == Qt.Key.Key_Down:
             if getattr(card, "is_expanded", False) and hasattr(card, "focus_first_option"):
                 if card.focus_first_option():
@@ -129,35 +135,25 @@ class CardHeaderWidget(QAbstractButton):
                     return
             if hasattr(card, "focus_next_card"):
                 card.focus_next_card()
-                event.accept()
-                return
+            event.accept()
+            return
         elif event.key() == Qt.Key.Key_Up:
             if hasattr(card, "focus_prev_card"):
-                card.focus_prev_card()
-                event.accept()
-                return
+                card.focus_prev_card(to_last_option=True)
+            event.accept()
+            return
         elif event.key() == Qt.Key.Key_Home:
             parent = card.parentWidget() if card else None
-            if parent:
-                cards = []
-                if parent.layout() is not None:
-                    for i in range(parent.layout().count()):
-                        w = parent.layout().itemAt(i).widget()
-                        if w is not None and hasattr(w, "_header"):
-                            cards.append(w)
+            if parent and parent.layout() is not None:
+                cards = [w for w in (parent.layout().itemAt(i).widget() for i in range(parent.layout().count())) if isinstance(w, BaseFilterCard)]
                 if cards:
                     cards[0]._header.setFocus(Qt.FocusReason.TabFocusReason)
                     event.accept()
                     return
         elif event.key() == Qt.Key.Key_End:
             parent = card.parentWidget() if card else None
-            if parent:
-                cards = []
-                if parent.layout() is not None:
-                    for i in range(parent.layout().count()):
-                        w = parent.layout().itemAt(i).widget()
-                        if w is not None and hasattr(w, "_header"):
-                            cards.append(w)
+            if parent and parent.layout() is not None:
+                cards = [w for w in (parent.layout().itemAt(i).widget() for i in range(parent.layout().count())) if isinstance(w, BaseFilterCard)]
                 if cards:
                     cards[-1]._header.setFocus(Qt.FocusReason.TabFocusReason)
                     event.accept()
@@ -225,15 +221,15 @@ class BaseFilterCard(QFrame):
         header_layout.addLayout(title_col)
         header_layout.addStretch()
 
-        # Toggle Switch
+        # Toggle Switch (visual indicator / mouse click target; keyboard interaction handled by _header)
         self._toggle = ToggleSwitch()
         self._toggle.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        self._toggle.setAccessibleName(title)
+        self._toggle.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._toggle.setAccessibleName("")
         header_layout.addWidget(self._toggle)
 
         self._header.clicked.connect(self.toggle_expanded)
         self._main_layout.addWidget(self._header)
-        QWidget.setTabOrder(self._header, self._toggle)
         self._update_header_accessibility()
 
         # ── 2. Content Wrapper (Zero-Jump container for separator + body) ─
@@ -275,8 +271,7 @@ class BaseFilterCard(QFrame):
     # -- Accessibility & Focus Navigation Helpers ---------------------------
 
     def _update_container_accessibility(self) -> None:
-        announce = bool(self._bridge.get("ui", "accessibility", "announce_containers"))
-        self.setAccessibleName(f"{self._title} Filter Card" if announce else "")
+        self.setAccessibleName(self._title)
 
     def _update_header_accessibility(self) -> None:
         self._header.setAccessibleName(self._title)
@@ -342,39 +337,43 @@ class BaseFilterCard(QFrame):
             return True
         return False
 
+    def toggle_filter(self) -> None:
+        """Toggle the filter bypass/enable switch (triggered by Space on header)."""
+        new_state = not self._toggle.isChecked()
+        self._toggle.setChecked(new_state)
+        self._toggle._animate(new_state)
+        self._header.setChecked(new_state)
+        self._bridge.set(self._enable_key, new_state)
+
+    def _get_rack_cards(self) -> list[BaseFilterCard]:
+        parent = self.parentWidget()
+        if not parent or parent.layout() is None:
+            return []
+        cards: list[BaseFilterCard] = []
+        for i in range(parent.layout().count()):
+            w = parent.layout().itemAt(i).widget()
+            if isinstance(w, BaseFilterCard):
+                cards.append(w)
+        return cards
+
     def focus_next_card(self) -> None:
         """Move keyboard focus to the next card header in the rack."""
-        parent = self.parentWidget()
-        if parent:
-            cards = []
-            if parent.layout() is not None:
-                for i in range(parent.layout().count()):
-                    w = parent.layout().itemAt(i).widget()
-                    if w is not None and hasattr(w, "_header"):
-                        cards.append(w)
-            if not cards:
-                cards = [c for c in parent.findChildren(QWidget) if hasattr(c, "_header") and c.parent() == parent]
-            if self in cards:
-                idx = cards.index(self)
-                if idx + 1 < len(cards):
-                    cards[idx + 1]._header.setFocus(Qt.FocusReason.TabFocusReason)
+        cards = self._get_rack_cards()
+        if self in cards:
+            idx = cards.index(self)
+            if idx + 1 < len(cards):
+                cards[idx + 1]._header.setFocus(Qt.FocusReason.TabFocusReason)
 
-    def focus_prev_card(self) -> None:
-        """Move keyboard focus to the previous card header in the rack."""
-        parent = self.parentWidget()
-        if parent:
-            cards = []
-            if parent.layout() is not None:
-                for i in range(parent.layout().count()):
-                    w = parent.layout().itemAt(i).widget()
-                    if w is not None and hasattr(w, "_header"):
-                        cards.append(w)
-            if not cards:
-                cards = [c for c in parent.findChildren(QWidget) if hasattr(c, "_header") and c.parent() == parent]
-            if self in cards:
-                idx = cards.index(self)
-                if idx - 1 >= 0:
-                    cards[idx - 1]._header.setFocus(Qt.FocusReason.TabFocusReason)
+    def focus_prev_card(self, to_last_option: bool = True) -> None:
+        """Move keyboard focus to the previous card (its last option if expanded, else header)."""
+        cards = self._get_rack_cards()
+        if self in cards:
+            idx = cards.index(self)
+            if idx - 1 >= 0:
+                prev_card = cards[idx - 1]
+                if to_last_option and prev_card.is_expanded and prev_card.focus_last_option():
+                    return
+                prev_card._header.setFocus(Qt.FocusReason.TabFocusReason)
 
     # -- Accordion Expansion ------------------------------------------------
 
@@ -502,6 +501,7 @@ class BaseFilterCard(QFrame):
     # -- Toggle dispatch ----------------------------------------------------
 
     def _on_toggle(self, enabled: bool) -> None:
+        self._header.setChecked(enabled)
         self._bridge.set(self._enable_key, enabled)
 
     # -- Slider helpers -----------------------------------------------------
@@ -560,7 +560,9 @@ class BaseFilterCard(QFrame):
             self._update_container_accessibility()
             return
         if path == self._enable_key:
-            self._toggle.set_checked_no_signal(bool(value))
+            enabled = bool(value)
+            self._toggle.set_checked_no_signal(enabled)
+            self._header.setChecked(enabled)
             return
         if path == "ui.accessibility.announce_containers":
             self._update_container_accessibility()
@@ -577,7 +579,9 @@ class BaseFilterCard(QFrame):
             sec = snapshot
             for k in enable_keys:
                 sec = sec[k]
-            self._toggle.set_checked_no_signal(bool(sec))
+            enabled = bool(sec)
+            self._toggle.set_checked_no_signal(enabled)
+            self._header.setChecked(enabled)
         except (KeyError, TypeError):
             pass
 
@@ -597,7 +601,9 @@ class BaseFilterCard(QFrame):
         """Read current config values into widgets."""
         try:
             enable_keys = self._enable_key.split(".")
-            self._toggle.set_checked_no_signal(bool(self._bridge.get(*enable_keys)))
+            enabled = bool(self._bridge.get(*enable_keys))
+            self._toggle.set_checked_no_signal(enabled)
+            self._header.setChecked(enabled)
 
             keys = self._config_prefix.split(".")
             for param_name, slider in self._sliders.items():

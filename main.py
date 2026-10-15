@@ -3,7 +3,11 @@
 The original CLI flow (``ui.cli``) is retained below for reference but
 disabled in favour of the PyQt ``QApplication`` event loop.
 """
+import os
 import sys
+
+# Force Qt to eagerly initialize its Windows accessibility/UIA bridge on startup
+os.environ["QT_ACCESSIBILITY"] = "1"
 
 from core.device_mgr import AudioDeviceManager
 from utils.config import ConfigManager
@@ -52,6 +56,8 @@ def main() -> None:
 
     if not start_minimized:
         window.show()
+        window.raise_()
+        window.activateWindow()
     else:
         window.toggle_window_visibility()  # Ensure initial state is properly reflected
 
