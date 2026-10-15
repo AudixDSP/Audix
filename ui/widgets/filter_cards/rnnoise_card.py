@@ -60,23 +60,13 @@ class RNNoiseCard(BaseFilterCard):
         self._body_layout.addWidget(self._vad_threshold)
         self._sliders["vad_threshold"] = self._vad_threshold
 
-        # Explicit sequential tab order
-        QWidget.setTabOrder(self._toggle, self._vad_toggle)
-        QWidget.setTabOrder(self._vad_toggle, self._vad_threshold.slider_widget)
+        self.sync_tab_order()
 
         # Wiring
         self._vad_toggle.toggled_signal.connect(self._on_vad_toggle)
         self._vad_threshold.value_changed.connect(self._on_vad_threshold)
 
         self._load_rnnoise_initial()
-
-    def get_focusable_options(self) -> list[QWidget]:
-        options = []
-        if hasattr(self, "_vad_toggle") and self._vad_toggle.isVisible():
-            options.append(self._vad_toggle)
-        if hasattr(self, "_vad_threshold") and self._vad_threshold.isVisible():
-            options.append(self._vad_threshold.slider_widget)
-        return options
 
     def _on_vad_toggle(self, enabled: bool) -> None:
         self._bridge.set("dsp.vad_gate_enabled", enabled)

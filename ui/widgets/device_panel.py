@@ -21,7 +21,7 @@ from PyQt6.QtWidgets import (
 )
 
 from core.device_mgr import AudioDeviceManager
-from ui.accessibility import install_combo_navigation_filter
+from ui.accessibility import FocusContainerMixin, install_combo_navigation_filter
 from ui.config_bridge import ConfigBridge
 from ui.theme import get_icon
 from ui.widgets.param_slider import ParamSlider
@@ -29,29 +29,8 @@ from ui.widgets.preset_dialog import PresetManagerDialog
 from ui.widgets.toggle_switch import ToggleSwitch
 
 
-class BaseSettingsCard(QFrame):
-    """Base panel card providing self-contained linear arrow navigation for its options."""
-
-    def get_focusable_options(self) -> list[QWidget]:
-        return []
-
-    def navigate_option_down(self, current_widget: QWidget) -> bool:
-        options = self.get_focusable_options()
-        if current_widget in options:
-            idx = options.index(current_widget)
-            if idx + 1 < len(options):
-                options[idx + 1].setFocus(Qt.FocusReason.TabFocusReason)
-            return True
-        return False
-
-    def navigate_option_up(self, current_widget: QWidget) -> bool:
-        options = self.get_focusable_options()
-        if current_widget in options:
-            idx = options.index(current_widget)
-            if idx - 1 >= 0:
-                options[idx - 1].setFocus(Qt.FocusReason.TabFocusReason)
-            return True
-        return False
+class BaseSettingsCard(QFrame, FocusContainerMixin):
+    """Base panel card providing self-contained linear arrow navigation and automatic tab order."""
 
 
 class AudioDevicesCard(BaseSettingsCard):
@@ -156,14 +135,7 @@ class AudioDevicesCard(BaseSettingsCard):
 
         self._populate()
         self._bridge.config_changed.connect(self._on_config_changed)
-
-    def get_focusable_options(self) -> list[QWidget]:
-        return [
-            self._in_combo,
-            self._raw_gain.slider_widget,
-            self._out_combo,
-            self._out_gain.slider_widget,
-        ]
+        self.sync_tab_order()
 
     def _populate(self) -> None:
         self._is_populating = True
@@ -414,17 +386,12 @@ class ControlsAndPresetsCard(BaseSettingsCard):
 
         card_lay.addStretch()
 
+        self.exclude_from_arrow_nav(self._edit_btn)
+        self.sync_tab_order()
+
         self._populate_presets()
         self._bridge.preset_list_changed.connect(self._populate_presets)
         self._bridge.config_changed.connect(self._on_config_changed)
-
-    def get_focusable_options(self) -> list[QWidget]:
-        return [
-            self._preset_combo,
-            self._mono_toggle,
-            self._sidetone_toggle,
-            self._sidetone_volume.slider_widget,
-        ]
 
     def _populate_presets(self) -> None:
         self._preset_combo.blockSignals(True)

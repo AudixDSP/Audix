@@ -109,10 +109,7 @@ class DeepFilterCard(BaseFilterCard):
             single_step=0.005,
         )
 
-        # ── Tab order ─────────────────────────────────────────────────────────
-        QWidget.setTabOrder(self._toggle, self._model_combo)
-        QWidget.setTabOrder(self._model_combo, self._atten_slider.slider_widget)
-        QWidget.setTabOrder(self._atten_slider.slider_widget, self._beta_slider.slider_widget)
+        self.sync_tab_order()
 
         # ── Wire signals ──────────────────────────────────────────────────────
         self._model_combo.currentIndexChanged.connect(self._on_model_changed)
@@ -147,16 +144,6 @@ class DeepFilterCard(BaseFilterCard):
         self._model_combo.blockSignals(False)
         self._updating_controls = False
 
-    # ── Focusable option override ─────────────────────────────────────────────
-
-    def get_focusable_options(self) -> list[QWidget]:
-        options: list[QWidget] = []
-        if hasattr(self, "_model_combo") and self._model_combo.isVisible():
-            options.append(self._model_combo)
-        for slider in (getattr(self, "_atten_slider", None), getattr(self, "_beta_slider", None)):
-            if slider is not None and slider.isVisible():
-                options.append(slider.slider_widget)
-        return options
 
     # ── Signal handlers ───────────────────────────────────────────────────────
 

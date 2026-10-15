@@ -22,7 +22,7 @@ from PyQt6.QtWidgets import (
 )
 
 from core.vst3_manager import VST3Item, VST3Manager
-from ui.accessibility import announce
+from ui.accessibility import FocusContainerMixin, announce
 from ui.config_bridge import ConfigBridge
 from ui.theme import get_icon, get_theme_color
 from ui.widgets.base_dialog import BaseModalDialog
@@ -191,7 +191,7 @@ class PluginParametersDialog(BaseModalDialog):
         self._manager.open_plugin_editor(self.item.item_id)
 
 
-class VST3RackCard(QFrame):
+class VST3RackCard(QFrame, FocusContainerMixin):
     """Individual plugin card in the VST3 effects rack."""
 
     def __init__(
@@ -307,6 +307,10 @@ class VST3RackCard(QFrame):
         )
         self._dry_wet_slider.value_changed.connect(self._on_dry_wet_changed)
         root_lay.addWidget(self._dry_wet_slider)
+
+        for btn in (self._up_btn, self._down_btn, self._settings_btn, self._remove_btn):
+            self.exclude_from_arrow_nav(btn)
+        self.sync_tab_order()
 
         self._update_visual_state()
 

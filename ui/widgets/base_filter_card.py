@@ -28,6 +28,7 @@ from PyQt6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QLayout,
     QSizePolicy,
     QStyle,
     QStyleOption,
@@ -36,7 +37,7 @@ from PyQt6.QtWidgets import (
     QWIDGETSIZE_MAX,
 )
 
-from ui.accessibility import announce
+from ui.accessibility import FocusContainerMixin, announce
 from ui.config_bridge import ConfigBridge
 from ui.widgets.param_slider import ParamSlider
 from ui.widgets.toggle_switch import ToggleSwitch
@@ -161,7 +162,7 @@ class CardHeaderWidget(QAbstractButton):
         super().keyPressEvent(event)
 
 
-class BaseFilterCard(QFrame):
+class BaseFilterCard(QFrame, FocusContainerMixin):
     """Minimal, clean Windows 11-style accordion rack-card frame for a DSP filter."""
 
     def __init__(
@@ -267,6 +268,7 @@ class BaseFilterCard(QFrame):
         # ── Wiring ────────────────────────────────────────────────────
         self._toggle.toggled_signal.connect(self._on_toggle)
         bridge.config_changed.connect(self._on_config_changed)
+        self.set_focus_root_layout(self._body_layout)
 
     # -- Accessibility & Focus Navigation Helpers ---------------------------
 
@@ -277,13 +279,9 @@ class BaseFilterCard(QFrame):
         self._header.setAccessibleName(self._title)
         self._header.setAccessibleDescription("Expanded" if self._is_expanded else "Collapsed")
 
-    def get_focusable_options(self) -> list[QWidget]:
-        """Return list of child option widgets inside this card for arrow key navigation."""
-        options = []
-        for slider in self._sliders.values():
-            if slider.isVisible():
-                options.append(slider.slider_widget)
-        return options
+    def sync_tab_order(self) -> None:
+        """Automatically chain Tab navigation order across all focusable body controls."""
+        super().sync_tab_order(root_layout=self._body_layout, initial_previous=self._toggle)
 
     def focus_first_option(self) -> bool:
         """Focus the first option inside this card."""
@@ -543,13 +541,7 @@ class BaseFilterCard(QFrame):
         config_path = f"{self._config_prefix}.{param_name}"
         slider.value_changed.connect(lambda v, p=config_path: self._bridge.set(p, v))
 
-        sliders_list = list(self._sliders.values())
-        if len(sliders_list) == 1:
-            QWidget.setTabOrder(self._toggle, slider.slider_widget)
-        else:
-            prev_slider = sliders_list[-2]
-            QWidget.setTabOrder(prev_slider.slider_widget, slider.slider_widget)
-
+        self.sync_tab_order()
         return slider
 
     # -- External config change reflection ----------------------------------

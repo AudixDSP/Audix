@@ -99,10 +99,8 @@ class IRConvolutionCard(BaseFilterCard):
             display_as_percent=True,
         )
 
-        # Sequential tab order matching project conventions (e.g. RNNoiseCard)
-        QWidget.setTabOrder(self._toggle, self._profile_combo)
-        QWidget.setTabOrder(self._profile_combo, self._manage_btn)
-        QWidget.setTabOrder(self._manage_btn, self._mix_slider.slider_widget)
+        self.exclude_from_arrow_nav(self._manage_btn)
+        self.sync_tab_order()
 
         # ── Wiring ────────────────────────────────────────────────────
         self._profile_combo.currentIndexChanged.connect(self._on_combo_index_changed)
@@ -123,14 +121,6 @@ class IRConvolutionCard(BaseFilterCard):
         current_file = str(self._bridge.get("dsp", "ir_convolution", "ir_file") or "")
         self._populate_profiles(current_file=current_file)
 
-    def get_focusable_options(self) -> list[QWidget]:
-        """Return list of child option widgets inside this card for keyboard arrow navigation."""
-        options = []
-        if hasattr(self, "_profile_combo") and self._profile_combo.isVisible():
-            options.append(self._profile_combo)
-        if hasattr(self, "_mix_slider") and self._mix_slider.isVisible():
-            options.append(self._mix_slider.slider_widget)
-        return options
 
     def _populate_profiles(self, current_file: str = "") -> None:
         """Populate the dropdown with available profiles and any active custom file."""

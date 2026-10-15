@@ -4,7 +4,7 @@ import ctypes
 from ctypes import byref, c_int, c_void_p, wintypes
 from typing import TYPE_CHECKING
 from PyQt6.QtCore import QCoreApplication, QEvent, QObject, Qt, pyqtSignal
-from PyQt6.QtWidgets import QComboBox, QDialogButtonBox, QMessageBox, QPushButton, QWidget
+from PyQt6.QtWidgets import QComboBox, QDialogButtonBox, QLayout, QMessageBox, QPushButton, QWidget
 
 if TYPE_CHECKING:
     from ui.config_bridge import ConfigBridge
@@ -225,6 +225,113 @@ class StandardButtonNavigationFilter(QObject):
             if len(btns) > 1:
                 return btns
         return []
+
+
+class FocusContainerMixin:
+    """Reusable mixin for composite UI containers (cards, panels, dialog sections).
+
+    Provides unified, two-tier keyboard accessibility:
+    - Sequential Tab Order (Macro navigation): Automatically traverses the container's
+      layout tree in visual order and links all interactive controls via QWidget.setTabOrder.
+    - Directional Arrow Navigation (Micro navigation): Returns form/value controls in
+      order, while allowing action/utility buttons to be explicitly excluded via `exclude_from_arrow_nav`.
+    """
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self._arrow_nav_excluded: set[QWidget] = set()
+        self._focus_root_layout: QLayout | None = None
+
+    def set_focus_root_layout(self, layout: QLayout) -> None:
+        """Explicitly set the layout to search for focusable controls."""
+        self._focus_root_layout = layout
+
+    def exclude_from_arrow_nav(self, widget: QWidget) -> None:
+        """Mark a widget (e.g. an action button) to be skipped during arrow navigation, retaining Tab access."""
+        if not hasattr(self, "_arrow_nav_excluded"):
+            self._arrow_nav_excluded = set()
+        self._arrow_nav_excluded.add(widget)
+
+    def include_in_arrow_nav(self, widget: QWidget) -> None:
+        """Re-include a widget in arrow navigation if previously excluded."""
+        if hasattr(self, "_arrow_nav_excluded"):
+            self._arrow_nav_excluded.discard(widget)
+
+    def collect_focusables(self, root_layout: QLayout | None = None) -> list[QWidget]:
+        """Collect all interactive widgets inside the container in visual layout order."""
+        layout = root_layout
+        if layout is None:
+            layout = getattr(self, "_focus_root_layout", None)
+        if layout is None and hasattr(self, "layout") and callable(getattr(self, "layout")):
+            layout = self.layout()
+        if layout is None:
+            return []
+
+        focusables: list[QWidget] = []
+
+        def collect(lay: QLayout) -> None:
+            for i in range(lay.count()):
+                item = lay.itemAt(i)
+                if item is None:
+                    continue
+                w = item.widget()
+                if w is not None:
+                    if w.isHidden() or not w.isEnabled():
+                        continue
+                    # ParamSlider or similar composite controls expose inner slider_widget
+                    if hasattr(w, "slider_widget") and isinstance(getattr(w, "slider_widget"), QWidget):
+                        target = w.slider_widget
+                        if not target.isHidden() and target.isEnabled() and target not in focusables:
+                            focusables.append(target)
+                    elif (w.focusPolicy() & Qt.FocusPolicy.TabFocus) and w not in focusables:
+                        focusables.append(w)
+                elif item.layout() is not None:
+                    collect(item.layout())
+
+        collect(layout)
+        return focusables
+
+    def sync_tab_order(
+        self,
+        root_layout: QLayout | None = None,
+        initial_previous: QWidget | None = None,
+    ) -> None:
+        """Automatically chain Tab navigation order across all focusable controls in visual order."""
+        focusables = self.collect_focusables(root_layout)
+        if not focusables:
+            return
+
+        if initial_previous is not None:
+            QWidget.setTabOrder(initial_previous, focusables[0])
+
+        for i in range(len(focusables) - 1):
+            QWidget.setTabOrder(focusables[i], focusables[i + 1])
+
+    def get_focusable_options(self) -> list[QWidget]:
+        """Return ordered list of form controls for arrow navigation, excluding tab-only actions."""
+        focusables = self.collect_focusables()
+        excluded = getattr(self, "_arrow_nav_excluded", set())
+        return [w for w in focusables if w not in excluded]
+
+    def navigate_option_down(self, current_widget: QWidget) -> bool:
+        """Move focus downward within the container options."""
+        options = self.get_focusable_options()
+        if current_widget in options:
+            idx = options.index(current_widget)
+            if idx + 1 < len(options):
+                options[idx + 1].setFocus(Qt.FocusReason.TabFocusReason)
+            return True
+        return False
+
+    def navigate_option_up(self, current_widget: QWidget) -> bool:
+        """Move focus upward within the container options."""
+        options = self.get_focusable_options()
+        if current_widget in options:
+            idx = options.index(current_widget)
+            if idx - 1 >= 0:
+                options[idx - 1].setFocus(Qt.FocusReason.TabFocusReason)
+            return True
+        return False
 
 
 class AccessibilityManager(QObject):

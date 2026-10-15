@@ -54,7 +54,11 @@ class VST3HostCard(BaseFilterCard):
 
         self._body_layout.addLayout(status_box)
 
-        # ── Master Dry / Wet Slider ───────────────────────────────────
+        # ── Master Dry / Wet Slider + Manage Button Row ───────────────
+        slider_row = QHBoxLayout()
+        slider_row.setContentsMargins(0, 0, 0, 0)
+        slider_row.setSpacing(8)
+
         self._dry_wet_slider = ParamSlider(
             "Blend",
             0.0,
@@ -66,27 +70,25 @@ class VST3HostCard(BaseFilterCard):
             parent=self._body,
             display_as_percent=True,
         )
+        self._dry_wet_slider.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self._dry_wet_slider.value_changed.connect(self._on_dry_wet_changed)
-        self._body_layout.addWidget(self._dry_wet_slider)
+        slider_row.addWidget(self._dry_wet_slider, stretch=1)
         self._sliders["dry_wet"] = self._dry_wet_slider
 
-        # ── Quick Navigation Action Row ───────────────────────────────
-        nav_row = QHBoxLayout()
-        nav_row.setContentsMargins(0, 4, 0, 0)
-        nav_row.setSpacing(8)
-
-        self._manage_btn = QPushButton("  Manage VST3 Rack")
+        self._manage_btn = QPushButton(" Manage VST3 Rack", self._body)
         self._open_btn = self._manage_btn
-        self._manage_btn.setObjectName("SettingsPrimaryButton")
-        self._manage_btn.setIcon(qta.icon("fa5s.sliders-h", color="#ffffff"))
-        self._manage_btn.setIconSize(QSize(12, 12))
+        self._manage_btn.setObjectName("SettingsButton")
+        self._manage_btn.setIcon(get_icon("fa5s.cog", color=get_theme_color("text_muted")))
+        self._manage_btn.setIconSize(QSize(13, 13))
         self._manage_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self._manage_btn.setAccessibleName("Manage VST3 rack")
         self._manage_btn.clicked.connect(self._navigate_to_vst3_rack)
-        nav_row.addWidget(self._manage_btn)
-        nav_row.addStretch()
+        slider_row.addWidget(self._manage_btn)
 
-        self._body_layout.addLayout(nav_row)
+        self._body_layout.addLayout(slider_row)
+
+        self.exclude_from_arrow_nav(self._manage_btn)
+        self.sync_tab_order()
 
         # Manager change subscriptions
         if self._vst3_manager:
@@ -157,6 +159,8 @@ class VST3HostCard(BaseFilterCard):
     def update_theme(self, theme_mode: str | None = None) -> None:
         """Refresh status colors and icons on theme change."""
         self._refresh_status()
+        if hasattr(self, "_manage_btn"):
+            self._manage_btn.setIcon(get_icon("fa5s.cog", color=get_theme_color("text_muted", theme_mode=theme_mode)))
 
     def _navigate_to_vst3_rack(self) -> None:
         """Switch directly to the VST3 Host page in the sidebar and stack."""
@@ -176,10 +180,3 @@ class VST3HostCard(BaseFilterCard):
         if path in ("dsp.vst3.enabled", "dsp.vst3.dry_wet", "dsp.vst3", ""):
             self._refresh_status()
 
-    def get_focusable_options(self) -> list[QWidget]:
-        options = []
-        if hasattr(self, "_dry_wet_slider") and self._dry_wet_slider.isVisible():
-            options.append(self._dry_wet_slider.slider_widget)
-        if hasattr(self, "_manage_btn") and self._manage_btn.isVisible():
-            options.append(self._manage_btn)
-        return options
