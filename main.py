@@ -55,7 +55,7 @@ def main() -> None:
         start_minimized = False
 
     if not start_minimized:
-        window.show()
+        window.showMaximized()
         window.raise_()
         window.activateWindow()
     else:

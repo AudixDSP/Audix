@@ -400,7 +400,10 @@ class AudixMainWindow(QMainWindow):
             self.hide()
             self._tray_manager.update_window_state(False)
         else:
-            self.showNormal()
+            if self.isMaximized():
+                self.showMaximized()
+            else:
+                self.showNormal()
             self.activateWindow()
             self.raise_()
             self._tray_manager.update_window_state(True)

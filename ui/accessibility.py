@@ -4,7 +4,7 @@ import ctypes
 from ctypes import byref, c_int, c_void_p, wintypes
 from typing import TYPE_CHECKING
 from PyQt6.QtCore import QCoreApplication, QEvent, QObject, Qt, pyqtSignal
-from PyQt6.QtWidgets import QComboBox, QPushButton, QWidget
+from PyQt6.QtWidgets import QComboBox, QDialogButtonBox, QMessageBox, QPushButton, QWidget
 
 if TYPE_CHECKING:
     from ui.config_bridge import ConfigBridge
@@ -171,28 +171,60 @@ def block_wheel_scroll(widget: QWidget) -> None:
 
 
 class StandardButtonNavigationFilter(QObject):
-    """Prevents standalone QPushButton widgets from treating arrow keys as Tab (focusNextPrevChild).
+    """Governs keyboard arrow navigation across QPushButton widgets.
 
-    By default, Qt's QAbstractButton maps Up/Left to focusNextPrevChild(false)
-    and Down/Right to focusNextPrevChild(true), which causes standalone buttons
-    (Start Engine, Stop Engine, Hamburger, Manage Presets, Manage IRC, etc.)
-    to leak focus across unrelated window panels. In standard accessible software,
-    standalone buttons are traversed via Tab/Shift+Tab and activated via Space/Enter;
-    arrow keys must never move focus out of their context.
+    - Standalone buttons (Start Engine, Stop Engine, Hamburger, card headers, etc.):
+      arrow keys are blocked to prevent focus from leaking to unrelated panels.
+      They are traversed via Tab / Shift+Tab and activated via Space / Enter.
+    - Sibling button groups and dialog boxes (QMessageBox Yes/No, QDialogButtonBox, button rows):
+      Left/Right and Up/Down arrow keys navigate smoothly between sibling buttons
+      within the container, wrapping at boundaries without leaking focus.
     """
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
         if event.type() == QEvent.Type.KeyPress:
             if isinstance(watched, QPushButton):
-                if event.key() in (
+                key = event.key()
+                if key in (
                     Qt.Key.Key_Up,
                     Qt.Key.Key_Down,
                     Qt.Key.Key_Left,
                     Qt.Key.Key_Right,
                 ):
+                    siblings = self._get_sibling_buttons(watched)
+                    if len(siblings) > 1 and watched in siblings:
+                        idx = siblings.index(watched)
+                        if key in (Qt.Key.Key_Right, Qt.Key.Key_Down):
+                            if idx < len(siblings) - 1:
+                                siblings[idx + 1].setFocus(Qt.FocusReason.TabFocusReason)
+                        elif key in (Qt.Key.Key_Left, Qt.Key.Key_Up):
+                            if idx > 0:
+                                siblings[idx - 1].setFocus(Qt.FocusReason.TabFocusReason)
                     event.accept()
                     return True
         return super().eventFilter(watched, event)
+
+    @staticmethod
+    def _get_sibling_buttons(btn: QPushButton) -> list[QPushButton]:
+        parent = btn.parentWidget()
+        if parent is None:
+            return []
+        if isinstance(parent, QDialogButtonBox):
+            return [b for b in parent.buttons() if not b.isHidden() and b.isEnabled()]
+        win = parent.window()
+        if isinstance(win, QMessageBox):
+            return [b for b in win.findChildren(QPushButton) if not b.isHidden() and b.isEnabled()]
+        layout = parent.layout()
+        if layout is not None:
+            btns: list[QPushButton] = []
+            for i in range(layout.count()):
+                item = layout.itemAt(i)
+                w = item.widget() if item else None
+                if isinstance(w, QPushButton) and not w.isHidden() and w.isEnabled():
+                    btns.append(w)
+            if len(btns) > 1:
+                return btns
+        return []
 
 
 class AccessibilityManager(QObject):
