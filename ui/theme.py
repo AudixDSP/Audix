@@ -160,10 +160,6 @@ QPushButton:hover {
     border-color: #8b949e;
 }
 
-QPushButton:focus {
-    border-color: #58a6ff;
-}
-
 QPushButton:pressed {
     background-color: #161b22;
 }
@@ -273,10 +269,6 @@ QToolButton#ChevronButton:hover {
     background-color: #21262d;
 }
 
-QToolButton#ChevronButton:focus {
-    border: 2px solid #58a6ff;
-}
-
 /* ── Sidebar ──────────────────────────────────────────────────────────── */
 
 #Sidebar {
@@ -376,7 +368,6 @@ QToolButton#ChevronButton:focus {
 
 #CardHeader:focus {
     background-color: rgba(255, 255, 255, 0.06);
-    border: 2px solid #58a6ff;
 }
 
 #ChevronIcon {
@@ -466,10 +457,6 @@ QSlider::handle:horizontal:hover {
     height: 20px;
     margin: -8px 0;
     border-radius: 10px;
-}
-
-QSlider::handle:horizontal:focus {
-    border: 2px solid #58a6ff;
 }
 
 QSlider::sub-page:horizontal {
@@ -992,10 +979,6 @@ QPushButton:hover {
     border-color: #8c959f;
 }
 
-QPushButton:focus {
-    border-color: #0969da;
-}
-
 QPushButton:pressed {
     background-color: #d0d7de;
 }
@@ -1105,10 +1088,6 @@ QToolButton#ChevronButton:hover {
     background-color: #eaeef2;
 }
 
-QToolButton#ChevronButton:focus {
-    border: 2px solid #0969da;
-}
-
 /* ── Sidebar ──────────────────────────────────────────────────────────── */
 
 #Sidebar {
@@ -1208,7 +1187,6 @@ QToolButton#ChevronButton:focus {
 
 #CardHeader:focus {
     background-color: rgba(0, 0, 0, 0.05);
-    border: 2px solid #0969da;
 }
 
 #ChevronIcon {
@@ -1298,10 +1276,6 @@ QSlider::handle:horizontal:hover {
     height: 20px;
     margin: -8px 0;
     border-radius: 10px;
-}
-
-QSlider::handle:horizontal:focus {
-    border: 2px solid #0969da;
 }
 
 QSlider::sub-page:horizontal {
@@ -1772,44 +1746,115 @@ def get_theme_stylesheet(theme_mode: str = THEME_AUTO) -> str:
     return DARK_STYLESHEET if resolve_theme(theme_mode) == THEME_DARK else LIGHT_STYLESHEET
 
 
-# Appended to stylesheet when show_focus_indicator is False — removes all focus borders/outlines.
-_NO_FOCUS_DARK_QSS = """
-* { outline: none; }
-*:focus { outline: none; }
-QPushButton:focus { border-color: #30363d; }
-QComboBox:focus { border-color: #30363d; }
-QLineEdit:focus { border-color: #30363d; }
-QSpinBox:focus { border-color: #30363d; }
-QCheckBox:focus { outline: none; }
-QSlider:focus { outline: none; }
-#CardHeader:focus {
-    border: 2px solid transparent;
-    background-color: transparent;
+# Appended to stylesheet when show_focus_indicator is True — adds prominent focus borders.
+_FOCUS_INDICATOR_DARK_QSS = """
+QPushButton:focus,
+QPushButton#StartButton:focus,
+QPushButton#StopButton:focus,
+QPushButton#RestartButton:focus,
+QPushButton#HamburgerButton:focus,
+QPushButton#SettingsButton:focus,
+QPushButton#SettingsPrimaryButton:focus,
+QPushButton#PresetActionButton:focus,
+QPushButton#PresetEditButton:focus {
+    border: 2px solid #58a6ff;
 }
+
 QToolButton#ChevronButton:focus {
-    border-color: #30363d;
+    border: 2px solid #58a6ff;
+}
+
+#CardHeader:focus {
+    border: 2px solid #58a6ff;
+}
+
+QSlider::handle:horizontal:focus {
+    border: 2px solid #58a6ff;
+}
+
+QComboBox:focus {
+    border: 2px solid #58a6ff;
+}
+
+QCheckBox:focus {
+    outline: none;
+}
+
+QCheckBox::indicator:focus {
+    border: 2px solid #58a6ff;
+}
+
+QLineEdit:focus,
+QSpinBox:focus {
+    border: 2px solid #58a6ff;
+}
+
+QTabBar::tab:focus {
+    border: 2px solid #58a6ff;
+}
+
+QTableWidget:focus,
+QTableView:focus,
+QListWidget:focus,
+#BusList:focus {
+    border: 1px solid #58a6ff;
 }
 """
 
-_NO_FOCUS_LIGHT_QSS = """
-* { outline: none; }
-*:focus { outline: none; }
-QPushButton:focus { border-color: #d0d7de; }
-QComboBox:focus { border-color: #d0d7de; }
-QLineEdit:focus { border-color: #d0d7de; }
-QSpinBox:focus { border-color: #d0d7de; }
-QCheckBox:focus { outline: none; }
-QSlider:focus { outline: none; }
-#CardHeader:focus {
-    border: 2px solid transparent;
-    background-color: transparent;
+_FOCUS_INDICATOR_LIGHT_QSS = """
+QPushButton:focus,
+QPushButton#StartButton:focus,
+QPushButton#StopButton:focus,
+QPushButton#RestartButton:focus,
+QPushButton#HamburgerButton:focus,
+QPushButton#SettingsButton:focus,
+QPushButton#SettingsPrimaryButton:focus,
+QPushButton#PresetActionButton:focus,
+QPushButton#PresetEditButton:focus {
+    border: 2px solid #0969da;
 }
+
 QToolButton#ChevronButton:focus {
-    border-color: #d0d7de;
+    border: 2px solid #0969da;
+}
+
+#CardHeader:focus {
+    border: 2px solid #0969da;
+}
+
+QSlider::handle:horizontal:focus {
+    border: 2px solid #0969da;
+}
+
+QComboBox:focus {
+    border: 2px solid #0969da;
+}
+
+QCheckBox:focus {
+    outline: none;
+}
+
+QCheckBox::indicator:focus {
+    border: 2px solid #0969da;
+}
+
+QLineEdit:focus,
+QSpinBox:focus {
+    border: 2px solid #0969da;
+}
+
+QTabBar::tab:focus {
+    border: 2px solid #0969da;
+}
+
+QTableWidget:focus,
+QTableView:focus,
+QListWidget:focus,
+#BusList:focus {
+    border: 1px solid #0969da;
 }
 """
 
-_NO_FOCUS_QSS = _NO_FOCUS_DARK_QSS
 
 def apply_theme(
     target: QWidget | QApplication | None = None,
@@ -1821,9 +1866,17 @@ def apply_theme(
     active_theme = resolve_theme(theme_mode)
     _CURRENT_THEME = active_theme
 
+    from ui.widgets.sidebar import NavItemDelegate
     from ui.widgets.toggle_switch import ToggleSwitch
 
+    focus_col = QColor("#58a6ff" if active_theme == THEME_DARK else "#0969da")
+
     ToggleSwitch.show_focus_indicator = bool(show_focus_indicator)
+    ToggleSwitch.focus_indicator_color = focus_col
+
+    NavItemDelegate.show_focus_indicator = bool(show_focus_indicator)
+    NavItemDelegate.focus_indicator_color = focus_col
+
     if active_theme == THEME_DARK:
         ToggleSwitch._COLOR_ON = QColor("#2ea043")
         ToggleSwitch._COLOR_OFF = QColor("#484f58")
@@ -1834,8 +1887,8 @@ def apply_theme(
         ToggleSwitch._COLOR_HANDLE = QColor("#ffffff")
 
     stylesheet = DARK_STYLESHEET if active_theme == THEME_DARK else LIGHT_STYLESHEET
-    if not show_focus_indicator:
-        stylesheet += _NO_FOCUS_DARK_QSS if active_theme == THEME_DARK else _NO_FOCUS_LIGHT_QSS
+    if show_focus_indicator:
+        stylesheet += _FOCUS_INDICATOR_DARK_QSS if active_theme == THEME_DARK else _FOCUS_INDICATOR_LIGHT_QSS
 
     app = QApplication.instance()
     if app is not None:

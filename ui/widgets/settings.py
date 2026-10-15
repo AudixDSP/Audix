@@ -187,7 +187,7 @@ class SettingsPanel(QWidget):
         layout.setSpacing(14)
 
         # Hardware & Driver Group
-        driver_group = QGroupBox("Driver & Endpoint Configuration")
+        driver_group = QGroupBox("Driver and Endpoint Configuration")
         driver_lay = QFormLayout(driver_group)
         driver_lay.setContentsMargins(14, 14, 14, 14)
         driver_lay.setSpacing(10)
@@ -211,7 +211,7 @@ class SettingsPanel(QWidget):
         layout.addWidget(driver_group)
 
         # DSP Buffer & Latency Tuning Group
-        buffer_group = QGroupBox("DSP Buffer & Latency Tuning")
+        buffer_group = QGroupBox("DSP Buffer and Latency Tuning")
         buffer_lay = QFormLayout(buffer_group)
         buffer_lay.setContentsMargins(14, 14, 14, 14)
         buffer_lay.setSpacing(10)
@@ -281,7 +281,7 @@ class SettingsPanel(QWidget):
         layout.setContentsMargins(16, 16, 16, 16)
         layout.setSpacing(14)
 
-        theme_group = QGroupBox("Theme & Color Scheme")
+        theme_group = QGroupBox("Theme and Color Scheme")
         theme_lay = QFormLayout(theme_group)
         theme_lay.setContentsMargins(14, 14, 14, 14)
         theme_lay.setSpacing(10)
@@ -308,7 +308,7 @@ class SettingsPanel(QWidget):
         layout.setSpacing(14)
 
         # Window & Tray Behavior Group
-        tray_group = QGroupBox("Window & Tray Management")
+        tray_group = QGroupBox("Window and Tray Management")
         tray_lay = QVBoxLayout(tray_group)
         tray_lay.setContentsMargins(14, 14, 14, 14)
         tray_lay.setSpacing(10)
@@ -344,7 +344,7 @@ class SettingsPanel(QWidget):
         layout.addWidget(notif_group)
 
         # Persistence & Storage Group
-        storage_group = QGroupBox("Persistence & Storage Locations")
+        storage_group = QGroupBox("Persistence and Storage Locations")
         storage_lay = QFormLayout(storage_group)
         storage_lay.setContentsMargins(14, 14, 14, 14)
         storage_lay.setSpacing(10)
@@ -430,7 +430,7 @@ class SettingsPanel(QWidget):
         layout.setContentsMargins(16, 16, 16, 16)
         layout.setSpacing(14)
 
-        group_kb = QGroupBox("Keyboard Navigation & Visual Aids")
+        group_kb = QGroupBox("Keyboard Navigation and Visual Aids")
         lay_kb = QVBoxLayout(group_kb)
         lay_kb.setContentsMargins(14, 14, 14, 14)
         lay_kb.setSpacing(10)

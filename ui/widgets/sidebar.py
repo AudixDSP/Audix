@@ -12,7 +12,7 @@ from PyQt6.QtCore import (
     pyqtProperty,
     pyqtSignal,
 )
-from PyQt6.QtGui import QBrush, QColor, QCursor, QPainter
+from PyQt6.QtGui import QBrush, QColor, QCursor, QPainter, QPen
 from PyQt6.QtWidgets import (
     QHBoxLayout,
     QLabel,
@@ -36,6 +36,9 @@ class NavigationItem:
 
 class NavItemDelegate(QStyledItemDelegate):
     """Modern delegate rendering a rounded selection background and a vertical accent pill."""
+
+    show_focus_indicator = False
+    focus_indicator_color = QColor("#58a6ff")
 
     def __init__(self, sidebar: RoutingSidebar | None = None) -> None:
         super().__init__(sidebar)
@@ -72,6 +75,16 @@ class NavItemDelegate(QStyledItemDelegate):
 
         # Draw icon & text using standard style
         super().paint(painter, option, index)
+
+        # Draw high-contrast focus outline when keyboard-focused (if enabled)
+        has_focus = bool(option.state & QStyle.StateFlag.State_HasFocus)
+        if has_focus and getattr(NavItemDelegate, "show_focus_indicator", False):
+            focus_col = getattr(NavItemDelegate, "focus_indicator_color", QColor("#58a6ff"))
+            painter.setPen(QPen(focus_col, 2))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRoundedRect(inner_rect, 6.0, 6.0)
+            painter.setPen(Qt.PenStyle.NoPen)
+
         painter.restore()
 
 
