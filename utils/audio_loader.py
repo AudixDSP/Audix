@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import threading
 
 import numpy as np
 import samplerate
@@ -60,3 +61,209 @@ def probe_audio_duration(path: Path) -> float:
         return float(info.duration)
     except Exception:
         return 0.0
+
+
+class AudioStreamReader:
+    """Streams and decodes audio files in chunks using a ring buffer.
+
+    Avoids loading entire long tracks into RAM while maintaining smooth,
+    low-latency playback and fast seeking.
+    """
+
+    def __init__(
+        self,
+        path: Path | str,
+        target_rate: int = 48000,
+        channels: int = 2,
+        buffer_seconds: float = 3.0,
+        chunk_size: int = 4096,
+        converter: str = "sinc_fastest",
+    ) -> None:
+        self.path = Path(path)
+        if not self.path.exists():
+            raise FileNotFoundError(f"Audio file not found: {self.path}")
+
+        self.target_rate = int(target_rate)
+        self.channels = int(channels)
+        self.capacity = max(chunk_size * 2, int(self.target_rate * buffer_seconds))
+        self.chunk_size = chunk_size
+        self.converter = converter
+
+        self._info = sf.info(str(self.path))
+        self.duration_seconds = float(self._info.duration)
+        self.num_samples = int(self.duration_seconds * self.target_rate)
+
+        # Pre-allocated ring buffer for decoded frames
+        self._multi_buf = np.zeros((self.capacity, self.channels), dtype=np.float32)
+        self._mono_buf = np.zeros(self.capacity, dtype=np.float32)
+        self._read_pos = 0
+        self._write_pos = 0
+        self._size = 0
+        self._lock = threading.Lock()
+        self._cv = threading.Condition(self._lock)
+
+        self._current_sample_pos = 0
+        self._pending_seek: int | None = None
+        self._eof = False
+        self._closing = False
+
+        self._thread = threading.Thread(
+            target=self._worker_loop,
+            name=f"audio-stream-{self.path.stem[:12]}",
+            daemon=True,
+        )
+        self._thread.start()
+
+    def _worker_loop(self) -> None:
+        import soundfile as sf_worker
+        from utils.resampler import StreamingResampler
+
+        try:
+            sfile = sf_worker.SoundFile(str(self.path))
+        except Exception:
+            return
+
+        src_rate = sfile.samplerate
+        src_channels = sfile.channels
+        needs_resample = (src_rate != self.target_rate)
+        ratio = self.target_rate / float(src_rate)
+        resampler = StreamingResampler(src_channels, self.converter) if needs_resample else None
+
+        while not self._closing:
+            with self._cv:
+                if self._pending_seek is not None:
+                    target_pos = self._pending_seek
+                    self._pending_seek = None
+                    src_seek = int(target_pos / ratio) if needs_resample else target_pos
+                    src_seek = max(0, min(src_seek, sfile.frames))
+                    try:
+                        sfile.seek(src_seek)
+                    except Exception:
+                        pass
+                    if resampler is not None:
+                        resampler.reset()
+                    self._read_pos = 0
+                    self._write_pos = 0
+                    self._size = 0
+                    self._current_sample_pos = target_pos
+                    self._eof = False
+
+                if self._eof or (self._size + self.chunk_size > self.capacity):
+                    self._cv.wait(timeout=0.05)
+                    continue
+
+            try:
+                raw = sfile.read(self.chunk_size, dtype="float32", always_2d=True)
+            except Exception:
+                raw = np.empty((0, src_channels), dtype=np.float32)
+
+            if len(raw) == 0:
+                with self._cv:
+                    self._eof = True
+                continue
+
+            if needs_resample and resampler is not None:
+                resampled = resampler.process(raw, ratio)
+            else:
+                resampled = raw
+
+            curr_ch = resampled.shape[1]
+            if curr_ch == self.channels:
+                multi = resampled
+            elif curr_ch == 1:
+                multi = np.repeat(resampled, self.channels, axis=1)
+            elif self.channels == 1:
+                multi = resampled.mean(axis=1, keepdims=True)
+            else:
+                mono_mix = resampled.mean(axis=1, keepdims=True)
+                multi = np.repeat(mono_mix, self.channels, axis=1)
+
+            multi = np.ascontiguousarray(multi, dtype=np.float32)
+            mono = np.ascontiguousarray(multi.mean(axis=1), dtype=np.float32)
+
+            to_write = multi.shape[0]
+            written = 0
+            while written < to_write and not self._closing:
+                with self._cv:
+                    if self._pending_seek is not None:
+                        break
+                    avail = self.capacity - self._size
+                    chunk_write = min(to_write - written, avail)
+                    if chunk_write <= 0:
+                        self._cv.wait(timeout=0.02)
+                        continue
+
+                    p1 = min(chunk_write, self.capacity - self._write_pos)
+                    p2 = chunk_write - p1
+
+                    self._multi_buf[self._write_pos : self._write_pos + p1] = multi[written : written + p1]
+                    self._mono_buf[self._write_pos : self._write_pos + p1] = mono[written : written + p1]
+                    if p2 > 0:
+                        self._multi_buf[:p2] = multi[written + p1 : written + chunk_write]
+                        self._mono_buf[:p2] = mono[written + p1 : written + chunk_write]
+
+                    self._write_pos = (self._write_pos + chunk_write) % self.capacity
+                    self._size += chunk_write
+                    written += chunk_write
+                    self._cv.notify()
+
+        try:
+            sfile.close()
+        except Exception:
+            pass
+
+    def read_into(
+        self,
+        out_multi: np.ndarray | None,
+        out_mono: np.ndarray | None,
+        n_samples: int,
+    ) -> int:
+        """Read up to `n_samples` from the ring buffer into output arrays without allocating memory."""
+        with self._lock:
+            to_read = min(n_samples, self._size)
+            if to_read <= 0:
+                return 0
+
+            p1 = min(to_read, self.capacity - self._read_pos)
+            p2 = to_read - p1
+
+            if out_multi is not None:
+                out_multi[:p1] = self._multi_buf[self._read_pos : self._read_pos + p1]
+                if p2 > 0:
+                    out_multi[p1 : p1 + p2] = self._multi_buf[:p2]
+
+            if out_mono is not None:
+                out_mono[:p1] = self._mono_buf[self._read_pos : self._read_pos + p1]
+                if p2 > 0:
+                    out_mono[p1 : p1 + p2] = self._mono_buf[:p2]
+
+            self._read_pos = (self._read_pos + to_read) % self.capacity
+            self._size -= to_read
+            self._current_sample_pos += to_read
+            self._cv.notify()
+            return to_read
+
+    def seek(self, sample_pos: int) -> None:
+        """Request a seek to `sample_pos` in target_rate frame units."""
+        with self._cv:
+            clamped = max(0, min(int(sample_pos), self.num_samples))
+            self._pending_seek = clamped
+            self._current_sample_pos = clamped
+            self._cv.notify()
+
+    @property
+    def position_samples(self) -> int:
+        with self._lock:
+            return self._current_sample_pos
+
+    def is_finished(self) -> bool:
+        with self._lock:
+            return self._eof and self._size == 0
+
+    def close(self) -> None:
+        """Stop worker thread and free resources."""
+        with self._cv:
+            self._closing = True
+            self._cv.notify()
+        self._thread.join(timeout=1.0)
+

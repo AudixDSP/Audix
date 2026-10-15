@@ -21,7 +21,7 @@ from typing import Callable
 
 import numpy as np
 
-from utils.audio_loader import load_audio_file, probe_audio_duration
+from utils.audio_loader import AudioStreamReader, load_audio_file, probe_audio_duration
 from utils.logger import get_logger
 
 
@@ -48,6 +48,7 @@ class LoadedTrackAudio:
     mono: np.ndarray         # shape (num_samples,), float32
     duration_seconds: float
     num_samples: int
+    reader: AudioStreamReader | None = None
 
 
 class AutoDucker:
@@ -227,10 +228,12 @@ class BackgroundAudioController:
             release_ms=float(ducking_cfg.get("release_ms", 500.0)),
         )
 
-        # Pre-allocated Tier-2 gain ramp buffers for zero-allocation mixing
+        # Pre-allocated Tier-2 gain ramp and scratch buffers for zero-allocation mixing
         self._target_frame_samples = int(self._target_rate * 0.010)
         self._ramp_weights = np.linspace(0.0, 1.0, self._target_frame_samples, dtype=np.float32)
         self._mix_ramp = np.empty(self._target_frame_samples, dtype=np.float32)
+        self._stream_buf_multi = np.zeros((self._target_frame_samples * 4, self._channels), dtype=np.float32)
+        self._stream_buf_mono = np.zeros(self._target_frame_samples * 4, dtype=np.float32)
         self._last_effective_gain: float = 1.0
 
         # Playback cursor state
@@ -351,6 +354,7 @@ class BackgroundAudioController:
                             mono=self._active_audio.mono,
                             duration_seconds=self._active_audio.duration_seconds,
                             num_samples=self._active_audio.num_samples,
+                            reader=self._active_audio.reader,
                         )
             self._update_shuffle_order()
             self._notify_playlist_changed()
@@ -378,6 +382,7 @@ class BackgroundAudioController:
                         mono=self._active_audio.mono,
                         duration_seconds=self._active_audio.duration_seconds,
                         num_samples=self._active_audio.num_samples,
+                        reader=self._active_audio.reader,
                     )
 
             self._playlist = new_list
@@ -394,8 +399,13 @@ class BackgroundAudioController:
         self._notify_playlist_changed()
 
     def _clear_active_audio_memory(self) -> None:
-        """Immediately release loaded audio arrays to free RAM."""
+        """Immediately release loaded audio arrays and close background stream readers to free RAM."""
         with self._load_lock:
+            if self._active_audio is not None and self._active_audio.reader is not None:
+                try:
+                    self._active_audio.reader.close()
+                except Exception:
+                    pass
             self._active_audio = None
 
     # ------------------------------------------------------------------
@@ -670,16 +680,37 @@ class BackgroundAudioController:
 
     def get_monitor_chunk(self, frame_len: int) -> np.ndarray | None:
         """Fetch audio chunk for standalone local monitoring when engine is not running."""
+        loaded = self._active_audio
         if self._seek_requested.is_set():
             self._position = self._pending_seek_position
+            if loaded is not None and loaded.reader is not None:
+                loaded.reader.seek(self._position)
             self._seek_requested.clear()
 
         if not self._playing or self._paused or not self._playlist:
             return None
 
-        loaded = self._active_audio
         if loaded is None or loaded.index != self._current_index:
             return None
+
+        if loaded.reader is not None:
+            reader = loaded.reader
+            if frame_len > self._stream_buf_multi.shape[0]:
+                self._stream_buf_multi = np.zeros((frame_len, self._channels), dtype=np.float32)
+                self._stream_buf_mono = np.zeros(frame_len, dtype=np.float32)
+
+            take = reader.read_into(self._stream_buf_multi, self._stream_buf_mono, frame_len)
+            self._position = reader.position_samples
+
+            if take <= 0:
+                if reader.is_finished() or self._position >= loaded.num_samples:
+                    self._advance_track()
+                return None
+
+            chunk = self._stream_buf_multi[:take]
+            if reader.is_finished() or self._position >= loaded.num_samples:
+                self._advance_track()
+            return chunk
 
         source = loaded.multi
         remaining = source.shape[0] - self._position
@@ -689,7 +720,7 @@ class BackgroundAudioController:
             return None
 
         take = min(frame_len, remaining)
-        chunk = source[self._position:self._position + take]
+        chunk = source[self._position : self._position + take]
         self._position += take
 
         if self._position >= source.shape[0]:
@@ -725,13 +756,33 @@ class BackgroundAudioController:
 
             try:
                 # 1. IMMEDIATE MEMORY CLEARING of previous track before decoding
-                with self._load_lock:
-                    self._active_audio = None
+                self._clear_active_audio_memory()
 
-                # 2. Decode the requested track into memory
-                multi, mono = load_audio_file(path, self._target_rate, self._channels)
-                num_samples = multi.shape[0]
-                duration_sec = num_samples / float(self._target_rate)
+                # 2. Probe track duration to choose between in-RAM vs Streaming
+                dur = probe_audio_duration(path)
+
+                # For audio under 30 seconds (sound effects, short clips), load entirely into memory.
+                # For longer audio (music, podcasts, long tracks), use chunked streaming with a 3s ring buffer.
+                if dur <= 30.0:
+                    multi, mono = load_audio_file(path, self._target_rate, self._channels)
+                    num_samples = multi.shape[0]
+                    duration_sec = num_samples / float(self._target_rate)
+                    reader = None
+                else:
+                    reader = AudioStreamReader(
+                        path=path,
+                        target_rate=self._target_rate,
+                        channels=self._channels,
+                        buffer_seconds=3.0,
+                    )
+                    if seek_pos > 0:
+                        reader.seek(seek_pos)
+                    duration_sec = reader.duration_seconds
+                    num_samples = reader.num_samples
+                    empty_multi = np.empty((0, self._channels), dtype=np.float32)
+                    empty_mono = np.empty(0, dtype=np.float32)
+                    multi = empty_multi
+                    mono = empty_mono
 
                 if req_id == self._current_load_id:
                     loaded = LoadedTrackAudio(
@@ -741,6 +792,7 @@ class BackgroundAudioController:
                         mono=mono,
                         duration_seconds=duration_sec,
                         num_samples=num_samples,
+                        reader=reader,
                     )
                     with self._load_lock:
                         self._active_audio = loaded
@@ -750,6 +802,9 @@ class BackgroundAudioController:
                             self._paused = False
 
                     self._notify_track_changed(index)
+                else:
+                    if reader is not None:
+                        reader.close()
             except Exception as exc:
                 self._logger.exception(f"Failed to lazily load audio '{path}': {exc}")
             finally:
@@ -765,19 +820,77 @@ class BackgroundAudioController:
         """
         self._last_mix_time = time.monotonic()
 
+        loaded = self._active_audio
+
         # Consume pending seek request
         if self._seek_requested.is_set():
             self._position = self._pending_seek_position
+            if loaded is not None and loaded.reader is not None:
+                loaded.reader.seek(self._position)
             self._seek_requested.clear()
 
         if not self._playing or self._paused or not self._playlist:
             return
 
-        loaded = self._active_audio
         if loaded is None or loaded.index != self._current_index:
             return
 
         frame_len = output.shape[0]
+
+        if loaded.reader is not None:
+            # Chunked streaming path via ring buffer
+            reader = loaded.reader
+            if frame_len > self._stream_buf_multi.shape[0]:
+                self._stream_buf_multi = np.zeros((frame_len, self._channels), dtype=np.float32)
+                self._stream_buf_mono = np.zeros(frame_len, dtype=np.float32)
+
+            take = reader.read_into(self._stream_buf_multi, self._stream_buf_mono, frame_len)
+            self._position = reader.position_samples
+
+            if take <= 0:
+                if reader.is_finished() or self._position >= loaded.num_samples:
+                    self._advance_track()
+                return
+
+            stream_source = self._stream_buf_mono if mono else self._stream_buf_multi
+
+            duck_start, duck_end = self._ducker.process_frame(mic_frame, take)
+            effective_start = self._last_effective_gain
+            effective_end = self._volume * duck_end
+
+            if (effective_start != effective_end or self._volume != self._last_volume) and take > 1:
+                if take == self._target_frame_samples:
+                    weights = self._ramp_weights
+                    ramp_buf = self._mix_ramp
+                else:
+                    weights = np.linspace(0.0, 1.0, take, endpoint=True, dtype=np.float32)
+                    ramp_buf = np.empty(take, dtype=np.float32)
+                np.multiply(weights, (effective_end - effective_start), out=ramp_buf)
+                np.add(ramp_buf, effective_start, out=ramp_buf)
+
+                if mono:
+                    output[:take] += stream_source[:take] * ramp_buf
+                else:
+                    for ch in range(output.shape[1]):
+                        output[:take, ch] += stream_source[:take, ch] * ramp_buf
+                self._last_volume = self._volume
+                self._last_effective_gain = effective_end
+            else:
+                if mono:
+                    output[:take] += stream_source[:take] * effective_end
+                else:
+                    output[:take, :] += stream_source[:take, :] * effective_end
+                self._last_volume = self._volume
+                self._last_effective_gain = effective_end
+
+            if self._monitor is not None and self._monitor.is_enabled:
+                self._monitor.push_frame(self._stream_buf_multi[:take])
+
+            if reader.is_finished() or self._position >= loaded.num_samples:
+                self._advance_track()
+            return
+
+        # Pre-loaded full array in RAM path
         source = loaded.mono if mono else loaded.multi
         remaining = source.shape[0] - self._position
 
@@ -819,7 +932,7 @@ class BackgroundAudioController:
 
         # Push to local media monitor if enabled (providing stereo fidelity)
         if self._monitor is not None and self._monitor.is_enabled:
-            monitor_chunk = loaded.multi[self._position:self._position + take]
+            monitor_chunk = loaded.multi[self._position : self._position + take]
             self._monitor.push_frame(monitor_chunk)
 
         self._position += take
@@ -831,6 +944,8 @@ class BackgroundAudioController:
         """Advance cursor to next track upon track completion."""
         if self._repeat_mode == RepeatMode.ONE:
             self._position = 0
+            if self._active_audio is not None and self._active_audio.reader is not None:
+                self._active_audio.reader.seek(0)
             return True
 
         if self._shuffle and self._shuffle_order:
