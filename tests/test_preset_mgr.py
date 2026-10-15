@@ -101,6 +101,10 @@ class TestConfigManagerPresetIntegration(unittest.TestCase):
         self.config.apply_preset("Gaming")
         self.assertEqual(self.config.get_active_preset(), "Gaming")
         self.assertTrue(self.config.get("dsp", "rnnoise_enabled"))
+        self.assertIn("deepfilter_enabled", self.config.get("dsp"))
+        self.assertIn("deepfilter", self.config.get("dsp"))
+        self.assertIn("ir_convolution", self.config.get("dsp"))
+        self.assertIn("vst3", self.config.get("dsp"))
 
         # Verify broadcast notification with full reset key ""
         full_resets = [n for n in notified if n[0] == ""]

@@ -205,7 +205,8 @@ class ConfigManager:
         preset_data = self._preset_mgr.load_preset(name)
         with self._lock:
             if "dsp" in preset_data:
-                self._settings["dsp"] = copy.deepcopy(preset_data["dsp"])
+                base_dsp = copy.deepcopy(self._defaults.get("dsp", {}))
+                self._settings["dsp"] = _merge(base_dsp, preset_data["dsp"])
             if "engine" in preset_data:
                 for k, v in preset_data["engine"].items():
                     self._settings["engine"][k] = v
