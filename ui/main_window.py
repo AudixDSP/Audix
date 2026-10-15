@@ -104,8 +104,7 @@ class AudixMainWindow(QMainWindow):
         # ── Setup Theme ───────────────────────────────────────────────
         self._theme_mode = str(self._bridge.get("ui", "theme"))
         self._show_focus_indicator = bool(self._bridge.get("ui", "accessibility", "show_focus_indicator"))
-        self._screen_reader_mode = bool(self._bridge.get("ui", "accessibility", "screen_reader_mode"))
-        apply_theme(self, self._theme_mode, self._show_focus_indicator, self._screen_reader_mode)
+        apply_theme(self, self._theme_mode, self._show_focus_indicator)
 
         # ── Central Layout ────────────────────────────────────────────
         central = QWidget()
@@ -339,7 +338,7 @@ class AudixMainWindow(QMainWindow):
 
     def _on_system_color_scheme_changed(self) -> None:
         if self._theme_mode == THEME_AUTO:
-            apply_theme(self, THEME_AUTO, self._show_focus_indicator, self._screen_reader_mode)
+            apply_theme(self, THEME_AUTO, self._show_focus_indicator)
             self.update_theme(THEME_AUTO)
 
     def update_theme(self, theme_mode: str | None = None) -> None:
@@ -367,14 +366,11 @@ class AudixMainWindow(QMainWindow):
                 self._engine.reset_state()
         elif path == "ui.theme":
             self._theme_mode = str(value)
-            apply_theme(self, self._theme_mode, self._show_focus_indicator, self._screen_reader_mode)
+            apply_theme(self, self._theme_mode, self._show_focus_indicator)
             self.update_theme(self._theme_mode)
         elif path == "ui.accessibility.show_focus_indicator":
             self._show_focus_indicator = bool(value)
-            apply_theme(self, self._theme_mode, self._show_focus_indicator, self._screen_reader_mode)
-        elif path == "ui.accessibility.screen_reader_mode":
-            self._screen_reader_mode = bool(value)
-            apply_theme(self, self._theme_mode, self._show_focus_indicator, self._screen_reader_mode)
+            apply_theme(self, self._theme_mode, self._show_focus_indicator)
         elif path == "ui.mute_hotkey":
             self._hotkey_manager.register_hotkey(str(value))
         elif path == "engine.input_gain":

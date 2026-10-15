@@ -1811,23 +1811,10 @@ QToolButton#ChevronButton:focus {
 
 _NO_FOCUS_QSS = _NO_FOCUS_DARK_QSS
 
-# Appended when screen_reader_mode is True — ensures UIA-compatible role exposure.
-_SCREEN_READER_DARK_QSS = """
-QGroupBox { border: 1px solid rgba(255,255,255,0.08); }
-"""
-
-_SCREEN_READER_LIGHT_QSS = """
-QGroupBox { border: 1px solid rgba(0,0,0,0.12); }
-"""
-
-_SCREEN_READER_QSS = _SCREEN_READER_DARK_QSS
-
-
 def apply_theme(
     target: QWidget | QApplication | None = None,
     theme_mode: str = THEME_AUTO,
     show_focus_indicator: bool = False,
-    screen_reader_mode: bool = False,
 ) -> str:
     """Apply the selected theme stylesheet to the target widget or application."""
     global _CURRENT_THEME
@@ -1849,8 +1836,6 @@ def apply_theme(
     stylesheet = DARK_STYLESHEET if active_theme == THEME_DARK else LIGHT_STYLESHEET
     if not show_focus_indicator:
         stylesheet += _NO_FOCUS_DARK_QSS if active_theme == THEME_DARK else _NO_FOCUS_LIGHT_QSS
-    if screen_reader_mode:
-        stylesheet += _SCREEN_READER_DARK_QSS if active_theme == THEME_DARK else _SCREEN_READER_LIGHT_QSS
 
     app = QApplication.instance()
     if app is not None:

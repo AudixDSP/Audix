@@ -564,9 +564,6 @@ class BaseFilterCard(QFrame):
             self._toggle.set_checked_no_signal(enabled)
             self._header.setChecked(enabled)
             return
-        if path == "ui.accessibility.announce_containers":
-            self._update_container_accessibility()
-            return
         prefix = f"{self._config_prefix}."
         if path.startswith(prefix):
             param = path[len(prefix):]

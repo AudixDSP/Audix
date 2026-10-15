@@ -430,58 +430,10 @@ class SettingsPanel(QWidget):
         layout.setContentsMargins(16, 16, 16, 16)
         layout.setSpacing(14)
 
-        # 1. Screen Reader Verbosity
-        group_sr = QGroupBox("Screen Reader & Verbosity")
-        lay_sr = QVBoxLayout(group_sr)
-        lay_sr.setContentsMargins(14, 14, 14, 14)
-        lay_sr.setSpacing(10)
-
-        # 1.1 Announce Tooltips Checkbox
-        self._announce_tooltips_cb = QCheckBox("Read tooltips with screen reader (Announce Tooltips)")
-        self._announce_tooltips_cb.setAccessibleName("Announce Tooltips")
-        self._announce_tooltips_cb.toggled.connect(self._on_announce_tooltips_toggled)
-        lay_sr.addWidget(self._announce_tooltips_cb)
-
-        tt_desc = QLabel("When disabled, mouse hover tooltips are silenced to prevent interruption during screen reader mouse review.")
-        tt_desc.setObjectName("SettingDesc")
-        lay_sr.addWidget(tt_desc)
-
-        # 1.2 Announce Containers Checkbox
-        self._announce_containers_cb = QCheckBox("Announce card and section groupings (Announce Containers)")
-        self._announce_containers_cb.setAccessibleName("Announce Containers")
-        self._announce_containers_cb.toggled.connect(self._on_announce_containers_toggled)
-        lay_sr.addWidget(self._announce_containers_cb)
-
-        ac_desc = QLabel("When disabled, background card frames are silent, preventing repetitive grouping and section chatter.")
-        ac_desc.setObjectName("SettingDesc")
-        lay_sr.addWidget(ac_desc)
-
-        # 1.3 Verbose Descriptions Checkbox
-        self._verbose_desc_cb = QCheckBox("Speak detailed descriptions when navigating controls")
-        self._verbose_desc_cb.setAccessibleName("Verbose Descriptions")
-        self._verbose_desc_cb.toggled.connect(self._on_verbose_desc_toggled)
-        lay_sr.addWidget(self._verbose_desc_cb)
-
-        vd_desc = QLabel("When disabled, screen readers announce only control names and states without reciting paragraphs.")
-        vd_desc.setObjectName("SettingDesc")
-        lay_sr.addWidget(vd_desc)
-
-        layout.addWidget(group_sr)
-
-        # 2. Visual Aids & Keyboard Navigation
-        group_kb = QGroupBox("Visual Aids & Keyboard Navigation")
+        group_kb = QGroupBox("Keyboard Navigation & Visual Aids")
         lay_kb = QVBoxLayout(group_kb)
         lay_kb.setContentsMargins(14, 14, 14, 14)
         lay_kb.setSpacing(10)
-
-        self._screen_reader_mode_cb = QCheckBox("Screen reader compatibility mode")
-        self._screen_reader_mode_cb.setAccessibleName("Screen Reader Compatibility Mode")
-        self._screen_reader_mode_cb.toggled.connect(self._on_screen_reader_mode_toggled)
-        lay_kb.addWidget(self._screen_reader_mode_cb)
-
-        srm_desc = QLabel("Enables UIA-compatible accessibility roles for full screen reader support (NVDA, JAWS, Narrator).")
-        srm_desc.setObjectName("SettingDesc")
-        lay_kb.addWidget(srm_desc)
 
         self._show_focus_indicator_cb = QCheckBox("Show keyboard focus indicator")
         self._show_focus_indicator_cb.setAccessibleName("Show Focus Indicator")
@@ -491,20 +443,6 @@ class SettingsPanel(QWidget):
         fi_desc = QLabel("Shows a visible border around the currently focused control when navigating with the keyboard.")
         fi_desc.setObjectName("SettingDesc")
         lay_kb.addWidget(fi_desc)
-
-        self._high_contrast_focus_cb = QCheckBox("High-contrast keyboard focus indicators")
-        self._high_contrast_focus_cb.setAccessibleName("High Contrast Focus Indicators")
-        self._high_contrast_focus_cb.toggled.connect(self._on_high_contrast_focus_toggled)
-        lay_kb.addWidget(self._high_contrast_focus_cb)
-
-        foc_desc = QLabel("Highlights focused controls with a prominent high-contrast border for keyboard navigation.")
-        foc_desc.setObjectName("SettingDesc")
-        lay_kb.addWidget(foc_desc)
-
-        self._btn_apply_profile = QPushButton("Apply Recommended Screen Reader Profile")
-        self._btn_apply_profile.setAccessibleName("Apply Recommended Screen Reader Profile")
-        self._btn_apply_profile.clicked.connect(self._on_apply_recommended_profile)
-        lay_kb.addWidget(self._btn_apply_profile)
 
         layout.addWidget(group_kb)
         layout.addStretch()
@@ -575,21 +513,6 @@ class SettingsPanel(QWidget):
         self._hotkey_edit.setText(str(self._bridge.get("ui", "mute_hotkey")))
 
         # Accessibility
-        self._announce_tooltips_cb.setChecked(
-            bool(self._bridge.get("ui", "accessibility", "announce_tooltips"))
-        )
-        self._announce_containers_cb.setChecked(
-            bool(self._bridge.get("ui", "accessibility", "announce_containers"))
-        )
-        self._verbose_desc_cb.setChecked(
-            bool(self._bridge.get("ui", "accessibility", "verbose_descriptions"))
-        )
-        self._high_contrast_focus_cb.setChecked(
-            bool(self._bridge.get("ui", "accessibility", "high_contrast_focus"))
-        )
-        self._screen_reader_mode_cb.setChecked(
-            bool(self._bridge.get("ui", "accessibility", "screen_reader_mode"))
-        )
         self._show_focus_indicator_cb.setChecked(
             bool(self._bridge.get("ui", "accessibility", "show_focus_indicator"))
         )
@@ -711,71 +634,9 @@ class SettingsPanel(QWidget):
         clean = text.strip().lower()
         self._mark_dirty("ui.mute_hotkey", clean, orig)
 
-    def _on_announce_tooltips_toggled(self, checked: bool) -> None:
-        orig = bool(self._bridge.get("ui", "accessibility", "announce_tooltips"))
-        self._mark_dirty("ui.accessibility.announce_tooltips", bool(checked), orig)
-
-    def _on_announce_containers_toggled(self, checked: bool) -> None:
-        orig = bool(self._bridge.get("ui", "accessibility", "announce_containers"))
-        self._mark_dirty("ui.accessibility.announce_containers", bool(checked), orig)
-
-    def _on_verbose_desc_toggled(self, checked: bool) -> None:
-        orig = bool(self._bridge.get("ui", "accessibility", "verbose_descriptions"))
-        self._mark_dirty("ui.accessibility.verbose_descriptions", bool(checked), orig)
-
-    def _on_high_contrast_focus_toggled(self, checked: bool) -> None:
-        orig = bool(self._bridge.get("ui", "accessibility", "high_contrast_focus"))
-        self._mark_dirty("ui.accessibility.high_contrast_focus", bool(checked), orig)
-
-    def _on_screen_reader_mode_toggled(self, checked: bool) -> None:
-        orig = bool(self._bridge.get("ui", "accessibility", "screen_reader_mode"))
-        self._mark_dirty("ui.accessibility.screen_reader_mode", bool(checked), orig)
-
     def _on_show_focus_indicator_toggled(self, checked: bool) -> None:
         orig = bool(self._bridge.get("ui", "accessibility", "show_focus_indicator"))
         self._mark_dirty("ui.accessibility.show_focus_indicator", bool(checked), orig)
-
-    def _on_apply_recommended_profile(self) -> None:
-        self._is_loading = True
-        self._announce_tooltips_cb.setChecked(False)
-        self._announce_containers_cb.setChecked(False)
-        self._verbose_desc_cb.setChecked(False)
-        self._high_contrast_focus_cb.setChecked(False)
-        self._show_focus_indicator_cb.setChecked(False)
-        self._screen_reader_mode_cb.setChecked(True)
-        self._is_loading = False
-
-        self._mark_dirty(
-            "ui.accessibility.announce_tooltips",
-            False,
-            bool(self._bridge.get("ui", "accessibility", "announce_tooltips")),
-        )
-        self._mark_dirty(
-            "ui.accessibility.announce_containers",
-            False,
-            bool(self._bridge.get("ui", "accessibility", "announce_containers")),
-        )
-        self._mark_dirty(
-            "ui.accessibility.verbose_descriptions",
-            False,
-            bool(self._bridge.get("ui", "accessibility", "verbose_descriptions")),
-        )
-        self._mark_dirty(
-            "ui.accessibility.high_contrast_focus",
-            False,
-            bool(self._bridge.get("ui", "accessibility", "high_contrast_focus")),
-        )
-        self._mark_dirty(
-            "ui.accessibility.show_focus_indicator",
-            False,
-            bool(self._bridge.get("ui", "accessibility", "show_focus_indicator")),
-        )
-        self._mark_dirty(
-            "ui.accessibility.screen_reader_mode",
-            True,
-            bool(self._bridge.get("ui", "accessibility", "screen_reader_mode")),
-        )
-        announce("Recommended screen reader profile staged for saving", self)
 
     def _on_restore_defaults(self) -> None:
         reply = QMessageBox.question(
@@ -816,26 +677,6 @@ class SettingsPanel(QWidget):
                     self._theme_combo.setCurrentIndex(idx)
                     self._is_loading = False
                 self.update_theme(mode)
-            elif path == "ui.accessibility.announce_tooltips":
-                self._is_loading = True
-                self._announce_tooltips_cb.setChecked(bool(value))
-                self._is_loading = False
-            elif path == "ui.accessibility.announce_containers":
-                self._is_loading = True
-                self._announce_containers_cb.setChecked(bool(value))
-                self._is_loading = False
-            elif path == "ui.accessibility.verbose_descriptions":
-                self._is_loading = True
-                self._verbose_desc_cb.setChecked(bool(value))
-                self._is_loading = False
-            elif path == "ui.accessibility.high_contrast_focus":
-                self._is_loading = True
-                self._high_contrast_focus_cb.setChecked(bool(value))
-                self._is_loading = False
-            elif path == "ui.accessibility.screen_reader_mode":
-                self._is_loading = True
-                self._screen_reader_mode_cb.setChecked(bool(value))
-                self._is_loading = False
             elif path == "ui.accessibility.show_focus_indicator":
                 self._is_loading = True
                 self._show_focus_indicator_cb.setChecked(bool(value))

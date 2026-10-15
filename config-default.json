@@ -86,12 +86,7 @@
       "mic_mute_toggle": false
     },
     "accessibility": {
-      "screen_reader_mode": false,
-      "show_focus_indicator": false,
-      "announce_tooltips": false,
-      "announce_containers": false,
-      "verbose_descriptions": false,
-      "high_contrast_focus": true
+      "show_focus_indicator": false
     }
   }
 }

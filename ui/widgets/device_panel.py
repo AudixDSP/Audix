@@ -268,8 +268,6 @@ class AudioDevicesCard(BaseSettingsCard):
             self._raw_gain.set_value(float(value))
         elif path in ("engine.output_gain", "engine.input_gain"):
             self._out_gain.set_value(float(value))
-        elif path == "ui.accessibility.announce_containers":
-            self.setAccessibleName("Audio Devices")
         elif path == "":
             try:
                 if "raw_input_gain" in value["engine"]:
@@ -459,8 +457,6 @@ class ControlsAndPresetsCard(BaseSettingsCard):
             self._sidetone_volume.set_value(float(value))
         elif path == "active_preset":
             self._populate_presets()
-        elif path == "ui.accessibility.announce_containers":
-            self.setAccessibleName("Presets & Routing")
         elif path == "":
             try:
                 self._mono_toggle.set_checked_no_signal(bool(value["engine"]["force_mono"]))
