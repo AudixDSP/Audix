@@ -67,9 +67,15 @@ def format_time(seconds: float) -> str:
 class PlaylistTable(QTableWidget):
     """Table widget supporting drag-and-drop file import and row reordering."""
 
-    def __init__(self, on_files_dropped_callback, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        on_files_dropped_callback,
+        on_move_track_callback=None,
+        parent: QWidget | None = None,
+    ) -> None:
         super().__init__(parent)
         self._on_files_dropped = on_files_dropped_callback
+        self._on_move_track = on_move_track_callback
         self.setAcceptDrops(True)
         self.setDragEnabled(True)
         self.setDragDropMode(QTableWidget.DragDropMode.DragDrop)
@@ -104,6 +110,19 @@ class PlaylistTable(QTableWidget):
                 self._on_files_dropped(paths)
                 event.acceptProposedAction()
                 return
+
+        if event.source() is self:
+            source_row = self.currentRow()
+            pos = event.position().toPoint() if hasattr(event, "position") else event.pos()
+            target_index = self.indexAt(pos)
+            target_row = target_index.row() if target_index.isValid() else self.rowCount() - 1
+
+            if source_row >= 0 and target_row >= 0 and source_row != target_row:
+                if self._on_move_track:
+                    self._on_move_track(source_row, target_row)
+            event.acceptProposedAction()
+            return
+
         super().dropEvent(event)
 
 
@@ -211,7 +230,7 @@ class MediaPlayerPanel(QWidget):
         main_layout.addLayout(tb_row)
 
         # ── 2. Middle Section: Playlist Table (Central Stretched Space) ───
-        self._table = PlaylistTable(self._on_files_dropped, self)
+        self._table = PlaylistTable(self._on_files_dropped, self._on_move_track, self)
         self._table.setColumnCount(4)
         self._table.setHorizontalHeaderLabels(["Status", "#", "Title", "Duration"])
         self._table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
@@ -538,6 +557,10 @@ class MediaPlayerPanel(QWidget):
         if 0 <= row < self._table.rowCount() - 1:
             self._controller.move_track(row, row + 1)
             self._table.setCurrentCell(row + 1, 2)
+
+    def _on_move_track(self, from_row: int, to_row: int) -> None:
+        self._controller.move_track(from_row, to_row)
+        self._table.setCurrentCell(to_row, 2)
 
     def _on_cell_double_clicked(self, row: int, column: int) -> None:
         self._controller.play(row)

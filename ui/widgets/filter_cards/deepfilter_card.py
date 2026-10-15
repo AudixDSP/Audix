@@ -98,7 +98,7 @@ class DeepFilterCard(BaseFilterCard):
             single_step=1.0,
         )
         self._beta_slider = self._add_slider(
-            "Post-Filter β",
+            "Post-Filter Beta",
             "post_filter_beta",
             min_val=0.0,
             max_val=0.05,

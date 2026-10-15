@@ -143,7 +143,8 @@ class ToggleSwitch(QAbstractButton):
 
         # High-contrast focus outline when keyboard-focused (if enabled)
         if self.hasFocus() and getattr(ToggleSwitch, "show_focus_indicator", False):
-            p.setPen(QPen(QColor("#58a6ff"), 2))
+            focus_col = getattr(ToggleSwitch, "focus_indicator_color", QColor("#58a6ff"))
+            p.setPen(QPen(focus_col, 2))
             p.setBrush(Qt.BrushStyle.NoBrush)
             p.drawRoundedRect(
                 QRectF(1, 1, self._TRACK_W - 2, self._TRACK_H - 2),

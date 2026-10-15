@@ -56,11 +56,20 @@ class NavItemDelegate(QStyledItemDelegate):
         is_hover = bool(option.state & QStyle.StateFlag.State_MouseOver)
         is_active = (self._sidebar is not None and index.row() == getattr(self._sidebar, "_active_row", 0))
 
+        # Dynamically resolve background colors based on current active theme
+        from ui.theme import _CURRENT_THEME, THEME_DARK
+        if _CURRENT_THEME == THEME_DARK:
+            selected_bg = self._selected_bg
+            hover_bg = self._hover_bg
+        else:
+            selected_bg = QColor("#ffebe9")
+            hover_bg = QColor("#f0f2f5")
+
         # Draw rounded background
         inner_rect = rect.adjusted(4.0, 2.0, -4.0, -2.0)
         if is_selected or is_active:
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QBrush(self._selected_bg))
+            painter.setBrush(QBrush(selected_bg))
             painter.drawRoundedRect(inner_rect, 6.0, 6.0)
 
         if is_active:
@@ -70,7 +79,7 @@ class NavItemDelegate(QStyledItemDelegate):
             painter.drawRoundedRect(pill_rect, 1.5, 1.5)
         elif is_hover:
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QBrush(self._hover_bg))
+            painter.setBrush(QBrush(hover_bg))
             painter.drawRoundedRect(inner_rect, 6.0, 6.0)
 
         # Draw icon & text using standard style

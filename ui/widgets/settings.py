@@ -575,7 +575,12 @@ class SettingsPanel(QWidget):
     def _on_host_api_changed(self) -> None:
         orig = str(self._bridge.get("device", "host_api_name"))
         selected = self._host_api_combo.currentText()
-        self._mark_dirty("device.host_api_name", selected, orig)
+        # If the selected item represents the original configured API (e.g. "Windows WASAPI" matches "WASAPI"),
+        # consider them equivalent to avoid false dirty state.
+        if selected.lower() == orig.lower() or orig.lower() in selected.lower():
+            self._mark_dirty("device.host_api_name", orig, orig)
+        else:
+            self._mark_dirty("device.host_api_name", selected, orig)
 
     def _on_failover_poll_changed(self, val: int) -> None:
         orig = int(self._bridge.get("device", "failover_poll_ms"))
