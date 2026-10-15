@@ -59,7 +59,7 @@ def main() -> None:
         window.raise_()
         window.activateWindow()
     else:
-        window.toggle_window_visibility()  # Ensure initial state is properly reflected
+        window.start_in_tray()
 
     sys.exit(app.exec())
 

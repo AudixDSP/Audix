@@ -236,8 +236,8 @@ class AudixMainWindow(QMainWindow):
         self._tray_manager.show()
 
         # Update initial mute state in tray
-        initial_gain = float(self._bridge.get("engine", "input_gain"))
-        self._tray_manager.update_mute_state(initial_gain == 0.0)
+        initial_muted = bool(self._bridge.get("engine", "mic_muted", default=False))
+        self._tray_manager.update_mute_state(initial_muted)
 
         # Global hotkey manager
         self._hotkey_manager = HotkeyManager(self)
@@ -299,26 +299,20 @@ class AudixMainWindow(QMainWindow):
             )
 
     # ── Mute / Unmute Logic ───────────────────────────────────────────
-
+ 
     def toggle_mic_mute(self) -> None:
-        """Toggle microphone gain between 0.0 (muted) and the prior active level."""
-        current_gain = float(self._bridge.get("engine", "input_gain"))
-        if current_gain > 0.0:
-            self._pre_mute_gain = current_gain
-            self._bridge.set("engine.input_gain", 0.0)
-            self._bridge.set("engine.output_gain", 0.0)
+        """Toggle microphone mute status via engine.mic_muted without mutating gain settings."""
+        current_muted = bool(self._bridge.get("engine", "mic_muted", default=False))
+        new_muted = not current_muted
+        self._bridge.set("engine.mic_muted", new_muted)
+        if new_muted:
             announce("Microphone Turned Off", self)
             if self._bridge.get("ui", "notifications", "mic_mute_toggle"):
                 self._tray_manager.show_message("Audix", "Microphone Muted")
         else:
-            restore_gain = getattr(self, "_pre_mute_gain", 1.0)
-            if restore_gain <= 0.0:
-                restore_gain = 1.0
-            self._bridge.set("engine.input_gain", restore_gain)
-            self._bridge.set("engine.output_gain", restore_gain)
             announce("Microphone Turned On", self)
             if self._bridge.get("ui", "notifications", "mic_mute_toggle"):
-                self._tray_manager.show_message("Audix", f"Microphone Unmuted ({restore_gain:.1f}x)")
+                self._tray_manager.show_message("Audix", "Microphone Unmuted")
 
     # ── Settings ──────────────────────────────────────────────────────
 
@@ -364,6 +358,8 @@ class AudixMainWindow(QMainWindow):
         if path == "":
             if self._engine is not None:
                 self._engine.reset_state()
+            if isinstance(value, dict) and "engine" in value and "mic_muted" in value["engine"]:
+                self._tray_manager.update_mute_state(bool(value["engine"]["mic_muted"]))
         elif path == "ui.theme":
             self._theme_mode = str(value)
             apply_theme(self, self._theme_mode, self._show_focus_indicator)
@@ -373,11 +369,8 @@ class AudixMainWindow(QMainWindow):
             apply_theme(self, self._theme_mode, self._show_focus_indicator)
         elif path == "ui.mute_hotkey":
             self._hotkey_manager.register_hotkey(str(value))
-        elif path == "engine.input_gain":
-            is_muted = (float(value) == 0.0)
-            self._tray_manager.update_mute_state(is_muted)
-            if not is_muted:
-                self._pre_mute_gain = float(value)
+        elif path == "engine.mic_muted":
+            self._tray_manager.update_mute_state(bool(value))
         elif path == "background_audio.volume":
             self._bg_audio.set_volume(float(value))
         elif path == "background_audio.monitor_volume":
@@ -407,6 +400,12 @@ class AudixMainWindow(QMainWindow):
             self.activateWindow()
             self.raise_()
             self._tray_manager.update_window_state(True)
+
+    def start_in_tray(self) -> None:
+        """Initialize the application in background/tray mode without opening the main window."""
+        self.hide()
+        if self._tray_manager is not None:
+            self._tray_manager.update_window_state(False)
 
     def showEvent(self, event: QShowEvent) -> None:  # noqa: N802
         super().showEvent(event)

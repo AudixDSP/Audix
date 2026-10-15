@@ -53,6 +53,7 @@
   },
   "engine": {
     "force_mono": false,
+    "mic_muted": false,
     "raw_input_gain": 1.0,
     "raw_input_gain_step": 0.01,
     "raw_input_gain_min": 0.0,

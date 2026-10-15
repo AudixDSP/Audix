@@ -201,6 +201,31 @@ class TestInputGain(unittest.TestCase):
         self.assertAlmostEqual(buffer[-1], 3.0, places=4)
         self.assertEqual(self.engine.last_raw_input_gain, 3.0)
 
+    def test_adjust_output_gain(self):
+        self.engine.adjust_output_gain(0.5)
+        self.assertEqual(self.engine.output_gain, 1.5)
+        self.assertEqual(self.config.get("engine", "output_gain"), 1.5)
+        # input_gain must remain unchanged
+        self.assertEqual(self.engine.input_gain, 1.0)
+
+    def test_mic_muted_silences_input_without_modifying_gain_values(self):
+        self.engine.input_gain = 1.5
+        self.engine.last_input_gain = 1.5
+        self.config.set("engine.mic_muted", True)
+        self.assertTrue(self.engine.mic_muted)
+        self.assertEqual(self.engine.input_gain, 1.5)
+
+        buffer = np.ones(480, dtype=np.float32)
+        self.engine._apply_input_gain(buffer, mono=True)
+        # Muted state should ramp to 0.0
+        self.assertEqual(self.engine.last_input_gain, 0.0)
+
+        buffer2 = np.ones(480, dtype=np.float32)
+        self.engine._apply_input_gain(buffer2, mono=True)
+        np.testing.assert_allclose(buffer2, 0.0, rtol=1e-5)
+        # input_gain setting is preserved
+        self.assertEqual(self.engine.input_gain, 1.5)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -231,14 +231,13 @@ class AudioDevicesCard(BaseSettingsCard):
 
     def _on_output_gain_changed(self, v: float) -> None:
         self._bridge.set("engine.output_gain", v)
-        self._bridge.set("engine.input_gain", v)
 
     def _on_config_changed(self, path: str, value: Any) -> None:
         if path == "device.host_api_name":
             self.refresh_devices()
         elif path == "engine.raw_input_gain":
             self._raw_gain.set_value(float(value))
-        elif path in ("engine.output_gain", "engine.input_gain"):
+        elif path == "engine.output_gain":
             self._out_gain.set_value(float(value))
         elif path == "":
             try:
@@ -246,8 +245,6 @@ class AudioDevicesCard(BaseSettingsCard):
                     self._raw_gain.set_value(float(value["engine"]["raw_input_gain"]))
                 if "output_gain" in value["engine"]:
                     self._out_gain.set_value(float(value["engine"]["output_gain"]))
-                elif "input_gain" in value["engine"]:
-                    self._out_gain.set_value(float(value["engine"]["input_gain"]))
             except (KeyError, TypeError):
                 pass
 

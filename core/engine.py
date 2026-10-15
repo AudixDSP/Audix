@@ -41,7 +41,8 @@ class AudioEngine:
         self._clip_max = config.get("audio", "output_clip_max")
         self.raw_input_gain = self.last_raw_input_gain = float(config.get("engine", "raw_input_gain", default=1.0))
         self.input_gain = self.last_input_gain = float(config.get("engine", "input_gain", default=1.0))
-        self.output_gain = self.input_gain
+        self.output_gain = float(config.get("engine", "output_gain", default=1.0))
+        self.mic_muted = bool(config.get("engine", "mic_muted", default=False))
         self.force_mono = config.get("engine", "force_mono")
         # Pre-allocated ramp scratch space for canonical Tier-2 frames.
         self._frame_ramp_positions = np.arange(self._frame_samples, dtype=np.float32)
@@ -146,7 +147,8 @@ class AudioEngine:
             if isinstance(value, dict) and "engine" in value:
                 self.raw_input_gain = float(value["engine"].get("raw_input_gain", self.raw_input_gain))
                 self.input_gain = float(value["engine"].get("input_gain", self.input_gain))
-                self.output_gain = float(value["engine"].get("output_gain", self.input_gain))
+                self.output_gain = float(value["engine"].get("output_gain", self.output_gain))
+                self.mic_muted = bool(value["engine"].get("mic_muted", self.mic_muted))
                 previous_force_mono = self.force_mono
                 self.force_mono = value["engine"].get("force_mono", self.force_mono)
                 if self.force_mono != previous_force_mono:
@@ -178,9 +180,12 @@ class AudioEngine:
                 pipeline.configure(path, value)
             self.reset_state()
             return
-        if path in ("engine.input_gain", "engine.output_gain"):
+        if path == "engine.input_gain":
             self.input_gain = float(value)
+        elif path == "engine.output_gain":
             self.output_gain = float(value)
+        elif path == "engine.mic_muted":
+            self.mic_muted = bool(value)
         elif path == "engine.raw_input_gain":
             self.raw_input_gain = float(value)
         elif path == "engine.force_mono":
@@ -341,7 +346,7 @@ class AudioEngine:
             frame *= gain
 
     def _apply_input_gain(self, processed: np.ndarray, mono: bool) -> None:
-        gain = self.input_gain
+        gain = 0.0 if self.mic_muted else self.input_gain
         if self.last_input_gain != gain:
             if self._frame_samples > 1:
                 ramp = self._input_gain_ramp
@@ -564,12 +569,14 @@ class AudioEngine:
             self._config.get("engine", "input_gain_max", default=2.0),
             max(self._config.get("engine", "input_gain_min", default=0.0), self.input_gain + delta),
         )
-        self.output_gain = self.input_gain
         self._config.set("engine.input_gain", self.input_gain)
-        self._config.set("engine.output_gain", self.output_gain)
 
     def adjust_output_gain(self, delta: float) -> None:
-        self.adjust_input_gain(delta)
+        self.output_gain = min(
+            self._config.get("engine", "output_gain_max", default=2.0),
+            max(self._config.get("engine", "output_gain_min", default=0.0), self.output_gain + delta),
+        )
+        self._config.set("engine.output_gain", self.output_gain)
 
     def load_background_audio(self, path: str) -> None:
         """Queue a background-music file for asynchronous decode and
