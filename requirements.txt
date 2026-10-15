@@ -1,5 +1,4 @@
 cffi==2.1.1
-keyboard==0.13.5
 llvmlite==0.49.0
 numba==0.67.0
 numpy==2.5.1
