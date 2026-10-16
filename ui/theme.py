@@ -398,7 +398,23 @@ QToolButton#ChevronButton:hover {
 
 /* ── Playlist & Tables ────────────────────────────────────────────────── */
 
-QTableWidget {
+QTableWidget,
+#PlaylistScrollArea {
+    background-color: #161b22;
+    color: #e6edf3;
+    border: 1px solid #30363d;
+    border-top: none;
+    border-top-left-radius: 0px;
+    border-top-right-radius: 0px;
+    border-bottom-left-radius: 8px;
+    border-bottom-right-radius: 8px;
+    gridline-color: transparent;
+    selection-background-color: #1c2333;
+    selection-color: #e94560;
+    outline: none;
+}
+
+#PlaylistTable {
     background-color: #161b22;
     color: #e6edf3;
     border: 1px solid #30363d;
@@ -409,19 +425,103 @@ QTableWidget {
     outline: none;
 }
 
-QTableWidget::item {
+#PlaylistContainer {
+    background-color: #161b22;
+}
+
+#PlaylistEmptyLabel {
+    color: #8b949e;
+    font-size: 13px;
+    font-style: italic;
+    padding: 16px;
+}
+
+#PlaylistHeader {
+    background-color: #131921;
+    border: 1px solid #30363d;
+    border-bottom: 1px solid #30363d;
+    border-top-left-radius: 8px;
+    border-top-right-radius: 8px;
+}
+
+#PlaylistHeaderLabel {
+    color: #8b949e;
+    font-weight: 700;
+    font-size: 11px;
+}
+
+QTableWidget::item,
+#PlaylistTable::item {
     padding: 6px 8px;
     border-bottom: 1px solid #21262d;
 }
 
-QTableWidget::item:selected {
+QTableWidget::item:selected,
+#PlaylistTable::item:selected {
     background-color: #1c2333;
     color: #e94560;
     font-weight: 600;
 }
 
-QTableWidget::item:hover:!selected {
+QTableWidget::item:hover:!selected,
+#PlaylistTable::item:hover:!selected {
     background-color: #21262d;
+}
+
+#PlaylistItemCard {
+    background-color: transparent;
+    border-bottom: 1px solid #21262d;
+}
+
+#PlaylistItemCard[active="true"] {
+    background-color: #1c2333;
+}
+
+QPushButton#PlaylistTrackButton {
+    background-color: transparent;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    text-align: left;
+    padding: 0px;
+}
+
+QPushButton#PlaylistTrackButton:hover {
+    background-color: #21262d;
+}
+
+QPushButton#PlaylistTrackButton:focus {
+    background-color: #1c2333;
+    border: 1px solid #58a6ff;
+}
+
+#PlaylistItemCard QLabel#PlaylistTitleLabel {
+    color: #e6edf3;
+    font-weight: 500;
+}
+
+#PlaylistItemCard QLabel#PlaylistNumLabel,
+#PlaylistItemCard QLabel#PlaylistDurLabel {
+    color: #8b949e;
+}
+
+QPushButton#PlaylistRowButton {
+    background-color: transparent;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    padding: 2px;
+}
+
+QPushButton#PlaylistRowButton:hover {
+    background-color: #21262d;
+    border: 1px solid #30363d;
+}
+
+QPushButton#PlaylistRowButton:pressed {
+    background-color: #1c2333;
+}
+
+QPushButton#PlaylistRowButton:focus {
+    border: 1px solid #58a6ff;
 }
 
 QHeaderView::section {
@@ -1221,7 +1321,23 @@ QToolButton#ChevronButton:hover {
 
 /* ── Playlist & Tables ────────────────────────────────────────────────── */
 
-QTableWidget {
+QTableWidget,
+#PlaylistScrollArea {
+    background-color: #ffffff;
+    color: #1f2328;
+    border: 1px solid #d0d7de;
+    border-top: none;
+    border-top-left-radius: 0px;
+    border-top-right-radius: 0px;
+    border-bottom-left-radius: 8px;
+    border-bottom-right-radius: 8px;
+    gridline-color: transparent;
+    selection-background-color: #ffebe9;
+    selection-color: #e94560;
+    outline: none;
+}
+
+#PlaylistTable {
     background-color: #ffffff;
     color: #1f2328;
     border: 1px solid #d0d7de;
@@ -1232,19 +1348,103 @@ QTableWidget {
     outline: none;
 }
 
-QTableWidget::item {
+#PlaylistContainer {
+    background-color: #ffffff;
+}
+
+#PlaylistEmptyLabel {
+    color: #656d76;
+    font-size: 13px;
+    font-style: italic;
+    padding: 16px;
+}
+
+#PlaylistHeader {
+    background-color: #f0f2f5;
+    border: 1px solid #d0d7de;
+    border-bottom: 1px solid #d0d7de;
+    border-top-left-radius: 8px;
+    border-top-right-radius: 8px;
+}
+
+#PlaylistHeaderLabel {
+    color: #656d76;
+    font-weight: 700;
+    font-size: 11px;
+}
+
+QTableWidget::item,
+#PlaylistTable::item {
     padding: 6px 8px;
     border-bottom: 1px solid #f0f2f5;
 }
 
-QTableWidget::item:selected {
+QTableWidget::item:selected,
+#PlaylistTable::item:selected {
     background-color: #ffebe9;
     color: #e94560;
     font-weight: 600;
 }
 
-QTableWidget::item:hover:!selected {
+QTableWidget::item:hover:!selected,
+#PlaylistTable::item:hover:!selected {
     background-color: #f6f8fa;
+}
+
+#PlaylistItemCard {
+    background-color: transparent;
+    border-bottom: 1px solid #f0f2f5;
+}
+
+#PlaylistItemCard[active="true"] {
+    background-color: #ffebe9;
+}
+
+QPushButton#PlaylistTrackButton {
+    background-color: transparent;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    text-align: left;
+    padding: 0px;
+}
+
+QPushButton#PlaylistTrackButton:hover {
+    background-color: #f6f8fa;
+}
+
+QPushButton#PlaylistTrackButton:focus {
+    background-color: #ffebe9;
+    border: 1px solid #0969da;
+}
+
+#PlaylistItemCard QLabel#PlaylistTitleLabel {
+    color: #1f2328;
+    font-weight: 500;
+}
+
+#PlaylistItemCard QLabel#PlaylistNumLabel,
+#PlaylistItemCard QLabel#PlaylistDurLabel {
+    color: #656d76;
+}
+
+QPushButton#PlaylistRowButton {
+    background-color: transparent;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    padding: 2px;
+}
+
+QPushButton#PlaylistRowButton:hover {
+    background-color: #f6f8fa;
+    border: 1px solid #d0d7de;
+}
+
+QPushButton#PlaylistRowButton:pressed {
+    background-color: #ffebe9;
+}
+
+QPushButton#PlaylistRowButton:focus {
+    border: 1px solid #0969da;
 }
 
 QHeaderView::section {

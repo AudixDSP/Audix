@@ -5,26 +5,37 @@ from pathlib import Path
 from typing import Any
 
 import qtawesome as qta
-from PyQt6.QtCore import QObject, QPoint, QSize, Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import QCursor, QDragEnterEvent, QDropEvent, QIcon
+from PyQt6.QtCore import QObject, QPoint, QRect, QSize, Qt, QTimer, pyqtSignal
+from PyQt6.QtGui import (
+    QColor,
+    QCursor,
+    QDragEnterEvent,
+    QDragMoveEvent,
+    QDropEvent,
+    QFocusEvent,
+    QIcon,
+    QKeyEvent,
+    QMouseEvent,
+    QPaintEvent,
+    QPainter,
+)
 from PyQt6.QtWidgets import (
     QFileDialog,
     QFrame,
     QHBoxLayout,
-    QHeaderView,
     QLabel,
+    QListWidget,
+    QListWidgetItem,
     QPushButton,
     QScrollArea,
     QSizePolicy,
-    QSlider,
-    QTableWidget,
-    QTableWidgetItem,
+    QStyle,
     QVBoxLayout,
     QWidget,
 )
 
-from core.background_audio import BackgroundAudioController, RepeatMode
-from ui.accessibility import block_wheel_scroll
+from core.background_audio import BackgroundAudioController, PlaylistItem, RepeatMode
+from ui.accessibility import FocusContainerMixin, announce, block_wheel_scroll
 from ui.config_bridge import ConfigBridge
 from ui.theme import get_icon, get_theme_color
 from ui.widgets.param_slider import ParamSlider
@@ -64,28 +75,80 @@ def format_time(seconds: float) -> str:
     return f"{mins:02d}:{secs:02d}"
 
 
-class PlaylistTable(QTableWidget):
-    """Table widget supporting drag-and-drop file import and row reordering."""
+class PlaylistTable(QListWidget):
+    """Accessible playlist widget supporting drag-and-drop import and standard screen reader navigation."""
 
     def __init__(
         self,
         on_files_dropped_callback,
         on_move_track_callback=None,
+        on_play_toggle_callback=None,
+        on_delete_track_callback=None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self._on_files_dropped = on_files_dropped_callback
         self._on_move_track = on_move_track_callback
+        self._on_play_toggle = on_play_toggle_callback
+        self._on_delete_track = on_delete_track_callback
+
         self.setAcceptDrops(True)
         self.setDragEnabled(True)
-        self.setDragDropMode(QTableWidget.DragDropMode.DragDrop)
+        self.setDragDropMode(QListWidget.DragDropMode.DragDrop)
         self.setDefaultDropAction(Qt.DropAction.MoveAction)
-        self.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
-        self.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
-        self.setShowGrid(False)
+        self.setSelectionMode(QListWidget.SelectionMode.SingleSelection)
         self.setObjectName("PlaylistTable")
-        self.setAlternatingRowColors(False)
-        self.verticalHeader().setVisible(False)
+        self.setVerticalScrollMode(QListWidget.ScrollMode.ScrollPerPixel)
+        self.setAccessibleName("Playlist")
+
+    def rowCount(self) -> int:  # noqa: N802
+        return self.count()
+
+    def setRowCount(self, count: int) -> None:  # noqa: N802
+        pass
+
+    def setCurrentCell(self, row: int, col: int = 0) -> None:  # noqa: N802
+        if 0 <= row < self.count():
+            self.setCurrentRow(row)
+
+    def item(self, row: int, col: int | None = None) -> QListWidgetItem | None:  # noqa: N802
+        return super().item(row)
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802
+        key = event.key()
+        modifiers = event.modifiers()
+
+        # Enter / Space -> Toggle Play / Pause on selected track
+        if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
+            row = self.currentRow()
+            if row >= 0 and self._on_play_toggle:
+                self._on_play_toggle(row)
+                event.accept()
+                return
+
+        # Delete -> Remove track
+        elif key == Qt.Key.Key_Delete:
+            row = self.currentRow()
+            if row >= 0 and self._on_delete_track:
+                self._on_delete_track(row)
+                event.accept()
+                return
+
+        # Tab -> Exit list cleanly to next control
+        elif key == Qt.Key.Key_Tab and not bool(modifiers & Qt.KeyboardModifier.ShiftModifier):
+            self.focusNextChild()
+            event.accept()
+            return
+
+        # Shift+Tab or Backtab -> Exit list cleanly to previous control
+        elif key == Qt.Key.Key_Backtab or (
+            key == Qt.Key.Key_Tab and bool(modifiers & Qt.KeyboardModifier.ShiftModifier)
+        ):
+            self.focusPreviousChild()
+            event.accept()
+            return
+
+        super().keyPressEvent(event)
 
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:  # noqa: N802
         if event.mimeData().hasUrls():
@@ -93,7 +156,7 @@ class PlaylistTable(QTableWidget):
         else:
             super().dragEnterEvent(event)
 
-    def dragMoveEvent(self, event) -> None:  # noqa: N802
+    def dragMoveEvent(self, event: QDragMoveEvent) -> None:  # noqa: N802
         if event.mimeData().hasUrls():
             event.acceptProposedAction()
         else:
@@ -106,7 +169,7 @@ class PlaylistTable(QTableWidget):
                 p = Path(url.toLocalFile())
                 if p.suffix.lower() in (".wav", ".mp3", ".flac", ".ogg", ".aiff", ".aif", ".m4a", ".aac"):
                     paths.append(str(p))
-            if paths:
+            if paths and self._on_files_dropped:
                 self._on_files_dropped(paths)
                 event.acceptProposedAction()
                 return
@@ -114,8 +177,8 @@ class PlaylistTable(QTableWidget):
         if event.source() is self:
             source_row = self.currentRow()
             pos = event.position().toPoint() if hasattr(event, "position") else event.pos()
-            target_index = self.indexAt(pos)
-            target_row = target_index.row() if target_index.isValid() else self.rowCount() - 1
+            target_item = self.itemAt(pos)
+            target_row = self.row(target_item) if target_item is not None else self.count() - 1
 
             if source_row >= 0 and target_row >= 0 and source_row != target_row:
                 if self._on_move_track:
@@ -126,7 +189,177 @@ class PlaylistTable(QTableWidget):
         super().dropEvent(event)
 
 
-class MediaPlayerPanel(QWidget):
+class PlaybackSeekSlider(QWidget):
+    """Custom progress seek slider that speaks only the current playback time when changed."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("ProgressSlider")
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setAccessibleName("Playback Position")
+        self.setAccessibleDescription("")
+        self.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.setFixedHeight(24)
+        block_wheel_scroll(self)
+
+        self._seek_callback = None
+        self._get_time_callback = None
+        self._is_scrubbing = False
+        self._pos: float = 0.0
+        self._dur: float = 0.0
+
+    def set_callbacks(self, seek_cb, get_time_cb) -> None:
+        self._seek_callback = seek_cb
+        self._get_time_callback = get_time_cb
+
+    def is_scrubbing(self) -> bool:
+        return self._is_scrubbing
+
+    def update_position(self, pos: float, dur: float, force: bool = False) -> None:
+        """Update slider visual position on timer tick without triggering screen reader speech."""
+        if self._is_scrubbing and not force:
+            return
+        self._pos = pos
+        self._dur = dur
+        self.update()
+
+    def focusInEvent(self, event: QFocusEvent) -> None:  # noqa: N802
+        super().focusInEvent(event)
+        if self._get_time_callback:
+            pos, dur = self._get_time_callback()
+            if dur > 0.0:
+                announce(f"{format_time(pos)} of {format_time(dur)}", self)
+            else:
+                announce(format_time(pos), self)
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802
+        key = event.key()
+        modifiers = event.modifiers()
+
+        if key in (
+            Qt.Key.Key_Left,
+            Qt.Key.Key_Right,
+            Qt.Key.Key_PageUp,
+            Qt.Key.Key_PageDown,
+            Qt.Key.Key_Home,
+            Qt.Key.Key_End,
+        ):
+            if self._get_time_callback and self._seek_callback:
+                pos, dur = self._get_time_callback()
+                if dur > 0.0:
+                    if key == Qt.Key.Key_Home:
+                        new_pos = 0.0
+                    elif key == Qt.Key.Key_End:
+                        new_pos = dur
+                    else:
+                        if bool(modifiers & Qt.KeyboardModifier.ShiftModifier):
+                            step = 1.0
+                        elif key in (Qt.Key.Key_PageUp, Qt.Key.Key_PageDown) or bool(
+                            modifiers & Qt.KeyboardModifier.ControlModifier
+                        ):
+                            step = 20.0
+                        else:
+                            step = 5.0
+
+                        if key in (Qt.Key.Key_Left, Qt.Key.Key_PageDown):
+                            new_pos = max(0.0, pos - step)
+                        else:
+                            new_pos = min(dur, pos + step)
+
+                    self._seek_callback(new_pos)
+                    self.update_position(new_pos, dur, force=True)
+                    # ONLY speak the current time, no extra labels or duration
+                    announce(format_time(new_pos), self)
+                    event.accept()
+                    return
+
+        super().keyPressEvent(event)
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._is_scrubbing = True
+            pos_x = event.position().x() if hasattr(event, "position") else event.x()
+            self._seek_from_pixel(pos_x)
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+        if self._is_scrubbing:
+            pos_x = event.position().x() if hasattr(event, "position") else event.x()
+            self._seek_from_pixel(pos_x)
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._is_scrubbing = False
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def _seek_from_pixel(self, x: float) -> None:
+        w = self.rect().width()
+        if w > 0 and self._dur > 0.0 and self._seek_callback:
+            ratio = max(0.0, min(1.0, x / float(w)))
+            target_sec = ratio * self._dur
+            self._seek_callback(target_sec)
+            self.update_position(target_sec, self._dur, force=True)
+            announce(format_time(target_sec), self)
+
+    def paintEvent(self, event: QPaintEvent) -> None:  # noqa: N802
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        rect = self.rect()
+        w = rect.width()
+        h = rect.height()
+
+        groove_h = 6
+        groove_y = (h - groove_h) // 2
+
+        groove_color = QColor(get_theme_color("slider_groove") or "#30363d")
+        fill_color = QColor(get_theme_color("accent") or "#e94560")
+        thumb_color = QColor("#ffffff")
+
+        # 1. Background Groove
+        groove_rect = QRect(0, groove_y, w, groove_h)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(groove_color)
+        painter.drawRoundedRect(groove_rect, 3, 3)
+
+        # 2. Filled Progress Bar
+        ratio = max(0.0, min(1.0, (self._pos / self._dur))) if self._dur > 0.0 else 0.0
+        fill_w = int(ratio * w)
+        if fill_w > 0:
+            fill_rect = QRect(0, groove_y, fill_w, groove_h)
+            painter.setBrush(fill_color)
+            painter.drawRoundedRect(fill_rect, 3, 3)
+
+        # 3. Thumb Handle
+        thumb_radius = 7
+        thumb_x = max(thumb_radius, min(w - thumb_radius, int(ratio * w)))
+        thumb_y = h // 2
+
+        # Outer ring
+        painter.setBrush(fill_color)
+        painter.drawEllipse(QPoint(thumb_x, thumb_y), thumb_radius, thumb_radius)
+
+        # Inner core
+        painter.setBrush(thumb_color)
+        painter.drawEllipse(QPoint(thumb_x, thumb_y), thumb_radius - 2, thumb_radius - 2)
+
+        # 4. Keyboard focus indicator
+        if self.hasFocus():
+            painter.setPen(QColor(get_theme_color("accent") or "#e94560"))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRoundedRect(rect.adjusted(1, 1, -1, -1), 4, 4)
+
+        painter.end()
+
+
+class MediaPlayerPanel(QWidget, FocusContainerMixin):
     """Full-featured Media Player and Playlist view."""
 
     def __init__(
@@ -138,7 +371,6 @@ class MediaPlayerPanel(QWidget):
         super().__init__(parent)
         self._bridge = bridge
         self._controller = controller
-        self._is_seeking = False
 
         self._setup_ui()
 
@@ -197,7 +429,7 @@ class MediaPlayerPanel(QWidget):
         self._remove_btn.setObjectName("SettingsButton")
         self._remove_btn.setIcon(get_icon("fa5s.trash-alt"))
         self._remove_btn.setIconSize(QSize(13, 13))
-        self._remove_btn.setAccessibleName("Remove")
+        self._remove_btn.setAccessibleName("Remove Track")
         self._remove_btn.clicked.connect(self._on_remove_selected)
         tb_row.addWidget(self._remove_btn)
 
@@ -224,24 +456,22 @@ class MediaPlayerPanel(QWidget):
         self._clear_btn.setIcon(get_icon("fa5s.times"))
         self._clear_btn.setIconSize(QSize(13, 13))
         self._clear_btn.setAccessibleName("Clear Playlist")
-        self._clear_btn.clicked.connect(self._controller.clear_playlist)
+        self._clear_btn.clicked.connect(self._on_clear_playlist)
         tb_row.addWidget(self._clear_btn)
 
         main_layout.addLayout(tb_row)
 
-        # ── 2. Middle Section: Playlist Table (Central Stretched Space) ───
-        self._table = PlaylistTable(self._on_files_dropped, self._on_move_track, self)
-        self._table.setColumnCount(4)
-        self._table.setHorizontalHeaderLabels(["Status", "#", "Title", "Duration"])
-        self._table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
-        self._table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Fixed)
-        self._table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
-        self._table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Fixed)
-        self._table.setColumnWidth(0, 50)
-        self._table.setColumnWidth(1, 40)
-        self._table.setColumnWidth(3, 80)
-        self._table.setAccessibleName("Playlist")
-        self._table.cellDoubleClicked.connect(self._on_cell_double_clicked)
+        # ── 2. Middle Section: Playlist List Widget ───────────────────────
+        self._table = PlaylistTable(
+            self._on_files_dropped,
+            self._on_move_track,
+            self._on_track_toggle_play,
+            self._on_remove_selected,
+            self,
+        )
+        self._table.itemDoubleClicked.connect(
+            lambda item: self._on_track_toggle_play(self._table.row(item))
+        )
         main_layout.addWidget(self._table, stretch=1)
 
         # ── 3. Bottom Section: Pinned Playback Controls & Transport Card ─
@@ -279,15 +509,11 @@ class MediaPlayerPanel(QWidget):
         self._time_elapsed_lbl.setObjectName("TimeLabel")
         seek_row.addWidget(self._time_elapsed_lbl)
 
-        self._seek_slider = QSlider(Qt.Orientation.Horizontal)
-        self._seek_slider.setObjectName("ProgressSlider")
-        self._seek_slider.setRange(0, 1000)
-        self._seek_slider.setValue(0)
-        self._seek_slider.setAccessibleName("Playback Position")
-        self._seek_slider.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        block_wheel_scroll(self._seek_slider)
-        self._seek_slider.sliderPressed.connect(self._on_seek_pressed)
-        self._seek_slider.sliderReleased.connect(self._on_seek_released)
+        self._seek_slider = PlaybackSeekSlider(self)
+        self._seek_slider.set_callbacks(
+            self._controller.seek,
+            self._get_playback_time,
+        )
         seek_row.addWidget(self._seek_slider, stretch=1)
 
         self._time_total_lbl = QLabel("00:00")
@@ -429,7 +655,6 @@ class MediaPlayerPanel(QWidget):
         audio_routing_layout.addLayout(mon_col)
 
         controls_row.addLayout(audio_routing_layout)
-
         card_layout.addLayout(controls_row)
 
         # Divider line
@@ -492,10 +717,42 @@ class MediaPlayerPanel(QWidget):
         duck_row.addWidget(self._duck_attenuation_slider, stretch=1)
 
         card_layout.addLayout(duck_row)
-
         main_layout.addWidget(self._now_playing_card)
 
+        self.set_focus_root_layout(main_layout)
+        self._sync_panel_tab_order()
+
+    def _sync_panel_tab_order(self) -> None:
+        """Chain Tab order across all controls with standard playlist navigation."""
+        tab_chain: list[QWidget] = [
+            self._add_files_btn,
+            self._remove_btn,
+            self._move_up_btn,
+            self._move_down_btn,
+            self._clear_btn,
+            self._table,
+            self._seek_slider,
+            self._repeat_btn,
+            self._shuffle_btn,
+            self._prev_btn,
+            self._play_btn,
+            self._next_btn,
+            self._vol_slider.slider_widget,
+            self._monitor_toggle,
+            self._monitor_vol_slider.slider_widget,
+            self._duck_toggle,
+            self._duck_threshold_slider.slider_widget,
+            self._duck_attenuation_slider.slider_widget,
+        ]
+
+        for i in range(len(tab_chain) - 1):
+            QWidget.setTabOrder(tab_chain[i], tab_chain[i + 1])
+
     # -- Playback & Transport Callbacks -------------------------------------
+
+    def _get_playback_time(self) -> tuple[float, float]:
+        status = self._controller.get_playback_status()
+        return (status["position_seconds"], status["duration_seconds"])
 
     def _on_play_clicked(self) -> None:
         self._controller.toggle_play_pause()
@@ -505,12 +762,15 @@ class MediaPlayerPanel(QWidget):
         if mode == RepeatMode.OFF:
             new_mode = RepeatMode.ALL
             self._repeat_btn.setText(" All")
+            announce("Repeat All", self)
         elif mode == RepeatMode.ALL:
             new_mode = RepeatMode.ONE
             self._repeat_btn.setText(" One")
+            announce("Repeat One", self)
         else:
             new_mode = RepeatMode.OFF
             self._repeat_btn.setText(" Off")
+            announce("Repeat Off", self)
         self._controller.set_repeat_mode(new_mode)
 
     def _on_toggle_shuffle(self) -> None:
@@ -518,18 +778,10 @@ class MediaPlayerPanel(QWidget):
         self._controller.set_shuffle(new_shuffle)
         if new_shuffle:
             self._shuffle_btn.setText(" On")
+            announce("Shuffle On", self)
         else:
             self._shuffle_btn.setText(" Off")
-
-    def _on_seek_pressed(self) -> None:
-        self._is_seeking = True
-
-    def _on_seek_released(self) -> None:
-        if self._controller.current_track:
-            fraction = self._seek_slider.value() / 1000.0
-            target_sec = fraction * self._controller.current_track.duration_seconds
-            self._controller.seek(target_sec)
-        self._is_seeking = False
+            announce("Shuffle Off", self)
 
     # -- Playlist Actions ---------------------------------------------------
 
@@ -542,34 +794,57 @@ class MediaPlayerPanel(QWidget):
         )
         for f in files:
             self._controller.enqueue_file(Path(f))
+        if files:
+            announce(f"Added {len(files)} file{'s' if len(files) != 1 else ''} to playlist", self)
 
     def _on_files_dropped(self, paths: list[str]) -> None:
         for p in paths:
             self._controller.enqueue_file(p, play_when_ready=False)
+        if paths:
+            announce(f"Added {len(paths)} file{'s' if len(paths) != 1 else ''} to playlist", self)
 
     def _on_remove_selected(self) -> None:
         row = self._table.currentRow()
         if row >= 0:
+            self._on_remove_idx(row)
+
+    def _on_remove_idx(self, row: int) -> None:
+        if 0 <= row < self._table.count():
             self._controller.remove_track(row)
+            announce("Removed track from playlist", self)
+            next_idx = min(row, self._table.count() - 2)
+            if next_idx >= 0:
+                self._table.focus_track(next_idx)
+
+    def _on_move_up_idx(self, row: int) -> None:
+        if row > 0:
+            self._controller.move_track(row, row - 1)
+            self._table.setCurrentRow(row - 1)
+            announce(f"Moved track up to position {row}", self)
+
+    def _on_move_down_idx(self, row: int) -> None:
+        if 0 <= row < self._table.count() - 1:
+            self._controller.move_track(row, row + 1)
+            self._table.setCurrentRow(row + 1)
+            announce(f"Moved track down to position {row + 2}", self)
+
+    def _on_clear_playlist(self) -> None:
+        self._controller.clear_playlist()
+        announce("Playlist cleared", self)
 
     def _on_move_up(self) -> None:
         row = self._table.currentRow()
         if row > 0:
-            self._controller.move_track(row, row - 1)
-            self._table.setCurrentCell(row - 1, 2)
+            self._on_move_up_idx(row)
 
     def _on_move_down(self) -> None:
         row = self._table.currentRow()
-        if 0 <= row < self._table.rowCount() - 1:
-            self._controller.move_track(row, row + 1)
-            self._table.setCurrentCell(row + 1, 2)
+        if 0 <= row < self._table.count() - 1:
+            self._on_move_down_idx(row)
 
     def _on_move_track(self, from_row: int, to_row: int) -> None:
         self._controller.move_track(from_row, to_row)
-        self._table.setCurrentCell(to_row, 2)
-
-    def _on_cell_double_clicked(self, row: int, column: int) -> None:
-        self._controller.play(row)
+        self._table.setCurrentRow(to_row)
 
     # -- UI Refresh & Timer Tick --------------------------------------------
 
@@ -599,68 +874,102 @@ class MediaPlayerPanel(QWidget):
         dur = status["duration_seconds"]
         self._time_elapsed_lbl.setText(format_time(pos))
         self._time_total_lbl.setText(format_time(dur))
+        self._seek_slider.update_position(pos, dur)
 
-        if not self._is_seeking and dur > 0.0:
-            slider_val = int((pos / dur) * 1000)
-            self._seek_slider.setValue(slider_val)
-        elif dur <= 0.0:
-            self._seek_slider.setValue(0)
+        # Update active row item status in table
+        for r in range(self._table.count()):
+            item = self._table.item(r)
+            if not item:
+                continue
+            orig_title = item.data(Qt.ItemDataRole.UserRole)
+            orig_dur = item.data(Qt.ItemDataRole.UserRole + 1)
+            if orig_title is None:
+                continue
 
-        # Update active row status in table
-        for r in range(self._table.rowCount()):
-            status_item = self._table.item(r, 0)
-            if status_item is not None:
-                if r == curr_idx and status["is_playing"]:
-                    status_item.setIcon(qta.icon("fa5s.play", color="#2ea043"))
-                    status_item.setText("")
-                elif r == curr_idx and status["is_paused"]:
-                    status_item.setIcon(qta.icon("fa5s.pause", color=get_theme_color("text_secondary")))
-                    status_item.setText("")
+            dur_str = format_time(orig_dur) if orig_dur else "--:--"
+            is_active = (r == curr_idx)
+            if is_active:
+                if status["is_playing"] and not status["is_paused"]:
+                    prefix = "[Playing] "
+                    icon = qta.icon("fa5s.volume-up", color="#e94560")
+                elif status["is_paused"]:
+                    prefix = "[Paused] "
+                    icon = qta.icon("fa5s.pause", color="#e94560")
                 else:
-                    status_item.setIcon(QIcon())
-                    status_item.setText("")
+                    prefix = ""
+                    icon = qta.icon("fa5s.music", color="#8b949e")
+            else:
+                prefix = ""
+                icon = qta.icon("fa5s.music", color="#8b949e")
+
+            new_text = f"{prefix}{r + 1}. {orig_title}  ({dur_str})"
+            if item.text() != new_text:
+                item.setText(new_text)
+                item.setIcon(icon)
 
     def _on_playlist_changed(self) -> None:
         self._refresh_playlist_table()
 
     def _on_track_changed(self, index: int) -> None:
-        if 0 <= index < self._table.rowCount():
-            self._table.setCurrentCell(index, 2)
+        if 0 <= index < self._table.count():
+            self._table.setCurrentRow(index)
+
+    def _on_track_toggle_play(self, index: int) -> None:
+        status = self._controller.get_playback_status()
+        curr_idx = status["current_index"]
+        is_playing = status["is_playing"]
+        is_paused = status["is_paused"]
+
+        if curr_idx == index:
+            if is_playing and not is_paused:
+                self._controller.pause()
+                announce("Paused", self)
+            elif is_paused:
+                self._controller.resume()
+                announce("Playing", self)
+            else:
+                self._controller.play(index)
+        else:
+            self._controller.play(index)
 
     def _refresh_playlist_table(self) -> None:
         playlist = self._controller.playlist
         curr_idx = self._controller.current_index
         is_playing = self._controller.is_playing
+        is_paused = self._controller.is_paused
 
-        self._table.setRowCount(len(playlist))
+        prev_selected = self._table.currentRow()
+        self._table.clear()
+
         for i, track in enumerate(playlist):
-            # Status icon
-            status_item = QTableWidgetItem()
-            if i == curr_idx and is_playing:
-                status_item.setIcon(qta.icon("fa5s.play", color="#2ea043"))
-            status_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-            status_item.setFlags(status_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
-            self._table.setItem(i, 0, status_item)
+            dur = getattr(track, "duration_seconds", 0.0)
+            dur_str = format_time(dur) if dur > 0.0 else "--:--"
+            is_active = (i == curr_idx)
+            if is_active:
+                if is_playing and not is_paused:
+                    prefix = "[Playing] "
+                    icon = qta.icon("fa5s.volume-up", color="#e94560")
+                elif is_paused:
+                    prefix = "[Paused] "
+                    icon = qta.icon("fa5s.pause", color="#e94560")
+                else:
+                    prefix = ""
+                    icon = qta.icon("fa5s.music", color="#8b949e")
+            else:
+                prefix = ""
+                icon = qta.icon("fa5s.music", color="#8b949e")
 
-            # Number
-            num_item = QTableWidgetItem(str(i + 1))
-            num_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-            num_item.setFlags(num_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
-            self._table.setItem(i, 1, num_item)
+            text = f"{prefix}{i + 1}. {track.title}  ({dur_str})"
+            item = QListWidgetItem(icon, text)
+            item.setData(Qt.ItemDataRole.UserRole, track.title)
+            item.setData(Qt.ItemDataRole.UserRole + 1, dur)
+            self._table.addItem(item)
 
-            # Title
-            title_item = QTableWidgetItem(track.title)
-            title_item.setFlags(title_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
-            self._table.setItem(i, 2, title_item)
+        if self._table.count() > 0:
+            target_row = curr_idx if curr_idx >= 0 else (prev_selected if 0 <= prev_selected < self._table.count() else 0)
+            self._table.setCurrentRow(target_row)
 
-            # Duration
-            dur_item = QTableWidgetItem(format_time(track.duration_seconds))
-            dur_item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-            dur_item.setFlags(dur_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
-            self._table.setItem(i, 3, dur_item)
-
-        if 0 <= curr_idx < len(playlist):
-            self._table.setCurrentCell(curr_idx, 2)
+        self._sync_panel_tab_order()
 
     def _on_monitor_toggled(self, checked: bool) -> None:
         self._bridge.set("background_audio.monitor_enabled", checked)
@@ -743,3 +1052,4 @@ class MediaPlayerPanel(QWidget):
         self._shuffle_btn.setIcon(get_icon("fa5s.random", theme_mode=theme_mode))
         self._prev_btn.setIcon(get_icon("fa5s.step-backward", theme_mode=theme_mode))
         self._next_btn.setIcon(get_icon("fa5s.step-forward", theme_mode=theme_mode))
+        self._refresh_playlist_table()
