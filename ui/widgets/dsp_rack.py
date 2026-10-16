@@ -1,7 +1,7 @@
 """DSP Core: scrollable container for the device/preset settings and ordered filter-card chain."""
 from __future__ import annotations
 
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import QScrollArea, QVBoxLayout, QWidget
 
 from core.device_mgr import AudioDeviceManager
@@ -46,6 +46,8 @@ class DSPCore(QScrollArea):
         LimiterCard,
     )
 
+    device_changed = pyqtSignal(int)
+
     def __init__(
         self,
         bridge: ConfigBridge,
@@ -72,6 +74,7 @@ class DSPCore(QScrollArea):
         # ── 1. Device Settings Cards Row (Input & Output Settings) ─────
         if device_manager is not None:
             self._device_settings = DeviceSettingsPanel(device_manager, bridge, self)
+            self._device_settings.device_changed.connect(self.device_changed)
         else:
             self._device_settings = None
 

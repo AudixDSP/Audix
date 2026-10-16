@@ -85,12 +85,15 @@ class AudioDevicesCard(BaseSettingsCard):
         self._in_combo.currentIndexChanged.connect(self._on_input_device_changed)
         in_col.addWidget(self._in_combo)
 
+        raw_min = float(bridge.get("engine", "raw_input_gain_min", default=0.0))
+        raw_max = float(bridge.get("engine", "raw_input_gain_max", default=2.0))
+        raw_step = float(bridge.get("engine", "raw_input_gain_step", default=0.01))
         self._raw_gain = ParamSlider(
             "Input Vol",
-            0.0,
-            1.0,
+            raw_min,
+            raw_max,
             bridge.get("engine", "raw_input_gain"),
-            step=0.01,
+            step=raw_step,
             suffix="%",
             decimals=2,
             display_as_percent=True,
@@ -115,12 +118,15 @@ class AudioDevicesCard(BaseSettingsCard):
         self._out_combo.currentIndexChanged.connect(self._on_output_device_changed)
         out_col.addWidget(self._out_combo)
 
+        out_min = float(bridge.get("engine", "output_gain_min", default=0.0))
+        out_max = float(bridge.get("engine", "output_gain_max", default=2.0))
+        out_step = float(bridge.get("engine", "output_gain_step", default=0.01))
         self._out_gain = ParamSlider(
             "Output Vol",
-            0.0,
-            1.0,
+            out_min,
+            out_max,
             bridge.get("engine", "output_gain"),
-            step=0.01,
+            step=out_step,
             suffix="%",
             decimals=2,
             display_as_percent=True,
@@ -260,17 +266,20 @@ class AudioDevicesCard(BaseSettingsCard):
 
 
 class ControlsAndPresetsCard(BaseSettingsCard):
-    """Right column card containing Preset Combobox, Edit Modal button, Force Mono, and Sidetone."""
+    """Right column card containing Preset Combobox, Edit Modal button, Force Mono, and Sidetone controls."""
 
     def __init__(
         self,
         bridge: ConfigBridge,
+        device_manager: AudioDeviceManager | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self.setObjectName("FilterCard")
         self.setAccessibleName("Presets & Routing")
         self._bridge = bridge
+        self._dm = device_manager
+        self._is_populating_sidetone = False
 
         card_lay = QVBoxLayout(self)
         card_lay.setContentsMargins(16, 14, 16, 14)
@@ -364,13 +373,30 @@ class ControlsAndPresetsCard(BaseSettingsCard):
         st_row.addWidget(self._sidetone_toggle)
         card_lay.addLayout(st_row)
 
-        # ── 4. Sidetone Volume Slider ─────────────────────────────────
+        # ── 4. Sidetone Output Device Selection ───────────────────────
+        st_dev_col = QVBoxLayout()
+        st_dev_col.setSpacing(4)
+        st_dev_lbl = QLabel("Sidetone Output Device")
+        st_dev_lbl.setObjectName("DeviceLabel")
+        st_dev_col.addWidget(st_dev_lbl)
+
+        self._sidetone_combo = QComboBox()
+        self._sidetone_combo.setAccessibleName("Sidetone Output Device")
+        install_combo_navigation_filter(self._sidetone_combo)
+        self._sidetone_combo.currentIndexChanged.connect(self._on_sidetone_device_changed)
+        st_dev_col.addWidget(self._sidetone_combo)
+        card_lay.addLayout(st_dev_col)
+
+        # ── 5. Sidetone Volume Slider ─────────────────────────────────
+        st_min = float(bridge.get("sidetone", "volume_min", default=0.0))
+        st_max = float(bridge.get("sidetone", "volume_max", default=2.0))
+        st_step = float(bridge.get("sidetone", "volume_step", default=0.01))
         self._sidetone_volume = ParamSlider(
             "Sidetone Vol",
-            0.0,
-            1.0,
+            st_min,
+            st_max,
             bridge.get("sidetone", "volume"),
-            step=0.01,
+            step=st_step,
             suffix="%",
             decimals=2,
             display_as_percent=True,
@@ -387,8 +413,69 @@ class ControlsAndPresetsCard(BaseSettingsCard):
         self.sync_tab_order()
 
         self._populate_presets()
+        self.refresh_sidetone_devices()
         self._bridge.preset_list_changed.connect(self._populate_presets)
         self._bridge.config_changed.connect(self._on_config_changed)
+
+    def refresh_sidetone_devices(self) -> None:
+        """Populate available output devices for Sidetone and restore saved/default device."""
+        if self._dm is None:
+            return
+        self._is_populating_sidetone = True
+        host_idx = self._dm.default_host_api_index()
+        _, outputs = self._dm.get_clean_device_list(host_idx)
+
+        self._sidetone_combo.blockSignals(True)
+        self._sidetone_combo.clear()
+        for idx, name in outputs.items():
+            self._sidetone_combo.addItem(name, idx)
+
+        saved_name = self._bridge.get("sidetone", "saved_device_name", default=None)
+        selected_idx = -1
+        if saved_name:
+            for i in range(self._sidetone_combo.count()):
+                if self._sidetone_combo.itemText(i) == saved_name:
+                    selected_idx = i
+                    break
+
+        if selected_idx >= 0:
+            self._sidetone_combo.setCurrentIndex(selected_idx)
+        else:
+            default_out = self._dm.default_output_device_index()
+            if default_out is not None and default_out in outputs:
+                idx = self._sidetone_combo.findData(default_out)
+                if idx >= 0:
+                    self._sidetone_combo.setCurrentIndex(idx)
+            elif self._sidetone_combo.count() > 0:
+                self._sidetone_combo.setCurrentIndex(0)
+
+        # Sync detected active sidetone device into configuration
+        current_dev_idx = self.selected_sidetone_device()
+        current_dev_name = self._sidetone_combo.currentText()
+        if current_dev_idx is not None:
+            self._bridge.set("sidetone.device_index", current_dev_idx)
+            if not saved_name and current_dev_name:
+                self._bridge.set("sidetone.saved_device_name", current_dev_name)
+
+        self._sidetone_combo.blockSignals(False)
+        self._is_populating_sidetone = False
+
+    def selected_sidetone_device(self) -> int | None:
+        idx = self._sidetone_combo.currentIndex()
+        if idx >= 0:
+            data = self._sidetone_combo.itemData(idx)
+            return int(data) if data is not None else None
+        return None
+
+    def _on_sidetone_device_changed(self) -> None:
+        if self._is_populating_sidetone:
+            return
+        dev_idx = self.selected_sidetone_device()
+        dev_name = self._sidetone_combo.currentText()
+        if dev_name:
+            self._bridge.set("sidetone.saved_device_name", dev_name)
+        if dev_idx is not None:
+            self._bridge.set("sidetone.device_index", dev_idx)
 
     def _populate_presets(self) -> None:
         self._preset_combo.blockSignals(True)
@@ -413,12 +500,21 @@ class ControlsAndPresetsCard(BaseSettingsCard):
         dialog.exec()
 
     def _on_config_changed(self, path: str, value: Any) -> None:
-        if path == "engine.force_mono":
+        if path == "device.host_api_name":
+            self.refresh_sidetone_devices()
+        elif path == "engine.force_mono":
             self._mono_toggle.set_checked_no_signal(bool(value))
         elif path == "sidetone.enabled":
             self._sidetone_toggle.set_checked_no_signal(bool(value))
         elif path == "sidetone.volume":
             self._sidetone_volume.set_value(float(value))
+        elif path == "sidetone.device_index":
+            if not self._is_populating_sidetone and value is not None:
+                idx = self._sidetone_combo.findData(int(value))
+                if idx >= 0 and idx != self._sidetone_combo.currentIndex():
+                    self._sidetone_combo.blockSignals(True)
+                    self._sidetone_combo.setCurrentIndex(idx)
+                    self._sidetone_combo.blockSignals(False)
         elif path == "active_preset":
             self._populate_presets()
         elif path == "":
@@ -440,7 +536,7 @@ class ControlsAndPresetsCard(BaseSettingsCard):
 class DeviceSettingsPanel(QWidget):
     """Container grouping AudioDevicesCard (Left) and ControlsAndPresetsCard (Right) side-by-side."""
 
-    devices_selected = pyqtSignal(int, int)
+    device_changed = pyqtSignal(int)
 
     def __init__(
         self,
@@ -456,13 +552,15 @@ class DeviceSettingsPanel(QWidget):
         layout.setSpacing(12)
 
         self.device_card = AudioDevicesCard(device_manager, bridge, self)
-        self.controls_card = ControlsAndPresetsCard(bridge, self)
+        self.device_card.device_changed.connect(self.device_changed)
+        self.controls_card = ControlsAndPresetsCard(bridge, device_manager, self)
 
         layout.addWidget(self.device_card, stretch=1)
         layout.addWidget(self.controls_card, stretch=1)
 
     def refresh_devices(self) -> None:
         self.device_card.refresh_devices()
+        self.controls_card.refresh_sidetone_devices()
 
     def selected_input(self) -> int | None:
         return self.device_card.selected_input_device()

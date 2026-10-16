@@ -13,8 +13,14 @@
   },
   "background_audio": {
     "volume": 1.0,
+    "volume_step": 0.01,
+    "volume_min": 0.0,
+    "volume_max": 2.0,
     "monitor_enabled": false,
     "monitor_volume": 1.0,
+    "monitor_volume_step": 0.01,
+    "monitor_volume_min": 0.0,
+    "monitor_volume_max": 2.0,
     "monitor_device_index": null,
     "ducking": {
       "enabled": false,
@@ -71,6 +77,7 @@
   "sidetone": {
     "enabled": false,
     "device_index": null,
+    "saved_device_name": null,
     "volume": 1.0,
     "volume_step": 0.01,
     "volume_min": 0.0,

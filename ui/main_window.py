@@ -207,6 +207,7 @@ class AudixMainWindow(QMainWindow):
             on_open_vst3=lambda: self._sidebar.select_page(1),
         )
         self._rack.setAccessibleName("DSP Core")
+        self._rack.device_changed.connect(self._on_device_changed)
         self._stack.addWidget(self._rack)
 
         # Page 1: VST3 Host Panel
@@ -297,6 +298,14 @@ class AudixMainWindow(QMainWindow):
                 "Device Selection Required",
                 "Please ensure valid audio input and output devices are selected in the DSP Core settings.",
             )
+
+    def _on_device_changed(self, _dev_idx: int) -> None:
+        """Automatically hot-swap audio stream when input/output device selection changes while engine is running."""
+        if self._engine is not None:
+            in_idx = self._rack.selected_input()
+            out_idx = self._rack.selected_output()
+            if in_idx is not None and out_idx is not None:
+                self._start_engine(in_idx, out_idx)
 
     # ── Mute / Unmute Logic ───────────────────────────────────────────
  

@@ -80,10 +80,29 @@ class ValueBox(QStackedWidget):
         if self.currentIndex() == 1:
             self.editingFinished.emit()
             self.setCurrentIndex(0)
+            parent = self.parentWidget()
+            if isinstance(parent, ParamSlider):
+                parent.slider_widget.setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def cancel_edit(self) -> None:
+        """Cancel editing, revert text back to label text, and switch back to view mode."""
+        if self.currentIndex() == 1:
+            self._edit.setText(self._label.text())
+            self.setCurrentIndex(0)
+            parent = self.parentWidget()
+            if isinstance(parent, ParamSlider):
+                parent.slider_widget.setFocus(Qt.FocusReason.OtherFocusReason)
 
     def _on_edit_finished(self) -> None:
         if self.currentIndex() == 1:
             self.finish_edit()
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802
+        if event.key() == Qt.Key.Key_Escape:
+            self.cancel_edit()
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
     def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802
         self.start_edit()

@@ -68,10 +68,16 @@ class ConfigManager:
     subscribers synchronously, then enqueue a snapshot for the persistence worker.
     """
 
-    def __init__(self, defaults: dict[str, Any], path: Path, preset_mgr: PresetManager | None = None) -> None:
+    def __init__(
+        self,
+        defaults: dict[str, Any],
+        path: Path,
+        preset_mgr: PresetManager | None = None,
+        initial_settings: dict[str, Any] | None = None,
+    ) -> None:
         self._logger = get_logger(__name__)
-        self._defaults = defaults
-        self._settings = copy.deepcopy(defaults)
+        self._defaults = copy.deepcopy(defaults)
+        self._settings = copy.deepcopy(initial_settings if initial_settings is not None else defaults)
         self.path = path
         self._preset_mgr = preset_mgr or PresetManager(path.parent / "presets")
         self._listeners: list[Callable[[str, Any], None]] = []
@@ -122,7 +128,7 @@ class ConfigManager:
         settings = _merge(settings, overrides)
         cls._migrate_legacy_settings(settings)
         cls._validate(settings)
-        instance = cls(settings, path, preset_mgr=preset_mgr)
+        instance = cls(defaults, path, preset_mgr=preset_mgr, initial_settings=settings)
 
         # Ensure initial config file exists on disk if not already present
         if not path.exists():

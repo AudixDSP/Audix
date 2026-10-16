@@ -366,12 +366,15 @@ class MediaPlayerPanel(QWidget):
         mix_header.addStretch()
         mix_col.addLayout(mix_header)
 
+        vol_min = float(self._bridge.get("background_audio", "volume_min", default=0.0))
+        vol_max = float(self._bridge.get("background_audio", "volume_max", default=2.0))
+        vol_step = float(self._bridge.get("background_audio", "volume_step", default=0.01))
         self._vol_slider = ParamSlider(
             "Mix Vol",
-            0.0,
-            1.0,
+            vol_min,
+            vol_max,
             self._bridge.get("background_audio", "volume"),
-            step=0.01,
+            step=vol_step,
             suffix="%",
             decimals=2,
             display_as_percent=True,
@@ -402,12 +405,15 @@ class MediaPlayerPanel(QWidget):
         mon_col.addLayout(mon_header)
 
         mon_vol = float(self._bridge.get("background_audio", "monitor_volume"))
+        mon_min = float(self._bridge.get("background_audio", "monitor_volume_min", default=0.0))
+        mon_max = float(self._bridge.get("background_audio", "monitor_volume_max", default=2.0))
+        mon_step = float(self._bridge.get("background_audio", "monitor_volume_step", default=0.01))
         self._monitor_vol_slider = ParamSlider(
             "Monitor Vol",
-            0.0,
-            1.0,
+            mon_min,
+            mon_max,
             mon_vol,
-            step=0.01,
+            step=mon_step,
             suffix="%",
             decimals=2,
             display_as_percent=True,
