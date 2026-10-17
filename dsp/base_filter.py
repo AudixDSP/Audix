@@ -231,6 +231,10 @@ class BaseFilter(ABC):
             time.sleep(0.005)
         return self.is_ready
 
+    def prepare(self) -> None:
+        """Synchronously prepare resources (alias for warm_up)."""
+        self.warm_up()
+
     def warm_up(self) -> None:
         """Synchronously prepare resources, immediately marking the filter ready."""
         with self._state_lock:
@@ -489,6 +493,8 @@ class BaseFilter(ABC):
             ramp = np.linspace(0.0, 1.0, n, endpoint=False, dtype=dry.dtype)
             if dry.ndim > 1:
                 ramp = ramp[:, np.newaxis]
+            if wet.shape != dry.shape:
+                wet = wet.reshape(dry.shape)
             if fade_in:
                 return dry * (1.0 - ramp) + wet * ramp
             else:
