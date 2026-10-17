@@ -11,6 +11,10 @@ from .noise_gate import SmartNoiseGate
 from .transient_removal import TransientRemoval
 from .vst3_host import VST3HostFilter, VST3PluginInstance
 from .ir_convolution import IRConvolutionFilter
+from .webrtc_aec import WebRTCAECFilter
+from .webrtc_ns import WebRTCNoiseSuppressionFilter
+from .webrtc_agc import WebRTCAGCFilter
+from .webrtc_transient import WebRTCTransientFilter
 
 __all__ = [
     "RNNoiseFilter",
@@ -26,4 +30,8 @@ __all__ = [
     "SoftLimiter",
     "VST3HostFilter",
     "VST3PluginInstance",
+    "WebRTCAECFilter",
+    "WebRTCNoiseSuppressionFilter",
+    "WebRTCAGCFilter",
+    "WebRTCTransientFilter",
 ]

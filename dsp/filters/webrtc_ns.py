@@ -1,0 +1,168 @@
+"""WebRTC Noise Suppression (NS) filter node conforming to unified lifecycle."""
+from __future__ import annotations
+
+from typing import Any, Optional
+
+import numpy as np
+
+from dsp.base_filter import BaseFilter, FilterState, PrepareExecutor
+from dsp.filters.webrtc_apm import (
+    WapNoiseSuppressionLevel,
+    WapStreamConfig,
+    WebRTCAPMBinding,
+    WebRTCAPMRuntime,
+    get_webrtc_binding,
+)
+from utils.logger import get_logger
+
+_LEVEL_MAP = {
+    "low": WapNoiseSuppressionLevel.Low,
+    "moderate": WapNoiseSuppressionLevel.Moderate,
+    "high": WapNoiseSuppressionLevel.High,
+    "very_high": WapNoiseSuppressionLevel.VeryHigh,
+    0: WapNoiseSuppressionLevel.Low,
+    1: WapNoiseSuppressionLevel.Moderate,
+    2: WapNoiseSuppressionLevel.High,
+    3: WapNoiseSuppressionLevel.VeryHigh,
+}
+
+
+class WebRTCNoiseSuppressionFilter(BaseFilter):
+    """WebRTC Spectral Noise Suppression filter.
+
+    Operates in canonical 48000 Hz 10 ms frames (480 samples).
+    Provides classic multi-band spectral suppression with zero allocations on Tier-2.
+    """
+
+    filter_key: str = "webrtc_ns"
+    reports_vad: bool = False
+    is_prewarm: bool = False
+
+    def __init__(
+        self,
+        frame_samples: int = 480,
+        channels: int = 1,
+        sample_rate: int = 48000,
+        settings: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(frame_samples=frame_samples, channels=channels)
+        self.sample_rate = sample_rate
+        settings = settings or {}
+
+        self.enabled = bool(settings.get("enabled", False))
+        lvl = settings.get("level", "high")
+        self._level = _LEVEL_MAP.get(str(lvl).lower() if isinstance(lvl, str) else lvl, WapNoiseSuppressionLevel.High)
+        self._analyze_linear_aec = bool(settings.get("analyze_linear_aec", False))
+
+        self._spare_rt: Optional[WebRTCAPMRuntime] = None
+        self._spare_gen: int = 0
+        self._spare_consumed_gen: int = 0
+
+        if self.enabled:
+            self.request_prepare()
+
+    @property
+    def level(self) -> int:
+        return self._level
+
+    def _create_runtime_instance(self, binding: WebRTCAPMBinding) -> WebRTCAPMRuntime:
+        cfg = binding.wap_config_default()
+        cfg.noise_suppression_enabled = True
+        cfg.noise_suppression_level = self._level
+        cfg.noise_suppression_analyze_linear_aec_output_when_available = self._analyze_linear_aec
+
+        handle = binding.wap_create_with_config(cfg)
+        if not handle:
+            raise RuntimeError("Failed to create WebRTC APM instance for Noise Suppression.")
+
+        scfg = WapStreamConfig(self.sample_rate, self.channels)
+        err = binding.wap_initialize(handle, scfg, scfg, scfg, scfg)
+        if err != 0:
+            binding.wap_destroy(handle)
+            raise RuntimeError(f"Failed to initialize WebRTC APM stream for NS (err: {err}).")
+
+        return WebRTCAPMRuntime(
+            binding=binding,
+            handle=handle,
+            frame_samples=self.frame_samples,
+            channels=self.channels,
+            sample_rate=self.sample_rate,
+        )
+
+    def _build_runtime(self, gen: int) -> WebRTCAPMRuntime:
+        binding = get_webrtc_binding()
+        if binding is None:
+            raise RuntimeError("WebRTC APM native library not available.")
+
+        rt = self._create_runtime_instance(binding)
+        try:
+            spare = self._create_runtime_instance(binding)
+            self._spare_rt = spare
+            self._spare_gen += 1
+            self._spare_consumed_gen = 0
+        except Exception:
+            pass
+        return rt
+
+    def _replenish_spare(self) -> None:
+        binding = get_webrtc_binding()
+        if self._spare_rt is None and binding is not None:
+            try:
+                spare = self._create_runtime_instance(binding)
+                self._spare_rt = spare
+                self._spare_gen += 1
+            except Exception:
+                pass
+
+    def _handle_active_reset(self, rt: Any) -> None:
+        """Swap to pre-built spare runtime on Tier-2 without RT allocation."""
+        if self._spare_rt is not None and self._spare_gen != self._spare_consumed_gen:
+            spare = self._spare_rt
+            self._spare_consumed_gen = self._spare_gen
+            self._spare_rt = None
+            old_rt = self._rt
+            self._rt = spare
+            self._pending_rt = spare
+            if old_rt is not None:
+                self._graveyard.put_nowait(old_rt)
+            PrepareExecutor.shared().submit_spare_replenish(self)
+        elif rt is not None and hasattr(rt, "in_buf"):
+            rt.in_buf.fill(0.0)
+            rt.out_buf.fill(0.0)
+
+    def _apply_parameters(self, params: dict[str, Any]) -> None:
+        needs_reprepare = False
+        if "level" in params:
+            lvl = params["level"]
+            new_level = _LEVEL_MAP.get(str(lvl).lower() if isinstance(lvl, str) else lvl, self._level)
+            if new_level != self._level:
+                self._level = new_level
+                needs_reprepare = True
+
+        if "analyze_linear_aec" in params:
+            new_aec = bool(params["analyze_linear_aec"])
+            if new_aec != self._analyze_linear_aec:
+                self._analyze_linear_aec = new_aec
+                needs_reprepare = True
+
+        if needs_reprepare:
+            self.request_prepare()
+
+    def _process_active(
+        self,
+        rt: WebRTCAPMRuntime,
+        frame: np.ndarray,
+        far_end_ref: Optional[np.ndarray] = None,
+    ) -> tuple[np.ndarray, Optional[float]]:
+        out = rt.process_stream(frame)
+        return out, None
+
+    def _free_runtime(self, rt: Any) -> None:
+        if rt is not None and hasattr(rt, "close"):
+            rt.close()
+
+    def release(self) -> None:
+        super().release()
+        if self._spare_rt is not None:
+            spare, self._spare_rt = self._spare_rt, None
+            self._free_runtime(spare)
