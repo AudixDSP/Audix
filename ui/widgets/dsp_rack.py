@@ -19,6 +19,10 @@ from ui.widgets.filter_cards import (
     RNNoiseCard,
     TransientRemovalCard,
     VST3HostCard,
+    WebRTCAECCard,
+    WebRTCAGCCard,
+    WebRTCNSCard,
+    WebRTCTransientCard,
 )
 
 
@@ -34,14 +38,18 @@ class DSPCore(QScrollArea):
     # Pipeline order — matches dsp/pipeline.py create_standard().
     _CARD_CLASSES = (
         HighPassCard,
+        WebRTCAECCard,
         TransientRemovalCard,
+        WebRTCTransientCard,
         NoiseGateCard,
+        WebRTCNSCard,
         DeepFilterCard,
         RNNoiseCard,
         IRConvolutionCard,
         VST3HostCard,
         DeEsserCard,
         AGCCard,
+        WebRTCAGCCard,
         CompressorCard,
         LimiterCard,
     )
