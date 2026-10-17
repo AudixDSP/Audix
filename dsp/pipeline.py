@@ -15,6 +15,10 @@ from dsp.filters import (
     SoftLimiter,
     TransientRemoval,
     VST3HostFilter,
+    WebRTCAECFilter,
+    WebRTCAGCFilter,
+    WebRTCNoiseSuppressionFilter,
+    WebRTCTransientFilter,
 )
 
 
@@ -38,8 +42,12 @@ class DSPPipeline:
         deepfilter: BaseFilter | None = None,
         vst3_filter: BaseFilter | None = None,
         ir_filter: BaseFilter | None = None,
+        webrtc_aec_filter: BaseFilter | None = None,
+        webrtc_transient_filter: BaseFilter | None = None,
+        webrtc_ns_filter: BaseFilter | None = None,
+        webrtc_agc_filter: BaseFilter | None = None,
     ) -> "DSPPipeline":
-        """Create the fixed post-mixer chain; DeepFilterNet and RNNoise share the noise-suppression slot."""
+        """Create the fixed post-mixer chain with logically optimized filter ordering."""
         def settings(name: str):
             return config.get("dsp", name) if config else {}
 
@@ -61,16 +69,38 @@ class DSPPipeline:
                 post_filter_beta=float(df_cfg.get("post_filter_beta", 0.0)),
             )
 
+        if webrtc_aec_filter is None:
+            webrtc_aec_filter = WebRTCAECFilter(frame_samples, channels, sample_rate, settings("webrtc_aec"))
+
+        if webrtc_transient_filter is None:
+            webrtc_transient_filter = WebRTCTransientFilter(
+                frame_samples, channels, sample_rate, settings("webrtc_transient")
+            )
+
+        if webrtc_ns_filter is None:
+            webrtc_ns_filter = WebRTCNoiseSuppressionFilter(
+                frame_samples, channels, sample_rate, settings("webrtc_ns")
+            )
+
+        if webrtc_agc_filter is None:
+            webrtc_agc_filter = WebRTCAGCFilter(
+                frame_samples, channels, sample_rate, settings("webrtc_agc")
+            )
+
         filters: list[BaseFilter] = [
             HighPassFilter(frame_samples, channels, sample_rate, settings("highpass")),
+            webrtc_aec_filter,
             TransientRemoval(frame_samples, channels, sample_rate, settings("transient_removal")),
+            webrtc_transient_filter,
             SmartNoiseGate(frame_samples, channels, sample_rate, settings("noise_gate")),
+            webrtc_ns_filter,
             deepfilter,
             rnnoise,
             ir_filter,
             vst3_filter,
             DeEsser(frame_samples, channels, sample_rate, settings("deesser")),
             AutoGainControl(frame_samples, channels, sample_rate, settings("agc")),
+            webrtc_agc_filter,
             Compressor(frame_samples, channels, sample_rate, settings("compressor")),
             SoftLimiter(frame_samples, channels, sample_rate, settings("limiter")),
         ]

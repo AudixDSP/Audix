@@ -281,7 +281,7 @@ class TestDSPJITWarmUp(unittest.TestCase):
 
         pipeline = DSPPipeline.create_standard(1, 48000, 480, config, mock_rnnoise)
         self.assertIsNotNone(pipeline)
-        self.assertEqual(len(pipeline.filters), 11)
+        self.assertEqual(len(pipeline.filters), 15)
 
         config.close()
 
