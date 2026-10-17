@@ -35,7 +35,8 @@
     "host_api_name": "WASAPI",
     "failover_poll_ms": 1000,
     "saved_input_name": null,
-    "saved_output_name": null
+    "saved_output_name": null,
+    "loopback_device_index": null
   },
   "dsp": {
     "deepfilter_enabled": false,

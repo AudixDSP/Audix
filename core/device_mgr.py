@@ -213,3 +213,118 @@ class AudioDeviceManager:
             raise
         return input_stream, output_stream
 
+    def get_loopback_devices(self) -> dict[int, str]:
+        """Discover candidate WASAPI and loopback audio output devices."""
+        loopback_devices = {}
+        try:
+            devices = list(sd.query_devices())
+            hostapis = list(sd.query_hostapis())
+            for index, device in enumerate(devices):
+                api_idx = device.get("hostapi", 0)
+                host_api = hostapis[api_idx]["name"].lower() if api_idx < len(hostapis) else ""
+                name = device.get("name", "").lower()
+                is_loopback = (
+                    device.get("is_loopback", False)
+                    or "loopback" in name
+                    or "stereo mix" in name
+                    or "what u hear" in name
+                )
+                is_wasapi_output = "wasapi" in host_api and device.get("max_output_channels", 0) > 0
+                is_input_loopback = device.get("max_input_channels", 0) > 0 and is_loopback
+                if is_loopback or is_wasapi_output or is_input_loopback:
+                    loopback_devices[index] = device.get("name", "")
+        except Exception:
+            pass
+        return loopback_devices
+
+    def default_loopback_device_index(self) -> int | None:
+        """Find the default speaker loopback device index for AEC reference."""
+        cfg_idx = self._config.get("device", "loopback_device_index", default=None)
+        if cfg_idx is not None and int(cfg_idx) >= 0:
+            return int(cfg_idx)
+
+        try:
+            devices = list(sd.query_devices())
+            hostapis = list(sd.query_hostapis())
+
+            # 1. Search for dedicated loopback/stereo mix capture devices
+            for index, device in enumerate(devices):
+                name = device.get("name", "").lower()
+                if device.get("max_input_channels", 0) > 0 and (
+                    "loopback" in name or "stereo mix" in name or "what u hear" in name
+                ):
+                    return index
+
+            # 2. Match default WASAPI output device (physical speaker endpoint)
+            out_idx = self.default_output_device_index()
+            if out_idx is not None and out_idx < len(devices):
+                dev = devices[out_idx]
+                api_idx = dev.get("hostapi", 0)
+                host_api = hostapis[api_idx]["name"].lower() if api_idx < len(hostapis) else ""
+                if "wasapi" in host_api:
+                    return out_idx
+
+            # 3. Fallback to first WASAPI output device
+            for index, device in enumerate(devices):
+                api_idx = device.get("hostapi", 0)
+                host_api = hostapis[api_idx]["name"].lower() if api_idx < len(hostapis) else ""
+                if "wasapi" in host_api and device.get("max_output_channels", 0) > 0:
+                    return index
+        except Exception:
+            pass
+        return None
+
+    def create_loopback_stream(self, device_index: int | None, callback, finished_callback=None):
+        """Open a non-blocking loopback input stream capturing speaker playback."""
+        if device_index is None:
+            device_index = self.default_loopback_device_index()
+        if device_index is None:
+            return None
+
+        try:
+            dev_info = sd.query_devices(device_index)
+        except Exception:
+            return None
+
+        channels = max(1, min(2, dev_info.get("max_output_channels", 0) or dev_info.get("max_input_channels", 0) or 2))
+        rate = float(dev_info.get("default_samplerate", 48000.0))
+        frame_ms = self._config.get("audio", "frame_ms", default=10)
+        blocksize = int(round(rate * frame_ms / 1000))
+        dtype = self._config.get("audio", "stream_dtype", default="float32")
+
+        extra_settings = None
+        try:
+            hostapis = list(sd.query_hostapis())
+            api_idx = dev_info.get("hostapi", 0)
+            host_api = hostapis[api_idx]["name"].lower() if api_idx < len(hostapis) else ""
+            if "wasapi" in host_api and hasattr(sd, "WasapiSettings"):
+                extra_settings = sd.WasapiSettings(auto_convert=True)
+        except Exception:
+            extra_settings = None
+
+        try:
+            return sd.InputStream(
+                device=device_index,
+                samplerate=rate,
+                blocksize=blocksize,
+                dtype=dtype,
+                channels=channels,
+                callback=callback,
+                extra_settings=extra_settings,
+                finished_callback=finished_callback,
+            )
+        except Exception:
+            try:
+                return sd.InputStream(
+                    device=device_index,
+                    samplerate=rate,
+                    blocksize=blocksize,
+                    dtype=dtype,
+                    channels=channels,
+                    callback=callback,
+                    finished_callback=finished_callback,
+                )
+            except Exception:
+                return None
+
+
