@@ -1,6 +1,7 @@
 """Thread-owned sequential processing of canonical audio frames."""
 from __future__ import annotations
 
+from typing import Any
 import numpy as np
 
 from dsp.base_filter import BaseFilter
@@ -20,16 +21,78 @@ from dsp.filters import (
     WebRTCNoiseSuppressionFilter,
     WebRTCTransientFilter,
 )
+from dsp.registry import CANONICAL_ORDER
 
 
 class DSPPipeline:
-    """Applies an ordered filter chain and evaluates the existing VAD gate."""
+    """Applies an ordered filter chain and evaluates the existing VAD gate.
 
-    def __init__(self, filters: list[BaseFilter], enabled: bool, vad_gate_enabled: bool, vad_threshold: float) -> None:
-        self.filters = filters
+    Maintains pre-allocated filter nodes in ``_filters_by_id`` and executes active filters
+    in the strict real-time order defined by ``dsp_prefix.chain`` via lock-free atomic
+    tuple swapping (Copy-on-Write).
+    """
+
+    def __init__(
+        self,
+        filters: list[BaseFilter] | dict[str, BaseFilter],
+        enabled: bool = True,
+        vad_gate_enabled: bool = False,
+        vad_threshold: float = 0.3,
+        dsp_prefix: str = "dsp",
+        active_chain_ids: list[str] | None = None,
+    ) -> None:
+        self._dsp_prefix = dsp_prefix
         self.enabled = enabled
         self.vad_gate_enabled = vad_gate_enabled
         self.vad_threshold = vad_threshold
+
+        if isinstance(filters, dict):
+            self._filters_by_id: dict[str, BaseFilter] = dict(filters)
+        else:
+            self._filters_by_id = {}
+            for i, f in enumerate(filters):
+                fid = getattr(f, "filter_id", None) or f"{f.__class__.__name__.lower()}_{i}"
+                self._filters_by_id[fid] = f
+
+        if active_chain_ids is not None:
+            self._active_chain: tuple[BaseFilter, ...] = tuple(
+                self._filters_by_id[fid] for fid in active_chain_ids if fid in self._filters_by_id
+            )
+        elif isinstance(filters, dict):
+            self._active_chain = tuple(filters.values())
+        else:
+            self._active_chain = tuple(filters)
+
+    @property
+    def dsp_prefix(self) -> str:
+        return self._dsp_prefix
+
+    @property
+    def filters(self) -> list[BaseFilter]:
+        """All pre-instantiated filters registered on this pipeline."""
+        return list(self._filters_by_id.values())
+
+    @filters.setter
+    def filters(self, new_filters: list[BaseFilter]) -> None:
+        self._filters_by_id = {}
+        for i, f in enumerate(new_filters):
+            fid = getattr(f, "filter_id", None) or f"{f.__class__.__name__.lower()}_{i}"
+            self._filters_by_id[fid] = f
+        self._active_chain = tuple(new_filters)
+
+    @property
+    def active_chain(self) -> tuple[BaseFilter, ...]:
+        """Active execution chain tuple traversed by the real-time audio thread."""
+        return self._active_chain
+
+    @property
+    def filters_by_id(self) -> dict[str, BaseFilter]:
+        return self._filters_by_id
+
+    def set_chain(self, chain_ids: list[str]) -> None:
+        """Atomically swap the active execution tuple to match the given filter IDs."""
+        new_chain = tuple(self._filters_by_id[fid] for fid in chain_ids if fid in self._filters_by_id)
+        self._active_chain = new_chain
 
     @classmethod
     def create_standard(
@@ -46,10 +109,11 @@ class DSPPipeline:
         webrtc_transient_filter: BaseFilter | None = None,
         webrtc_ns_filter: BaseFilter | None = None,
         webrtc_agc_filter: BaseFilter | None = None,
+        dsp_prefix: str = "dsp",
     ) -> "DSPPipeline":
-        """Create the fixed post-mixer chain with logically optimized filter ordering."""
+        """Create the pre-instantiated filter registry and initial active execution chain."""
         def settings(name: str):
-            return config.get("dsp", name) if config else {}
+            return config.get(dsp_prefix, name) if config else {}
 
         if ir_filter is None:
             ir_settings = settings("ir_convolution") if config else {}
@@ -63,7 +127,7 @@ class DSPPipeline:
             df_cfg = settings("deepfilter") if config else {}
             deepfilter = DeepFilterNet(
                 frame_samples,
-                enabled=bool(config.get("dsp", "deepfilter_enabled")) if config else False,
+                enabled=bool(config.get(dsp_prefix, "deepfilter_enabled")) if config else False,
                 model_name=str(df_cfg.get("model_name", "DeepFilterNet3-LL")),
                 atten_lim_db=float(df_cfg.get("atten_lim_db", 100.0)),
                 post_filter_beta=float(df_cfg.get("post_filter_beta", 0.0)),
@@ -87,38 +151,53 @@ class DSPPipeline:
                 frame_samples, channels, sample_rate, settings("webrtc_agc")
             )
 
-        filters: list[BaseFilter] = [
-            HighPassFilter(frame_samples, channels, sample_rate, settings("highpass")),
-            webrtc_aec_filter,
-            TransientRemoval(frame_samples, channels, sample_rate, settings("transient_removal")),
-            webrtc_transient_filter,
-            SmartNoiseGate(frame_samples, channels, sample_rate, settings("noise_gate")),
-            webrtc_ns_filter,
-            deepfilter,
-            rnnoise,
-            ir_filter,
-            vst3_filter,
-            DeEsser(frame_samples, channels, sample_rate, settings("deesser")),
-            AutoGainControl(frame_samples, channels, sample_rate, settings("agc")),
-            webrtc_agc_filter,
-            Compressor(frame_samples, channels, sample_rate, settings("compressor")),
-            SoftLimiter(frame_samples, channels, sample_rate, settings("limiter")),
-        ]
-        # Enabled filters asynchronously compile/load in background threads without blocking startup.
-        pipeline = cls(filters, True, config.get("dsp", "vad_gate_enabled"), config.get("dsp", "vad_threshold"))
+        # Pre-instantiate all 15 filters in canonical rank order
+        filters_by_id: dict[str, BaseFilter] = {
+            "highpass": HighPassFilter(frame_samples, channels, sample_rate, settings("highpass")),
+            "webrtc_aec": webrtc_aec_filter,
+            "transient_removal": TransientRemoval(frame_samples, channels, sample_rate, settings("transient_removal")),
+            "webrtc_transient": webrtc_transient_filter,
+            "noise_gate": SmartNoiseGate(frame_samples, channels, sample_rate, settings("noise_gate")),
+            "webrtc_ns": webrtc_ns_filter,
+            "deepfilter": deepfilter,
+            "rnnoise": rnnoise,
+            "ir_convolution": ir_filter,
+            "vst3": vst3_filter,
+            "deesser": DeEsser(frame_samples, channels, sample_rate, settings("deesser")),
+            "agc": AutoGainControl(frame_samples, channels, sample_rate, settings("agc")),
+            "webrtc_agc": webrtc_agc_filter,
+            "compressor": Compressor(frame_samples, channels, sample_rate, settings("compressor")),
+            "limiter": SoftLimiter(frame_samples, channels, sample_rate, settings("limiter")),
+        }
+
+        initial_chain = config.get(dsp_prefix, "chain") if config else None
+        if not initial_chain or not isinstance(initial_chain, list):
+            initial_chain = list(CANONICAL_ORDER)
+
+        vad_gate_enabled = bool(config.get(dsp_prefix, "vad_gate_enabled")) if config else False
+        vad_threshold = float(config.get(dsp_prefix, "vad_threshold", default=0.3)) if config else 0.3
+
+        pipeline = cls(
+            filters_by_id,
+            enabled=True,
+            vad_gate_enabled=vad_gate_enabled,
+            vad_threshold=vad_threshold,
+            dsp_prefix=dsp_prefix,
+            active_chain_ids=initial_chain,
+        )
         pipeline.prepare()
         return pipeline
 
     def prepare(self) -> None:
         """Prepare filters that are enabled or explicitly marked for is_prewarm."""
-        for audio_filter in self.filters:
+        for audio_filter in self._filters_by_id.values():
             should_prepare = getattr(audio_filter, "enabled", False) or getattr(audio_filter, "is_prewarm", False)
             if should_prepare and hasattr(audio_filter, "request_prepare"):
                 audio_filter.request_prepare()
 
     def warm_up(self, wait: bool = False) -> None:
         """Trigger preparation across pipeline filters."""
-        for audio_filter in self.filters:
+        for audio_filter in self._filters_by_id.values():
             if hasattr(audio_filter, "warm_up"):
                 audio_filter.warm_up()
             elif hasattr(audio_filter, "request_prepare"):
@@ -126,23 +205,34 @@ class DSPPipeline:
                 if wait and hasattr(audio_filter, "wait_until_ready"):
                     audio_filter.wait_until_ready()
 
-    def configure(self, path: str, value) -> None:
+    def configure(self, path: str, value: Any) -> None:
+        chain_key = f"{self._dsp_prefix}.chain"
+        vad_gate_key = f"{self._dsp_prefix}.vad_gate_enabled"
+        vad_threshold_key = f"{self._dsp_prefix}.vad_threshold"
+
         if path == "":
-            if isinstance(value, dict) and "dsp" in value:
-                dsp_val = value["dsp"]
-                self.vad_gate_enabled = dsp_val.get("vad_gate_enabled", self.vad_gate_enabled)
-                self.vad_threshold = dsp_val.get("vad_threshold", self.vad_threshold)
-        elif path == "dsp.vad_gate_enabled":
+            if isinstance(value, dict) and self._dsp_prefix in value:
+                dsp_val = value[self._dsp_prefix]
+                if isinstance(dsp_val, dict):
+                    self.vad_gate_enabled = dsp_val.get("vad_gate_enabled", self.vad_gate_enabled)
+                    self.vad_threshold = dsp_val.get("vad_threshold", self.vad_threshold)
+                    if "chain" in dsp_val and isinstance(dsp_val["chain"], list):
+                        self.set_chain(dsp_val["chain"])
+        elif path == chain_key:
+            if isinstance(value, list):
+                self.set_chain(value)
+        elif path == vad_gate_key:
             self.vad_gate_enabled = value
-        elif path == "dsp.vad_threshold":
+        elif path == vad_threshold_key:
             self.vad_threshold = value
-        for audio_filter in self.filters:
+
+        for audio_filter in self._filters_by_id.values():
             audio_filter.configure(path, value)
 
     def process(self, frame: np.ndarray, far_end_ref=None, apply_vad_gate: bool = True) -> tuple[np.ndarray, float | None]:
         result = frame
         vad_sum, vad_count = 0.0, 0
-        for audio_filter in self.filters:
+        for audio_filter in self._active_chain:
             result, filter_probability = audio_filter.process(result, far_end_ref)
             if (
                 getattr(audio_filter, "reports_vad", False)
@@ -160,9 +250,9 @@ class DSPPipeline:
         return result, probability
 
     def reset(self) -> None:
-        for audio_filter in self.filters:
+        for audio_filter in self._filters_by_id.values():
             audio_filter.reset()
 
     def release(self) -> None:
-        for audio_filter in self.filters:
+        for audio_filter in self._filters_by_id.values():
             audio_filter.release()

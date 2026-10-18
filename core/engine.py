@@ -249,7 +249,7 @@ class AudioEngine:
             self._sidetone_monitor.set_device(value)
         elif path == "sidetone.volume":
             self._sidetone_monitor.volume = float(value)
-        elif path.startswith("dsp."):
+        elif path.startswith("dsp.") or any(path.startswith(f"{p.dsp_prefix}.") for p in self._pipelines):
             for pipeline in self._pipelines:
                 pipeline.configure(path, value)
 
