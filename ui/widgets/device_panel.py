@@ -46,7 +46,7 @@ class AudioDevicesCard(BaseSettingsCard):
     ) -> None:
         super().__init__(parent)
         self.setObjectName("FilterCard")
-        self.setAccessibleName("Audio Devices")
+        self.setAccessibleName("")
         self._dm = device_manager
         self._bridge = bridge
         self._inputs: dict[int, str] = {}
@@ -276,7 +276,7 @@ class ControlsAndPresetsCard(BaseSettingsCard):
     ) -> None:
         super().__init__(parent)
         self.setObjectName("FilterCard")
-        self.setAccessibleName("Presets & Routing")
+        self.setAccessibleName("")
         self._bridge = bridge
         self._dm = device_manager
         self._is_populating_sidetone = False

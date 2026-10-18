@@ -4,7 +4,7 @@ import ctypes
 from ctypes import byref, c_int, c_void_p, wintypes
 from typing import TYPE_CHECKING
 from PyQt6.QtCore import QCoreApplication, QEvent, QObject, Qt, pyqtSignal
-from PyQt6.QtWidgets import QComboBox, QDialogButtonBox, QLayout, QMessageBox, QPushButton, QWidget
+from PyQt6.QtWidgets import QComboBox, QDialogButtonBox, QLayout, QMessageBox, QPushButton, QToolButton, QWidget
 
 if TYPE_CHECKING:
     from ui.config_bridge import ConfigBridge
@@ -57,6 +57,11 @@ def announce(text: str, widget: QWidget | None = None) -> None:
         return
 
     try:
+        try:
+            import pythoncom
+            pythoncom.CoInitialize()
+        except Exception:
+            pass
         spk = _get_speaker()
         if spk is not None:
             spk.speak(text, interrupt=True)
@@ -183,8 +188,21 @@ class StandardButtonNavigationFilter(QObject):
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
         if event.type() == QEvent.Type.KeyPress:
-            if isinstance(watched, QPushButton):
+            if isinstance(watched, (QPushButton, QToolButton)):
                 key = event.key()
+                if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+                    if not event.isAutoRepeat() and not (
+                        event.modifiers()
+                        & (
+                            Qt.KeyboardModifier.ControlModifier
+                            | Qt.KeyboardModifier.AltModifier
+                            | Qt.KeyboardModifier.MetaModifier
+                        )
+                    ):
+                        if watched.isEnabled():
+                            watched.click()
+                    event.accept()
+                    return True
                 if key in (
                     Qt.Key.Key_Up,
                     Qt.Key.Key_Down,
@@ -205,7 +223,7 @@ class StandardButtonNavigationFilter(QObject):
         return super().eventFilter(watched, event)
 
     @staticmethod
-    def _get_sibling_buttons(btn: QPushButton) -> list[QPushButton]:
+    def _get_sibling_buttons(btn: QPushButton | QToolButton) -> list[QPushButton | QToolButton]:
         parent = btn.parentWidget()
         if parent is None:
             return []
@@ -213,14 +231,14 @@ class StandardButtonNavigationFilter(QObject):
             return [b for b in parent.buttons() if not b.isHidden() and b.isEnabled()]
         win = parent.window()
         if isinstance(win, QMessageBox):
-            return [b for b in win.findChildren(QPushButton) if not b.isHidden() and b.isEnabled()]
+            return [b for b in win.findChildren((QPushButton, QToolButton)) if not b.isHidden() and b.isEnabled()]
         layout = parent.layout()
         if layout is not None:
-            btns: list[QPushButton] = []
+            btns: list[QPushButton | QToolButton] = []
             for i in range(layout.count()):
                 item = layout.itemAt(i)
                 w = item.widget() if item else None
-                if isinstance(w, QPushButton) and not w.isHidden() and w.isEnabled():
+                if isinstance(w, (QPushButton, QToolButton)) and not w.isHidden() and w.isEnabled():
                     btns.append(w)
             if len(btns) > 1:
                 return btns

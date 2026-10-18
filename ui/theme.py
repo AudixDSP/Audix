@@ -889,6 +889,23 @@ QSpinBox::up-button:hover, QSpinBox::down-button:hover {
     min-height: 1px;
 }
 
+#SignalChainTitle {
+    font-size: 12px;
+    font-weight: 800;
+    letter-spacing: 0.5px;
+    color: #8b949e;
+}
+
+#SignalChainCount {
+    font-size: 11px;
+    font-weight: 600;
+    color: #8b949e;
+    background-color: #21262d;
+    border: 1px solid #30363d;
+    border-radius: 4px;
+    padding: 2px 6px;
+}
+
 #VST3IndexBadge {
     background-color: #21262d;
     color: #8b949e;
@@ -1832,6 +1849,23 @@ QSpinBox::up-button:hover, QSpinBox::down-button:hover {
     border: none;
     max-height: 1px;
     min-height: 1px;
+}
+
+#SignalChainTitle {
+    font-size: 12px;
+    font-weight: 800;
+    letter-spacing: 0.5px;
+    color: #57606a;
+}
+
+#SignalChainCount {
+    font-size: 11px;
+    font-weight: 600;
+    color: #57606a;
+    background-color: #f6f8fa;
+    border: 1px solid #d0d7de;
+    border-radius: 4px;
+    padding: 2px 6px;
 }
 
 #VST3IndexBadge {
