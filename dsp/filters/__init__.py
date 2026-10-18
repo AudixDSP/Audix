@@ -16,22 +16,41 @@ from .webrtc_ns import WebRTCNoiseSuppressionFilter
 from .webrtc_agc import WebRTCAGCFilter
 from .webrtc_transient import WebRTCTransientFilter
 
+# Aliases matching canonical registry specification
+TransientRemovalFilter = TransientRemoval
+NoiseGateFilter = SmartNoiseGate
+WebRTCNSFilter = WebRTCNoiseSuppressionFilter
+DeepFilterNetFilter = DeepFilterNet
+DeEsserFilter = DeEsser
+AGCFilter = AutoGainControl
+CompressorFilter = Compressor
+LimiterFilter = SoftLimiter
+
 __all__ = [
     "RNNoiseFilter",
     "DeepFilterNet",
+    "DeepFilterNetFilter",
     "discover_deepfilter_models",
     "HighPassFilter",
     "TransientRemoval",
+    "TransientRemovalFilter",
     "SmartNoiseGate",
+    "NoiseGateFilter",
     "IRConvolutionFilter",
     "DeEsser",
+    "DeEsserFilter",
     "Compressor",
+    "CompressorFilter",
     "AutoGainControl",
+    "AGCFilter",
     "SoftLimiter",
+    "LimiterFilter",
     "VST3HostFilter",
     "VST3PluginInstance",
     "WebRTCAECFilter",
     "WebRTCNoiseSuppressionFilter",
+    "WebRTCNSFilter",
     "WebRTCAGCFilter",
     "WebRTCTransientFilter",
 ]
+

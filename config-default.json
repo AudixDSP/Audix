@@ -39,6 +39,13 @@
     "loopback_device_index": null
   },
   "dsp": {
+    "chain": [
+      "highpass",
+      "noise_gate",
+      "rnnoise",
+      "compressor",
+      "limiter"
+    ],
     "deepfilter_enabled": false,
     "deepfilter": {
       "model_name": "DeepFilterNet3-LL",

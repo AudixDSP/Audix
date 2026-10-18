@@ -19,6 +19,7 @@ DEFAULT_PRESETS: dict[str, dict[str, Any]] = {
         "name": "Default",
         "description": "Baseline natural audio pass-through with DSP processing disabled.",
         "dsp": {
+            "chain": ["highpass", "noise_gate", "rnnoise", "compressor", "limiter"],
             "deepfilter_enabled": False,
             "deepfilter": {
                 "model_name": "DeepFilterNet3-LL",
@@ -49,6 +50,7 @@ DEFAULT_PRESETS: dict[str, dict[str, Any]] = {
         "name": "Gaming",
         "description": "Noise suppression and rumble filtering optimized for Discord & in-game voice chat.",
         "dsp": {
+            "chain": ["highpass", "transient_removal", "webrtc_transient", "noise_gate", "rnnoise", "limiter"],
             "deepfilter_enabled": False,
             "deepfilter": {
                 "model_name": "DeepFilterNet3-LL",
@@ -79,6 +81,7 @@ DEFAULT_PRESETS: dict[str, dict[str, Any]] = {
         "name": "Work Meetings",
         "description": "Clear dialogue with AI noise gate and automatic leveling for Zoom, Teams, and Google Meet.",
         "dsp": {
+            "chain": ["highpass", "webrtc_aec", "webrtc_transient", "noise_gate", "rnnoise", "deesser", "agc", "limiter"],
             "deepfilter_enabled": False,
             "deepfilter": {
                 "model_name": "DeepFilterNet3-LL",
@@ -109,6 +112,7 @@ DEFAULT_PRESETS: dict[str, dict[str, Any]] = {
         "name": "Music",
         "description": "Transparent, full-spectrum dynamics with gentle compression for singing and instruments.",
         "dsp": {
+            "chain": ["highpass", "compressor", "limiter"],
             "deepfilter_enabled": False,
             "deepfilter": {
                 "model_name": "DeepFilterNet3-LL",
@@ -139,6 +143,7 @@ DEFAULT_PRESETS: dict[str, dict[str, Any]] = {
         "name": "Broadcasting",
         "description": "Rich, warm vocal profile with full DSP mastering chain for podcasting and streaming.",
         "dsp": {
+            "chain": ["highpass", "noise_gate", "rnnoise", "deesser", "agc", "compressor", "limiter"],
             "deepfilter_enabled": False,
             "deepfilter": {
                 "model_name": "DeepFilterNet3-LL",
