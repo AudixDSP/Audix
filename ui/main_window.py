@@ -37,6 +37,7 @@ from ui.hotkey_manager import HotkeyManager
 from ui.theme import THEME_AUTO, apply_theme, get_icon
 from ui.tray_manager import TrayManager
 from ui.widgets.animated_stack import AnimatedStackedWidget
+from ui.widgets.bus_tab_bar import BusTabBar
 from ui.widgets.dsp_rack import DSPCore
 from ui.widgets.media_player import MediaPlayerPanel
 from ui.widgets.settings import SettingsDialog, SettingsPanel
@@ -90,11 +91,11 @@ class AudixMainWindow(QMainWindow):
         )
         self._vst3_bridge.bind_manager(self._vst3_manager)
 
-        # Engine / stream lifecycle state
-        self._engine: AudioEngine | None = None
-        self._monitor: InputDeviceMonitor | None = None
-        self._in_stream = None
-        self._out_stream = None
+        # Multi-bus engine and stream lifecycle maps
+        self._bus_engines: dict[str, AudioEngine] = {}
+        self._bus_monitors: dict[str, InputDeviceMonitor] = {}
+        self._bus_in_streams: dict[str, Any] = {}
+        self._bus_out_streams: dict[str, Any] = {}
         self._settings_dialog: SettingsDialog | None = None
 
         self.setWindowTitle("Audix \u2014 Real-Time Audio DSP")
@@ -116,7 +117,7 @@ class AudixMainWindow(QMainWindow):
         # ── Global Permanent Header Bar ───────────────────────────────
         header_bar = QFrame()
         header_bar.setObjectName("TopBar")
-        header_bar.setAccessibleName("Audio Engine")
+        header_bar.setAccessibleName("")
         header_bar.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         header_lay = QHBoxLayout(header_bar)
         header_lay.setContentsMargins(20, 8, 20, 8)
@@ -126,6 +127,15 @@ class AudixMainWindow(QMainWindow):
         app_title = QLabel("AUDIX")
         app_title.setObjectName("AppTitle")
         header_lay.addWidget(app_title)
+
+        header_lay.addSpacing(16)
+
+        # 1.5. Bus Tab Bar (Placed next to AUDIX title)
+        self._bus_tab_bar = BusTabBar(self._bridge, self)
+        self._bus_tab_bar.bus_selected.connect(self._on_bus_selected)
+        self._bus_tab_bar.bus_added.connect(self._on_bus_added)
+        self._bus_tab_bar.bus_deleted.connect(self._on_bus_deleted)
+        header_lay.addWidget(self._bus_tab_bar)
 
         # Centering stretch
         header_lay.addStretch(1)
@@ -145,7 +155,6 @@ class AudixMainWindow(QMainWindow):
         self._start_btn.setObjectName("StartButton")
         self._start_btn.setIcon(qta.icon("fa5s.play", color="#ffffff"))
         self._start_btn.setIconSize(QSize(13, 13))
-        self._start_btn.setAccessibleName("Start Audio Engine")
         self._start_btn.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
         self._start_btn.clicked.connect(self._on_start_click)
         self._engine_btn_stack.addWidget(self._start_btn)
@@ -160,9 +169,8 @@ class AudixMainWindow(QMainWindow):
         self._stop_btn.setObjectName("StopButton")
         self._stop_btn.setIcon(qta.icon("fa5s.stop", color="#ffffff"))
         self._stop_btn.setIconSize(QSize(12, 12))
-        self._stop_btn.setAccessibleName("Stop Audio Engine")
         self._stop_btn.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
-        self._stop_btn.clicked.connect(self._stop_engine)
+        self._stop_btn.clicked.connect(self._on_stop_click)
         running_lay.addWidget(self._stop_btn)
 
         self._restart_btn = QPushButton()
@@ -264,12 +272,72 @@ class AudixMainWindow(QMainWindow):
         else:
             self._stack.setCurrentIndex(page_index)
 
-    def _on_bus_selected(self, bus_name: str) -> None:
-        """Handle routing bus item selection."""
+    @property
+    def _engine(self) -> AudioEngine | None:
+        """Return AudioEngine instance for the active bus."""
+        active_bus = self._bridge.get_active_bus()
+        return self._bus_engines.get(active_bus, None)
+
+    @_engine.setter
+    def _engine(self, engine: AudioEngine | None) -> None:
+        active_bus = self._bridge.get_active_bus()
+        if engine is None:
+            self._bus_engines.pop(active_bus, None)
+        else:
+            self._bus_engines[active_bus] = engine
+
+    @property
+    def _in_stream(self):
+        active_bus = self._bridge.get_active_bus()
+        return self._bus_in_streams.get(active_bus, None)
+
+    @property
+    def _out_stream(self):
+        active_bus = self._bridge.get_active_bus()
+        return self._bus_out_streams.get(active_bus, None)
+
+    @property
+    def _monitor(self) -> InputDeviceMonitor | None:
+        active_bus = self._bridge.get_active_bus()
+        return self._bus_monitors.get(active_bus, None)
+
+    def _on_bus_selected(self, bus_id: str) -> None:
+        """Handle routing bus tab selection."""
+        self._rack.switch_bus(bus_id)
+        is_running = bus_id in self._bus_engines
+        self._set_engine_running_ui(is_running)
+        if is_running:
+            self._status.setText("Engine: Running")
+            self._status.setStyleSheet("color: #2ea043; font-weight: bold; font-size: 12px;")
+        else:
+            self._status.setText("Engine: Stopped")
+            self._status.setStyleSheet("color: #8b949e; font-weight: 600; font-size: 12px;")
         if hasattr(self._stack, "slide_to_index"):
             self._stack.slide_to_index(0)
         else:
             self._stack.setCurrentIndex(0)
+
+    def _on_bus_added(self, bus_id: str) -> None:
+        """Handle newly added bus."""
+        self._rack.switch_bus(bus_id)
+        self._status.setText("Engine: Stopped")
+        self._status.setStyleSheet("color: #8b949e; font-weight: 600; font-size: 12px;")
+        self._set_engine_running_ui(False)
+
+    def _on_bus_deleted(self, bus_id: str) -> None:
+        """Handle deleted bus by stopping its engine if running."""
+        if bus_id in self._bus_engines:
+            self._stop_engine(bus_id=bus_id)
+        active_bus = self._bridge.get_active_bus()
+        self._rack.switch_bus(active_bus)
+        is_running = active_bus in self._bus_engines
+        self._set_engine_running_ui(is_running)
+        if is_running:
+            self._status.setText("Engine: Running")
+            self._status.setStyleSheet("color: #2ea043; font-weight: bold; font-size: 12px;")
+        else:
+            self._status.setText("Engine: Stopped")
+            self._status.setStyleSheet("color: #8b949e; font-weight: 600; font-size: 12px;")
 
     # ── Engine Start / Restart Click ──────────────────────────────────
 
@@ -277,8 +345,9 @@ class AudixMainWindow(QMainWindow):
         """Handle Start Engine button click from global header."""
         in_idx = self._rack.selected_input()
         out_idx = self._rack.selected_output()
+        active_bus = self._bridge.get_active_bus()
         if in_idx is not None and out_idx is not None:
-            self._start_engine(in_idx, out_idx)
+            self._start_engine(in_idx, out_idx, bus_id=active_bus)
         else:
             QMessageBox.warning(
                 self,
@@ -290,8 +359,9 @@ class AudixMainWindow(QMainWindow):
         """Handle Restart Engine button click from global header."""
         in_idx = self._rack.selected_input()
         out_idx = self._rack.selected_output()
+        active_bus = self._bridge.get_active_bus()
         if in_idx is not None and out_idx is not None:
-            self._start_engine(in_idx, out_idx)
+            self._start_engine(in_idx, out_idx, bus_id=active_bus)
         else:
             QMessageBox.warning(
                 self,
@@ -299,13 +369,19 @@ class AudixMainWindow(QMainWindow):
                 "Please ensure valid audio input and output devices are selected in the DSP Core settings.",
             )
 
+    def _on_stop_click(self) -> None:
+        """Handle Stop Engine button click from global header."""
+        active_bus = self._bridge.get_active_bus()
+        self._stop_engine(bus_id=active_bus)
+
     def _on_device_changed(self, _dev_idx: int) -> None:
-        """Automatically hot-swap audio stream when input/output device selection changes while engine is running."""
-        if self._engine is not None:
+        """Automatically hot-swap audio stream when input/output device selection changes while active bus engine is running."""
+        active_bus = self._bridge.get_active_bus()
+        if active_bus in self._bus_engines:
             in_idx = self._rack.selected_input()
             out_idx = self._rack.selected_output()
             if in_idx is not None and out_idx is not None:
-                self._start_engine(in_idx, out_idx)
+                self._start_engine(in_idx, out_idx, bus_id=active_bus)
 
     # ── Mute / Unmute Logic ───────────────────────────────────────────
  
@@ -360,13 +436,15 @@ class AudixMainWindow(QMainWindow):
             self._settings_panel.update_theme(theme_mode)
         if hasattr(self, "_tray_manager") and hasattr(self._tray_manager, "update_theme"):
             self._tray_manager.update_theme(theme_mode)
+        if hasattr(self, "_bus_tab_bar") and hasattr(self._bus_tab_bar, "update_theme"):
+            self._bus_tab_bar.update_theme(theme_mode)
         if getattr(self, "_settings_dialog", None) is not None and hasattr(self._settings_dialog, "update_theme"):
             self._settings_dialog.update_theme(theme_mode)
 
     def _on_config_changed(self, path: str, value: Any) -> None:
         if path == "":
-            if self._engine is not None:
-                self._engine.reset_state()
+            for eng in self._bus_engines.values():
+                eng.reset_state()
             if isinstance(value, dict) and "engine" in value and "mic_muted" in value["engine"]:
                 self._tray_manager.update_mute_state(bool(value["engine"]["mic_muted"]))
         elif path == "ui.theme":
@@ -433,94 +511,133 @@ class AudixMainWindow(QMainWindow):
         else:
             self._engine_btn_stack.setCurrentIndex(0)
 
-    def _start_engine(self, input_dev: int, output_dev: int) -> None:
-        """Create streams, build the engine, and start processing."""
-        self._stop_engine()
+    def _start_engine(self, input_dev: int, output_dev: int, bus_id: str | None = None) -> None:
+        """Create streams, build the engine for the specified bus, and start processing."""
+        if bus_id is None:
+            bus_id = self._bridge.get_active_bus()
+
+        self._stop_engine(bus_id=bus_id)
         try:
             frame_ms = self._config.get("audio", "frame_ms")
             sc = self._dm.get_stream_config(input_dev, output_dev, frame_ms)
 
             # Pass the persistent BackgroundAudioController and VST3Manager to the engine
-            self._engine = AudioEngine(
+            engine = AudioEngine(
                 sc,
                 self._config,
                 background_audio=self._bg_audio,
                 vst3_manager=self.__dict__.get("_vst3_manager", None),
+                bus_id=bus_id,
             )
-            self._engine.prepare()
+            engine.prepare()
 
             if self._config.get("sidetone", "enabled"):
-                self._engine.sidetone_monitor.enable(self._config.get("sidetone", "device_index"))
+                engine.sidetone_monitor.enable(self._config.get("sidetone", "device_index"))
 
-            self._monitor = InputDeviceMonitor(
+            monitor = InputDeviceMonitor(
                 self._dm,
                 input_dev,
                 sc,
-                self._engine,
+                engine,
                 poll_interval_ms=self._config.get("device", "failover_poll_ms"),
             )
 
-            self._in_stream, self._out_stream = self._dm.create_streams(
+            in_stream, out_stream = self._dm.create_streams(
                 input_dev,
                 output_dev,
                 sc,
-                self._engine.input_callback,
-                self._engine.output_callback,
-                input_finished_callback=self._monitor.on_stream_finished,
+                engine.input_callback,
+                engine.output_callback,
+                input_finished_callback=monitor.on_stream_finished,
             )
 
-            self._engine.replace_input_stream(self._in_stream)
-            self._monitor.start()
+            engine.replace_input_stream(in_stream)
+            monitor.start()
             # Start output before input to avoid initial underflows.
-            self._out_stream.start()
-            self._in_stream.start()
+            out_stream.start()
+            in_stream.start()
 
-            self._status.setText("Engine: Running")
-            self._status.setStyleSheet("color: #2ea043; font-weight: bold; font-size: 12px;")
-            self._set_engine_running_ui(True)
+            self._bus_engines[bus_id] = engine
+            self._bus_monitors[bus_id] = monitor
+            self._bus_in_streams[bus_id] = in_stream
+            self._bus_out_streams[bus_id] = out_stream
+
+            if hasattr(self, "_bus_tab_bar"):
+                self._bus_tab_bar.set_bus_running(bus_id, True)
+
+            active_bus = self._bridge.get_active_bus()
+            if bus_id == active_bus:
+                self._status.setText("Engine: Running")
+                self._status.setStyleSheet("color: #2ea043; font-weight: bold; font-size: 12px;")
+                self._set_engine_running_ui(True)
 
         except Exception as exc:
-            self._status.setText("Engine: Error")
-            self._status.setStyleSheet("color: #e94560; font-weight: bold; font-size: 12px;")
-            self._set_engine_running_ui(False)
+            active_bus = self._bridge.get_active_bus()
+            if bus_id == active_bus:
+                self._status.setText("Engine: Error")
+                self._status.setStyleSheet("color: #e94560; font-weight: bold; font-size: 12px;")
+                self._set_engine_running_ui(False)
             QMessageBox.critical(
                 self,
                 "Engine Error",
-                f"Failed to start audio engine:\n\n{exc}",
+                f"Failed to start audio engine for bus '{bus_id}':\n\n{exc}",
             )
 
-    def _stop_engine(self) -> None:
-        """Tear down the running engine and release all associated resources."""
+    def _stop_engine(self, bus_id: str | None = None) -> None:
+        """Tear down the running engine for the specified bus and release resources."""
+        if not bus_id or not isinstance(bus_id, str):
+            bus_id = self._bridge.get_active_bus()
 
-        if self._monitor:
+        monitor = self._bus_monitors.pop(bus_id, None)
+        if monitor:
             try:
-                self._monitor.stop()
+                monitor.stop()
             except Exception:
                 pass
-            self._monitor = None
 
-        if self._out_stream is not None:
+        out_stream = self._bus_out_streams.pop(bus_id, None)
+        if out_stream is not None:
             try:
-                self._out_stream.stop()
+                out_stream.stop()
             except Exception:
                 pass
             try:
-                self._out_stream.close()
+                out_stream.close()
             except Exception:
                 pass
-            self._out_stream = None
 
-        if self._engine is not None:
+        in_stream = self._bus_in_streams.pop(bus_id, None)
+        if in_stream is not None:
             try:
-                self._engine.stop()
+                in_stream.stop()
             except Exception:
                 pass
-            self._engine = None
+            try:
+                in_stream.close()
+            except Exception:
+                pass
 
-        self._in_stream = None
-        self._status.setText("Engine: Stopped")
-        self._status.setStyleSheet("color: #8b949e; font-weight: 600; font-size: 12px;")
-        self._set_engine_running_ui(False)
+        engine = self._bus_engines.pop(bus_id, None)
+        if engine is not None:
+            try:
+                engine.stop()
+            except Exception:
+                pass
+
+        if hasattr(self, "_bus_tab_bar"):
+            self._bus_tab_bar.set_bus_running(bus_id, False)
+
+        active_bus = self._bridge.get_active_bus()
+        if bus_id == active_bus:
+            self._status.setText("Engine: Stopped")
+            self._status.setStyleSheet("color: #8b949e; font-weight: 600; font-size: 12px;")
+            self._set_engine_running_ui(False)
+
+    def _stop_all_engines(self) -> None:
+        """Tear down all running bus engines."""
+        bus_ids = list(self._bus_engines.keys())
+        for bid in bus_ids:
+            self._stop_engine(bus_id=bid)
 
     # ── Application Shutdown ──────────────────────────────────────────
 
@@ -565,7 +682,7 @@ class AudixMainWindow(QMainWindow):
         """Perform orderly shutdown of background workers, audio threads, and config."""
         if self._hotkey_manager:
             self._hotkey_manager.close()
-        self._stop_engine()
+        self._stop_all_engines()
         self._bg_audio.close()
         if "_vst3_manager" in self.__dict__ and self._vst3_manager:
             self._vst3_manager.close_plugin_editor()

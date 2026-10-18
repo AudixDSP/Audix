@@ -52,7 +52,8 @@ FILTER_DISPLAY_NAMES: dict[str, str] = {
 
 class DSPCore(QScrollArea, DynamicFocusChainMixin):
     """Vertically scrollable DSP Core view containing:
-    1. Audio Devices (Left) & Controls/Presets (Right) 2-column header panel at the top.
+    0. Bus Tab Bar (Top) for creating, switching, and deleting multi-buses.
+    1. Audio Devices (Left) & Controls/Presets (Right) 2-column header panel.
     2. Signal Chain Toolbar with '+ Add Filter' categorized menu and 'Auto-Sort Order'.
     3. Empty-state placeholder when chain is empty.
     4. Dynamically reorderable filter cards matching ``dsp.chain`` 1:1.
@@ -78,7 +79,8 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
 
         self._bridge = bridge
-        self._dsp_prefix = dsp_prefix
+        self._bus_id = bridge.get_active_bus()
+        self._dsp_prefix = f"buses.{self._bus_id}.dsp" if dsp_prefix == "dsp" else dsp_prefix
         self._vst3_manager = vst3_manager
         self._on_open_vst3 = on_open_vst3
 
@@ -91,7 +93,7 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
 
         # ── 1. Device Settings Cards Row (Input & Output Settings) ─────
         if device_manager is not None:
-            self._device_settings = DeviceSettingsPanel(device_manager, bridge, self)
+            self._device_settings = DeviceSettingsPanel(device_manager, bridge, self, bus_id=self._bus_id)
             self._device_settings.device_changed.connect(self.device_changed)
             layout.addWidget(self._device_settings)
         else:
@@ -218,10 +220,28 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
             return list(chain_val)
         return []
 
+    def switch_bus(self, bus_id: str) -> None:
+        """Switch active DSP bus and rebind all panels to the new bus prefix."""
+        if self._bus_id == bus_id and self._dsp_prefix == f"buses.{bus_id}.dsp":
+            return
+        self._bus_id = bus_id
+        self._dsp_prefix = f"buses.{bus_id}.dsp"
+        if self._bridge.get_active_bus() != bus_id:
+            self._bridge.set_active_bus(bus_id)
+        if self._device_settings is not None:
+            self._device_settings.set_bus_id(bus_id)
+        for fid, card in list(self._cards_by_id.items()):
+            DynamicFocusManager.safe_remove_widget(self._cards_layout, card)
+        self._cards_by_id.clear()
+        self._sync_chain_layout()
+
     def _on_config_changed(self, path: str, value: Any) -> None:
-        """Sync layout on dsp.chain mutation or full preset reset."""
+        """Sync layout on dsp.chain mutation, bus switch, or full preset reset."""
         chain_key = f"{self._dsp_prefix}.chain"
-        if path == "" or path == chain_key:
+        if path == "active_bus":
+            if str(value) != self._bus_id:
+                self.switch_bus(str(value))
+        elif path == "" or path == chain_key:
             self._sync_chain_layout()
 
     def _sync_chain_layout(self) -> None:
@@ -272,7 +292,7 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
     def sync_focus_chain(self) -> None:
         """Dynamically link keyboard Tab navigation order across all focusable controls
         in exact visual reading order:
-        Device Settings -> Toolbar -> Active Signal Chain Cards.
+        Bus Tab Bar -> Device Settings -> Toolbar -> Active Signal Chain Cards.
         """
         chain = self._get_chain()
         active_cards = [
@@ -432,6 +452,10 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
     @property
     def cards_by_id(self) -> dict[str, BaseFilterCard]:
         return self._cards_by_id
+
+    @property
+    def active_bus_id(self) -> str:
+        return self._bus_id
 
     @property
     def device_settings(self) -> DeviceSettingsPanel | None:

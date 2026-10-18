@@ -29,7 +29,12 @@ from utils.preset_mgr import sanitize_preset_name
 class PresetManagerDialog(BaseModalDialog):
     """Modal dialog for comprehensive preset profile management."""
 
-    def __init__(self, bridge: ConfigBridge, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        bridge: ConfigBridge,
+        parent: QWidget | None = None,
+        bus_id: str | None = None,
+    ) -> None:
         super().__init__(
             title="Audio DSP Presets",
             icon_name="fa5s.sliders-h",
@@ -39,6 +44,7 @@ class PresetManagerDialog(BaseModalDialog):
             default_size=QSize(520, 420),
         )
         self._bridge = bridge
+        self._bus_id = bus_id
         self.setWindowTitle("Manage Presets — Audix")
         self.setObjectName("PresetManagerDialog")
         self.setAccessibleName("Preset Manager Dialog")
@@ -160,7 +166,7 @@ class PresetManagerDialog(BaseModalDialog):
     def _on_apply_clicked(self, *args: Any) -> None:
         name = self._get_selected_preset_name()
         if name:
-            self._bridge.apply_preset(name)
+            self._bridge.apply_preset(name, bus_id=self._bus_id)
             self._populate_list()
 
     def _on_save_clicked(self, *args: Any) -> None:
@@ -175,7 +181,7 @@ class PresetManagerDialog(BaseModalDialog):
             )
             if reply != QMessageBox.StandardButton.Yes:
                 return
-            self._bridge.save_current_as_preset(name)
+            self._bridge.save_current_as_preset(name, bus_id=self._bus_id)
             QMessageBox.information(
                 self,
                 "Preset Saved",
@@ -200,7 +206,7 @@ class PresetManagerDialog(BaseModalDialog):
                     f"A preset profile named '{clean}' already exists.",
                 )
                 return
-            self._bridge.create_preset(clean)
+            self._bridge.create_preset(clean, bus_id=self._bus_id)
             self._populate_list()
 
     def _on_rename_clicked(self, *args: Any) -> None:

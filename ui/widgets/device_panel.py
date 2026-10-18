@@ -43,12 +43,14 @@ class AudioDevicesCard(BaseSettingsCard):
         device_manager: AudioDeviceManager,
         bridge: ConfigBridge,
         parent: QWidget | None = None,
+        bus_id: str | None = None,
     ) -> None:
         super().__init__(parent)
         self.setObjectName("FilterCard")
         self.setAccessibleName("")
         self._dm = device_manager
         self._bridge = bridge
+        self._bus_id = bus_id
         self._inputs: dict[int, str] = {}
         self._outputs: dict[int, str] = {}
         self._is_populating = False
@@ -154,7 +156,12 @@ class AudioDevicesCard(BaseSettingsCard):
         for idx, name in self._inputs.items():
             self._in_combo.addItem(name, idx)
 
-        saved_in_name = self._bridge.get("device", "saved_input_name")
+        saved_in_name = None
+        if self._bus_id:
+            saved_in_name = self._bridge.get(f"buses.{self._bus_id}.device", "saved_input_name", default=None)
+        if not saved_in_name:
+            saved_in_name = self._bridge.get("device", "saved_input_name")
+
         in_selected_idx = -1
         if saved_in_name:
             for i in range(self._in_combo.count()):
@@ -175,6 +182,8 @@ class AudioDevicesCard(BaseSettingsCard):
 
         # Persist detected OS default input device name on initial launch
         if not saved_in_name and self._in_combo.currentText():
+            if self._bus_id:
+                self._bridge.set(f"buses.{self._bus_id}.device.saved_input_name", self._in_combo.currentText())
             self._bridge.set("device.saved_input_name", self._in_combo.currentText())
 
         self._in_combo.blockSignals(False)
@@ -185,7 +194,12 @@ class AudioDevicesCard(BaseSettingsCard):
         for idx, name in self._outputs.items():
             self._out_combo.addItem(name, idx)
 
-        saved_out_name = self._bridge.get("device", "saved_output_name")
+        saved_out_name = None
+        if self._bus_id:
+            saved_out_name = self._bridge.get(f"buses.{self._bus_id}.device", "saved_output_name", default=None)
+        if not saved_out_name:
+            saved_out_name = self._bridge.get("device", "saved_output_name")
+
         out_selected_idx = -1
         if saved_out_name:
             for i in range(self._out_combo.count()):
@@ -206,11 +220,17 @@ class AudioDevicesCard(BaseSettingsCard):
 
         # Persist detected OS default output device name on initial launch
         if not saved_out_name and self._out_combo.currentText():
+            if self._bus_id:
+                self._bridge.set(f"buses.{self._bus_id}.device.saved_output_name", self._out_combo.currentText())
             self._bridge.set("device.saved_output_name", self._out_combo.currentText())
 
         self._out_combo.blockSignals(False)
 
         self._is_populating = False
+
+    def set_bus_id(self, bus_id: str) -> None:
+        self._bus_id = bus_id
+        self._populate()
 
     def refresh_devices(self) -> None:
         self._populate()
@@ -220,6 +240,8 @@ class AudioDevicesCard(BaseSettingsCard):
             return
         selected_name = self._in_combo.currentText()
         if selected_name:
+            if self._bus_id:
+                self._bridge.set(f"buses.{self._bus_id}.device.saved_input_name", selected_name)
             self._bridge.set("device.saved_input_name", selected_name)
         dev_idx = self.selected_input_device()
         if dev_idx is not None:
@@ -230,6 +252,8 @@ class AudioDevicesCard(BaseSettingsCard):
             return
         selected_name = self._out_combo.currentText()
         if selected_name:
+            if self._bus_id:
+                self._bridge.set(f"buses.{self._bus_id}.device.saved_output_name", selected_name)
             self._bridge.set("device.saved_output_name", selected_name)
         dev_idx = self.selected_output_device()
         if dev_idx is not None:
@@ -273,12 +297,14 @@ class ControlsAndPresetsCard(BaseSettingsCard):
         bridge: ConfigBridge,
         device_manager: AudioDeviceManager | None = None,
         parent: QWidget | None = None,
+        bus_id: str | None = None,
     ) -> None:
         super().__init__(parent)
         self.setObjectName("FilterCard")
         self.setAccessibleName("")
         self._bridge = bridge
         self._dm = device_manager
+        self._bus_id = bus_id
         self._is_populating_sidetone = False
 
         card_lay = QVBoxLayout(self)
@@ -490,13 +516,17 @@ class ControlsAndPresetsCard(BaseSettingsCard):
             self._preset_combo.setCurrentIndex(0)
         self._preset_combo.blockSignals(False)
 
+    def set_bus_id(self, bus_id: str) -> None:
+        self._bus_id = bus_id
+        self._populate_presets()
+
     def _on_preset_changed(self) -> None:
         selected_name = self._preset_combo.currentText()
         if selected_name and selected_name != self._bridge.get_active_preset():
-            self._bridge.apply_preset(selected_name)
+            self._bridge.apply_preset(selected_name, bus_id=self._bus_id)
 
     def _on_edit_presets_clicked(self) -> None:
-        dialog = PresetManagerDialog(self._bridge, self.window())
+        dialog = PresetManagerDialog(self._bridge, self.window(), bus_id=self._bus_id)
         dialog.exec()
 
     def _on_config_changed(self, path: str, value: Any) -> None:
@@ -543,6 +573,7 @@ class DeviceSettingsPanel(QWidget):
         device_manager: AudioDeviceManager,
         bridge: ConfigBridge,
         parent: QWidget | None = None,
+        bus_id: str | None = None,
     ) -> None:
         super().__init__(parent)
         self.setObjectName("DeviceSettingsPanel")
@@ -551,12 +582,18 @@ class DeviceSettingsPanel(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(12)
 
-        self.device_card = AudioDevicesCard(device_manager, bridge, self)
+        self._bus_id = bus_id or bridge.get_active_bus()
+        self.device_card = AudioDevicesCard(device_manager, bridge, self, bus_id=self._bus_id)
         self.device_card.device_changed.connect(self.device_changed)
-        self.controls_card = ControlsAndPresetsCard(bridge, device_manager, self)
+        self.controls_card = ControlsAndPresetsCard(bridge, device_manager, self, bus_id=self._bus_id)
 
         layout.addWidget(self.device_card, stretch=1)
         layout.addWidget(self.controls_card, stretch=1)
+
+    def set_bus_id(self, bus_id: str) -> None:
+        self._bus_id = bus_id
+        self.device_card.set_bus_id(bus_id)
+        self.controls_card.set_bus_id(bus_id)
 
     def refresh_devices(self) -> None:
         self.device_card.refresh_devices()
