@@ -112,7 +112,7 @@ class TestConfigManagerPresetIntegration(unittest.TestCase):
         self.assertEqual(full_resets[-1][1]["active_preset"], "Gaming")
 
     def test_save_current_as_preset(self) -> None:
-        self.config.set("dsp.highpass.cutoff_hz", 200.0)
+        self.config.set("buses.bus_1.dsp.highpass.cutoff_hz", 200.0)
         self.config.save_current_as_preset("Custom Profile")
 
         self.assertIn("Custom Profile", self.config.list_presets())
@@ -177,5 +177,116 @@ class TestConfigManagerPresetIntegration(unittest.TestCase):
         self.assertNotIn("dsp", saved_json)
 
 
+class TestConfigManagerMultiBus(unittest.TestCase):
+    """Test suite for multi-bus configuration schema, bus management, limits, and preset isolation."""
+
+    def setUp(self) -> None:
+        self.temp_dir = Path(tempfile.mkdtemp())
+        self.config_path = self.temp_dir / "config.json"
+        self.preset_dir = self.temp_dir / "presets"
+        self.preset_mgr = PresetManager(self.preset_dir)
+
+        default_file = Path(__file__).resolve().parents[1] / "config-default.json"
+        with default_file.open("r", encoding="utf-8") as f:
+            defaults = json.load(f)
+
+        self.config = ConfigManager(defaults, self.config_path, preset_mgr=self.preset_mgr)
+
+    def tearDown(self) -> None:
+        self.config.close()
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def test_default_multibus_schema(self) -> None:
+        self.assertEqual(self.config.get_active_bus(), "bus_1")
+        buses = self.config.get_buses()
+        self.assertIn("bus_1", buses)
+        self.assertEqual(buses["bus_1"]["name"], "Primary Bus")
+        self.assertIn("dsp", buses["bus_1"])
+        self.assertIn("device", buses["bus_1"])
+        self.assertIn("chain", buses["bus_1"]["dsp"])
+
+    def test_add_bus_and_switch(self) -> None:
+        bus_2_id = self.config.add_bus(name="Stream Mic")
+        self.assertEqual(bus_2_id, "bus_2")
+        self.assertIn("bus_2", self.config.get_buses())
+        self.assertEqual(self.config.get_bus("bus_2")["name"], "Stream Mic")
+
+        # Mutate bus_2 highpass cutoff and switch active bus
+        self.config.set("buses.bus_2.dsp.highpass.cutoff_hz", 140.0)
+        self.config.set_active_bus("bus_2")
+        self.assertEqual(self.config.get_active_bus(), "bus_2")
+
+        # Isolated bus paths
+        self.assertEqual(self.config.get("buses.bus_2.dsp.highpass.cutoff_hz"), 140.0)
+        self.assertEqual(self.config.get("buses.bus_1.dsp.highpass.cutoff_hz"), 80.0)
+
+    def test_max_buses_limit(self) -> None:
+        # Initial count is 1 (bus_1). Add up to 5 buses (bus_2, bus_3, bus_4, bus_5)
+        for i in range(2, 6):
+            bid = self.config.add_bus(f"Bus {i}")
+            self.assertEqual(bid, f"bus_{i}")
+
+        self.assertEqual(len(self.config.get_buses()), 5)
+
+        # Adding 6th bus must raise ValueError
+        with self.assertRaises(ValueError):
+            self.config.add_bus("Bus 6")
+
+    def test_dynamic_max_buses_limit(self) -> None:
+        # Custom dynamic limit
+        with self.assertRaises(ValueError):
+            self.config.add_bus("Bus Dynamic", max_buses=1)
+
+    def test_delete_bus_and_fallback(self) -> None:
+        bus_2_id = self.config.add_bus("Secondary Mic")
+        self.config.set_active_bus(bus_2_id)
+        self.assertEqual(self.config.get_active_bus(), "bus_2")
+
+        # Deleting active bus_2 should fall back to bus_1
+        fallback = self.config.delete_bus("bus_2")
+        self.assertEqual(fallback, "bus_1")
+        self.assertEqual(self.config.get_active_bus(), "bus_1")
+        self.assertNotIn("bus_2", self.config.get_buses())
+
+        # Cannot delete the last remaining bus
+        with self.assertRaises(ValueError):
+            self.config.delete_bus("bus_1")
+
+    def test_rename_bus(self) -> None:
+        self.config.rename_bus("bus_1", "Main Vocal")
+        self.assertEqual(self.config.get_bus("bus_1")["name"], "Main Vocal")
+
+    def test_per_bus_presets(self) -> None:
+        bus_2_id = self.config.add_bus("Gaming Bus")
+        # Apply Gaming preset to bus_2
+        self.config.apply_preset("Gaming", bus_id=bus_2_id)
+        self.assertTrue(self.config.get(f"buses.{bus_2_id}.dsp.rnnoise_enabled"))
+
+        # Apply Music preset to bus_1
+        self.config.apply_preset("Music", bus_id="bus_1")
+        self.assertFalse(self.config.get("buses.bus_1.dsp.rnnoise_enabled"))
+        # Verify bus_2 still has rnnoise_enabled from Gaming preset
+        self.assertTrue(self.config.get(f"buses.{bus_2_id}.dsp.rnnoise_enabled"))
+
+    def test_legacy_config_migration(self) -> None:
+        legacy_data = {
+            "dsp": {
+                "highpass": {"enabled": True, "cutoff_hz": 110.0},
+                "chain": ["highpass", "limiter"],
+            },
+            "device": {
+                "saved_input_name": "Legacy USB Mic",
+                "saved_output_name": "Legacy Headphones",
+            },
+        }
+        ConfigManager._migrate_legacy_settings(legacy_data)
+        self.assertIn("buses", legacy_data)
+        self.assertEqual(legacy_data["active_bus"], "bus_1")
+        bus_1 = legacy_data["buses"]["bus_1"]
+        self.assertEqual(bus_1["dsp"]["highpass"]["cutoff_hz"], 110.0)
+        self.assertEqual(bus_1["device"]["saved_input_name"], "Legacy USB Mic")
+
+
 if __name__ == "__main__":
     unittest.main()
+

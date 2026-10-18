@@ -245,10 +245,18 @@ class PresetManager:
         path = self._dir / f"{clean_name}.json"
         temp_path = self._dir / f"{clean_name}.tmp"
 
+        dsp_data = settings.get("dsp")
+        if dsp_data is None and "buses" in settings:
+            active_bus = settings.get("active_bus", "bus_1")
+            bus_data = settings.get("buses", {}).get(active_bus, {})
+            dsp_data = bus_data.get("dsp", {})
+        elif dsp_data is None:
+            dsp_data = {}
+
         payload = {
             "name": clean_name,
             "description": description or settings.get("description", f"Custom preset: {clean_name}"),
-            "dsp": copy.deepcopy(settings.get("dsp", {})),
+            "dsp": copy.deepcopy(dsp_data),
             "engine": copy.deepcopy(settings.get("engine", {"force_mono": False, "input_gain": 1.0})),
             "sidetone": copy.deepcopy(settings.get("sidetone", {"enabled": False})),
         }

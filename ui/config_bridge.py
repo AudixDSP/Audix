@@ -27,6 +27,7 @@ class ConfigBridge(QObject):
     # ``path`` is the dot-delimited key (empty string ``""`` on full reset / preset load).
     config_changed = pyqtSignal(str, object)
     preset_list_changed = pyqtSignal()
+    bus_list_changed = pyqtSignal()
 
     def __init__(self, config: ConfigManager, parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -40,6 +41,8 @@ class ConfigBridge(QObject):
         self.config_changed.emit(path, value)
         if path.startswith("preset.") or path == "active_preset":
             self.preset_list_changed.emit()
+        if path == "buses" or path.startswith("buses.") or path == "active_bus" or path == "bus.deleted":
+            self.bus_list_changed.emit()
 
     # -- convenience wrappers (call from GUI thread) ------------------------
 
@@ -92,5 +95,41 @@ class ConfigBridge(QObject):
         renamed = self._config.rename_preset(old_name, new_name)
         self.preset_list_changed.emit()
         return renamed
+
+    # -- Multi-Bus Architecture --------------------------------------------
+
+    def get_active_bus(self) -> str:
+        """Return active bus ID."""
+        return self._config.get_active_bus()
+
+    def set_active_bus(self, bus_id: str) -> None:
+        """Switch active bus context."""
+        self._config.set_active_bus(bus_id)
+        self.bus_list_changed.emit()
+
+    def get_buses(self) -> dict[str, Any]:
+        """Return multi-bus dictionary."""
+        return self._config.get_buses()
+
+    def get_bus(self, bus_id: str) -> dict[str, Any] | None:
+        """Return configuration dictionary for a specific bus ID."""
+        return self._config.get_bus(bus_id)
+
+    def add_bus(self, name: str | None = None, clone_from: str | None = None, max_buses: int | None = None) -> str:
+        """Add a new independent audio bus."""
+        new_id = self._config.add_bus(name=name, clone_from=clone_from, max_buses=max_buses)
+        self.bus_list_changed.emit()
+        return new_id
+
+    def delete_bus(self, bus_id: str) -> str:
+        """Delete an audio bus."""
+        fallback = self._config.delete_bus(bus_id)
+        self.bus_list_changed.emit()
+        return fallback
+
+    def rename_bus(self, bus_id: str, new_name: str) -> None:
+        """Rename an audio bus."""
+        self._config.rename_bus(bus_id, new_name)
+        self.bus_list_changed.emit()
 
 
