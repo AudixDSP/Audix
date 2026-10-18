@@ -243,6 +243,7 @@ class IRConvolutionCard(BaseFilterCard):
 
     def update_theme(self, theme_mode: str | None = None) -> None:
         """Update icons and styling on theme change."""
+        super().update_theme(theme_mode)
         if hasattr(self, "_manage_btn"):
             muted_col = get_theme_color("text_muted", theme_mode=theme_mode)
             self._manage_btn.setIcon(get_icon("fa5s.cog", color=muted_col, theme_mode=theme_mode))

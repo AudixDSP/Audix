@@ -158,6 +158,7 @@ class VST3HostCard(BaseFilterCard):
 
     def update_theme(self, theme_mode: str | None = None) -> None:
         """Refresh status colors and icons on theme change."""
+        super().update_theme(theme_mode)
         self._refresh_status()
         if hasattr(self, "_manage_btn"):
             self._manage_btn.setIcon(get_icon("fa5s.cog", color=get_theme_color("text_muted", theme_mode=theme_mode)))

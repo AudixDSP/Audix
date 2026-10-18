@@ -243,6 +243,28 @@ QPushButton#SettingsButton:disabled, QPushButton#SettingsPrimaryButton:disabled 
     border-color: #21262d;
 }
 
+QPushButton#CardHeaderActionBtn, QPushButton#CardHeaderRemoveBtn {
+    background-color: #21262d;
+    border: 1px solid #30363d;
+    border-radius: 6px;
+    padding: 0px;
+}
+
+QPushButton#CardHeaderActionBtn:hover {
+    background-color: #30363d;
+    border-color: #8b949e;
+}
+
+QPushButton#CardHeaderActionBtn:disabled {
+    background-color: #161b22;
+    border-color: #21262d;
+}
+
+QPushButton#CardHeaderRemoveBtn:hover {
+    background-color: rgba(233, 69, 96, 0.15);
+    border-color: #e94560;
+}
+
 QPushButton#HamburgerButton {
     background-color: transparent;
     color: #e6edf3;
@@ -1164,6 +1186,28 @@ QPushButton#SettingsButton:disabled, QPushButton#SettingsPrimaryButton:disabled 
     background-color: #f6f8fa;
     color: #8c959f;
     border-color: #d0d7de;
+}
+
+QPushButton#CardHeaderActionBtn, QPushButton#CardHeaderRemoveBtn {
+    background-color: #f6f8fa;
+    border: 1px solid #d0d7de;
+    border-radius: 6px;
+    padding: 0px;
+}
+
+QPushButton#CardHeaderActionBtn:hover {
+    background-color: #eaeef2;
+    border-color: #8c959f;
+}
+
+QPushButton#CardHeaderActionBtn:disabled {
+    background-color: #f6f8fa;
+    border-color: #e1e4e8;
+}
+
+QPushButton#CardHeaderRemoveBtn:hover {
+    background-color: rgba(207, 34, 46, 0.12);
+    border-color: #cf222e;
 }
 
 QPushButton#HamburgerButton {

@@ -13,6 +13,7 @@ from PyQt6.QtCore import (
     QSize,
     Qt,
     pyqtProperty,
+    pyqtSignal,
 )
 from PyQt6.QtGui import (
     QColor,
@@ -29,6 +30,7 @@ from PyQt6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLayout,
+    QPushButton,
     QSizePolicy,
     QStyle,
     QStyleOption,
@@ -37,8 +39,11 @@ from PyQt6.QtWidgets import (
     QWIDGETSIZE_MAX,
 )
 
+import qtawesome as qta
+
 from ui.accessibility import FocusContainerMixin, announce
 from ui.config_bridge import ConfigBridge
+from ui.theme import get_icon, get_theme_color
 from ui.widgets.param_slider import ParamSlider
 from ui.widgets.toggle_switch import ToggleSwitch
 
@@ -109,6 +114,23 @@ class CardHeaderWidget(QAbstractButton):
 
     def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802
         card = self.parentWidget()
+        if event.modifiers() & Qt.KeyboardModifier.AltModifier:
+            if event.key() == Qt.Key.Key_Up:
+                if hasattr(card, "request_move_up"):
+                    card.request_move_up()
+                event.accept()
+                return
+            elif event.key() == Qt.Key.Key_Down:
+                if hasattr(card, "request_move_down"):
+                    card.request_move_down()
+                event.accept()
+                return
+        elif event.key() == Qt.Key.Key_Delete:
+            if hasattr(card, "request_remove"):
+                card.request_remove()
+            event.accept()
+            return
+
         if event.key() == Qt.Key.Key_Right:
             if hasattr(card, "set_expanded"):
                 card.set_expanded(True)
@@ -165,6 +187,10 @@ class CardHeaderWidget(QAbstractButton):
 class BaseFilterCard(QFrame, FocusContainerMixin):
     """Minimal, clean Windows 11-style accordion rack-card frame for a DSP filter."""
 
+    move_up_requested = pyqtSignal()
+    move_down_requested = pyqtSignal()
+    remove_requested = pyqtSignal()
+
     def __init__(
         self,
         bridge: ConfigBridge,
@@ -184,6 +210,8 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
         self._sliders: dict[str, ParamSlider] = {}
         self._is_expanded = initially_expanded
         self._anim_group: QParallelAnimationGroup | None = None
+        self._chain_index: int = -1
+        self._chain_total: int = 0
 
         self.setObjectName("FilterCard")
         self.setFrameShape(QFrame.Shape.StyledPanel)
@@ -199,12 +227,17 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
         self._header = CardHeaderWidget(self)
         header_layout = QHBoxLayout(self._header)
         header_layout.setContentsMargins(8, 6, 8, 6)
-        header_layout.setSpacing(12)
+        header_layout.setSpacing(10)
 
         # Rotating chevron indicator (vertically centered in header)
         self._chevron = RotatingChevron(self._header)
         self._chevron.set_angle(90.0 if self._is_expanded else 0.0)
         header_layout.addWidget(self._chevron, alignment=Qt.AlignmentFlag.AlignVCenter)
+
+        # Position index badge on the left before the title
+        self._index_badge = QLabel("#1", self._header)
+        self._index_badge.setObjectName("VST3IndexBadge")
+        header_layout.addWidget(self._index_badge, alignment=Qt.AlignmentFlag.AlignVCenter)
 
         # Title and Subtitle Column
         title_col = QVBoxLayout()
@@ -222,12 +255,47 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
         header_layout.addLayout(title_col)
         header_layout.addStretch()
 
+        # Compact icon buttons (Move Up, Move Down, Remove) on the right
+        short_title = title.split(" — ")[0].split(" – ")[0].split(" (")[0].strip()
+        self._up_btn = QPushButton(self._header)
+        self._up_btn.setObjectName("CardHeaderActionBtn")
+        self._up_btn.setIcon(get_icon("fa5s.arrow-up", color=get_theme_color("text_secondary")))
+        self._up_btn.setIconSize(QSize(12, 12))
+        self._up_btn.setFixedSize(28, 28)
+        self._up_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self._up_btn.setAccessibleName(f"Move up {short_title}")
+        self._up_btn.clicked.connect(self._on_move_up_clicked)
+        header_layout.addWidget(self._up_btn, alignment=Qt.AlignmentFlag.AlignVCenter)
+
+        self._down_btn = QPushButton(self._header)
+        self._down_btn.setObjectName("CardHeaderActionBtn")
+        self._down_btn.setIcon(get_icon("fa5s.arrow-down", color=get_theme_color("text_secondary")))
+        self._down_btn.setIconSize(QSize(12, 12))
+        self._down_btn.setFixedSize(28, 28)
+        self._down_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self._down_btn.setAccessibleName(f"Move down {short_title}")
+        self._down_btn.clicked.connect(self._on_move_down_clicked)
+        header_layout.addWidget(self._down_btn, alignment=Qt.AlignmentFlag.AlignVCenter)
+
+        self._remove_btn = QPushButton(self._header)
+        self._remove_btn.setObjectName("CardHeaderRemoveBtn")
+        self._remove_btn.setIcon(qta.icon("fa5s.trash-alt", color="#e94560"))
+        self._remove_btn.setIconSize(QSize(12, 12))
+        self._remove_btn.setFixedSize(28, 28)
+        self._remove_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self._remove_btn.setAccessibleName(f"Remove {short_title}")
+        self._remove_btn.clicked.connect(self._on_remove_clicked)
+        header_layout.addWidget(self._remove_btn, alignment=Qt.AlignmentFlag.AlignVCenter)
+
+        for btn in (self._up_btn, self._down_btn, self._remove_btn):
+            self.exclude_from_arrow_nav(btn)
+
         # Toggle Switch (visual indicator / mouse click target; keyboard interaction handled by _header)
         self._toggle = ToggleSwitch()
         self._toggle.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self._toggle.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self._toggle.setAccessibleName("")
-        header_layout.addWidget(self._toggle)
+        header_layout.addWidget(self._toggle, alignment=Qt.AlignmentFlag.AlignVCenter)
 
         self._header.clicked.connect(self.toggle_expanded)
         self._main_layout.addWidget(self._header)
@@ -270,14 +338,74 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
         bridge.config_changed.connect(self._on_config_changed)
         self.set_focus_root_layout(self._body_layout)
 
+    @property
+    def title(self) -> str:
+        return self._title
+
+    @property
+    def short_title(self) -> str:
+        """Concise filter name without subtitles or extra tags (e.g. 'RNNoise' instead of 'RNNoise — AI Denoiser')."""
+        return self._title.split(" — ")[0].split(" – ")[0].split(" (")[0].strip()
+
+    @property
+    def chain_index(self) -> int:
+        return self._chain_index
+
     # -- Accessibility & Focus Navigation Helpers ---------------------------
 
     def _update_container_accessibility(self) -> None:
-        self.setAccessibleName(self._title)
+        self.setAccessibleName("")
 
     def _update_header_accessibility(self) -> None:
-        self._header.setAccessibleName(self._title)
+        pos_prefix = f"{self._chain_index + 1}, " if self._chain_index >= 0 else ""
+        self._header.setAccessibleName(f"{pos_prefix}{self._title}")
         self._header.setAccessibleDescription("Expanded" if self._is_expanded else "Collapsed")
+
+    def set_chain_position(self, index: int, total: int) -> None:
+        """Update chain position index badge and enable/disable Up/Down buttons."""
+        self._chain_index = index
+        self._chain_total = total
+        self._index_badge.setText(f"#{index + 1}")
+        self._up_btn.setEnabled(index > 0)
+        self._down_btn.setEnabled(index < total - 1)
+        st = self.short_title
+        self._up_btn.setAccessibleName(f"Move up {st}")
+        self._down_btn.setAccessibleName(f"Move down {st}")
+        self._remove_btn.setAccessibleName(f"Remove {st}")
+        self._update_header_accessibility()
+
+    def request_move_up(self) -> None:
+        """Request moving this card up in the signal chain."""
+        if self._up_btn.isEnabled():
+            self.move_up_requested.emit()
+
+    def request_move_down(self) -> None:
+        """Request moving this card down in the signal chain."""
+        if self._down_btn.isEnabled():
+            self.move_down_requested.emit()
+
+    def request_remove(self) -> None:
+        """Request removing this card from the signal chain."""
+        self.remove_requested.emit()
+
+    def _on_move_up_clicked(self) -> None:
+        self.request_move_up()
+
+    def _on_move_down_clicked(self) -> None:
+        self.request_move_down()
+
+    def _on_remove_clicked(self) -> None:
+        self.request_remove()
+
+    def update_theme(self, theme_mode: str | None = None) -> None:
+        """Refresh icons for the active theme."""
+        color = get_theme_color("text_secondary", theme_mode=theme_mode)
+        if hasattr(self, "_up_btn"):
+            self._up_btn.setIcon(get_icon("fa5s.arrow-up", color=color, theme_mode=theme_mode))
+        if hasattr(self, "_down_btn"):
+            self._down_btn.setIcon(get_icon("fa5s.arrow-down", color=color, theme_mode=theme_mode))
+        if hasattr(self, "_remove_btn"):
+            self._remove_btn.setIcon(qta.icon("fa5s.trash-alt", color="#e94560"))
 
     def sync_tab_order(self) -> None:
         """Automatically chain Tab navigation order across all focusable body controls."""
@@ -350,7 +478,7 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
         cards: list[BaseFilterCard] = []
         for i in range(parent.layout().count()):
             w = parent.layout().itemAt(i).widget()
-            if isinstance(w, BaseFilterCard):
+            if isinstance(w, BaseFilterCard) and not w.isHidden() and getattr(w, "_chain_index", -1) >= 0:
                 cards.append(w)
         return cards
 
