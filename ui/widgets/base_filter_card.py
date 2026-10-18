@@ -41,7 +41,7 @@ from PyQt6.QtWidgets import (
 
 import qtawesome as qta
 
-from ui.accessibility import FocusContainerMixin, announce
+from ui.accessibility import DynamicFocusManager, FocusContainerMixin, announce
 from ui.config_bridge import ConfigBridge
 from ui.theme import get_icon, get_theme_color
 from ui.widgets.param_slider import ParamSlider
@@ -190,6 +190,7 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
     move_up_requested = pyqtSignal()
     move_down_requested = pyqtSignal()
     remove_requested = pyqtSignal()
+    expansion_changed = pyqtSignal(bool)
 
     def __init__(
         self,
@@ -411,6 +412,17 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
         """Automatically chain Tab navigation order across all focusable body controls."""
         super().sync_tab_order(root_layout=self._body_layout, initial_previous=self._toggle)
 
+    def get_all_tab_widgets(self) -> list[QWidget]:
+        """Return all focusable widgets for this card in visual reading order:
+        [Header, Move Up, Move Down, Remove, ...body controls...].
+        """
+        widgets: list[QWidget] = [self._header]
+        for btn in (self._up_btn, self._down_btn, self._remove_btn):
+            if btn is not None:
+                widgets.append(btn)
+        widgets.extend(self.collect_focusables(self._body_layout, include_hidden=True))
+        return widgets
+
     def focus_first_option(self) -> bool:
         """Focus the first option inside this card."""
         options = self.get_focusable_options()
@@ -471,35 +483,46 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
         self._header.setChecked(new_state)
         self._bridge.set(self._enable_key, new_state)
 
+    def _find_dsp_core(self) -> QWidget | None:
+        w = self.parentWidget()
+        while w is not None:
+            if hasattr(w, "_cards_by_id") and hasattr(w, "_get_chain"):
+                return w
+            w = w.parentWidget()
+        return None
+
     def _get_rack_cards(self) -> list[BaseFilterCard]:
+        rack = self._find_dsp_core()
+        if rack is not None:
+            chain = rack._get_chain()
+            return [
+                rack._cards_by_id[fid]
+                for fid in chain
+                if fid in rack._cards_by_id and not rack._cards_by_id[fid].isHidden()
+            ]
         parent = self.parentWidget()
         if not parent or parent.layout() is None:
             return []
         cards: list[BaseFilterCard] = []
         for i in range(parent.layout().count()):
-            w = parent.layout().itemAt(i).widget()
+            item = parent.layout().itemAt(i)
+            w = item.widget() if item else None
             if isinstance(w, BaseFilterCard) and not w.isHidden() and getattr(w, "_chain_index", -1) >= 0:
                 cards.append(w)
+        cards.sort(key=lambda c: getattr(c, "_chain_index", 0))
         return cards
 
     def focus_next_card(self) -> None:
         """Move keyboard focus to the next card header in the rack."""
-        cards = self._get_rack_cards()
-        if self in cards:
-            idx = cards.index(self)
-            if idx + 1 < len(cards):
-                cards[idx + 1]._header.setFocus(Qt.FocusReason.TabFocusReason)
+        DynamicFocusManager.navigate_card_down(self._get_rack_cards(), self)
 
     def focus_prev_card(self, to_last_option: bool = True) -> None:
         """Move keyboard focus to the previous card (its last option if expanded, else header)."""
-        cards = self._get_rack_cards()
-        if self in cards:
-            idx = cards.index(self)
-            if idx - 1 >= 0:
-                prev_card = cards[idx - 1]
-                if to_last_option and prev_card.is_expanded and prev_card.focus_last_option():
-                    return
-                prev_card._header.setFocus(Qt.FocusReason.TabFocusReason)
+        DynamicFocusManager.navigate_card_up(
+            self._get_rack_cards(),
+            self,
+            to_last_option=to_last_option,
+        )
 
     # -- Accordion Expansion ------------------------------------------------
 
@@ -521,6 +544,7 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
         if self._is_expanded == expanded:
             return
         self._is_expanded = expanded
+        self.expansion_changed.emit(self._is_expanded)
         self._update_header_accessibility()
         announce("Expanded" if self._is_expanded else "Collapsed", self._header)
 

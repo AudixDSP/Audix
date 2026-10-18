@@ -22,7 +22,7 @@ from PyQt6.QtWidgets import (
 )
 
 from core.vst3_manager import VST3Item, VST3Manager
-from ui.accessibility import FocusContainerMixin, announce
+from ui.accessibility import DynamicFocusChainMixin, DynamicFocusManager, FocusContainerMixin, announce
 from ui.config_bridge import ConfigBridge
 from ui.theme import get_icon, get_theme_color
 from ui.widgets.base_dialog import BaseModalDialog
@@ -314,6 +314,17 @@ class VST3RackCard(QFrame, FocusContainerMixin):
 
         self._update_visual_state()
 
+    def get_all_tab_widgets(self) -> list[QWidget]:
+        """Return all focusable widgets of this VST3 plugin card in visual order."""
+        return [
+            self._bypass_switch,
+            self._up_btn,
+            self._down_btn,
+            self._settings_btn,
+            self._remove_btn,
+            self._dry_wet_slider.slider_widget,
+        ]
+
     def _update_visual_state(self) -> None:
         active = self.item.enabled
         self.setProperty("active", active)
@@ -344,7 +355,7 @@ class VST3RackCard(QFrame, FocusContainerMixin):
             self._settings_btn.setIcon(get_icon("fa5s.cog", color=get_theme_color("text_secondary", theme_mode=theme_mode), theme_mode=theme_mode))
 
 
-class VST3Panel(QWidget):
+class VST3Panel(QWidget, DynamicFocusChainMixin):
     """Full VST3 effects rack tab: loading .vst3 files, rack management, master Dry/Wet."""
 
     def __init__(
@@ -609,15 +620,16 @@ class VST3Panel(QWidget):
 
     def _rebuild_rack(self) -> None:
         """Synchronize rack cards with current manager items."""
-        # Clear existing card widgets from cards layout only
+        # Clear existing card widgets from cards layout safely
         while self._cards_layout.count() > 0:
             child = self._cards_layout.takeAt(0)
             if child.widget():
-                child.widget().deleteLater()
+                DynamicFocusManager.safe_remove_widget(self._cards_layout, child.widget())
 
         items = self._manager.items
         if not items:
             self._empty_widget.show()
+            self.sync_focus_chain()
             return
 
         self._empty_widget.hide()
@@ -625,6 +637,25 @@ class VST3Panel(QWidget):
         for idx, it in enumerate(items):
             card = VST3RackCard(it, idx, total, self._manager, parent=self._rack_container)
             self._cards_layout.addWidget(card)
+
+        self.sync_focus_chain()
+
+    def sync_focus_chain(self) -> None:
+        """Dynamically link Tab navigation order across VST3 panel toolbar and cards."""
+        cards = [
+            self._cards_layout.itemAt(i).widget()
+            for i in range(self._cards_layout.count())
+            if self._cards_layout.itemAt(i) and self._cards_layout.itemAt(i).widget()
+        ]
+        toolbar_widgets = [
+            self._master_toggle,
+            getattr(self._master_dry_wet, "slider_widget", self._master_dry_wet),
+            self._add_btn,
+            self._scan_btn,
+            self._folder_btn,
+            self._clear_btn,
+        ]
+        self.sync_dynamic_focus_chain(toolbar_widgets, cards)
 
     def update_theme(self, theme_mode: str | None = None) -> None:
         """Refresh VST3 panel icons for the active theme."""

@@ -724,29 +724,30 @@ class MediaPlayerPanel(QWidget, FocusContainerMixin):
 
     def _sync_panel_tab_order(self) -> None:
         """Chain Tab order across all controls with standard playlist navigation."""
-        tab_chain: list[QWidget] = [
-            self._add_files_btn,
-            self._remove_btn,
-            self._move_up_btn,
-            self._move_down_btn,
-            self._clear_btn,
+        self.sync_dynamic_focus_chain(
+            [
+                self._add_files_btn,
+                self._remove_btn,
+                self._move_up_btn,
+                self._move_down_btn,
+                self._clear_btn,
+            ],
             self._table,
             self._seek_slider,
-            self._repeat_btn,
-            self._shuffle_btn,
-            self._prev_btn,
-            self._play_btn,
-            self._next_btn,
+            [
+                self._repeat_btn,
+                self._shuffle_btn,
+                self._prev_btn,
+                self._play_btn,
+                self._next_btn,
+            ],
             self._vol_slider.slider_widget,
             self._monitor_toggle,
             self._monitor_vol_slider.slider_widget,
             self._duck_toggle,
             self._duck_threshold_slider.slider_widget,
             self._duck_attenuation_slider.slider_widget,
-        ]
-
-        for i in range(len(tab_chain) - 1):
-            QWidget.setTabOrder(tab_chain[i], tab_chain[i + 1])
+        )
 
     # -- Playback & Transport Callbacks -------------------------------------
 

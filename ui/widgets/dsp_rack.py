@@ -24,7 +24,7 @@ from dsp.registry import (
     is_canonical_order,
     sort_chain_canonical,
 )
-from ui.accessibility import announce
+from ui.accessibility import DynamicFocusChainMixin, DynamicFocusManager, announce
 from ui.config_bridge import ConfigBridge
 from ui.theme import get_icon, get_theme_color
 from ui.widgets.base_filter_card import BaseFilterCard
@@ -50,7 +50,7 @@ FILTER_DISPLAY_NAMES: dict[str, str] = {
 }
 
 
-class DSPCore(QScrollArea):
+class DSPCore(QScrollArea, DynamicFocusChainMixin):
     """Vertically scrollable DSP Core view containing:
     1. Audio Devices (Left) & Controls/Presets (Right) 2-column header panel at the top.
     2. Signal Chain Toolbar with '+ Add Filter' categorized menu and 'Auto-Sort Order'.
@@ -201,10 +201,12 @@ class DSPCore(QScrollArea):
         if self._theme_mode is not None and hasattr(card, "update_theme"):
             card.update_theme(self._theme_mode)
 
-        # Wire reordering and removal signals
+        # Wire reordering, removal, and expansion signals
         card.move_up_requested.connect(lambda fid=filter_id: self._move_card(fid, -1))
         card.move_down_requested.connect(lambda fid=filter_id: self._move_card(fid, 1))
         card.remove_requested.connect(lambda fid=filter_id: self._remove_filter(fid))
+        if hasattr(card, "expansion_changed"):
+            card.expansion_changed.connect(lambda _: self.sync_focus_chain())
         return card
 
     # -- Signal Chain Accessors & Mutators ---------------------------------
@@ -248,8 +250,7 @@ class DSPCore(QScrollArea):
         to_delete = [fid for fid in self._cards_by_id if fid not in active_set]
         for fid in to_delete:
             card = self._cards_by_id.pop(fid)
-            self._cards_layout.removeWidget(card)
-            card.deleteLater()
+            DynamicFocusManager.safe_remove_widget(self._cards_layout, card)
 
         # 5. Position, instantiate on demand, and show active cards in exact chain order
         for idx, fid in enumerate(current_chain):
@@ -264,6 +265,27 @@ class DSPCore(QScrollArea):
             card.setVisible(True)
             self._cards_layout.removeWidget(card)
             self._cards_layout.insertWidget(idx, card)
+
+        # 6. Dynamically rebuild sequential Tab focus chain in exact visual order
+        self.sync_focus_chain()
+
+    def sync_focus_chain(self) -> None:
+        """Dynamically link keyboard Tab navigation order across all focusable controls
+        in exact visual reading order:
+        Device Settings -> Toolbar -> Active Signal Chain Cards.
+        """
+        chain = self._get_chain()
+        active_cards = [
+            self._cards_by_id[fid]
+            for fid in chain
+            if fid in self._cards_by_id and not self._cards_by_id[fid].isHidden()
+        ]
+
+        self.sync_dynamic_focus_chain(
+            self._device_settings,
+            [self._sort_btn, self._add_btn],
+            active_cards,
+        )
 
     def _show_add_menu(self) -> None:
         """Construct and display categorized QMenu for adding filters."""
