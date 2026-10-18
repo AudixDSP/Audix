@@ -12,6 +12,7 @@ from dsp.filters import (
     DeepFilterNet,
     HighPassFilter,
     IRConvolutionFilter,
+    RNNoiseFilter,
     SmartNoiseGate,
     SoftLimiter,
     TransientRemoval,
@@ -101,7 +102,7 @@ class DSPPipeline:
         sample_rate: int,
         frame_samples: int,
         config,
-        rnnoise: BaseFilter,
+        rnnoise: BaseFilter | None = None,
         deepfilter: BaseFilter | None = None,
         vst3_filter: BaseFilter | None = None,
         ir_filter: BaseFilter | None = None,
@@ -114,6 +115,10 @@ class DSPPipeline:
         """Create the pre-instantiated filter registry and initial active execution chain."""
         def settings(name: str):
             return config.get(dsp_prefix, name) if config else {}
+
+        if rnnoise is None:
+            rnnoise_enabled = bool(config.get(dsp_prefix, "rnnoise_enabled")) if config else False
+            rnnoise = RNNoiseFilter(frame_samples, rnnoise_enabled)
 
         if ir_filter is None:
             ir_settings = settings("ir_convolution") if config else {}
@@ -210,24 +215,60 @@ class DSPPipeline:
         vad_gate_key = f"{self._dsp_prefix}.vad_gate_enabled"
         vad_threshold_key = f"{self._dsp_prefix}.vad_threshold"
 
+        if path.startswith("buses.") and not path.startswith(f"{self._dsp_prefix}."):
+            return
+
         if path == "":
-            if isinstance(value, dict) and self._dsp_prefix in value:
-                dsp_val = value[self._dsp_prefix]
+            if isinstance(value, dict):
+                dsp_val = value
+                for part in self._dsp_prefix.split("."):
+                    if isinstance(dsp_val, dict) and part in dsp_val:
+                        dsp_val = dsp_val[part]
+                    else:
+                        dsp_val = None
+                        break
+                if dsp_val is None and self._dsp_prefix in value:
+                    dsp_val = value[self._dsp_prefix]
+                if dsp_val is None and "dsp" in value:
+                    dsp_val = value["dsp"]
                 if isinstance(dsp_val, dict):
                     self.vad_gate_enabled = dsp_val.get("vad_gate_enabled", self.vad_gate_enabled)
                     self.vad_threshold = dsp_val.get("vad_threshold", self.vad_threshold)
                     if "chain" in dsp_val and isinstance(dsp_val["chain"], list):
                         self.set_chain(dsp_val["chain"])
-        elif path == chain_key:
+        elif path in (chain_key, "dsp.chain"):
             if isinstance(value, list):
                 self.set_chain(value)
-        elif path == vad_gate_key:
+        elif path in (vad_gate_key, "dsp.vad_gate_enabled"):
             self.vad_gate_enabled = value
-        elif path == vad_threshold_key:
+        elif path in (vad_threshold_key, "dsp.vad_threshold"):
             self.vad_threshold = value
 
+        # Path translation for child filters
+        filter_path = path
+        filter_val = value
+        if path == "":
+            dsp_dict = value
+            for part in self._dsp_prefix.split("."):
+                if isinstance(dsp_dict, dict) and part in dsp_dict:
+                    dsp_dict = dsp_dict[part]
+                else:
+                    dsp_dict = None
+                    break
+            if isinstance(dsp_dict, dict):
+                filter_val = {"dsp": dsp_dict}
+            elif isinstance(value, dict) and "dsp" in value:
+                filter_val = {"dsp": value["dsp"]}
+        elif path.startswith(f"{self._dsp_prefix}."):
+            rel = path[len(self._dsp_prefix) + 1:]
+            filter_path = f"dsp.{rel}"
+        elif path == self._dsp_prefix:
+            if isinstance(value, dict):
+                filter_path = ""
+                filter_val = {"dsp": value}
+
         for audio_filter in self._filters_by_id.values():
-            audio_filter.configure(path, value)
+            audio_filter.configure(filter_path, filter_val)
 
     def process(self, frame: np.ndarray, far_end_ref=None, apply_vad_gate: bool = True) -> tuple[np.ndarray, float | None]:
         result = frame

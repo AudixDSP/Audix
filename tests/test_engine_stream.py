@@ -102,5 +102,79 @@ class TestBoundedFrameQueue(unittest.TestCase):
         self.assertEqual(full_slot.shape[0], 0)
 
 
+class TestAudioEngineMultiBus(unittest.TestCase):
+    """Verify AudioEngine multi-bus pipeline instantiation, routing, and lifecycle."""
+
+    def setUp(self):
+        self.config = ConfigManager.load()
+        self.config.factory_reset()
+        self.stream_config = {
+            "input_rate": 48000.0,
+            "output_rate": 48000.0,
+            "input_block": 480,
+            "output_block": 480,
+            "in_channels": 1,
+            "out_channels": 2,
+        }
+        self.engine = AudioEngine(self.stream_config, self.config)
+
+    def tearDown(self):
+        self.engine.stop()
+        self.config.factory_reset()
+        self.config.close()
+
+    def test_default_bus_instantiation(self):
+        self.assertEqual(self.engine.active_bus_id, "bus_1")
+        self.assertIn("bus_1", self.engine.bus_pipelines)
+        self.assertIs(self.engine._pipelines, self.engine.bus_pipelines["bus_1"])
+
+    def test_add_bus_and_switch(self):
+        new_bus_id = self.config.add_bus("Secondary Bus")
+        self.assertIsNotNone(new_bus_id)
+        # Accessing or switching to the new bus creates and activates its pipelines
+        self.config.set_active_bus(new_bus_id)
+        self.assertEqual(self.engine.active_bus_id, new_bus_id)
+        self.assertIn(new_bus_id, self.engine.bus_pipelines)
+        self.assertIs(self.engine._pipelines, self.engine.bus_pipelines[new_bus_id])
+
+    def test_bus_pipeline_chain_isolation(self):
+        bus_2_id = self.config.add_bus("Aux Bus")
+        self.assertIn(bus_2_id, self.engine.bus_pipelines)
+
+        # Set bus_1 chain to only highpass
+        self.config.set("buses.bus_1.dsp.chain", ["highpass"])
+        bus_1_chain = [getattr(f, "filter_key", getattr(f, "filter_id", None)) for f in self.engine.bus_pipelines["bus_1"][0].active_chain]
+        self.assertEqual(bus_1_chain, ["highpass"])
+
+        # Set bus_2 chain to compressor and limiter
+        self.config.set(f"buses.{bus_2_id}.dsp.chain", ["compressor", "limiter"])
+        bus_2_chain = [getattr(f, "filter_key", getattr(f, "filter_id", None)) for f in self.engine.bus_pipelines[bus_2_id][0].active_chain]
+        self.assertEqual(bus_2_chain, ["compressor", "limiter"])
+
+        # bus_1 chain should remain strictly untouched
+        bus_1_chain_after = [getattr(f, "filter_key", getattr(f, "filter_id", None)) for f in self.engine.bus_pipelines["bus_1"][0].active_chain]
+        self.assertEqual(bus_1_chain_after, ["highpass"])
+
+    def test_delete_bus_cleans_pipeline(self):
+        bus_2_id = self.config.add_bus("Temp Bus")
+        self.assertIn(bus_2_id, self.engine.bus_pipelines)
+
+        self.config.delete_bus(bus_2_id)
+        self.assertNotIn(bus_2_id, self.engine.bus_pipelines)
+        self.assertEqual(self.engine.active_bus_id, "bus_1")
+
+    def test_concurrent_multi_bus_engines(self):
+        bus_2_id = self.config.add_bus("Parallel Bus")
+        engine_2 = AudioEngine(self.stream_config, self.config, bus_id=bus_2_id)
+        try:
+            self.assertEqual(self.engine.bus_id, "bus_1")
+            self.assertEqual(engine_2.bus_id, bus_2_id)
+            self.assertTrue(self.engine.running.is_set())
+            self.assertTrue(engine_2.running.is_set())
+        finally:
+            engine_2.stop()
+
+
 if __name__ == "__main__":
     unittest.main()
+

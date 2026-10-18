@@ -26,6 +26,7 @@ class AudioEngine:
         config,
         background_audio: BackgroundAudioController | None = None,
         vst3_manager=None,
+        bus_id: str | None = None,
     ) -> None:
         self._logger = get_logger(__name__)
         self._config = config
@@ -48,20 +49,25 @@ class AudioEngine:
         self._frame_ramp_positions = np.arange(self._frame_samples, dtype=np.float32)
         self._raw_input_gain_ramp = np.empty((self._frame_samples,), dtype=np.float32)
         self._input_gain_ramp = np.empty((self._frame_samples,), dtype=np.float32)
-        # Each channel has independent RNNoise state; each pipeline remains an extensible chain.
-        self._pipelines = [
-            DSPPipeline.create_standard(
-                1,
-                self._target_rate,
-                self._frame_samples,
-                config,
-                RNNoiseFilter(self._frame_samples, config.get("dsp", "rnnoise_enabled")),
-                vst3_filter=self._vst3_manager.create_filter(channel=ch, frame_samples=self._frame_samples, sample_rate=self._target_rate)
-                if self._vst3_manager
-                else None,
-            )
-            for ch in range(max(1, self.channels))
-        ]
+
+        # Multi-bus pipeline registry: each bus maintains independent channel pipelines
+        self._bus_pipelines: dict[str, list[DSPPipeline]] = {}
+        self._is_dedicated_bus = (bus_id is not None)
+        self._bus_id = str(bus_id) if bus_id is not None else str(config.get("active_bus", default="bus_1"))
+        self._active_bus_id = self._bus_id
+
+        # Instantiate pipelines for all registered buses to support dynamic inspection and hot-swapping
+        buses = config.get("buses", default={})
+        if not buses or not isinstance(buses, dict):
+            buses = {self._bus_id: {"name": "Primary Bus"}}
+
+        for b_id in buses.keys():
+            self._create_bus_pipeline(b_id)
+
+        if self._bus_id not in self._bus_pipelines:
+            self._create_bus_pipeline(self._bus_id)
+
+        self._pipelines = self._bus_pipelines[self._bus_id]
         self._device_manager = AudioDeviceManager(config)
         self._sidetone_monitor = SidetoneMonitor(self._device_manager, config)
         self._owns_background_audio = (background_audio is None)
@@ -153,18 +159,71 @@ class AudioEngine:
         self.prepare()
         self._start_loopback_stream()
 
-        self.worker = threading.Thread(target=self._processing_loop, name="audio-core", daemon=True)
+        self.worker = threading.Thread(target=self._processing_loop, name=f"audio-core-{self._bus_id}", daemon=True)
         config.subscribe(self._apply_config_change)
         self.worker.start()
 
+    def _create_bus_pipeline(self, bus_id: str) -> list[DSPPipeline]:
+        """Instantiate independent channel pipelines for a specific bus."""
+        prefix = f"buses.{bus_id}.dsp"
+        pipelines = [
+            DSPPipeline.create_standard(
+                1,
+                self._target_rate,
+                self._frame_samples,
+                self._config,
+                vst3_filter=self._vst3_manager.create_filter(channel=ch, frame_samples=self._frame_samples, sample_rate=self._target_rate)
+                if self._vst3_manager
+                else None,
+                dsp_prefix=prefix,
+            )
+            for ch in range(max(1, self.channels))
+        ]
+        self._bus_pipelines[bus_id] = pipelines
+        return pipelines
+
+    def switch_active_bus(self, bus_id: str) -> None:
+        """Switch real-time processing to target bus pipeline."""
+        if bus_id not in self._bus_pipelines:
+            self._create_bus_pipeline(bus_id)
+            for p in self._bus_pipelines[bus_id]:
+                p.prepare()
+        self._bus_id = bus_id
+        self._active_bus_id = bus_id
+        self._pipelines = self._bus_pipelines[bus_id]
+        self.reset_state()
+
+    @property
+    def bus_id(self) -> str:
+        return self._bus_id
+
+    @property
+    def active_bus_id(self) -> str:
+        return self._active_bus_id
+
+    @property
+    def bus_pipelines(self) -> dict[str, list[DSPPipeline]]:
+        return self._bus_pipelines
+
     def prepare(self) -> None:
         """Prepare all pipelines prior to stream start."""
-        for pipeline in self._pipelines:
-            pipeline.prepare()
+        for bus_pipes in self._bus_pipelines.values():
+            for pipeline in bus_pipes:
+                pipeline.prepare()
 
     def _apply_config_change(self, path: str, value) -> None:
         """Copy UI mutations into callback/DSP-owned scalar state without I/O."""
         if path == "":
+            if isinstance(value, dict) and "buses" in value and isinstance(value["buses"], dict):
+                for b_id in value["buses"].keys():
+                    if b_id not in self._bus_pipelines:
+                        pipes = self._create_bus_pipeline(b_id)
+                        for p in pipes:
+                            p.prepare()
+            if isinstance(value, dict) and "active_bus" in value:
+                act = str(value["active_bus"])
+                if act != self._active_bus_id and not self._is_dedicated_bus:
+                    self.switch_active_bus(act)
             if isinstance(value, dict) and "engine" in value:
                 self.raw_input_gain = float(value["engine"].get("raw_input_gain", self.raw_input_gain))
                 self.input_gain = float(value["engine"].get("input_gain", self.input_gain))
@@ -189,6 +248,8 @@ class AudioEngine:
                         self._background_audio.set_monitor_enabled(False)
                 if "ducking" in bg_val and isinstance(bg_val["ducking"], dict):
                     self._background_audio.configure_ducking(bg_val["ducking"])
+                if "target_buses" in bg_val and isinstance(bg_val["target_buses"], list):
+                    self._background_audio.set_target_buses(bg_val["target_buses"])
             if isinstance(value, dict) and "sidetone" in value:
                 sidetone_conf = value["sidetone"]
                 if "volume" in sidetone_conf:
@@ -201,11 +262,30 @@ class AudioEngine:
                 dev_conf = value["device"]
                 if "loopback_device_index" in dev_conf:
                     self._start_loopback_stream(dev_conf["loopback_device_index"])
-            for pipeline in self._pipelines:
-                pipeline.configure(path, value)
+            for bus_pipes in self._bus_pipelines.values():
+                for pipeline in bus_pipes:
+                    pipeline.configure(path, value)
             self.reset_state()
             return
-        if path == "engine.input_gain":
+        if path == "active_bus":
+            if not self._is_dedicated_bus:
+                self.switch_active_bus(str(value))
+        elif path == "bus.deleted":
+            del_id = str(value)
+            if del_id in self._bus_pipelines:
+                for p in self._bus_pipelines[del_id]:
+                    p.release()
+                del self._bus_pipelines[del_id]
+        elif path.startswith("buses."):
+            parts = path.split(".")
+            b_id = parts[1]
+            if b_id not in self._bus_pipelines:
+                pipes = self._create_bus_pipeline(b_id)
+                for p in pipes:
+                    p.prepare()
+            for pipeline in self._bus_pipelines[b_id]:
+                pipeline.configure(path, value)
+        elif path == "engine.input_gain":
             self.input_gain = float(value)
         elif path == "device.loopback_device_index":
             self._start_loopback_stream(value)
@@ -240,6 +320,9 @@ class AudioEngine:
             self._background_audio.configure_ducking({sub: value})
         elif path == "background_audio.monitor_device_index":
             self._background_audio.set_monitor_device(value)
+        elif path == "background_audio.target_buses":
+            if isinstance(value, list):
+                self._background_audio.set_target_buses(value)
         elif path == "sidetone.enabled":
             if value:
                 self._sidetone_monitor.enable(self._config.get("sidetone", "device_index"))
@@ -329,8 +412,9 @@ class AudioEngine:
                 self._ref_resampler.reset()
                 # Reset all pipeline filter state (delay lines, history arrays,
                 # etc.) on the Tier-2 thread that owns them, per §4.1.
-                for pipeline in self._pipelines:
-                    pipeline.reset()
+                for bus_pipes in self._bus_pipelines.values():
+                    for pipeline in bus_pipes:
+                        pipeline.reset()
                 self._background_audio.reset_ducking()
                 self._reset_requested.clear()
                 # Signal the output callback to perform its part of the reset.
@@ -606,7 +690,7 @@ class AudioEngine:
             except TypeError:
                 processed, _ = self._pipelines[0].process(self._mono_frame)
             self._apply_input_gain(processed, mono=True)
-            self._background_audio.mix_into(processed, mono=True, mic_frame=processed)
+            self._background_audio.mix_into(processed, mono=True, mic_frame=processed, bus_id=self._bus_id)
             if self._sidetone_monitor.is_enabled:
                 self._sidetone_monitor.push_frame(processed, mono=True)
             if self.output_rate != self._target_rate:
@@ -684,7 +768,7 @@ class AudioEngine:
                 if average_probability < self.vad_threshold:
                     processed.fill(0.0)
             self._apply_input_gain(processed, mono=False)
-            self._background_audio.mix_into(processed, mono=False, mic_frame=processed)
+            self._background_audio.mix_into(processed, mono=False, mic_frame=processed, bus_id=self._bus_id)
             if self._sidetone_monitor.is_enabled:
                 self._sidetone_monitor.push_frame(processed, mono=False)
             if self.output_rate != self._target_rate:
@@ -808,8 +892,9 @@ class AudioEngine:
             except Exception:
                 pass
             self._input_stream = None
-        for pipeline in self._pipelines:
-            pipeline.release()
+        for bus_pipes in self._bus_pipelines.values():
+            for pipeline in bus_pipes:
+                pipeline.release()
         if self._owns_background_audio:
             self._background_audio.close()
         self._sidetone_monitor.close()
