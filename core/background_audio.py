@@ -212,6 +212,12 @@ class BackgroundAudioController:
         self._repeat_mode: RepeatMode = RepeatMode.OFF
         self._shuffle: bool = False
         self._shuffle_order: list[int] = []
+        self._config = config
+        if config is not None:
+            tb = config.get("background_audio", "target_buses", default=["bus_1"])
+            self._target_buses: list[str] = list(tb) if isinstance(tb, list) else ["bus_1"]
+        else:
+            self._target_buses: list[str] = ["bus_1"]
 
         # Auto-Ducking processor
         ducking_cfg = {}
@@ -811,13 +817,44 @@ class BackgroundAudioController:
                 self._load_queue.task_done()
 
     # ------------------------------------------------------------------
+    # ------------------------------------------------------------------
+    # Bus Routing API
+    # ------------------------------------------------------------------
+
+    @property
+    def target_buses(self) -> list[str]:
+        return list(self._target_buses)
+
+    def set_target_buses(self, buses: list[str]) -> None:
+        target_list = list(buses)
+        if self._target_buses == target_list:
+            return
+        self._target_buses = target_list
+        if self._config is not None:
+            self._config.set("background_audio.target_buses", target_list)
+
+    def is_bus_targeted(self, bus_id: str) -> bool:
+        if not self._target_buses:
+            return True
+        return bus_id in self._target_buses
+
+    # ------------------------------------------------------------------
     # Tier-2 Real-Time Mixing (Zero allocation, lock-free steady state)
     # ------------------------------------------------------------------
 
-    def mix_into(self, output: np.ndarray, mono: bool, mic_frame: np.ndarray | None = None) -> None:
+    def mix_into(
+        self,
+        output: np.ndarray,
+        mono: bool,
+        mic_frame: np.ndarray | None = None,
+        bus_id: str | None = None,
+    ) -> None:
         """Advance playback and mix into canonical frame in-place.
         Must only be called from the Tier-2 real-time audio thread.
         """
+        if bus_id is not None and not self.is_bus_targeted(bus_id):
+            return
+
         self._last_mix_time = time.monotonic()
 
         loaded = self._active_audio

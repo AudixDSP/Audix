@@ -20,6 +20,7 @@ from PyQt6.QtGui import (
     QPainter,
 )
 from PyQt6.QtWidgets import (
+    QCheckBox,
     QFileDialog,
     QFrame,
     QHBoxLayout,
@@ -381,6 +382,7 @@ class MediaPlayerPanel(QWidget, FocusContainerMixin):
         self._audio_bridge.playlist_changed.connect(self._on_playlist_changed)
         self._audio_bridge.track_changed.connect(self._on_track_changed)
         self._bridge.config_changed.connect(self._on_config_changed)
+        self._bridge.bus_list_changed.connect(self._refresh_bus_routing_checkboxes)
 
         # Periodic UI update timer for seek bar & time readout
         self._timer = QTimer(self)
@@ -389,6 +391,7 @@ class MediaPlayerPanel(QWidget, FocusContainerMixin):
         self._timer.start()
 
         self._refresh_playlist_table()
+        self._refresh_bus_routing_checkboxes()
 
     def _setup_ui(self) -> None:
         main_layout = QVBoxLayout(self)
@@ -654,6 +657,40 @@ class MediaPlayerPanel(QWidget, FocusContainerMixin):
         mon_col.addWidget(self._monitor_vol_slider)
         audio_routing_layout.addLayout(mon_col)
 
+        # 3. Target Buses Column (Multi-Bus Routing Selector)
+        routing_col = QVBoxLayout()
+        routing_col.setSpacing(4)
+        routing_header = QHBoxLayout()
+        routing_header.setSpacing(6)
+        routing_lbl = QLabel("BUS ROUTING")
+        routing_lbl.setObjectName("SectionHeaderLabel")
+        routing_header.addWidget(routing_lbl)
+        routing_header.addStretch()
+        routing_col.addLayout(routing_header)
+
+        self._bus_checkboxes_container = QWidget()
+        self._bus_checkboxes_container.setStyleSheet(
+            """
+            QCheckBox#BusRoutingCheckBox {
+                font-size: 11px;
+                font-weight: 500;
+                spacing: 5px;
+                padding: 1px 2px;
+            }
+            QCheckBox#BusRoutingCheckBox::indicator {
+                width: 14px;
+                height: 14px;
+            }
+            """
+        )
+        self._bus_checkboxes_layout = QHBoxLayout(self._bus_checkboxes_container)
+        self._bus_checkboxes_layout.setContentsMargins(0, 4, 0, 4)
+        self._bus_checkboxes_layout.setSpacing(8)
+        self._bus_checkboxes: dict[str, QCheckBox] = {}
+        routing_col.addWidget(self._bus_checkboxes_container)
+        routing_col.addStretch()
+        audio_routing_layout.addLayout(routing_col)
+
         controls_row.addLayout(audio_routing_layout)
         card_layout.addLayout(controls_row)
 
@@ -722,6 +759,39 @@ class MediaPlayerPanel(QWidget, FocusContainerMixin):
         self.set_focus_root_layout(main_layout)
         self._sync_panel_tab_order()
 
+    def _refresh_bus_routing_checkboxes(self) -> None:
+        """Dynamically populate target bus checkboxes based on registered buses."""
+        if not hasattr(self, "_bus_checkboxes_layout"):
+            return
+        while self._bus_checkboxes_layout.count() > 0:
+            item = self._bus_checkboxes_layout.takeAt(0)
+            w = item.widget()
+            if w:
+                w.deleteLater()
+        self._bus_checkboxes.clear()
+
+        buses = self._bridge.get_buses()
+        target_buses = self._controller.target_buses
+        if not target_buses:
+            target_buses = list(buses.keys())
+
+        for bus_id, bus_info in buses.items():
+            name = bus_info.get("name", bus_id)
+            cb = QCheckBox(name)
+            cb.setObjectName("BusRoutingCheckBox")
+            cb.setAccessibleName(name)
+            cb.setChecked(bus_id in target_buses)
+            cb.toggled.connect(lambda checked, b=bus_id: self._on_bus_routing_toggled(b, checked))
+            self._bus_checkboxes[bus_id] = cb
+            self._bus_checkboxes_layout.addWidget(cb)
+        self._bus_checkboxes_layout.addStretch(1)
+        self._sync_panel_tab_order()
+
+    def _on_bus_routing_toggled(self, bus_id: str, checked: bool) -> None:
+        selected = [b_id for b_id, cb in self._bus_checkboxes.items() if cb.isChecked()]
+        self._controller.set_target_buses(selected)
+        self._bridge.set("background_audio.target_buses", selected)
+
     def _sync_panel_tab_order(self) -> None:
         """Chain Tab order across all controls with standard playlist navigation."""
         self.sync_dynamic_focus_chain(
@@ -744,6 +814,7 @@ class MediaPlayerPanel(QWidget, FocusContainerMixin):
             self._vol_slider.slider_widget,
             self._monitor_toggle,
             self._monitor_vol_slider.slider_widget,
+            list(self._bus_checkboxes.values()) if hasattr(self, "_bus_checkboxes") else [],
             self._duck_toggle,
             self._duck_threshold_slider.slider_widget,
             self._duck_attenuation_slider.slider_widget,
@@ -1007,9 +1078,21 @@ class MediaPlayerPanel(QWidget, FocusContainerMixin):
             val = float(value)
             self._duck_attenuation_slider.set_value(val)
             self._controller.set_ducking_attenuation(val)
+        elif path == "background_audio.target_buses":
+            targets = list(value) if isinstance(value, list) else []
+            for b_id, cb in self._bus_checkboxes.items():
+                cb.blockSignals(True)
+                cb.setChecked(b_id in targets)
+                cb.blockSignals(False)
         elif path == "":
             try:
                 bg = value["background_audio"]
+                if "target_buses" in bg and isinstance(bg["target_buses"], list):
+                    targets = list(bg["target_buses"])
+                    for b_id, cb in self._bus_checkboxes.items():
+                        cb.blockSignals(True)
+                        cb.setChecked(b_id in targets)
+                        cb.blockSignals(False)
                 if "volume" in bg:
                     vol = float(bg["volume"])
                     self._vol_slider.set_value(vol)

@@ -262,6 +262,55 @@ class TestBackgroundAudioDuckingIntegration(unittest.TestCase):
         np.testing.assert_allclose(out, target_gain, rtol=1e-2, atol=1e-2)
 
 
+class TestBackgroundAudioBusRouting(unittest.TestCase):
+    """Test suite for BackgroundAudioController bus routing selectivity."""
+
+    def setUp(self) -> None:
+        self.controller = BackgroundAudioController(target_rate=48000, channels=2)
+        num_samples = 48000
+        mono = np.ones(num_samples, dtype=np.float32)
+        multi = np.ones((num_samples, 2), dtype=np.float32)
+        self.controller._active_audio = LoadedTrackAudio(
+            index=0,
+            path="test_track.mp3",
+            multi=multi,
+            mono=mono,
+            duration_seconds=1.0,
+            num_samples=num_samples,
+        )
+        self.controller._current_index = 0
+        self.controller._playlist = [MagicMock()]
+        self.controller._playing = True
+        self.controller._paused = False
+        self.controller._volume = 1.0
+        self.controller._last_volume = 1.0
+        self.controller._last_effective_gain = 1.0
+
+    def tearDown(self) -> None:
+        self.controller.close()
+
+    def test_bus_routing_selectivity(self) -> None:
+        # Default target buses: ["bus_1"]
+        self.controller.set_target_buses(["bus_1"])
+        self.assertTrue(self.controller.is_bus_targeted("bus_1"))
+        self.assertFalse(self.controller.is_bus_targeted("bus_2"))
+
+        # Mix into bus_1 -> receives audio
+        out_bus1 = np.zeros(480, dtype=np.float32)
+        self.controller.mix_into(out_bus1, mono=True, bus_id="bus_1")
+        np.testing.assert_allclose(out_bus1, 1.0, atol=1e-4)
+
+        # Mix into bus_2 -> untouched (zeros)
+        out_bus2 = np.zeros(480, dtype=np.float32)
+        self.controller.mix_into(out_bus2, mono=True, bus_id="bus_2")
+        np.testing.assert_allclose(out_bus2, 0.0, atol=1e-4)
+
+        # Route to both bus_1 and bus_2
+        self.controller.set_target_buses(["bus_1", "bus_2"])
+        out_bus2_routed = np.zeros(480, dtype=np.float32)
+        self.controller.mix_into(out_bus2_routed, mono=True, bus_id="bus_2")
+        np.testing.assert_allclose(out_bus2_routed, 1.0, atol=1e-4)
+
 
 if __name__ == "__main__":
     unittest.main()
