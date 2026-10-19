@@ -1085,6 +1085,7 @@ class MediaPlayerPanel(QWidget, FocusContainerMixin):
                 cb.setChecked(b_id in targets)
                 cb.blockSignals(False)
         elif path == "":
+            self._refresh_bus_routing_checkboxes()
             try:
                 bg = value["background_audio"]
                 if "target_buses" in bg and isinstance(bg["target_buses"], list):

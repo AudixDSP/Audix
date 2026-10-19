@@ -256,7 +256,13 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
         if path == "active_bus":
             if str(value) != self._bus_id:
                 self.switch_bus(str(value))
-        elif path == "" or path == chain_key or path == self._dsp_prefix:
+        elif path == "":
+            active = self._bridge.get_active_bus()
+            if self._bus_id != active or self._bus_id not in self._bridge.get_buses():
+                self.switch_bus(active)
+            else:
+                self._sync_chain_layout()
+        elif path == chain_key or path == self._dsp_prefix:
             self._sync_chain_layout()
 
     def _sync_chain_layout(self) -> None:

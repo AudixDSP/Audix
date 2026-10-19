@@ -288,14 +288,7 @@ class AudixMainWindow(QMainWindow):
         """Handle routing bus tab selection."""
         self._vst3_panel.set_manager(self._get_vst3_manager(bus_id))
         self._rack.switch_bus(bus_id)
-        is_running = bus_id in self._bus_engines
-        self._set_engine_running_ui(is_running)
-        if is_running:
-            self._status.setText("Engine: Running")
-            self._status.setStyleSheet("color: #2ea043; font-weight: bold; font-size: 12px;")
-        else:
-            self._status.setText("Engine: Stopped")
-            self._status.setStyleSheet("color: #8b949e; font-weight: 600; font-size: 12px;")
+        self._refresh_engine_status_ui(bus_id)
         if hasattr(self._stack, "slide_to_index"):
             self._stack.slide_to_index(0)
         else:
@@ -320,7 +313,11 @@ class AudixMainWindow(QMainWindow):
         active_bus = self._bridge.get_active_bus()
         self._vst3_panel.set_manager(self._get_vst3_manager(active_bus))
         self._rack.switch_bus(active_bus)
-        is_running = active_bus in self._bus_engines
+        self._refresh_engine_status_ui(active_bus)
+
+    def _refresh_engine_status_ui(self, bus_id: str) -> None:
+        """Refresh header engine status label and running UI for the given bus."""
+        is_running = bus_id in self._bus_engines
         self._set_engine_running_ui(is_running)
         if is_running:
             self._status.setText("Engine: Running")
@@ -433,10 +430,18 @@ class AudixMainWindow(QMainWindow):
 
     def _on_config_changed(self, path: str, value: Any) -> None:
         if path == "":
-            existing_buses = self._config.get_buses()
+            existing = set(self._config.get_buses().keys())
             for bus_id in list(self._bus_engines.keys()):
-                if bus_id not in existing_buses:
+                if bus_id not in existing:
                     self._stop_engine(bus_id=bus_id)
+            for bus_id in list(self._vst3_managers.keys()):
+                if bus_id not in existing:
+                    mgr = self._vst3_managers.pop(bus_id, None)
+                    if mgr is not None:
+                        mgr.close()
+            active = self._bridge.get_active_bus()
+            self._vst3_panel.set_manager(self._get_vst3_manager(active))
+            self._refresh_engine_status_ui(active)
             muted = bool(self._bridge.get("engine", "mic_muted", default=False))
             self._tray_manager.update_mute_state(muted)
         elif path == "ui.theme":

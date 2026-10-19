@@ -79,3 +79,29 @@ class TestBridgeEvents(unittest.TestCase):
         self.app.processEvents()
         self.assertEqual(self.bus_list_change_count, 1)
         self.assertEqual(self.bridge.get_active_bus(), new_id)
+
+    def test_factory_reset_emits_bus_list_changed_once(self) -> None:
+        """factory_reset emits bus_list_changed exactly once."""
+        new_id = self.bridge.add_bus(name="Bus 2")
+        self.bridge.set_active_bus(new_id)
+        self.app.processEvents()
+
+        self.bus_list_change_count = 0
+        self.config.factory_reset()
+        self.app.processEvents()
+        self.assertEqual(self.bus_list_change_count, 1)
+        self.assertEqual(self.bridge.get_active_bus(), "bus_1")
+        self.assertEqual(list(self.bridge.get_buses().keys()), ["bus_1"])
+
+    def test_factory_reset_emits_preset_list_changed_once(self) -> None:
+        """factory_reset emits preset_list_changed exactly once."""
+        preset_count = 0
+
+        def on_preset() -> None:
+            nonlocal preset_count
+            preset_count += 1
+
+        self.bridge.preset_list_changed.connect(on_preset)
+        self.config.factory_reset()
+        self.app.processEvents()
+        self.assertEqual(preset_count, 1)

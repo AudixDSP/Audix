@@ -39,9 +39,9 @@ class ConfigBridge(QObject):
     def _on_config_change(self, path: str, value: Any) -> None:
         """ConfigManager listener → emits a **queued** Qt signal."""
         self.config_changed.emit(path, value)
-        if path.startswith("preset.") or path == "active_preset" or path.endswith(".active_preset"):
+        if path == "" or path.startswith("preset.") or path == "active_preset" or path.endswith(".active_preset"):
             self.preset_list_changed.emit()
-        if path in ("bus.added", "bus.deleted", "active_bus"):
+        if path == "" or path in ("bus.added", "bus.deleted", "active_bus"):
             self.bus_list_changed.emit()
 
     # -- convenience wrappers (call from GUI thread) ------------------------

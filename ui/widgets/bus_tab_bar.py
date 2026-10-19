@@ -298,7 +298,11 @@ class BusTabBar(QFrame, FocusContainerMixin):
     def _on_tab_selected(self, bus_id: str) -> None:
         if bus_id == self._bridge.get_active_bus():
             return
-        self._bridge.set_active_bus(bus_id)
+        try:
+            self._bridge.set_active_bus(bus_id)
+        except KeyError:
+            self._rebuild_tabs()
+            return
         for b_id, item in self._tab_items.items():
             item.set_active(b_id == bus_id)
         self.bus_selected.emit(bus_id)
@@ -353,7 +357,11 @@ class BusTabBar(QFrame, FocusContainerMixin):
                 self._tab_items[bus_id].set_bus_name(new_name.strip())
 
     def _on_config_changed(self, path: str, value: Any) -> None:
-        if path == "bus.added":
+        if path == "":
+            existing = self._bridge.get_buses()
+            self._running_buses = {b for b in self._running_buses if b in existing}
+            self._rebuild_tabs()
+        elif path == "bus.added":
             self._rebuild_tabs()
         elif path == "bus.deleted":
             self._rebuild_tabs()
