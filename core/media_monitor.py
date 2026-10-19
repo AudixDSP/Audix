@@ -29,11 +29,8 @@ class MediaMonitor:
     - Dedicated worker thread: Stream creation, closure, and device query run on
       a background worker thread, ensuring neither Tier-1 callbacks nor the UI thread
       are ever blocked.
-    - Tier-2 non-blocking push: When the audio engine is actively mixing audio,
-      push_frame() feeds a lock-free BoundedFrameQueue. Drops safely on backpressure.
-    - Standalone preview: When the audio engine is stopped, the output callback can
-      directly pull frames from the BackgroundAudioController so users can preview
-      and listen to music without running the microphone DSP engine.
+    - Tier-2 non-blocking push: push_frame() feeds a lock-free BoundedFrameQueue
+      directly from the mixer thread. Drops safely on backpressure.
     - Independent volume: Local playback loudness is independently adjustable from
       the stream/broadcast mix volume.
     """
@@ -437,40 +434,5 @@ class MediaMonitor:
                     )
                 self._pending_offset += count
                 offset += count
-
-        # If audio frames were drained from the engine queue, clip and return
-        if offset > 0 or has_queued_audio:
-            np.clip(outdata, -1.0, 1.0, out=outdata)
-            return
-
-        # Standalone playback mode: engine is stopped, fetch chunk directly from controller
-        if self._controller is not None and not self._controller.is_active_in_engine:
-            try:
-                # Target request size considering sample-rate conversion
-                req_samples = int(np.ceil(frames / max(self._48k_to_output, 0.001)))
-                chunk = self._controller.get_monitor_chunk(req_samples)
-                if chunk is not None and chunk.shape[0] > 0:
-                    target_ch = outdata.shape[1]
-                    if self._stream_rate != self._target_rate and self._resampler is not None:
-                        if chunk.ndim == 1:
-                            c_exp = np.repeat(chunk[:, np.newaxis], target_ch, axis=1)
-                        else:
-                            c_exp = chunk
-                        resampled = self._resampler.process(c_exp, self._48k_to_output)
-                        chunk = resampled
-
-                    rows = min(frames, chunk.shape[0])
-                    vol = self._volume
-                    if chunk.ndim == 1:
-                        for ch in range(target_ch):
-                            outdata[:rows, ch] = chunk[:rows] * vol
-                    else:
-                        take_ch = min(chunk.shape[1], target_ch)
-                        outdata[:rows, :take_ch] = chunk[:rows, :take_ch] * vol
-                        if target_ch > take_ch:
-                            for ch in range(take_ch, target_ch):
-                                outdata[:rows, ch] = chunk[:rows, 0] * vol
-            except Exception:
-                pass
 
         np.clip(outdata, -1.0, 1.0, out=outdata)

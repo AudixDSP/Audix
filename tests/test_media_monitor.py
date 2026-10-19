@@ -154,29 +154,49 @@ class TestBackgroundAudioMonitoring(unittest.TestCase):
         self.assertIn("monitor_volume", status)
         self.assertAlmostEqual(status["monitor_volume"], 0.65, places=2)
 
-    def test_mix_into_pushes_to_monitor(self) -> None:
-        """Verify mix_into pushes stereo media to monitor when enabled."""
+    def test_rendering_pushes_to_monitor(self) -> None:
+        """Verify rendering in producer pushes stereo media to monitor when enabled."""
         mock_monitor = MagicMock()
         mock_monitor.is_enabled = True
         self.controller._monitor = mock_monitor
+        self.controller._last_volume = 0.5
 
-        output = np.zeros((480, 2), dtype=np.float32)
-        self.controller.mix_into(output, mono=False)
+        self.controller._tick_once()
 
         mock_monitor.push_frame.assert_called_once()
         pushed_frame = mock_monitor.push_frame.call_args[0][0]
         self.assertEqual(pushed_frame.shape, (480, 2))
-        np.testing.assert_allclose(pushed_frame, 1.0)
+        np.testing.assert_allclose(pushed_frame, 0.5)
 
-    def test_standalone_get_monitor_chunk(self) -> None:
-        """Verify get_monitor_chunk retrieves samples and advances position when engine inactive."""
-        self.controller._last_mix_time = 0.0
-        self.assertFalse(self.controller.is_active_in_engine)
+    def test_monitor_consumes_pushed_frames_without_engine(self) -> None:
+        """Verify media monitor output callback consumes pushed frames directly."""
+        mock_stream = MagicMock()
+        with patch("core.media_monitor.sd") as mock_sd:
+            mock_sd.query_devices.return_value = {
+                "name": "Headphones",
+                "max_output_channels": 2,
+                "default_samplerate": 48000.0,
+            }
+            mock_sd.OutputStream.return_value = mock_stream
+            self.controller.set_monitor_enabled(True, device_index=1)
+            deadline = time.monotonic() + 1.0
+            while not self.controller.monitor_enabled and time.monotonic() < deadline:
+                time.sleep(0.01)
 
-        chunk = self.controller.get_monitor_chunk(480)
-        self.assertIsNotNone(chunk)
-        self.assertEqual(chunk.shape, (480, 2))
-        self.assertEqual(self.controller._position, 480)
+            # Clear any frames pushed during startup
+            if self.controller._monitor and self.controller._monitor._queue:
+                self.controller._monitor._queue.clear()
+
+            # Render frame with volume 1.0
+            self.controller.set_volume(1.0)
+            self.controller._last_volume = 1.0
+            self.controller.set_monitor_volume(1.0)
+            self.controller._render_next_frame()
+
+            outdata = np.zeros((480, 2), dtype=np.float32)
+            if self.controller._monitor is not None:
+                self.controller._monitor._output_callback(outdata, 480, None, None)
+                np.testing.assert_allclose(outdata, 1.0, rtol=1e-4, atol=1e-4)
 
 
 if __name__ == "__main__":

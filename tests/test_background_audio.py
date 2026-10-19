@@ -28,6 +28,8 @@ class TestBackgroundAudioController(unittest.TestCase):
         self.controller._paused = False
         self.controller._volume = 1.0
         self.controller._last_volume = 1.0
+        self.controller.register_bus("bus_1")
+        self.controller.set_target_buses(["bus_1"])
 
     def tearDown(self) -> None:
         self.controller.close()
@@ -35,23 +37,26 @@ class TestBackgroundAudioController(unittest.TestCase):
     def test_volume_ramping_mono(self) -> None:
         """Verify smooth linear ramp on mono mixing when volume is adjusted."""
         self.controller.set_volume(0.4)
+        self.controller._tick_once()
         output = np.zeros(480, dtype=np.float32)
-        self.controller.mix_into(output, mono=True)
+        self.controller.mix_into(output, mono=True, bus_id="bus_1")
 
         expected_ramp = np.linspace(1.0, 0.4, 480, dtype=np.float32)
         np.testing.assert_allclose(output, expected_ramp, rtol=1e-5, atol=1e-5)
         self.assertEqual(self.controller._last_volume, 0.4)
 
         # Subsequent frame at steady volume should use the fast path without ramp
+        self.controller._tick_once()
         output2 = np.zeros(480, dtype=np.float32)
-        self.controller.mix_into(output2, mono=True)
+        self.controller.mix_into(output2, mono=True, bus_id="bus_1")
         np.testing.assert_allclose(output2, 0.4, rtol=1e-5, atol=1e-5)
 
     def test_volume_ramping_multi(self) -> None:
         """Verify smooth linear ramp on multi-channel mixing across all channels."""
         self.controller.set_volume(0.6)
+        self.controller._tick_once()
         output = np.zeros((480, 2), dtype=np.float32)
-        self.controller.mix_into(output, mono=False)
+        self.controller.mix_into(output, mono=False, bus_id="bus_1")
 
         expected_ramp = np.repeat(np.linspace(1.0, 0.6, 480, dtype=np.float32)[:, np.newaxis], 2, axis=1)
         np.testing.assert_allclose(output, expected_ramp, rtol=1e-5, atol=1e-5)
@@ -71,13 +76,15 @@ class TestBackgroundAudioController(unittest.TestCase):
     def test_low_volume_mixing(self) -> None:
         """Verify that faint 1% (0.01) volume works smoothly without clipping or distortion."""
         self.controller.set_volume(0.01)
+        self.controller._tick_once()
         output = np.zeros(480, dtype=np.float32)
-        self.controller.mix_into(output, mono=True)
+        self.controller.mix_into(output, mono=True, bus_id="bus_1")
         self.assertEqual(self.controller.volume, 0.01)
 
         # Steady state should be exactly 0.01
+        self.controller._tick_once()
         output2 = np.zeros(480, dtype=np.float32)
-        self.controller.mix_into(output2, mono=True)
+        self.controller.mix_into(output2, mono=True, bus_id="bus_1")
         np.testing.assert_allclose(output2, 0.01, rtol=1e-5, atol=1e-5)
 
 
@@ -235,7 +242,8 @@ class TestBackgroundAudioDuckingIntegration(unittest.TestCase):
         self.controller._paused = False
         self.controller._volume = 1.0
         self.controller._last_volume = 1.0
-        self.controller._last_effective_gain = 1.0
+        self.controller.register_bus("bus_1")
+        self.controller.set_target_buses(["bus_1"])
 
     def tearDown(self) -> None:
         self.controller.close()
@@ -247,16 +255,18 @@ class TestBackgroundAudioDuckingIntegration(unittest.TestCase):
         self.controller.set_ducking_attenuation(12.0)  # ~0.2512 linear target
 
         # 1. Silent microphone -> full music volume mixed into output
+        self.controller._tick_once()
         output_silent = np.zeros(480, dtype=np.float32)
         silent_mic = np.zeros(480, dtype=np.float32)
-        self.controller.mix_into(output_silent, mono=True, mic_frame=silent_mic)
+        self.controller.mix_into(output_silent, mono=True, mic_frame=silent_mic, bus_id="bus_1")
         np.testing.assert_allclose(output_silent, 1.0, rtol=1e-4, atol=1e-4)
 
         # 2. Loud microphone speech -> music is ducked over consecutive frames
         loud_mic = np.full(480, 0.5, dtype=np.float32)
         for _ in range(15):
+            self.controller._tick_once()
             out = np.zeros(480, dtype=np.float32)
-            self.controller.mix_into(out, mono=True, mic_frame=loud_mic)
+            self.controller.mix_into(out, mono=True, mic_frame=loud_mic, bus_id="bus_1")
 
         target_gain = 10.0 ** (-12.0 / 20.0)
         np.testing.assert_allclose(out, target_gain, rtol=1e-2, atol=1e-2)
@@ -284,7 +294,8 @@ class TestBackgroundAudioBusRouting(unittest.TestCase):
         self.controller._paused = False
         self.controller._volume = 1.0
         self.controller._last_volume = 1.0
-        self.controller._last_effective_gain = 1.0
+        self.controller.register_bus("bus_1")
+        self.controller.register_bus("bus_2")
 
     def tearDown(self) -> None:
         self.controller.close()
@@ -294,6 +305,9 @@ class TestBackgroundAudioBusRouting(unittest.TestCase):
         self.controller.set_target_buses(["bus_1"])
         self.assertTrue(self.controller.is_bus_targeted("bus_1"))
         self.assertFalse(self.controller.is_bus_targeted("bus_2"))
+
+        # Render 1 frame
+        self.controller._tick_once()
 
         # Mix into bus_1 -> receives audio
         out_bus1 = np.zeros(480, dtype=np.float32)
@@ -307,9 +321,147 @@ class TestBackgroundAudioBusRouting(unittest.TestCase):
 
         # Route to both bus_1 and bus_2
         self.controller.set_target_buses(["bus_1", "bus_2"])
+        self.controller._tick_once()
+        out_bus1_routed = np.zeros(480, dtype=np.float32)
         out_bus2_routed = np.zeros(480, dtype=np.float32)
+        self.controller.mix_into(out_bus1_routed, mono=True, bus_id="bus_1")
         self.controller.mix_into(out_bus2_routed, mono=True, bus_id="bus_2")
+        np.testing.assert_allclose(out_bus1_routed, 1.0, atol=1e-4)
         np.testing.assert_allclose(out_bus2_routed, 1.0, atol=1e-4)
+
+
+class TestBackgroundAudioMultiBusProducer(unittest.TestCase):
+    """Unit tests for multi-bus producer thread, queue routing, and independent duckers."""
+
+    def setUp(self) -> None:
+        self.controller = BackgroundAudioController(target_rate=48000, channels=2)
+        num_samples = 48000
+        # Ramp track: linear values from 0.0 to 1.0
+        ramp = np.linspace(0.0, 1.0, num_samples, dtype=np.float32)
+        multi = np.column_stack([ramp, ramp])
+        mono = ramp
+        self.ramp_audio = ramp
+        self.controller._active_audio = LoadedTrackAudio(
+            index=0,
+            path="ramp_track.wav",
+            multi=multi,
+            mono=mono,
+            duration_seconds=1.0,
+            num_samples=num_samples,
+        )
+        self.controller._current_index = 0
+        self.controller._playlist = [MagicMock()]
+        self.controller._playing = True
+        self.controller._paused = False
+        self.controller._volume = 1.0
+        self.controller._last_volume = 1.0
+
+    def tearDown(self) -> None:
+        self.controller.close()
+
+    def test_tick_advances_position_and_delivers_identical_contiguous_audio(self) -> None:
+        """Calling _tick_once() N times advances position by N*480 with identical audio on both buses."""
+        self.controller.register_bus("bus_1")
+        self.controller.register_bus("bus_2")
+        self.controller.set_target_buses(["bus_1", "bus_2"])
+
+        N = 5
+        for _ in range(N):
+            self.controller._tick_once()
+
+        self.assertEqual(self.controller._position, N * 480)
+
+        # Drain audio from both buses
+        bus1_chunks = []
+        bus2_chunks = []
+        for _ in range(N):
+            out1 = np.zeros(480, dtype=np.float32)
+            out2 = np.zeros(480, dtype=np.float32)
+            self.controller.mix_into(out1, mono=True, bus_id="bus_1")
+            self.controller.mix_into(out2, mono=True, bus_id="bus_2")
+            bus1_chunks.append(out1)
+            bus2_chunks.append(out2)
+
+        bus1_full = np.concatenate(bus1_chunks)
+        bus2_full = np.concatenate(bus2_chunks)
+
+        # Both buses receive identical audio
+        np.testing.assert_allclose(bus1_full, bus2_full, rtol=1e-5, atol=1e-5)
+        # Matches ramp track contiguously
+        np.testing.assert_allclose(bus1_full, self.ramp_audio[: N * 480], rtol=1e-5, atol=1e-5)
+
+    def test_untargeted_bus_receives_nothing(self) -> None:
+        """An untargeted registered bus does not receive queued frames."""
+        self.controller.register_bus("bus_1")
+        self.controller.register_bus("bus_2")
+        self.controller.set_target_buses(["bus_1"])  # bus_2 not targeted
+
+        self.controller._tick_once()
+
+        out1 = np.zeros(480, dtype=np.float32)
+        out2 = np.zeros(480, dtype=np.float32)
+        self.controller.mix_into(out1, mono=True, bus_id="bus_1")
+        self.controller.mix_into(out2, mono=True, bus_id="bus_2")
+
+        # bus_1 received audio
+        np.testing.assert_allclose(out1, self.ramp_audio[:480], atol=1e-5)
+        # bus_2 received nothing (remains zero)
+        np.testing.assert_allclose(out2, 0.0, atol=1e-5)
+
+    def test_empty_target_list_routes_to_no_bus(self) -> None:
+        """An empty target list routes to no bus at all."""
+        self.controller.register_bus("bus_1")
+        self.controller.register_bus("bus_2")
+        self.controller.set_target_buses([])
+
+        self.assertFalse(self.controller.is_bus_targeted("bus_1"))
+        self.assertFalse(self.controller.is_bus_targeted("bus_2"))
+
+        self.controller._tick_once()
+
+        out1 = np.zeros(480, dtype=np.float32)
+        out2 = np.zeros(480, dtype=np.float32)
+        self.controller.mix_into(out1, mono=True, bus_id="bus_1")
+        self.controller.mix_into(out2, mono=True, bus_id="bus_2")
+
+        np.testing.assert_allclose(out1, 0.0, atol=1e-5)
+        np.testing.assert_allclose(out2, 0.0, atol=1e-5)
+
+    def test_ducking_on_bus1_attenuates_only_bus1(self) -> None:
+        """Loud mic frame on bus_1 attenuates only bus_1's background audio."""
+        self.controller.register_bus("bus_1")
+        self.controller.register_bus("bus_2")
+        self.controller.set_target_buses(["bus_1", "bus_2"])
+        self.controller.set_ducking_enabled(True)
+        self.controller.set_ducking_threshold(-35.0)
+        self.controller.set_ducking_attenuation(12.0)  # ~0.2512 linear target
+
+        loud_mic = np.full(480, 0.5, dtype=np.float32)  # -6 dBFS (loud speech)
+        silent_mic = np.zeros(480, dtype=np.float32)
+
+        # Process several ticks to let ducking attack develop on bus_1
+        for _ in range(15):
+            self.controller._tick_once()
+            out1 = np.zeros(480, dtype=np.float32)
+            out2 = np.zeros(480, dtype=np.float32)
+            self.controller.mix_into(out1, mono=True, mic_frame=loud_mic, bus_id="bus_1")
+            self.controller.mix_into(out2, mono=True, mic_frame=silent_mic, bus_id="bus_2")
+
+        target_gain = 10.0 ** (-12.0 / 20.0)
+        # bus_1 should be ducked toward target_gain
+        voice1 = self.controller._bus_voices["bus_1"]
+        voice2 = self.controller._bus_voices["bus_2"]
+        self.assertAlmostEqual(voice1.ducker.current_gain, target_gain, places=2)
+        # bus_2 should remain unducked at unity gain
+        self.assertAlmostEqual(voice2.ducker.current_gain, 1.0, places=2)
+
+    def test_close_stops_mixer_thread(self) -> None:
+        """close() stops the 'bg-audio-mixer' daemon producer thread."""
+        thread = self.controller._mixer_thread
+        self.assertTrue(thread.is_alive())
+        self.controller.close()
+        thread.join(timeout=2.0)
+        self.assertFalse(thread.is_alive())
 
 
 if __name__ == "__main__":

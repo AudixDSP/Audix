@@ -85,6 +85,7 @@ class AudioEngine:
             self._background_audio.set_monitor_volume(
                 config.get("background_audio", "monitor_volume", default=1.0)
             )
+        self._background_audio.register_bus(self._bus_id)
         converter = config.get("audio", "resampler_converter")
         self._input_resampler = StreamingResampler(self.channels or 1, converter)
         self._output_resampler = StreamingResampler(self.channels or 1, converter)
@@ -351,7 +352,7 @@ class AudioEngine:
                     # etc.) on the Tier-2 thread that owns them, per §4.1.
                     for pipeline in self._pipelines:
                         pipeline.reset()
-                    self._background_audio.reset_ducking()
+                    self._background_audio.reset_ducking(self._bus_id)
                 except Exception as exc:
                     self._logger.exception(f"Error resetting engine state: {exc}")
                 finally:
@@ -847,6 +848,7 @@ class AudioEngine:
         self._config.unsubscribe(self._apply_config_change)
         self.worker.join(timeout=2.0)
         self._stop_loopback_stream()
+        self._background_audio.unregister_bus(self._bus_id)
         if self._input_stream is not None:
             try:
                 self._input_stream.stop()

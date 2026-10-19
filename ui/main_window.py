@@ -448,19 +448,6 @@ class AudixMainWindow(QMainWindow):
             self._hotkey_manager.register_hotkey(str(value))
         elif path == "engine.mic_muted":
             self._tray_manager.update_mute_state(bool(value))
-        elif path == "background_audio.volume":
-            self._bg_audio.set_volume(float(value))
-        elif path == "background_audio.monitor_volume":
-            self._bg_audio.set_monitor_volume(float(value))
-        elif path == "background_audio.monitor_enabled":
-            if value:
-                self._bg_audio.set_monitor_enabled(
-                    True, self._bridge.get("background_audio", "monitor_device_index")
-                )
-            else:
-                self._bg_audio.set_monitor_enabled(False)
-        elif path == "background_audio.monitor_device_index":
-            self._bg_audio.set_monitor_device(value)
 
     # ── Window Visibility & System Tray Handling ──────────────────────
 

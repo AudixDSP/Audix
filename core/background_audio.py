@@ -17,10 +17,11 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable
 
 import numpy as np
 
+from core.buffer import BoundedFrameQueue
 from utils.audio_loader import AudioStreamReader, load_audio_file, probe_audio_duration
 from utils.logger import get_logger
 
@@ -191,6 +192,16 @@ class AutoDucker:
         return start_gain, self._current_gain
 
 
+@dataclass
+class _BusVoice:
+    """Per-bus audio playback voice holding queue, ducker, and scratch buffers."""
+    queue: BoundedFrameQueue
+    ducker: AutoDucker
+    last_duck_gain: float
+    mono_scratch: np.ndarray
+    ramp_scratch: np.ndarray
+
+
 class BackgroundAudioController:
     """Multi-track background-audio playback and playlist management engine with Lazy Loading."""
 
@@ -216,17 +227,23 @@ class BackgroundAudioController:
         if config is not None:
             tb = config.get("background_audio", "target_buses", default=["bus_1"])
             self._target_buses: list[str] = list(tb) if isinstance(tb, list) else ["bus_1"]
+            self._volume = float(config.get("background_audio", "volume", default=1.0))
+            self._last_volume = self._volume
         else:
             self._target_buses: list[str] = ["bus_1"]
 
-        # Auto-Ducking processor
+        # Per-bus voices dictionary (replaced copy-on-write from control threads)
+        self._bus_voices: dict[str, _BusVoice] = {}
+
+        # Auto-Ducking template processor holding current settings for new voices
         ducking_cfg = {}
         if config is not None:
             ducking_cfg = config.get("background_audio", "ducking", default={}) or {}
+        self._target_frame_samples = int(self._target_rate * 0.010)
         self._ducker = AutoDucker(
             sample_rate=self._target_rate,
-            frame_samples=int(self._target_rate * 0.010),
-            enabled=ducking_cfg.get("enabled", False),
+            frame_samples=self._target_frame_samples,
+            enabled=bool(ducking_cfg.get("enabled", False)),
             threshold_db=float(ducking_cfg.get("threshold_db", -35.0)),
             attenuation_db=float(ducking_cfg.get("attenuation_db", 12.0)),
             attack_ms=float(ducking_cfg.get("attack_ms", 25.0)),
@@ -234,13 +251,12 @@ class BackgroundAudioController:
             release_ms=float(ducking_cfg.get("release_ms", 500.0)),
         )
 
-        # Pre-allocated Tier-2 gain ramp and scratch buffers for zero-allocation mixing
-        self._target_frame_samples = int(self._target_rate * 0.010)
+        # Pre-allocated scratch and gain ramp buffers for zero-allocation rendering
+        self._rendered_frame = np.zeros((self._target_frame_samples, self._channels), dtype=np.float32)
         self._ramp_weights = np.linspace(0.0, 1.0, self._target_frame_samples, dtype=np.float32)
         self._mix_ramp = np.empty(self._target_frame_samples, dtype=np.float32)
         self._stream_buf_multi = np.zeros((self._target_frame_samples * 4, self._channels), dtype=np.float32)
         self._stream_buf_mono = np.zeros(self._target_frame_samples * 4, dtype=np.float32)
-        self._last_effective_gain: float = 1.0
 
         # Playback cursor state
         self._current_index: int = -1
@@ -251,9 +267,6 @@ class BackgroundAudioController:
         # Active loaded audio buffer (ONLY ONE TRACK IN RAM AT ANY TIME)
         self._active_audio: LoadedTrackAudio | None = None
         self._load_lock = threading.Lock()
-
-        # Engine activity tracking
-        self._last_mix_time: float = 0.0
 
         # Local audio monitor stream
         self._monitor = None
@@ -290,6 +303,16 @@ class BackgroundAudioController:
             target=self._lazy_loader_loop, name="bgaudio-lazy-loader", daemon=True
         )
         self._worker.start()
+
+        # Producer thread 'bg-audio-mixer'
+        self._mixer_stop_event = threading.Event()
+        self._mixer_thread = threading.Thread(
+            target=self._mixer_loop, name="bg-audio-mixer", daemon=True
+        )
+        self._mixer_thread.start()
+
+        if self._config is not None:
+            self._config.subscribe(self._apply_config_change)
 
     # ------------------------------------------------------------------
     # Notification & Subscriber API
@@ -539,19 +562,35 @@ class BackgroundAudioController:
 
     def set_ducking_enabled(self, enabled: bool) -> None:
         self._ducker.enabled = bool(enabled)
+        for voice in self._bus_voices.values():
+            voice.ducker.enabled = bool(enabled)
 
     def set_ducking_threshold(self, threshold_db: float) -> None:
         self._ducker.set_threshold_db(float(threshold_db))
+        for voice in self._bus_voices.values():
+            voice.ducker.set_threshold_db(float(threshold_db))
 
     def set_ducking_attenuation(self, attenuation_db: float) -> None:
         self._ducker.set_attenuation_db(float(attenuation_db))
+        for voice in self._bus_voices.values():
+            voice.ducker.set_attenuation_db(float(attenuation_db))
 
     def configure_ducking(self, settings: dict) -> None:
         self._ducker.configure(settings)
+        for voice in self._bus_voices.values():
+            voice.ducker.configure(settings)
 
-    def reset_ducking(self) -> None:
-        self._ducker.reset()
-        self._last_effective_gain = self._volume
+    def reset_ducking(self, bus_id: str | None = None) -> None:
+        if bus_id is None:
+            self._ducker.reset()
+            for voice in self._bus_voices.values():
+                voice.ducker.reset()
+                voice.last_duck_gain = 1.0
+        else:
+            voice = self._bus_voices.get(bus_id)
+            if voice is not None:
+                voice.ducker.reset()
+                voice.last_duck_gain = 1.0
 
     def _update_shuffle_order(self) -> None:
         if self._playlist:
@@ -679,60 +718,6 @@ class BackgroundAudioController:
             if device_manager is not None:
                 self._monitor.set_device_manager(device_manager)
 
-    @property
-    def is_active_in_engine(self) -> bool:
-        """Returns True if the audio engine Tier-2 processing loop is actively mixing."""
-        return (time.monotonic() - self._last_mix_time) < 0.25
-
-    def get_monitor_chunk(self, frame_len: int) -> np.ndarray | None:
-        """Fetch audio chunk for standalone local monitoring when engine is not running."""
-        loaded = self._active_audio
-        if self._seek_requested.is_set():
-            self._position = self._pending_seek_position
-            if loaded is not None and loaded.reader is not None:
-                loaded.reader.seek(self._position)
-            self._seek_requested.clear()
-
-        if not self._playing or self._paused or not self._playlist:
-            return None
-
-        if loaded is None or loaded.index != self._current_index:
-            return None
-
-        if loaded.reader is not None:
-            reader = loaded.reader
-            if frame_len > self._stream_buf_multi.shape[0]:
-                self._stream_buf_multi = np.zeros((frame_len, self._channels), dtype=np.float32)
-                self._stream_buf_mono = np.zeros(frame_len, dtype=np.float32)
-
-            take = reader.read_into(self._stream_buf_multi, self._stream_buf_mono, frame_len)
-            self._position = reader.position_samples
-
-            if take <= 0:
-                if reader.is_finished() or self._position >= loaded.num_samples:
-                    self._advance_track()
-                return None
-
-            chunk = self._stream_buf_multi[:take]
-            if reader.is_finished() or self._position >= loaded.num_samples:
-                self._advance_track()
-            return chunk
-
-        source = loaded.multi
-        remaining = source.shape[0] - self._position
-        if remaining <= 0:
-            if not self._advance_track():
-                return None
-            return None
-
-        take = min(frame_len, remaining)
-        chunk = source[self._position : self._position + take]
-        self._position += take
-
-        if self._position >= source.shape[0]:
-            self._advance_track()
-
-        return chunk
 
     # ------------------------------------------------------------------
     # Lazy Loader Worker Loop
@@ -817,9 +802,171 @@ class BackgroundAudioController:
                 self._load_queue.task_done()
 
     # ------------------------------------------------------------------
+    # Producer Thread & Frame Rendering
     # ------------------------------------------------------------------
-    # Bus Routing API
+
+    def _mixer_loop(self) -> None:
+        frame_dur = 0.010
+        next_deadline = time.monotonic() + frame_dur
+        while not self._closing:
+            now = time.monotonic()
+            wait_sec = max(0.0, next_deadline - now)
+            if self._mixer_stop_event.wait(wait_sec):
+                break
+            if self._closing:
+                break
+            now = time.monotonic()
+            if now < next_deadline:
+                continue
+            frames_due = int((now - next_deadline) / frame_dur) + 1
+            if frames_due > 5:
+                frames_due = 5
+                next_deadline = now
+            else:
+                next_deadline += frames_due * frame_dur
+
+            for _ in range(frames_due):
+                self._tick_once()
+
+    def _tick_once(self) -> None:
+        frame = self._render_next_frame()
+        if frame is None:
+            return
+
+        voices = self._bus_voices
+        for bus_id, voice in voices.items():
+            if self.is_bus_targeted(bus_id):
+                slot = voice.queue.reserve_write()
+                if slot.shape[0] == 0:
+                    try:
+                        voice.queue.get_nowait()
+                    except queue.Empty:
+                        pass
+                    slot = voice.queue.reserve_write()
+                if slot.shape[0] >= frame.shape[0]:
+                    np.copyto(slot[:frame.shape[0], :], frame)
+                    voice.queue.commit_write(frame.shape[0])
+
+    def _render_next_frame(self) -> np.ndarray | None:
+        loaded = self._active_audio
+
+        # Consume pending seek request
+        if self._seek_requested.is_set():
+            self._position = self._pending_seek_position
+            if loaded is not None and loaded.reader is not None:
+                loaded.reader.seek(self._position)
+            self._seek_requested.clear()
+
+        if not self._playing or self._paused or not self._playlist:
+            return None
+
+        if loaded is None or loaded.index != self._current_index:
+            return None
+
+        frame_len = self._target_frame_samples
+
+        if loaded.reader is not None:
+            # Chunked streaming path via ring buffer
+            reader = loaded.reader
+            take = reader.read_into(self._stream_buf_multi, self._stream_buf_mono, frame_len)
+            self._position = reader.position_samples
+
+            if take <= 0:
+                if reader.is_finished() or self._position >= loaded.num_samples:
+                    self._advance_track()
+                return None
+
+            self._rendered_frame[:take, :] = self._stream_buf_multi[:take, :]
+            if take < frame_len:
+                self._rendered_frame[take:, :].fill(0.0)
+
+            if reader.is_finished() or self._position >= loaded.num_samples:
+                self._advance_track()
+        else:
+            # Pre-loaded full array in RAM path
+            source = loaded.multi
+            remaining = source.shape[0] - self._position
+
+            if remaining <= 0:
+                if not self._advance_track():
+                    return None
+                return None
+
+            take = min(frame_len, remaining)
+            if source.ndim == 1:
+                for ch in range(self._channels):
+                    self._rendered_frame[:take, ch] = source[self._position : self._position + take]
+            elif source.shape[1] < self._channels:
+                for ch in range(self._channels):
+                    src_ch = min(ch, source.shape[1] - 1)
+                    self._rendered_frame[:take, ch] = source[self._position : self._position + take, src_ch]
+            else:
+                self._rendered_frame[:take, :] = source[self._position : self._position + take, :self._channels]
+
+            if take < frame_len:
+                self._rendered_frame[take:, :].fill(0.0)
+
+            self._position += take
+            if self._position >= source.shape[0]:
+                self._advance_track()
+
+        # Apply global volume with gain ramp
+        effective_start = self._last_volume
+        effective_end = self._volume
+
+        if effective_start != effective_end:
+            np.multiply(self._ramp_weights, (effective_end - effective_start), out=self._mix_ramp)
+            np.add(self._mix_ramp, effective_start, out=self._mix_ramp)
+            for ch in range(self._channels):
+                self._rendered_frame[:, ch] *= self._mix_ramp
+            self._last_volume = effective_end
+        elif effective_end != 1.0:
+            self._rendered_frame *= effective_end
+        else:
+            self._last_volume = effective_end
+
+        # Push raw frame ONCE to the local monitor
+        if self._monitor is not None and self._monitor.is_enabled:
+            self._monitor.push_frame(self._rendered_frame)
+
+        return self._rendered_frame
+
     # ------------------------------------------------------------------
+    # Bus Voice Management & Routing API
+    # ------------------------------------------------------------------
+
+    def register_bus(self, bus_id: str) -> None:
+        """Register an independent audio bus voice (copy-on-write)."""
+        if bus_id in self._bus_voices:
+            return
+        new_voices = dict(self._bus_voices)
+        ducker = AutoDucker(
+            sample_rate=self._target_rate,
+            frame_samples=self._target_frame_samples,
+            enabled=self._ducker.enabled,
+            threshold_db=self._ducker.threshold_db,
+            attenuation_db=self._ducker.attenuation_db,
+            attack_ms=self._ducker.attack_ms,
+            hold_ms=self._ducker.hold_ms,
+            release_ms=self._ducker.release_ms,
+        )
+        new_voices[bus_id] = _BusVoice(
+            queue=BoundedFrameQueue(8, (self._target_frame_samples, self._channels)),
+            ducker=ducker,
+            last_duck_gain=1.0,
+            mono_scratch=np.empty((self._target_frame_samples,), dtype=np.float32),
+            ramp_scratch=np.empty((self._target_frame_samples,), dtype=np.float32),
+        )
+        self._bus_voices = new_voices
+
+    def unregister_bus(self, bus_id: str) -> None:
+        """Unregister an audio bus voice and clear its queue (copy-on-write)."""
+        if bus_id not in self._bus_voices:
+            return
+        new_voices = dict(self._bus_voices)
+        voice = new_voices.pop(bus_id)
+        voice.queue.clear()
+        self._bus_voices = new_voices
 
     @property
     def target_buses(self) -> list[str]:
@@ -827,15 +974,15 @@ class BackgroundAudioController:
 
     def set_target_buses(self, buses: list[str]) -> None:
         target_list = list(buses)
-        if self._target_buses == target_list:
-            return
+        old_targets = set(self._target_buses)
         self._target_buses = target_list
-        if self._config is not None:
-            self._config.set("background_audio.target_buses", target_list)
+        new_targets = set(target_list)
+        for bus_id in (old_targets - new_targets):
+            voice = self._bus_voices.get(bus_id)
+            if voice is not None:
+                voice.queue.clear()
 
     def is_bus_targeted(self, bus_id: str) -> bool:
-        if not self._target_buses:
-            return True
         return bus_id in self._target_buses
 
     # ------------------------------------------------------------------
@@ -849,133 +996,133 @@ class BackgroundAudioController:
         mic_frame: np.ndarray | None = None,
         bus_id: str | None = None,
     ) -> None:
-        """Advance playback and mix into canonical frame in-place.
-        Must only be called from the Tier-2 real-time audio thread.
+        """Cheap and bus-local mixing into canonical frame in-place.
+        Must only be called from Tier-2 audio thread for the specified bus.
         """
-        if bus_id is not None and not self.is_bus_targeted(bus_id):
+        if bus_id is None:
+            return
+        voice = self._bus_voices.get(bus_id)
+        if voice is None:
             return
 
-        self._last_mix_time = time.monotonic()
-
-        loaded = self._active_audio
-
-        # Consume pending seek request
-        if self._seek_requested.is_set():
-            self._position = self._pending_seek_position
-            if loaded is not None and loaded.reader is not None:
-                loaded.reader.seek(self._position)
-            self._seek_requested.clear()
-
-        if not self._playing or self._paused or not self._playlist:
+        try:
+            frame_slot, n = voice.queue.get_nowait()
+        except queue.Empty:
             return
 
-        if loaded is None or loaded.index != self._current_index:
+        if n <= 0:
             return
 
-        frame_len = output.shape[0]
+        take = min(n, output.shape[0])
+        duck_start, duck_end = voice.ducker.process_frame(mic_frame, take)
+        effective_start = voice.last_duck_gain
+        effective_end = duck_end
 
-        if loaded.reader is not None:
-            # Chunked streaming path via ring buffer
-            reader = loaded.reader
-            if frame_len > self._stream_buf_multi.shape[0]:
-                self._stream_buf_multi = np.zeros((frame_len, self._channels), dtype=np.float32)
-                self._stream_buf_mono = np.zeros(frame_len, dtype=np.float32)
-
-            take = reader.read_into(self._stream_buf_multi, self._stream_buf_mono, frame_len)
-            self._position = reader.position_samples
-
-            if take <= 0:
-                if reader.is_finished() or self._position >= loaded.num_samples:
-                    self._advance_track()
-                return
-
-            stream_source = self._stream_buf_mono if mono else self._stream_buf_multi
-
-            duck_start, duck_end = self._ducker.process_frame(mic_frame, take)
-            effective_start = self._last_effective_gain
-            effective_end = self._volume * duck_end
-
-            if (effective_start != effective_end or self._volume != self._last_volume) and take > 1:
-                if take == self._target_frame_samples:
-                    weights = self._ramp_weights
-                    ramp_buf = self._mix_ramp
-                else:
-                    weights = np.linspace(0.0, 1.0, take, endpoint=True, dtype=np.float32)
-                    ramp_buf = np.empty(take, dtype=np.float32)
-                np.multiply(weights, (effective_end - effective_start), out=ramp_buf)
-                np.add(ramp_buf, effective_start, out=ramp_buf)
-
-                if mono:
-                    output[:take] += stream_source[:take] * ramp_buf
-                else:
-                    for ch in range(output.shape[1]):
-                        output[:take, ch] += stream_source[:take, ch] * ramp_buf
-                self._last_volume = self._volume
-                self._last_effective_gain = effective_end
-            else:
-                if mono:
-                    output[:take] += stream_source[:take] * effective_end
-                else:
-                    output[:take, :] += stream_source[:take, :] * effective_end
-                self._last_volume = self._volume
-                self._last_effective_gain = effective_end
-
-            if self._monitor is not None and self._monitor.is_enabled:
-                self._monitor.push_frame(self._stream_buf_multi[:take])
-
-            if reader.is_finished() or self._position >= loaded.num_samples:
-                self._advance_track()
-            return
-
-        # Pre-loaded full array in RAM path
-        source = loaded.mono if mono else loaded.multi
-        remaining = source.shape[0] - self._position
-
-        if remaining <= 0:
-            if not self._advance_track():
-                return
-            return
-
-        take = min(frame_len, remaining)
-        duck_start, duck_end = self._ducker.process_frame(mic_frame, take)
-
-        effective_start = self._last_effective_gain
-        effective_end = self._volume * duck_end
-
-        if (effective_start != effective_end or self._volume != self._last_volume) and take > 1:
+        if effective_start != effective_end and take > 1:
             if take == self._target_frame_samples:
                 weights = self._ramp_weights
-                ramp_buf = self._mix_ramp
+                ramp_buf = voice.ramp_scratch
             else:
                 weights = np.linspace(0.0, 1.0, take, endpoint=True, dtype=np.float32)
                 ramp_buf = np.empty(take, dtype=np.float32)
-            np.multiply(weights, (effective_end - effective_start), out=ramp_buf)
-            np.add(ramp_buf, effective_start, out=ramp_buf)
+            np.multiply(weights, (effective_end - effective_start), out=ramp_buf[:take])
+            np.add(ramp_buf[:take], effective_start, out=ramp_buf[:take])
 
             if mono:
-                output[:take] += source[self._position : self._position + take] * ramp_buf
+                if frame_slot.ndim > 1 and frame_slot.shape[1] > 1:
+                    np.mean(frame_slot[:take], axis=1, out=voice.mono_scratch[:take])
+                    source = voice.mono_scratch[:take]
+                else:
+                    source = frame_slot[:take, 0] if frame_slot.ndim > 1 else frame_slot[:take]
+                output[:take] += source * ramp_buf[:take]
             else:
                 for ch in range(output.shape[1]):
-                    output[:take, ch] += source[self._position : self._position + take, ch] * ramp_buf
-            self._last_volume = self._volume
-            self._last_effective_gain = effective_end
+                    src_ch = ch if ch < frame_slot.shape[1] else 0
+                    output[:take, ch] += frame_slot[:take, src_ch] * ramp_buf[:take]
+            voice.last_duck_gain = effective_end
         else:
             if mono:
-                output[:take] += source[self._position : self._position + take] * effective_end
+                if frame_slot.ndim > 1 and frame_slot.shape[1] > 1:
+                    np.mean(frame_slot[:take], axis=1, out=voice.mono_scratch[:take])
+                    source = voice.mono_scratch[:take]
+                else:
+                    source = frame_slot[:take, 0] if frame_slot.ndim > 1 else frame_slot[:take]
+                if effective_end != 1.0:
+                    output[:take] += source * effective_end
+                else:
+                    output[:take] += source
             else:
-                output[:take, :] += source[self._position : self._position + take, :] * effective_end
-            self._last_volume = self._volume
-            self._last_effective_gain = effective_end
+                if effective_end != 1.0:
+                    for ch in range(output.shape[1]):
+                        src_ch = ch if ch < frame_slot.shape[1] else 0
+                        output[:take, ch] += frame_slot[:take, src_ch] * effective_end
+                else:
+                    for ch in range(output.shape[1]):
+                        src_ch = ch if ch < frame_slot.shape[1] else 0
+                        output[:take, ch] += frame_slot[:take, src_ch]
+            voice.last_duck_gain = effective_end
 
-        # Push to local media monitor if enabled (providing stereo fidelity)
-        if self._monitor is not None and self._monitor.is_enabled:
-            monitor_chunk = loaded.multi[self._position : self._position + take]
-            self._monitor.push_frame(monitor_chunk)
-
-        self._position += take
-
-        if self._position >= source.shape[0]:
-            self._advance_track()
+    def _apply_config_change(self, path: str, value: Any) -> None:
+        """Handle background_audio configuration updates."""
+        if path == "background_audio.volume":
+            self.set_volume(float(value))
+        elif path == "background_audio.monitor_volume":
+            self.set_monitor_volume(float(value))
+        elif path == "background_audio.monitor_enabled":
+            if bool(value):
+                dev_idx = None
+                if self._config is not None:
+                    dev_idx = self._config.get("background_audio", "monitor_device_index", default=None)
+                self.set_monitor_enabled(True, dev_idx)
+            else:
+                self.set_monitor_enabled(False)
+        elif path == "background_audio.monitor_device_index":
+            self.set_monitor_device(value)
+        elif path == "background_audio.target_buses":
+            targets = list(value) if isinstance(value, list) else []
+            self.set_target_buses(targets)
+        elif path == "background_audio.ducking":
+            if isinstance(value, dict):
+                self.configure_ducking(value)
+        elif path == "background_audio.ducking.enabled":
+            self.set_ducking_enabled(bool(value))
+        elif path == "background_audio.ducking.threshold_db":
+            self.set_ducking_threshold(float(value))
+        elif path == "background_audio.ducking.attenuation_db":
+            self.set_ducking_attenuation(float(value))
+        elif path == "background_audio.ducking.attack_ms":
+            val = float(value)
+            self._ducker.set_attack_ms(val)
+            for voice in self._bus_voices.values():
+                voice.ducker.set_attack_ms(val)
+        elif path == "background_audio.ducking.hold_ms":
+            val = float(value)
+            self._ducker.set_hold_ms(val)
+            for voice in self._bus_voices.values():
+                voice.ducker.set_hold_ms(val)
+        elif path == "background_audio.ducking.release_ms":
+            val = float(value)
+            self._ducker.set_release_ms(val)
+            for voice in self._bus_voices.values():
+                voice.ducker.set_release_ms(val)
+        elif path == "":
+            if isinstance(value, dict):
+                bg = value.get("background_audio")
+                if isinstance(bg, dict):
+                    if "volume" in bg:
+                        self.set_volume(float(bg["volume"]))
+                    if "monitor_volume" in bg:
+                        self.set_monitor_volume(float(bg["monitor_volume"]))
+                    if "monitor_device_index" in bg:
+                        self.set_monitor_device(bg["monitor_device_index"])
+                    if "monitor_enabled" in bg:
+                        menabled = bool(bg["monitor_enabled"])
+                        dev_idx = bg.get("monitor_device_index")
+                        self.set_monitor_enabled(menabled, dev_idx)
+                    if "ducking" in bg and isinstance(bg["ducking"], dict):
+                        self.configure_ducking(bg["ducking"])
+                    if "target_buses" in bg and isinstance(bg["target_buses"], list):
+                        self.set_target_buses(list(bg["target_buses"]))
 
     def _advance_track(self) -> bool:
         """Advance cursor to next track upon track completion."""
@@ -1015,9 +1162,16 @@ class BackgroundAudioController:
     def close(self) -> None:
         """Shut down background worker thread, close monitor stream, and clear memory."""
         self._closing = True
+        self._mixer_stop_event.set()
         self._load_queue.put(None)
+        self._mixer_thread.join(timeout=2.0)
         self._worker.join(timeout=2.0)
+        if self._config is not None:
+            self._config.unsubscribe(self._apply_config_change)
         if self._monitor is not None:
             self._monitor.close()
             self._monitor = None
         self._clear_active_audio_memory()
+        for voice in self._bus_voices.values():
+            voice.queue.clear()
+        self._bus_voices = {}

@@ -52,7 +52,8 @@ class TestEngineStreamManagement(unittest.TestCase):
     def test_stop_unsubscribes_from_config_listeners(self):
         initial_listeners = len(self.config._listeners)
         engine2 = AudioEngine(self.stream_config, self.config)
-        self.assertEqual(len(self.config._listeners), initial_listeners + 1)
+        # AudioEngine (+1) and its owned fallback BackgroundAudioController (+1) subscribe
+        self.assertEqual(len(self.config._listeners), initial_listeners + 2)
         engine2.stop()
         self.assertEqual(len(self.config._listeners), initial_listeners)
 

@@ -788,7 +788,6 @@ class MediaPlayerPanel(QWidget, FocusContainerMixin):
 
     def _on_bus_routing_toggled(self, bus_id: str, checked: bool) -> None:
         selected = [b_id for b_id, cb in self._bus_checkboxes.items() if cb.isChecked()]
-        self._controller.set_target_buses(selected)
         self._bridge.set("background_audio.target_buses", selected)
 
     def _sync_panel_tab_order(self) -> None:
