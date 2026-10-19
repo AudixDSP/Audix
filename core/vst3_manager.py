@@ -288,15 +288,17 @@ class VST3Manager:
     def __init__(
         self,
         config=None,
+        bus_id: str = "bus_1",
         main_thread_runner: Callable[[Callable[[], Any]], Any] | None = None,
     ) -> None:
         self._logger = get_logger(__name__)
         self._config = config
+        self._bus_id = str(bus_id)
 
         self._master_enabled: bool = False
         self._master_dry_wet: float = 1.0
         if config:
-            dsp_vst3 = config.get("dsp", "vst3")
+            dsp_vst3 = config.get("buses", self._bus_id, "dsp", "vst3")
             if isinstance(dsp_vst3, dict):
                 self._master_enabled = bool(dsp_vst3.get("enabled", False))
                 self._master_dry_wet = float(dsp_vst3.get("dry_wet", 1.0))
@@ -318,12 +320,12 @@ class VST3Manager:
 
         # Background worker for lazy disk/DLL loading outside audio thread (§10)
         self._load_queue: queue.Queue[tuple[Any, ...]] = queue.Queue()
-        self._worker_thread = threading.Thread(target=self._load_worker, name="vst3-loader", daemon=True)
+        self._worker_thread = threading.Thread(target=self._load_worker, name=f"vst3-loader-{self._bus_id}", daemon=True)
         self._worker_thread.start()
 
         # Restore saved rack plugins from config (§10)
         if config:
-            dsp_vst3 = config.get("dsp", "vst3")
+            dsp_vst3 = config.get("buses", self._bus_id, "dsp", "vst3")
             if isinstance(dsp_vst3, dict):
                 saved_plugins = dsp_vst3.get("plugins", [])
                 if isinstance(saved_plugins, list):
@@ -334,6 +336,11 @@ class VST3Manager:
                             p_dw = float(p_entry.get("dry_wet", 1.0))
                             p_params = p_entry.get("parameters") if isinstance(p_entry.get("parameters"), dict) else None
                             self._load_queue.put((str(p_path), None, p_enabled, p_dw, False, p_params))
+
+    @property
+    def bus_id(self) -> str:
+        """Return the ID of the audio bus owning this VST3 rack."""
+        return self._bus_id
 
     def set_main_thread_runner(self, runner: Callable[[Callable[[], Any]], Any] | None) -> None:
         """Register a dispatcher that schedules callable execution on the UI main thread.
@@ -371,7 +378,7 @@ class VST3Manager:
                         "parameters": params_map,
                     }
                 )
-        self._config.set("dsp.vst3.plugins", data)
+        self._config.set(f"buses.{self._bus_id}.dsp.vst3.plugins", data)
 
     @property
     def master_enabled(self) -> bool:
@@ -453,7 +460,7 @@ class VST3Manager:
             self._master_enabled = bool(enabled)
             self._sync_filters_locked()
         if self._config:
-            self._config.set("dsp.vst3.enabled", self._master_enabled)
+            self._config.set(f"buses.{self._bus_id}.dsp.vst3.enabled", self._master_enabled)
         self._notify_changes()
 
     def set_master_dry_wet(self, dry_wet: float) -> None:
@@ -462,7 +469,7 @@ class VST3Manager:
             self._master_dry_wet = clamped
             self._sync_filters_locked()
         if self._config:
-            self._config.set("dsp.vst3.dry_wet", self._master_dry_wet)
+            self._config.set(f"buses.{self._bus_id}.dsp.vst3.dry_wet", self._master_dry_wet)
         self._notify_changes()
 
     def set_plugin_enabled(self, item_id: str, enabled: bool) -> None:
@@ -513,6 +520,19 @@ class VST3Manager:
             self._sync_filters_locked()
         self._save_rack_config()
         self._notify_changes()
+
+    def close(self) -> None:
+        """Close any open plugin editor and release all loaded plugins in this rack."""
+        self.close_plugin_editor()
+        with self._lock:
+            for it in self._items:
+                if it.plugin is not None and hasattr(it.plugin, "release"):
+                    try:
+                        it.plugin.release()
+                    except Exception:
+                        pass
+            self._items.clear()
+            self._sync_filters_locked()
 
     def load_plugin_async(
         self,

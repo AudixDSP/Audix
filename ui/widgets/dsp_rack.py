@@ -1,7 +1,7 @@
 """DSP Core: scrollable container for the device/preset settings and dynamic signal chain."""
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Callable
 
 from PyQt6.QtCore import QPoint, QSize, Qt, pyqtSignal
 from PyQt6.QtGui import QCursor
@@ -17,6 +17,7 @@ from PyQt6.QtWidgets import (
 )
 
 from core.device_mgr import AudioDeviceManager
+from core.vst3_manager import VST3Manager
 from dsp.registry import (
     CANONICAL_FILTER_SPECS,
     get_filter_spec,
@@ -67,8 +68,9 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
         bridge: ConfigBridge,
         device_manager: AudioDeviceManager | None = None,
         parent: QWidget | None = None,
-        vst3_manager=None,
-        on_open_vst3=None,
+        vst3_manager: VST3Manager | None = None,
+        on_open_vst3: Callable[[], None] | None = None,
+        get_vst3_manager: Callable[[str], VST3Manager] | None = None,
     ) -> None:
         super().__init__(parent)
         self.setObjectName("DSPCore")
@@ -81,6 +83,7 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
         self._bridge = bridge
         self._bus_id = bridge.get_active_bus()
         self._dsp_prefix = f"buses.{self._bus_id}.dsp"
+        self._get_vst3_manager = get_vst3_manager
         self._vst3_manager = vst3_manager
         self._on_open_vst3 = on_open_vst3
 
@@ -189,6 +192,11 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
 
     # -- Card Factory & Lifecycle ------------------------------------------
 
+    def _resolve_vst3_manager(self) -> VST3Manager | None:
+        if self._get_vst3_manager is not None:
+            return self._get_vst3_manager(self._bus_id)
+        return self._vst3_manager
+
     def _create_card(self, filter_id: str) -> BaseFilterCard | None:
         """Instantiate a UI filter card on-demand for the given filter_id."""
         cls = get_card_class(filter_id)
@@ -198,7 +206,7 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
             card = cls(
                 self._bridge,
                 dsp_prefix=self._dsp_prefix,
-                vst3_manager=self._vst3_manager,
+                vst3_manager=self._resolve_vst3_manager(),
                 on_open_vst3=self._on_open_vst3,
             )
         else:
@@ -238,6 +246,9 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
             DynamicFocusManager.safe_remove_widget(self._cards_layout, card)
         self._cards_by_id.clear()
         self._sync_chain_layout()
+        card = self._cards_by_id.get("vst3")
+        if isinstance(card, VST3HostCard):
+            card.set_vst3_manager(self._resolve_vst3_manager(), self._on_open_vst3)
 
     def _on_config_changed(self, path: str, value: Any) -> None:
         """Sync layout on dsp.chain mutation, bus switch, or full preset reset."""
@@ -444,7 +455,9 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
     def set_vst3_manager(self, vst3_manager, on_open_vst3=None) -> None:
         """Inject or update VST3Manager reference on the embedded VST3HostCard."""
         self._vst3_manager = vst3_manager
-        self._on_open_vst3 = on_open_vst3
+        self._get_vst3_manager = None
+        if on_open_vst3 is not None:
+            self._on_open_vst3 = on_open_vst3
         card = self._cards_by_id.get("vst3")
         if isinstance(card, VST3HostCard):
             card.set_vst3_manager(vst3_manager, on_open_vst3)

@@ -859,6 +859,10 @@ class AudioEngine:
             self._input_stream = None
         for pipeline in self._pipelines:
             pipeline.release()
+            if self._vst3_manager is not None:
+                flt = pipeline.filters_by_id.get("vst3")
+                if flt is not None:
+                    self._vst3_manager.unregister_filter(flt)
         if self._owns_background_audio:
             self._background_audio.close()
 

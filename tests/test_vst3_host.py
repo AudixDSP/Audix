@@ -372,18 +372,18 @@ class TestVST3Manager(unittest.TestCase):
             self.manager._sync_filters_locked()
 
         self.manager.set_plugin_enabled("persist-1", False)
-        saved = self.config.get("dsp", "vst3", default={}).get("plugins", [])
+        saved = self.config.get("buses", self.manager.bus_id, "dsp", "vst3", default={}).get("plugins", [])
         self.assertEqual(len(saved), 1)
         self.assertEqual(saved[0]["path"], "persist.vst3")
         self.assertFalse(saved[0]["enabled"])
         self.assertAlmostEqual(saved[0]["dry_wet"], 0.75)
 
         self.manager.set_plugin_dry_wet("persist-1", 0.4)
-        saved = self.config.get("dsp", "vst3", default={}).get("plugins", [])
+        saved = self.config.get("buses", self.manager.bus_id, "dsp", "vst3", default={}).get("plugins", [])
         self.assertAlmostEqual(saved[0]["dry_wet"], 0.4)
 
         self.manager.remove_plugin("persist-1")
-        saved = self.config.get("dsp", "vst3", default={}).get("plugins", [])
+        saved = self.config.get("buses", self.manager.bus_id, "dsp", "vst3", default={}).get("plugins", [])
         self.assertEqual(len(saved), 0)
 
     def test_manager_restores_saved_plugins_from_config(self) -> None:
@@ -466,6 +466,162 @@ class TestPipelineIntegration(unittest.TestCase):
         self.assertIsNotNone(out)
         self.assertEqual(out.shape[0], 480)
         config.close()
+
+
+class TestMultiBusVST3Manager(unittest.TestCase):
+    """Verify multi-bus isolation of VST3 managers, filter racks, and config paths (Task 7)."""
+
+    def setUp(self) -> None:
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        cfg_path = Path(self.tmp_dir.name) / "config.json"
+        self.config = ConfigManager.load(path=cfg_path)
+        if "bus_2" not in self.config.get_buses():
+            self.config.add_bus("Bus 2")
+        self.mgr_1 = VST3Manager(self.config, bus_id="bus_1")
+        self.mgr_2 = VST3Manager(self.config, bus_id="bus_2")
+
+    def tearDown(self) -> None:
+        self.mgr_1.close()
+        self.mgr_2.close()
+        if hasattr(self, "config") and self.config:
+            self.config.close()
+        if hasattr(self, "tmp_dir"):
+            self.tmp_dir.cleanup()
+
+    def test_bus_id_property_is_read_only(self) -> None:
+        self.assertEqual(self.mgr_1.bus_id, "bus_1")
+        self.assertEqual(self.mgr_2.bus_id, "bus_2")
+        with self.assertRaises(AttributeError):
+            self.mgr_1.bus_id = "bus_other"  # type: ignore
+
+    def test_rack_changes_in_bus_2_never_change_bus_1_items_or_config_paths(self) -> None:
+        # Master enable/disable and dry_wet
+        self.mgr_1.set_master_enabled(False)
+        self.mgr_1.set_master_dry_wet(0.2)
+        self.mgr_2.set_master_enabled(True)
+        self.mgr_2.set_master_dry_wet(0.8)
+
+        # Manager properties
+        self.assertFalse(self.mgr_1.master_enabled)
+        self.assertAlmostEqual(self.mgr_1.master_dry_wet, 0.2)
+        self.assertTrue(self.mgr_2.master_enabled)
+        self.assertAlmostEqual(self.mgr_2.master_dry_wet, 0.8)
+
+        # Config paths
+        self.assertFalse(self.config.get("buses", "bus_1", "dsp", "vst3", "enabled"))
+        self.assertAlmostEqual(self.config.get("buses", "bus_1", "dsp", "vst3", "dry_wet"), 0.2)
+        self.assertTrue(self.config.get("buses", "bus_2", "dsp", "vst3", "enabled"))
+        self.assertAlmostEqual(self.config.get("buses", "bus_2", "dsp", "vst3", "dry_wet"), 0.8)
+
+        # Add plugin to bus_2
+        dummy_plugin_b = DummyPlugin(multiplier=3.0)
+        item_b = VST3Item(
+            item_id="plugin-b",
+            path="plugin_b.vst3",
+            name="PluginB",
+            enabled=True,
+            dry_wet=0.6,
+            plugin=dummy_plugin_b,
+        )
+        with self.mgr_2._lock:
+            self.mgr_2._items.append(item_b)
+            self.mgr_2._sync_filters_locked()
+        self.mgr_2._save_rack_config()
+
+        # mgr_1 items are still empty
+        self.assertEqual(len(self.mgr_1.items), 0)
+        self.assertEqual(len(self.mgr_2.items), 1)
+
+        # bus_1 config plugins is empty; bus_2 config plugins has 1 entry
+        plugins_1 = self.config.get("buses", "bus_1", "dsp", "vst3", "plugins")
+        plugins_2 = self.config.get("buses", "bus_2", "dsp", "vst3", "plugins")
+        self.assertEqual(len(plugins_1), 0)
+        self.assertEqual(len(plugins_2), 1)
+        self.assertEqual(plugins_2[0]["name"], "PluginB")
+
+    def test_filters_created_by_manager_a_never_receive_plugins_of_manager_b(self) -> None:
+        flt_a = self.mgr_1.create_filter(channel=0, frame_samples=480, sample_rate=48000)
+        flt_b = self.mgr_2.create_filter(channel=0, frame_samples=480, sample_rate=48000)
+
+        dummy_a = DummyPlugin(multiplier=1.5)
+        item_a = VST3Item(item_id="item-a", path="a.vst3", name="PluginA", plugin=dummy_a)
+        with self.mgr_1._lock:
+            self.mgr_1._items.append(item_a)
+            self.mgr_1._sync_filters_locked()
+
+        dummy_b = DummyPlugin(multiplier=2.5)
+        item_b = VST3Item(item_id="item-b", path="b.vst3", name="PluginB", plugin=dummy_b)
+        with self.mgr_2._lock:
+            self.mgr_2._items.append(item_b)
+            self.mgr_2._sync_filters_locked()
+
+        # flt_a has only PluginA
+        self.assertEqual(len(flt_a.plugins), 1)
+        self.assertEqual(flt_a.plugins[0].name, "PluginA")
+        self.assertIs(flt_a.plugins[0].plugin, dummy_a)
+
+        # flt_b has only PluginB
+        self.assertEqual(len(flt_b.plugins), 1)
+        self.assertEqual(flt_b.plugins[0].name, "PluginB")
+        self.assertIs(flt_b.plugins[0].plugin, dummy_b)
+
+    def test_fake_plugin_loader_separate_instances_and_no_sharing(self) -> None:
+        """Verify fake plugin loader creates separate instances per manager and never shares."""
+        instances_created = []
+
+        def fake_load_plugin(path):
+            inst = DummyPlugin(multiplier=1.0)
+            inst.path = path
+            instances_created.append(inst)
+            return inst
+
+        fake_pb = MagicMock()
+        fake_pb.load_plugin.side_effect = fake_load_plugin
+
+        with tempfile.NamedTemporaryFile(suffix=".vst3") as tmp_vst:
+            dummy_path = Path(tmp_vst.name)
+            with patch("core.vst3_manager._get_pedalboard", return_value=fake_pb):
+                # Load plugin in mgr_1 synchronously
+                ok1, _, item1 = self.mgr_1._load_plugin_sync(str(dummy_path))
+                self.assertTrue(ok1)
+                self.assertIsNotNone(item1)
+
+                # Load plugin in mgr_2 synchronously
+                ok2, _, item2 = self.mgr_2._load_plugin_sync(str(dummy_path))
+                self.assertTrue(ok2)
+                self.assertIsNotNone(item2)
+
+                self.assertIsNot(item1.plugin, item2.plugin)
+                self.assertEqual(len(instances_created), 2)
+                self.assertIs(item1.plugin, instances_created[0])
+                self.assertIs(item2.plugin, instances_created[1])
+
+    def test_after_engine_stop_attached_filters_is_empty(self) -> None:
+        from core.engine import AudioEngine
+
+        stream_config = {
+            "in_channels": 1,
+            "out_channels": 2,
+            "input_rate": 48000,
+            "output_rate": 48000,
+            "input_block": 480,
+            "output_block": 480,
+        }
+
+        engine = AudioEngine(
+            stream_config,
+            self.config,
+            vst3_manager=self.mgr_1,
+            bus_id="bus_1",
+        )
+        try:
+            # During running, attached filters must be registered
+            self.assertGreater(len(self.mgr_1._attached_filters), 0)
+        finally:
+            engine.stop()
+
+        # After stop, all filters registered for this engine's pipelines must be unregistered
+        self.assertEqual(len(self.mgr_1._attached_filters), 0)
 
 
 if __name__ == "__main__":

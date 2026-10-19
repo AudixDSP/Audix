@@ -186,3 +186,8 @@ class VST3HostCard(BaseFilterCard):
         if path in (self._path("vst3.enabled"), self._path("vst3.dry_wet"), self._path("vst3")):
             self._refresh_status()
 
+    def closeEvent(self, event) -> None:
+        if self._vst3_manager:
+            self._vst3_manager.unsubscribe_changes(self._on_manager_changed)
+        super().closeEvent(event)
+

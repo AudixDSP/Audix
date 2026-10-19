@@ -45,6 +45,8 @@ class VST3Bridge(QObject):
             self.bind_manager(manager)
 
     def bind_manager(self, manager: VST3Manager) -> None:
+        if self._manager is not None and self._manager is not manager:
+            self._manager.unsubscribe_changes(self._on_rack_changed)
         self._manager = manager
         manager.subscribe_changes(self._on_rack_changed)
         manager.set_main_thread_runner(lambda fn: self.execute_on_main.emit(fn))
@@ -369,6 +371,8 @@ class VST3Panel(QWidget, DynamicFocusChainMixin):
         self._bridge = bridge
         self._manager = manager
         self._qt_bridge = qt_bridge if qt_bridge is not None else VST3Bridge(manager, self)
+        if qt_bridge is not None:
+            qt_bridge.bind_manager(manager)
         self._qt_bridge.rack_changed.connect(self._rebuild_rack)
 
         self.setObjectName("VST3Panel")
@@ -526,6 +530,15 @@ class VST3Panel(QWidget, DynamicFocusChainMixin):
         self._scroll.setWidget(self._rack_container)
         main_lay.addWidget(self._scroll, stretch=1)
 
+        self._rebuild_rack()
+
+    def set_manager(self, manager: VST3Manager) -> None:
+        """Switch the VST3Panel to manage the given VST3Manager instance."""
+        self._manager = manager
+        if self._qt_bridge is not None:
+            self._qt_bridge.bind_manager(manager)
+        self._master_toggle.set_checked_no_signal(manager.master_enabled)
+        self._master_dry_wet.set_value(manager.master_dry_wet)
         self._rebuild_rack()
 
     def _on_master_toggled(self, checked: bool) -> None:

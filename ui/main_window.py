@@ -80,13 +80,9 @@ class AudixMainWindow(QMainWindow):
         self._is_quitting = False
         self._has_shown_tray_hint = False
 
-        # Persistent VST3 Rack & Plugin Manager (with Qt main thread runner for JUCE compatibility)
+        # Persistent VST3 Rack & Plugin Managers (with Qt main thread runner for JUCE compatibility)
         self._vst3_bridge = VST3Bridge(parent=self)
-        self._vst3_manager = VST3Manager(
-            self._config,
-            main_thread_runner=lambda fn: self._vst3_bridge.execute_on_main.emit(fn),
-        )
-        self._vst3_bridge.bind_manager(self._vst3_manager)
+        self._vst3_managers: dict[str, VST3Manager] = {}
 
         # Multi-bus engine and stream lifecycle maps
         self._bus_engines: dict[str, AudioEngine] = {}
@@ -208,7 +204,7 @@ class AudixMainWindow(QMainWindow):
         self._rack = DSPCore(
             self._bridge,
             self._dm,
-            vst3_manager=self._vst3_manager,
+            get_vst3_manager=self._get_vst3_manager,
             on_open_vst3=lambda: self._sidebar.select_page(1),
         )
         self._rack.setAccessibleName("DSP Core")
@@ -216,7 +212,12 @@ class AudixMainWindow(QMainWindow):
         self._stack.addWidget(self._rack)
 
         # Page 1: VST3 Host Panel
-        self._vst3_panel = VST3Panel(self._bridge, self._vst3_manager, qt_bridge=self._vst3_bridge)
+        active_bus = self._bridge.get_active_bus()
+        self._vst3_panel = VST3Panel(
+            self._bridge,
+            self._get_vst3_manager(active_bus),
+            qt_bridge=self._vst3_bridge,
+        )
         self._vst3_panel.setAccessibleName("VST3 Host")
         self._stack.addWidget(self._vst3_panel)
 
@@ -260,6 +261,18 @@ class AudixMainWindow(QMainWindow):
         if app is not None and hasattr(app.styleHints(), "colorSchemeChanged"):
             app.styleHints().colorSchemeChanged.connect(self._on_system_color_scheme_changed)
 
+    # ── VST3 Manager Resolution ───────────────────────────────────────
+
+    def _get_vst3_manager(self, bus_id: str) -> VST3Manager:
+        """Fetch or lazily instantiate the VST3Manager for a given bus."""
+        if bus_id not in self._vst3_managers:
+            self._vst3_managers[bus_id] = VST3Manager(
+                self._config,
+                bus_id=bus_id,
+                main_thread_runner=lambda fn: self._vst3_bridge.execute_on_main.emit(fn),
+            )
+        return self._vst3_managers[bus_id]
+
     # ── Navigation & Page Switching ───────────────────────────────────
 
     def _on_navigation_page_changed(self, page_index: int) -> None:
@@ -271,6 +284,7 @@ class AudixMainWindow(QMainWindow):
 
     def _on_bus_selected(self, bus_id: str) -> None:
         """Handle routing bus tab selection."""
+        self._vst3_panel.set_manager(self._get_vst3_manager(bus_id))
         self._rack.switch_bus(bus_id)
         is_running = bus_id in self._bus_engines
         self._set_engine_running_ui(is_running)
@@ -287,6 +301,7 @@ class AudixMainWindow(QMainWindow):
 
     def _on_bus_added(self, bus_id: str) -> None:
         """Handle newly added bus."""
+        self._vst3_panel.set_manager(self._get_vst3_manager(bus_id))
         self._rack.switch_bus(bus_id)
         self._status.setText("Engine: Stopped")
         self._status.setStyleSheet("color: #8b949e; font-weight: 600; font-size: 12px;")
@@ -297,7 +312,11 @@ class AudixMainWindow(QMainWindow):
         self._stop_engine(bus_id=bus_id)
         if hasattr(self, "_bus_tab_bar"):
             self._bus_tab_bar.set_bus_running(bus_id, False)
+        mgr = self._vst3_managers.pop(bus_id, None)
+        if mgr is not None:
+            mgr.close()
         active_bus = self._bridge.get_active_bus()
+        self._vst3_panel.set_manager(self._get_vst3_manager(active_bus))
         self._rack.switch_bus(active_bus)
         is_running = active_bus in self._bus_engines
         self._set_engine_running_ui(is_running)
@@ -502,7 +521,7 @@ class AudixMainWindow(QMainWindow):
                 sc,
                 self._config,
                 background_audio=self._bg_audio,
-                vst3_manager=self._vst3_manager,
+                vst3_manager=self._get_vst3_manager(bus_id),
                 bus_id=bus_id,
             )
             engine.prepare()
@@ -691,8 +710,9 @@ class AudixMainWindow(QMainWindow):
             self._hotkey_manager.close()
         self._stop_all_engines()
         self._bg_audio.close()
-        if self._vst3_manager:
-            self._vst3_manager.close_plugin_editor()
+        for mgr in list(self._vst3_managers.values()):
+            mgr.close()
+        self._vst3_managers.clear()
         if self._tray_manager:
             self._tray_manager.close()
         self._config.close()
