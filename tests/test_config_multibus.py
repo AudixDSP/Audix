@@ -216,6 +216,44 @@ class TestConfigManagerMultiBusFeatures(unittest.TestCase):
         self.assertNotIn("", emitted_paths)
         self.assertNotIn("buses", emitted_paths)
 
+    def test_delete_bus_notifies_background_audio_target_buses_when_modified(self) -> None:
+        """delete_bus notifies background_audio.target_buses when deleted bus was in target_buses."""
+        config = self.config
+        config.add_bus(name="Bus 2")
+        config.add_bus(name="Bus 3")
+        config.set("background_audio.target_buses", ["bus_1", "bus_2"])
+
+        events: list[tuple[str, Any]] = []
+        config.subscribe(lambda path, val: events.append((path, val)))
+
+        config.delete_bus("bus_2")
+
+        self.assertIn(("background_audio.target_buses", ["bus_1"]), events)
+        self.assertEqual(config.get("background_audio", "target_buses"), ["bus_1"])
+
+    def test_delete_bus_not_in_target_buses_does_not_notify(self) -> None:
+        """delete_bus does not emit background_audio.target_buses when deleted bus was not in target_buses."""
+        config = self.config
+        config.add_bus(name="Bus 2")
+        config.add_bus(name="Bus 3")
+        config.set("background_audio.target_buses", ["bus_1", "bus_2"])
+
+        events: list[tuple[str, Any]] = []
+        config.subscribe(lambda path, val: events.append((path, val)))
+
+        config.delete_bus("bus_3")
+
+        emitted_paths = [path for path, _ in events]
+        self.assertNotIn("background_audio.target_buses", emitted_paths)
+
+    def test_factory_reset_removes_legacy_active_preset(self) -> None:
+        """factory_reset leaves no top-level active_preset key and resets bus_1 active_preset to Default."""
+        config = self.config
+        config.factory_reset()
+
+        self.assertNotIn("active_preset", config._settings)
+        self.assertEqual(config.get_active_preset("bus_1"), "Default")
+
 
 if __name__ == "__main__":
     unittest.main()

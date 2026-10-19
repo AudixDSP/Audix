@@ -564,10 +564,12 @@ class ConfigManager:
                 self._settings["active_bus"] = fallback_active
 
             bg_target = self._settings.get("background_audio", {}).get("target_buses", [])
+            bg_target_modified = False
+            new_target_buses: list[str] = []
             if isinstance(bg_target, list) and bus_id in bg_target:
-                self._settings.setdefault("background_audio", {})["target_buses"] = [
-                    b for b in bg_target if b != bus_id
-                ]
+                new_target_buses = [b for b in bg_target if b != bus_id]
+                self._settings.setdefault("background_audio", {})["target_buses"] = list(new_target_buses)
+                bg_target_modified = True
 
             st_source = self._settings.get("sidetone", {}).get("source_bus")
             st_source_changed = False
@@ -580,6 +582,8 @@ class ConfigManager:
         for listener in tuple(self._listeners):
             try:
                 listener("bus.deleted", bus_id)
+                if bg_target_modified:
+                    listener("background_audio.target_buses", list(new_target_buses))
                 if fallback_active != current_active:
                     listener("active_bus", fallback_active)
                 if st_source_changed:
@@ -613,7 +617,6 @@ class ConfigManager:
         """Restore bundled defaults in memory and remove the user override file."""
         with self._lock:
             self._settings = copy.deepcopy(self._defaults)
-            self._settings["active_preset"] = "Default"
             self._settings["active_bus"] = "bus_1"
             snapshot = copy.deepcopy(self._settings)
         listeners = tuple(self._listeners)
