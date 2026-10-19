@@ -91,6 +91,14 @@ class DSPPipeline:
     def filters_by_id(self) -> dict[str, BaseFilter]:
         return self._filters_by_id
 
+    @property
+    def needs_far_end_reference(self) -> bool:
+        """True if any filter in the active execution chain requires far-end AEC reference frames."""
+        return any(
+            getattr(f, "filter_key", None) == "webrtc_aec" and bool(getattr(f, "enabled", False))
+            for f in self._active_chain
+        )
+
     def set_chain(self, chain_ids: list[str]) -> None:
         """Atomically swap the active execution tuple to match the given filter IDs."""
         ids = sanitize_chain(chain_ids)
