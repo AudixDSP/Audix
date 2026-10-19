@@ -43,6 +43,7 @@ class AudioEngine:
         self._clip_max = config.get("audio", "output_clip_max")
 
         self._bus_id = str(bus_id) if bus_id is not None else str(config.get_active_bus())
+        self._sidetone_source_bus: str = str(config.get("sidetone", "source_bus", default="bus_1"))
 
         self.raw_input_gain = self.last_raw_input_gain = float(
             config.get("buses", self._bus_id, "engine", "raw_input_gain")
@@ -221,6 +222,10 @@ class AudioEngine:
             if isinstance(dev_conf, dict) and "loopback_device_index" in dev_conf:
                 self._start_loopback_stream(dev_conf["loopback_device_index"])
 
+            st_conf = value.get("sidetone")
+            if isinstance(st_conf, dict) and "source_bus" in st_conf:
+                self._sidetone_source_bus = str(st_conf["source_bus"])
+
             dsp_dict = bus_data.get("dsp")
             if isinstance(dsp_dict, dict):
                 for pipeline in self._pipelines:
@@ -272,6 +277,8 @@ class AudioEngine:
             self.mic_muted = bool(value)
         elif path == "device.loopback_device_index":
             self._start_loopback_stream(value)
+        elif path == "sidetone.source_bus":
+            self._sidetone_source_bus = str(value)
 
     # The callbacks only transfer audio to/from bounded queues; they never run DSP.
     def input_callback(self, indata, frames, time, status) -> None:
@@ -648,7 +655,11 @@ class AudioEngine:
                 processed, _ = self._pipelines[0].process(self._mono_frame)
             self._apply_input_gain(processed, mono=True)
             self._background_audio.mix_into(processed, mono=True, mic_frame=processed, bus_id=self._bus_id)
-            if self._sidetone_monitor is not None and self._sidetone_monitor.is_enabled:
+            if (
+                self._sidetone_monitor is not None
+                and self._sidetone_monitor.is_enabled
+                and self._bus_id == self._sidetone_source_bus
+            ):
                 self._sidetone_monitor.push_frame(processed, mono=True)
             self._apply_output_gain(processed, mono=True)
             if self.output_rate != self._target_rate:
@@ -727,7 +738,11 @@ class AudioEngine:
                     processed.fill(0.0)
             self._apply_input_gain(processed, mono=False)
             self._background_audio.mix_into(processed, mono=False, mic_frame=processed, bus_id=self._bus_id)
-            if self._sidetone_monitor is not None and self._sidetone_monitor.is_enabled:
+            if (
+                self._sidetone_monitor is not None
+                and self._sidetone_monitor.is_enabled
+                and self._bus_id == self._sidetone_source_bus
+            ):
                 self._sidetone_monitor.push_frame(processed, mono=False)
             self._apply_output_gain(processed, mono=False)
             if self.output_rate != self._target_rate:

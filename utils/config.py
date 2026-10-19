@@ -569,6 +569,12 @@ class ConfigManager:
                     b for b in bg_target if b != bus_id
                 ]
 
+            st_source = self._settings.get("sidetone", {}).get("source_bus")
+            st_source_changed = False
+            if st_source == bus_id:
+                self._settings.setdefault("sidetone", {})["source_bus"] = fallback_active
+                st_source_changed = True
+
             snapshot = copy.deepcopy(self._settings)
 
         for listener in tuple(self._listeners):
@@ -576,6 +582,8 @@ class ConfigManager:
                 listener("bus.deleted", bus_id)
                 if fallback_active != current_active:
                     listener("active_bus", fallback_active)
+                if st_source_changed:
+                    listener("sidetone.source_bus", fallback_active)
             except Exception as exc:
                 self._logger.exception(f"Config listener failed on delete_bus: {exc}")
         self._enqueue_persist(("write", snapshot))

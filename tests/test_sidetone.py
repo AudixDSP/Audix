@@ -1,8 +1,12 @@
-"""Unit tests for SidetoneMonitor and sidetone output routing."""
+import os
+import sys
 import time
 import unittest
 from unittest.mock import MagicMock, patch
 import numpy as np
+
+
+
 
 from core.device_mgr import AudioDeviceManager
 from core.engine import AudioEngine
@@ -61,7 +65,6 @@ class TestSidetoneMonitor(unittest.TestCase):
         mock_stream_cls.return_value = mock_stream
 
         self.monitor.enable(device_index=5)
-        # Wait for worker thread condition variable processing
         time.sleep(0.1)
 
         self.assertTrue(self.monitor.is_enabled)
@@ -69,7 +72,6 @@ class TestSidetoneMonitor(unittest.TestCase):
         self.assertEqual(self.monitor.active_device_name, "Headphones Monitor")
         mock_stream.start.assert_called_once()
 
-        # Disable
         self.monitor.disable()
         time.sleep(0.1)
 
@@ -108,7 +110,6 @@ class TestSidetoneMonitor(unittest.TestCase):
         self.monitor.enable(device_index=99)
         time.sleep(0.1)
 
-        # Should fail safely without throwing exception
         self.assertFalse(self.monitor.is_enabled)
         self.assertIsNone(self.monitor._stream)
 
@@ -126,16 +127,55 @@ class TestSidetoneMonitor(unittest.TestCase):
         self.monitor.enable(device_index=1)
         time.sleep(0.1)
 
-        # Push a mono frame
         frame = np.ones(480, dtype=np.float32) * 0.4
         self.monitor.push_frame(frame, mono=True)
 
-        # Call output_callback
         outdata = np.zeros((480, 2), dtype=np.float32)
         self.monitor._output_callback(outdata, 480, None, None)
 
-        # Should contain 0.4 replicated to stereo
         np.testing.assert_allclose(outdata, 0.4, rtol=1e-5)
+
+    @patch("core.sidetone.sd.OutputStream")
+    @patch("core.sidetone.sd.query_devices")
+    def test_config_subscription_enable_disable(self, mock_query, mock_stream_cls):
+        mock_query.return_value = {
+            "name": "Default Output",
+            "max_output_channels": 2,
+            "default_samplerate": 48000.0,
+        }
+        mock_stream = MagicMock()
+        mock_stream_cls.return_value = mock_stream
+
+        self.config.set("sidetone.enabled", True)
+        time.sleep(0.1)
+        self.assertTrue(self.monitor.is_enabled)
+
+        self.config.set("sidetone.enabled", False)
+        time.sleep(0.1)
+        self.assertFalse(self.monitor.is_enabled)
+
+    def test_config_subscription_volume(self):
+        self.config.set("sidetone.volume", 0.75)
+        self.assertAlmostEqual(self.monitor.volume, 0.75)
+
+    @patch("core.sidetone.sd.OutputStream")
+    @patch("core.sidetone.sd.query_devices")
+    def test_auto_enable_at_construction_if_config_enabled(self, mock_query, mock_stream_cls):
+        mock_query.return_value = {
+            "name": "Startup Output",
+            "max_output_channels": 2,
+            "default_samplerate": 48000.0,
+        }
+        mock_stream = MagicMock()
+        mock_stream_cls.return_value = mock_stream
+
+        self.config.set("sidetone.enabled", True)
+        mon2 = SidetoneMonitor(self.device_mgr, self.config)
+        try:
+            time.sleep(0.1)
+            self.assertTrue(mon2.is_enabled)
+        finally:
+            mon2.close()
 
 
 class TestSidetoneEngineIntegration(unittest.TestCase):
@@ -150,78 +190,141 @@ class TestSidetoneEngineIntegration(unittest.TestCase):
             "in_channels": 1,
             "out_channels": 1,
         }
-        self.engine = AudioEngine(self.stream_config, self.config)
+        self.device_mgr = AudioDeviceManager(self.config)
 
     def tearDown(self):
-        self.engine.stop()
         self.config.factory_reset()
         self.config.close()
 
-    def test_sidetone_disabled_by_default_in_engine(self):
-        self.assertFalse(self.engine.sidetone_monitor.is_enabled)
+    def test_only_source_bus_engine_pushes_frames(self):
+        fake_monitor = MagicMock()
+        fake_monitor.is_enabled = True
+        fake_monitor.push_frame = MagicMock()
 
-    def test_sidetone_config_subscription(self):
-        with patch.object(self.engine.sidetone_monitor, "enable") as mock_enable, \
-             patch.object(self.engine.sidetone_monitor, "disable") as mock_disable:
-            self.config.set("sidetone.enabled", True)
-            mock_enable.assert_called_once()
+        self.config.add_bus("Bus 2")
+        engine_1 = AudioEngine(self.stream_config, self.config, sidetone_monitor=fake_monitor, bus_id="bus_1")
+        engine_2 = AudioEngine(self.stream_config, self.config, sidetone_monitor=fake_monitor, bus_id="bus_2")
 
-            self.config.set("sidetone.enabled", False)
-            mock_disable.assert_called_once()
+        try:
+            self.config.set("sidetone.source_bus", "bus_1")
+
+            chunk = np.ones((480, 1), dtype=np.float32)
+            engine_1._process_mono(chunk, 480)
+            fake_monitor.push_frame.assert_called_once()
+
+            fake_monitor.push_frame.reset_mock()
+            engine_2._process_mono(chunk, 480)
+            fake_monitor.push_frame.assert_not_called()
+        finally:
+            engine_1.stop()
+            engine_2.stop()
+
+    def test_changing_source_bus_switches_pusher_without_restarting_engines(self):
+        fake_monitor = MagicMock()
+        fake_monitor.is_enabled = True
+        fake_monitor.push_frame = MagicMock()
+
+        self.config.add_bus("Bus 2")
+        engine_1 = AudioEngine(self.stream_config, self.config, sidetone_monitor=fake_monitor, bus_id="bus_1")
+        engine_2 = AudioEngine(self.stream_config, self.config, sidetone_monitor=fake_monitor, bus_id="bus_2")
+
+        try:
+            self.config.set("sidetone.source_bus", "bus_1")
+
+            chunk = np.ones((480, 1), dtype=np.float32)
+            engine_1._process_mono(chunk, 480)
+            self.assertEqual(fake_monitor.push_frame.call_count, 1)
+
+            # Switch source_bus to bus_2 without restarting engines
+            self.config.set("sidetone.source_bus", "bus_2")
+            fake_monitor.push_frame.reset_mock()
+
+            # Now engine_1 should NOT push frames
+            engine_1._process_mono(chunk, 480)
+            fake_monitor.push_frame.assert_not_called()
+
+            # engine_2 SHOULD push frames
+            engine_2._process_mono(chunk, 480)
+            fake_monitor.push_frame.assert_called_once()
+        finally:
+            engine_1.stop()
+            engine_2.stop()
+
+    def test_deleting_source_bus_moves_source_bus_to_fallback(self):
+        fake_monitor = MagicMock()
+        fake_monitor.is_enabled = True
+        fake_monitor.push_frame = MagicMock()
+
+        self.config.add_bus("Bus 2")
+        engine_1 = AudioEngine(self.stream_config, self.config, sidetone_monitor=fake_monitor, bus_id="bus_1")
+        engine_2 = AudioEngine(self.stream_config, self.config, sidetone_monitor=fake_monitor, bus_id="bus_2")
+
+        try:
+            self.config.set("sidetone.source_bus", "bus_2")
+            self.assertEqual(self.config.get("sidetone", "source_bus"), "bus_2")
+
+            notifications = []
+            self.config.subscribe(lambda p, v: notifications.append((p, v)))
+
+            fallback = self.config.delete_bus("bus_2")
+            self.assertEqual(fallback, "bus_1")
+            self.assertEqual(self.config.get("sidetone", "source_bus"), "bus_1")
+            self.assertIn(("sidetone.source_bus", "bus_1"), notifications)
+
+            # engine_1 receives notification and is now the pusher
+            fake_monitor.push_frame.reset_mock()
+            chunk = np.ones((480, 1), dtype=np.float32)
+            engine_1._process_mono(chunk, 480)
+            fake_monitor.push_frame.assert_called_once()
+        finally:
+            engine_1.stop()
+            engine_2.stop()
 
     def test_sidetone_push_frame_taps_post_gain_and_background(self):
-        # Enable monitor mock
-        self.engine.sidetone_monitor._enabled = True
-        self.engine.sidetone_monitor.push_frame = MagicMock()
+        fake_monitor = MagicMock()
+        fake_monitor.is_enabled = True
+        fake_monitor.push_frame = MagicMock()
 
-        # Set mic input gain to 2.0
-        self.engine.input_gain = 2.0
-        self.engine.last_input_gain = 2.0
-
-        # Mock pipeline output: 0.1
-        self.engine._pipelines[0].process = MagicMock(return_value=(np.ones(480, dtype=np.float32) * 0.1, None))
-
-        # Mock background audio to add 0.5
-        def mock_mix(output, mono, *args, **kwargs):
-            output += 0.5
-
-        self.engine._background_audio.mix_into = MagicMock(side_effect=mock_mix)
-
-        chunk = np.ones((480, 1), dtype=np.float32)
-        self.engine._process_mono(chunk, 480)
-
-        # push_frame should have been called once with the combined audio: 0.1 * 2.0 + 0.5 = 0.7
-        self.engine.sidetone_monitor.push_frame.assert_called_once()
-        passed_frame = self.engine.sidetone_monitor.push_frame.call_args[0][0]
-        np.testing.assert_allclose(passed_frame, 0.7, rtol=1e-5)
-
-    def test_sidetone_not_auto_enabled_at_startup_even_if_config_true(self):
-        # Set sidetone.enabled = True in config prior to constructing a new engine
-        self.config.set("sidetone.enabled", True)
-        engine2 = AudioEngine(self.stream_config, self.config)
+        engine = AudioEngine(self.stream_config, self.config, sidetone_monitor=fake_monitor, bus_id="bus_1")
         try:
-            # Immediately after construction, sidetone monitor must remain disabled
-            self.assertFalse(engine2.sidetone_monitor.is_enabled)
+            self.config.set("sidetone.source_bus", "bus_1")
+            engine.input_gain = 2.0
+            engine.last_input_gain = 2.0
+
+            engine._pipelines[0].process = MagicMock(return_value=(np.ones(480, dtype=np.float32) * 0.1, None))
+
+            def mock_mix(output, mono, *args, **kwargs):
+                output += 0.5
+
+            engine._background_audio.mix_into = MagicMock(side_effect=mock_mix)
+
+            chunk = np.ones((480, 1), dtype=np.float32)
+            engine._process_mono(chunk, 480)
+
+            fake_monitor.push_frame.assert_called_once()
+            passed_frame = fake_monitor.push_frame.call_args[0][0]
+            np.testing.assert_allclose(passed_frame, 0.7, rtol=1e-5)
         finally:
-            engine2.stop()
+            engine.stop()
 
     def test_sidetone_volume_config_and_output_callback(self):
-        # Configure volume
-        self.config.set("sidetone.volume", 0.6)
-        self.assertAlmostEqual(self.engine.sidetone_monitor.volume, 0.6)
+        monitor = SidetoneMonitor(self.device_mgr, self.config)
+        try:
+            self.config.set("sidetone.volume", 0.6)
+            self.assertAlmostEqual(monitor.volume, 0.6)
 
-        # Mock queue with 1.0 samples
-        mock_queue = MagicMock()
-        mock_queue.empty.return_value = False
-        sample_frame = np.ones((480, 2), dtype=np.float32)
-        mock_queue.reserve_read.return_value = (sample_frame, 480)
-        self.engine.sidetone_monitor._queue = mock_queue
+            mock_queue = MagicMock()
+            mock_queue.empty.return_value = False
+            sample_frame = np.ones((480, 2), dtype=np.float32)
+            mock_queue.reserve_read.return_value = (sample_frame, 480)
+            monitor._queue = mock_queue
 
-        outdata = np.zeros((480, 2), dtype=np.float32)
-        self.engine.sidetone_monitor._output_callback(outdata, 480, None, None)
+            outdata = np.zeros((480, 2), dtype=np.float32)
+            monitor._output_callback(outdata, 480, None, None)
 
-        # Output should be scaled by volume (1.0 * 0.6 = 0.6)
-        np.testing.assert_allclose(outdata, 0.6, rtol=1e-5)
+            np.testing.assert_allclose(outdata, 0.6, rtol=1e-5)
+        finally:
+            monitor.close()
 
 
 if __name__ == "__main__":

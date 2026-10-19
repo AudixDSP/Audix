@@ -105,7 +105,8 @@
     "volume": 1.0,
     "volume_step": 0.01,
     "volume_min": 0.0,
-    "volume_max": 2.0
+    "volume_max": 2.0,
+    "source_bus": "bus_1"
   },
   "ui": {
     "clear_screen": true,

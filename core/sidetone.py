@@ -77,6 +77,37 @@ class SidetoneMonitor:
         self._worker = threading.Thread(target=self._worker_loop, name="sidetone-worker", daemon=True)
         self._worker.start()
 
+        if self._config is not None:
+            self._config.subscribe(self._on_config_changed)
+            if bool(self._config.get("sidetone", "enabled")):
+                self.enable(self._config.get("sidetone", "device_index"))
+
+    def _on_config_changed(self, path: str, value: Any) -> None:
+        if path == "sidetone.enabled":
+            if bool(value):
+                self.enable(self._config.get("sidetone", "device_index"))
+            else:
+                self.disable()
+        elif path == "sidetone.device_index":
+            dev_idx = int(value) if value is not None else None
+            self.set_device(dev_idx)
+        elif path == "sidetone.volume":
+            self.volume = float(value)
+        elif path == "":
+            if isinstance(value, dict):
+                st_conf = value.get("sidetone")
+                if isinstance(st_conf, dict):
+                    if "volume" in st_conf:
+                        self.volume = float(st_conf["volume"])
+                    dev_idx = st_conf.get("device_index")
+                    dev_idx = int(dev_idx) if dev_idx is not None else None
+                    if dev_idx != self._active_device_index:
+                        self.set_device(dev_idx)
+                    if bool(st_conf.get("enabled")):
+                        self.enable(dev_idx)
+                    else:
+                        self.disable()
+
     # ------------------------------------------------------------------
     # UI-Thread Public API (Non-blocking)
     # ------------------------------------------------------------------
@@ -120,6 +151,11 @@ class SidetoneMonitor:
 
     def close(self) -> None:
         """Shut down the background worker and close streams on engine exit."""
+        if self._config is not None:
+            try:
+                self._config.unsubscribe(self._on_config_changed)
+            except Exception:
+                pass
         with self._cv:
             self._closing = True
             self._cv.notify()

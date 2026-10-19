@@ -50,7 +50,7 @@ class AudioDevicesCard(BaseSettingsCard):
         self.setAccessibleName("")
         self._dm = device_manager
         self._bridge = bridge
-        self._bus_id = bus_id
+        self._bus_id = bus_id or bridge.get_active_bus()
         self._inputs: dict[int, str] = {}
         self._outputs: dict[int, str] = {}
         self._is_populating = False
@@ -90,20 +90,19 @@ class AudioDevicesCard(BaseSettingsCard):
         raw_min = float(bridge.get("engine", "raw_input_gain_min", default=0.0))
         raw_max = float(bridge.get("engine", "raw_input_gain_max", default=2.0))
         raw_step = float(bridge.get("engine", "raw_input_gain_step", default=0.01))
+        initial_raw = float(bridge.get(f"buses.{self._bus_id}.engine", "raw_input_gain", default=1.0))
         self._raw_gain = ParamSlider(
             "Input Vol",
             raw_min,
             raw_max,
-            bridge.get("engine", "raw_input_gain"),
+            initial_raw,
             step=raw_step,
             suffix="%",
             decimals=2,
             display_as_percent=True,
         )
         self._raw_gain.setAccessibleName("Input Volume")
-        self._raw_gain.value_changed.connect(
-            lambda v: self._bridge.set("engine.raw_input_gain", v)
-        )
+        self._raw_gain.value_changed.connect(self._on_raw_gain_changed)
         in_col.addWidget(self._raw_gain)
         card_lay.addLayout(in_col)
 
@@ -123,11 +122,12 @@ class AudioDevicesCard(BaseSettingsCard):
         out_min = float(bridge.get("engine", "output_gain_min", default=0.0))
         out_max = float(bridge.get("engine", "output_gain_max", default=2.0))
         out_step = float(bridge.get("engine", "output_gain_step", default=0.01))
+        initial_out = float(bridge.get(f"buses.{self._bus_id}.engine", "output_gain", default=1.0))
         self._out_gain = ParamSlider(
             "Output Vol",
             out_min,
             out_max,
-            bridge.get("engine", "output_gain"),
+            initial_out,
             step=out_step,
             suffix="%",
             decimals=2,
@@ -159,8 +159,6 @@ class AudioDevicesCard(BaseSettingsCard):
         saved_in_name = None
         if self._bus_id:
             saved_in_name = self._bridge.get(f"buses.{self._bus_id}.device", "saved_input_name", default=None)
-        if not saved_in_name:
-            saved_in_name = self._bridge.get("device", "saved_input_name")
 
         in_selected_idx = -1
         if saved_in_name:
@@ -180,12 +178,6 @@ class AudioDevicesCard(BaseSettingsCard):
             elif self._in_combo.count() > 0:
                 self._in_combo.setCurrentIndex(0)
 
-        # Persist detected OS default input device name on initial launch
-        if not saved_in_name and self._in_combo.currentText():
-            if self._bus_id:
-                self._bridge.set(f"buses.{self._bus_id}.device.saved_input_name", self._in_combo.currentText())
-            self._bridge.set("device.saved_input_name", self._in_combo.currentText())
-
         self._in_combo.blockSignals(False)
 
         # Populate Outputs
@@ -197,8 +189,6 @@ class AudioDevicesCard(BaseSettingsCard):
         saved_out_name = None
         if self._bus_id:
             saved_out_name = self._bridge.get(f"buses.{self._bus_id}.device", "saved_output_name", default=None)
-        if not saved_out_name:
-            saved_out_name = self._bridge.get("device", "saved_output_name")
 
         out_selected_idx = -1
         if saved_out_name:
@@ -218,12 +208,6 @@ class AudioDevicesCard(BaseSettingsCard):
             elif self._out_combo.count() > 0:
                 self._out_combo.setCurrentIndex(0)
 
-        # Persist detected OS default output device name on initial launch
-        if not saved_out_name and self._out_combo.currentText():
-            if self._bus_id:
-                self._bridge.set(f"buses.{self._bus_id}.device.saved_output_name", self._out_combo.currentText())
-            self._bridge.set("device.saved_output_name", self._out_combo.currentText())
-
         self._out_combo.blockSignals(False)
 
         self._is_populating = False
@@ -231,6 +215,11 @@ class AudioDevicesCard(BaseSettingsCard):
     def set_bus_id(self, bus_id: str) -> None:
         self._bus_id = bus_id
         self._populate()
+        if self._bus_id:
+            raw_val = float(self._bridge.get(f"buses.{self._bus_id}.engine", "raw_input_gain", default=1.0))
+            self._raw_gain.set_value(raw_val)
+            out_val = float(self._bridge.get(f"buses.{self._bus_id}.engine", "output_gain", default=1.0))
+            self._out_gain.set_value(out_val)
 
     def refresh_devices(self) -> None:
         self._populate()
@@ -239,10 +228,8 @@ class AudioDevicesCard(BaseSettingsCard):
         if self._is_populating:
             return
         selected_name = self._in_combo.currentText()
-        if selected_name:
-            if self._bus_id:
-                self._bridge.set(f"buses.{self._bus_id}.device.saved_input_name", selected_name)
-            self._bridge.set("device.saved_input_name", selected_name)
+        if selected_name and self._bus_id:
+            self._bridge.set(f"buses.{self._bus_id}.device.saved_input_name", selected_name)
         dev_idx = self.selected_input_device()
         if dev_idx is not None:
             self.device_changed.emit(dev_idx)
@@ -251,32 +238,59 @@ class AudioDevicesCard(BaseSettingsCard):
         if self._is_populating:
             return
         selected_name = self._out_combo.currentText()
-        if selected_name:
-            if self._bus_id:
-                self._bridge.set(f"buses.{self._bus_id}.device.saved_output_name", selected_name)
-            self._bridge.set("device.saved_output_name", selected_name)
+        if selected_name and self._bus_id:
+            self._bridge.set(f"buses.{self._bus_id}.device.saved_output_name", selected_name)
         dev_idx = self.selected_output_device()
         if dev_idx is not None:
             self.device_changed.emit(dev_idx)
 
+    def _on_raw_gain_changed(self, v: float) -> None:
+        if self._bus_id:
+            self._bridge.set(f"buses.{self._bus_id}.engine.raw_input_gain", v)
+
     def _on_output_gain_changed(self, v: float) -> None:
-        self._bridge.set("engine.output_gain", v)
+        if self._bus_id:
+            self._bridge.set(f"buses.{self._bus_id}.engine.output_gain", v)
 
     def _on_config_changed(self, path: str, value: Any) -> None:
         if path == "device.host_api_name":
             self.refresh_devices()
-        elif path == "engine.raw_input_gain":
+        elif self._bus_id and path == f"buses.{self._bus_id}.engine.raw_input_gain":
             self._raw_gain.set_value(float(value))
-        elif path == "engine.output_gain":
+        elif self._bus_id and path == f"buses.{self._bus_id}.engine.output_gain":
             self._out_gain.set_value(float(value))
+        elif self._bus_id and path == f"buses.{self._bus_id}.engine":
+            if isinstance(value, dict):
+                if "raw_input_gain" in value:
+                    self._raw_gain.set_value(float(value["raw_input_gain"]))
+                if "output_gain" in value:
+                    self._out_gain.set_value(float(value["output_gain"]))
+        elif self._bus_id and path == f"buses.{self._bus_id}.device.saved_input_name":
+            if not self._is_populating and value:
+                idx = self._in_combo.findText(str(value))
+                if idx >= 0 and idx != self._in_combo.currentIndex():
+                    self._in_combo.blockSignals(True)
+                    self._in_combo.setCurrentIndex(idx)
+                    self._in_combo.blockSignals(False)
+        elif self._bus_id and path == f"buses.{self._bus_id}.device.saved_output_name":
+            if not self._is_populating and value:
+                idx = self._out_combo.findText(str(value))
+                if idx >= 0 and idx != self._out_combo.currentIndex():
+                    self._out_combo.blockSignals(True)
+                    self._out_combo.setCurrentIndex(idx)
+                    self._out_combo.blockSignals(False)
         elif path == "":
-            try:
-                if "raw_input_gain" in value["engine"]:
-                    self._raw_gain.set_value(float(value["engine"]["raw_input_gain"]))
-                if "output_gain" in value["engine"]:
-                    self._out_gain.set_value(float(value["engine"]["output_gain"]))
-            except (KeyError, TypeError):
-                pass
+            if isinstance(value, dict) and self._bus_id:
+                bus_data = value.get("buses", {}).get(self._bus_id, {})
+                if isinstance(bus_data, dict):
+                    eng = bus_data.get("engine", {})
+                    if isinstance(eng, dict):
+                        if "raw_input_gain" in eng:
+                            self._raw_gain.set_value(float(eng["raw_input_gain"]))
+                        if "output_gain" in eng:
+                            self._out_gain.set_value(float(eng["output_gain"]))
+            self._populate()
+
 
     def selected_input_device(self) -> int | None:
         return self._in_combo.currentData()
@@ -304,7 +318,7 @@ class ControlsAndPresetsCard(BaseSettingsCard):
         self.setAccessibleName("")
         self._bridge = bridge
         self._dm = device_manager
-        self._bus_id = bus_id
+        self._bus_id = bus_id or bridge.get_active_bus()
         self._is_populating_sidetone = False
 
         card_lay = QVBoxLayout(self)
@@ -368,11 +382,10 @@ class ControlsAndPresetsCard(BaseSettingsCard):
         mono_row.addLayout(mono_col)
         mono_row.addStretch()
 
-        self._mono_toggle = ToggleSwitch(checked=bool(bridge.get("engine", "force_mono")))
+        mono_val = bool(bridge.get(f"buses.{self._bus_id}.engine", "force_mono", default=False)) if self._bus_id else False
+        self._mono_toggle = ToggleSwitch(checked=mono_val)
         self._mono_toggle.setAccessibleName("Force Mono")
-        self._mono_toggle.toggled_signal.connect(
-            lambda v: self._bridge.set("engine.force_mono", v)
-        )
+        self._mono_toggle.toggled_signal.connect(self._on_mono_toggled)
         mono_row.addWidget(self._mono_toggle)
         card_lay.addLayout(mono_row)
 
@@ -390,12 +403,9 @@ class ControlsAndPresetsCard(BaseSettingsCard):
         st_row.addLayout(st_col)
         st_row.addStretch()
 
-        st_enabled = bool(bridge.get("sidetone", "enabled"))
-        self._sidetone_toggle = ToggleSwitch(checked=st_enabled)
+        self._sidetone_toggle = ToggleSwitch(checked=self._is_sidetone_active_for_bus())
         self._sidetone_toggle.setAccessibleName("Sidetone")
-        self._sidetone_toggle.toggled_signal.connect(
-            lambda v: self._bridge.set("sidetone.enabled", v)
-        )
+        self._sidetone_toggle.toggled_signal.connect(self._on_sidetone_toggled)
         st_row.addWidget(self._sidetone_toggle)
         card_lay.addLayout(st_row)
 
@@ -516,9 +526,33 @@ class ControlsAndPresetsCard(BaseSettingsCard):
             self._preset_combo.setCurrentIndex(0)
         self._preset_combo.blockSignals(False)
 
+    def _is_sidetone_active_for_bus(self) -> bool:
+        enabled = bool(self._bridge.get("sidetone", "enabled", default=False))
+        source_bus = self._bridge.get("sidetone", "source_bus", default="bus_1")
+        return enabled and (source_bus == self._bus_id)
+
+    def _update_sidetone_toggle(self) -> None:
+        self._sidetone_toggle.set_checked_no_signal(self._is_sidetone_active_for_bus())
+
+    def _on_mono_toggled(self, checked: bool) -> None:
+        if self._bus_id:
+            self._bridge.set(f"buses.{self._bus_id}.engine.force_mono", checked)
+
+    def _on_sidetone_toggled(self, checked: bool) -> None:
+        if checked:
+            if self._bus_id:
+                self._bridge.set("sidetone.source_bus", self._bus_id)
+            self._bridge.set("sidetone.enabled", True)
+        else:
+            self._bridge.set("sidetone.enabled", False)
+
     def set_bus_id(self, bus_id: str) -> None:
         self._bus_id = bus_id
         self._populate_presets()
+        if self._bus_id:
+            mono_val = bool(self._bridge.get(f"buses.{self._bus_id}.engine", "force_mono", default=False))
+            self._mono_toggle.set_checked_no_signal(mono_val)
+        self._update_sidetone_toggle()
 
     def _on_preset_changed(self) -> None:
         selected_name = self._preset_combo.currentText()
@@ -532,10 +566,13 @@ class ControlsAndPresetsCard(BaseSettingsCard):
     def _on_config_changed(self, path: str, value: Any) -> None:
         if path == "device.host_api_name":
             self.refresh_sidetone_devices()
-        elif path == "engine.force_mono":
+        elif self._bus_id and path == f"buses.{self._bus_id}.engine.force_mono":
             self._mono_toggle.set_checked_no_signal(bool(value))
-        elif path == "sidetone.enabled":
-            self._sidetone_toggle.set_checked_no_signal(bool(value))
+        elif self._bus_id and path == f"buses.{self._bus_id}.engine":
+            if isinstance(value, dict) and "force_mono" in value:
+                self._mono_toggle.set_checked_no_signal(bool(value["force_mono"]))
+        elif path == "sidetone.enabled" or path == "sidetone.source_bus":
+            self._update_sidetone_toggle()
         elif path == "sidetone.volume":
             self._sidetone_volume.set_value(float(value))
         elif path == "sidetone.device_index":
@@ -545,16 +582,21 @@ class ControlsAndPresetsCard(BaseSettingsCard):
                     self._sidetone_combo.blockSignals(True)
                     self._sidetone_combo.setCurrentIndex(idx)
                     self._sidetone_combo.blockSignals(False)
-        elif path == "active_preset" or path == f"buses.{self._bus_id}.active_preset":
+        elif path == "active_preset" or (self._bus_id and path == f"buses.{self._bus_id}.active_preset"):
             self._populate_presets()
         elif path == "":
-            try:
-                self._mono_toggle.set_checked_no_signal(bool(value["engine"]["force_mono"]))
-                self._sidetone_toggle.set_checked_no_signal(bool(value["sidetone"]["enabled"]))
-                if "volume" in value["sidetone"]:
-                    self._sidetone_volume.set_value(float(value["sidetone"]["volume"]))
-            except (KeyError, TypeError):
-                pass
+            if isinstance(value, dict):
+                if self._bus_id:
+                    bus_data = value.get("buses", {}).get(self._bus_id, {})
+                    if isinstance(bus_data, dict):
+                        eng = bus_data.get("engine", {})
+                        if isinstance(eng, dict) and "force_mono" in eng:
+                            self._mono_toggle.set_checked_no_signal(bool(eng["force_mono"]))
+                st_conf = value.get("sidetone", {})
+                if isinstance(st_conf, dict):
+                    if "volume" in st_conf:
+                        self._sidetone_volume.set_value(float(st_conf["volume"]))
+            self._update_sidetone_toggle()
             self._populate_presets()
 
     def update_theme(self, theme_mode: str | None = None) -> None:

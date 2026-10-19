@@ -30,6 +30,7 @@ from core.background_audio import BackgroundAudioController
 from core.device_mgr import AudioDeviceManager
 from core.device_monitor import InputDeviceMonitor
 from core.engine import AudioEngine
+from core.sidetone import SidetoneMonitor
 from core.vst3_manager import VST3Manager
 from ui.accessibility import AccessibilityManager, announce
 from ui.config_bridge import ConfigBridge
@@ -57,8 +58,9 @@ class AudixMainWindow(QMainWindow):
     ) -> None:
         super().__init__(parent)
         self._config = config
-        self._dm = device_manager
+        self._dm = device_manager or AudioDeviceManager(config)
         self._bridge = ConfigBridge(config)
+        self._sidetone_monitor = SidetoneMonitor(self._dm, self._config)
 
         # Background Audio & Playlist Controller (persists across engine restarts)
         self._bg_audio = BackgroundAudioController(
@@ -503,18 +505,36 @@ class AudixMainWindow(QMainWindow):
             frame_ms = self._config.get("audio", "frame_ms")
             sc = self._dm.get_stream_config(input_dev, output_dev, frame_ms)
 
+            # When starting engine, persist selected devices if bus has none saved yet
+            if not self._config.get("buses", bus_id, "device", "saved_input_name"):
+                try:
+                    import sounddevice as sd
+                    in_info = sd.query_devices(input_dev)
+                    in_name = in_info.get("name") if in_info else None
+                    if in_name:
+                        self._config.set(f"buses.{bus_id}.device.saved_input_name", in_name)
+                except Exception:
+                    pass
+            if not self._config.get("buses", bus_id, "device", "saved_output_name"):
+                try:
+                    import sounddevice as sd
+                    out_info = sd.query_devices(output_dev)
+                    out_name = out_info.get("name") if out_info else None
+                    if out_name:
+                        self._config.set(f"buses.{bus_id}.device.saved_output_name", out_name)
+                except Exception:
+                    pass
+
             # Pass the persistent BackgroundAudioController and VST3Manager to the engine
             engine = AudioEngine(
                 sc,
                 self._config,
                 background_audio=self._bg_audio,
                 vst3_manager=self._get_vst3_manager(bus_id),
+                sidetone_monitor=self._sidetone_monitor,
                 bus_id=bus_id,
             )
             engine.prepare()
-
-            if self._config.get("sidetone", "enabled"):
-                engine.sidetone_monitor.enable(self._config.get("sidetone", "device_index"))
 
             monitor = InputDeviceMonitor(
                 self._dm,
@@ -696,6 +716,7 @@ class AudixMainWindow(QMainWindow):
         if self._hotkey_manager:
             self._hotkey_manager.close()
         self._stop_all_engines()
+        self._sidetone_monitor.close()
         self._bg_audio.close()
         for mgr in list(self._vst3_managers.values()):
             mgr.close()
