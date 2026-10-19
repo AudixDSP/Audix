@@ -120,7 +120,7 @@ class PresetManagerDialog(BaseModalDialog):
         self._preset_list.blockSignals(True)
         self._preset_list.clear()
         presets = self._bridge.list_presets()
-        active = self._bridge.get_active_preset()
+        active = self._bridge.get_active_preset(self._bus_id)
 
         target_row = 0
         for i, name in enumerate(presets):

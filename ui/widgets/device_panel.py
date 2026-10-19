@@ -507,7 +507,7 @@ class ControlsAndPresetsCard(BaseSettingsCard):
         self._preset_combo.blockSignals(True)
         self._preset_combo.clear()
         presets = self._bridge.list_presets()
-        active = self._bridge.get_active_preset()
+        active = self._bridge.get_active_preset(self._bus_id)
         self._preset_combo.addItems(presets)
         idx = self._preset_combo.findText(active)
         if idx >= 0:
@@ -522,7 +522,7 @@ class ControlsAndPresetsCard(BaseSettingsCard):
 
     def _on_preset_changed(self) -> None:
         selected_name = self._preset_combo.currentText()
-        if selected_name and selected_name != self._bridge.get_active_preset():
+        if selected_name and selected_name != self._bridge.get_active_preset(self._bus_id):
             self._bridge.apply_preset(selected_name, bus_id=self._bus_id)
 
     def _on_edit_presets_clicked(self) -> None:
@@ -545,7 +545,7 @@ class ControlsAndPresetsCard(BaseSettingsCard):
                     self._sidetone_combo.blockSignals(True)
                     self._sidetone_combo.setCurrentIndex(idx)
                     self._sidetone_combo.blockSignals(False)
-        elif path == "active_preset":
+        elif path == "active_preset" or path == f"buses.{self._bus_id}.active_preset":
             self._populate_presets()
         elif path == "":
             try:

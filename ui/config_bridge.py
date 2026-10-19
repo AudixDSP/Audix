@@ -39,7 +39,7 @@ class ConfigBridge(QObject):
     def _on_config_change(self, path: str, value: Any) -> None:
         """ConfigManager listener → emits a **queued** Qt signal."""
         self.config_changed.emit(path, value)
-        if path.startswith("preset.") or path == "active_preset":
+        if path.startswith("preset.") or path == "active_preset" or path.endswith(".active_preset"):
             self.preset_list_changed.emit()
         if path == "buses" or path.startswith("buses.") or path == "active_bus" or path == "bus.deleted":
             self.bus_list_changed.emit()
@@ -63,24 +63,24 @@ class ConfigBridge(QObject):
         """Return list of available preset profile names."""
         return self._config.list_presets()
 
-    def get_active_preset(self) -> str:
+    def get_active_preset(self, bus_id: str | None = None) -> str:
         """Return active preset name."""
-        return self._config.get_active_preset()
+        return self._config.get_active_preset(bus_id=bus_id)
 
-    def apply_preset(self, name: str) -> None:
+    def apply_preset(self, name: str, bus_id: str | None = None) -> None:
         """Load and apply a preset configuration."""
-        self._config.apply_preset(name)
+        self._config.apply_preset(name, bus_id=bus_id)
         self.preset_list_changed.emit()
 
-    def save_current_as_preset(self, name: str | None = None, description: str = "") -> str:
+    def save_current_as_preset(self, name: str | None = None, description: str = "", bus_id: str | None = None) -> str:
         """Save current adjustments into active or target preset profile."""
-        saved = self._config.save_current_as_preset(name, description=description)
+        saved = self._config.save_current_as_preset(name, description=description, bus_id=bus_id)
         self.preset_list_changed.emit()
         return saved
 
-    def create_preset(self, name: str, description: str = "") -> str:
+    def create_preset(self, name: str, description: str = "", bus_id: str | None = None) -> str:
         """Create a new named preset profile from current settings."""
-        created = self._config.create_preset(name, description=description)
+        created = self._config.create_preset(name, description=description, bus_id=bus_id)
         self.preset_list_changed.emit()
         return created
 

@@ -100,16 +100,19 @@ class TestConfigManagerPresetIntegration(unittest.TestCase):
 
         self.config.apply_preset("Gaming")
         self.assertEqual(self.config.get_active_preset(), "Gaming")
-        self.assertTrue(self.config.get("dsp", "rnnoise_enabled"))
-        self.assertIn("deepfilter_enabled", self.config.get("dsp"))
-        self.assertIn("deepfilter", self.config.get("dsp"))
-        self.assertIn("ir_convolution", self.config.get("dsp"))
-        self.assertIn("vst3", self.config.get("dsp"))
+        self.assertTrue(self.config.get("buses.bus_1.dsp.rnnoise_enabled"))
+        bus_1_dsp = self.config.get("buses.bus_1.dsp")
+        self.assertIn("deepfilter_enabled", bus_1_dsp)
+        self.assertIn("deepfilter", bus_1_dsp)
+        self.assertIn("ir_convolution", bus_1_dsp)
+        self.assertIn("vst3", bus_1_dsp)
 
-        # Verify broadcast notification with full reset key ""
+        # Assert no '' notification on apply
         full_resets = [n for n in notified if n[0] == ""]
-        self.assertGreaterEqual(len(full_resets), 1)
-        self.assertEqual(full_resets[-1][1]["active_preset"], "Gaming")
+        self.assertEqual(len(full_resets), 0)
+        self.assertIn(("buses.bus_1.active_preset", "Gaming"), notified)
+        self.assertIn("buses.bus_1.dsp", [n[0] for n in notified])
+        self.assertIn("buses.bus_1.engine", [n[0] for n in notified])
 
     def test_save_current_as_preset(self) -> None:
         self.config.set("buses.bus_1.dsp.highpass.cutoff_hz", 200.0)
@@ -138,12 +141,80 @@ class TestConfigManagerPresetIntegration(unittest.TestCase):
         self.assertIn("New Profile", self.config.list_presets())
         self.assertNotIn("Old Profile", self.config.list_presets())
 
+    def test_apply_preset_bus_isolation(self) -> None:
+        """Applying a preset to bus_2 leaves bus_1 dsp, engine, and active_preset unchanged."""
+        bus_2_id = self.config.add_bus(name="Bus 2")
+        bus_1_dsp_before = self.config.get("buses.bus_1.dsp")
+        bus_1_engine_before = self.config.get("buses.bus_1.engine")
+        bus_1_preset_before = self.config.get_active_preset("bus_1")
+
+        self.config.apply_preset("Gaming", bus_id=bus_2_id)
+
+        self.assertEqual(self.config.get_active_preset(bus_2_id), "Gaming")
+        self.assertEqual(self.config.get("buses.bus_1.dsp"), bus_1_dsp_before)
+        self.assertEqual(self.config.get("buses.bus_1.engine"), bus_1_engine_before)
+        self.assertEqual(self.config.get_active_preset("bus_1"), bus_1_preset_before)
+
+    def test_delete_preset_used_by_two_buses_falls_both_back(self) -> None:
+        """Deleting a preset used by two buses falls both back to the fallback preset."""
+        bus_2_id = self.config.add_bus(name="Bus 2")
+        custom_name = self.config.create_preset("Shared Preset", bus_id="bus_1")
+        self.config.apply_preset(custom_name, bus_id="bus_1")
+        self.config.apply_preset(custom_name, bus_id=bus_2_id)
+        self.assertEqual(self.config.get_active_preset("bus_1"), custom_name)
+        self.assertEqual(self.config.get_active_preset(bus_2_id), custom_name)
+
+        fallback = self.config.delete_preset(custom_name)
+        self.assertNotEqual(fallback, custom_name)
+
+        self.assertEqual(self.config.get_active_preset("bus_1"), fallback)
+        self.assertEqual(self.config.get_active_preset(bus_2_id), fallback)
+        self.assertNotIn(custom_name, self.config.list_presets())
+
+    def test_apply_old_preset_with_sidetone_does_not_touch_sidetone(self) -> None:
+        """An old preset file containing sidetone applies without touching sidetone.*."""
+        old_preset_data = {
+            "name": "Legacy Preset",
+            "description": "Old preset containing sidetone and invalid engine keys",
+            "dsp": {
+                "rnnoise_enabled": True,
+            },
+            "engine": {
+                "input_gain": 1.8,
+                "raw_input_gain": 0.9,
+                "unexpected_engine_key": 42,
+            },
+            "sidetone": {
+                "enabled": True,
+                "volume": 0.95,
+                "saved_device_name": "Old Monitor",
+            },
+        }
+        legacy_path = self.preset_dir / "Legacy Preset.json"
+        with legacy_path.open("w", encoding="utf-8") as f:
+            json.dump(old_preset_data, f)
+
+        self.config.set("sidetone.enabled", False)
+        self.config.set("sidetone.volume", 0.3)
+        self.config.set("sidetone.saved_device_name", "Initial Monitor")
+
+        self.config.apply_preset("Legacy Preset", bus_id="bus_1")
+
+        self.assertTrue(self.config.get("buses.bus_1.dsp.rnnoise_enabled"))
+        self.assertEqual(self.config.get("buses.bus_1.engine.input_gain"), 1.8)
+        self.assertEqual(self.config.get("buses.bus_1.engine.raw_input_gain"), 0.9)
+        self.assertIsNone(self.config.get("buses.bus_1.engine.unexpected_engine_key"))
+
+        self.assertFalse(self.config.get("sidetone.enabled"))
+        self.assertEqual(self.config.get("sidetone.volume"), 0.3)
+        self.assertEqual(self.config.get("sidetone.saved_device_name"), "Initial Monitor")
+
     def test_user_overrides_persist_across_load(self) -> None:
         """Verify that user tweaks saved in config.json are not clobbered by presets on load."""
         # 1. User selects Gaming preset and customizes a DSP cutoff
         self.config.apply_preset("Gaming")
-        self.config.set("dsp.highpass.cutoff_hz", 175.0)
-        self.config.set("device.saved_input_name", "HyperX Mic")
+        self.config.set("buses.bus_1.dsp.highpass.cutoff_hz", 175.0)
+        self.config.set("buses.bus_1.device.saved_input_name", "HyperX Mic")
 
         # 2. Flush and close
         self.config.close()
@@ -153,8 +224,8 @@ class TestConfigManagerPresetIntegration(unittest.TestCase):
         try:
             self.assertEqual(reloaded.get_active_preset(), "Gaming")
             # Must retain user override (175.0), not the stock Gaming preset template
-            self.assertEqual(reloaded.get("dsp", "highpass", "cutoff_hz"), 175.0)
-            self.assertEqual(reloaded.get("device", "saved_input_name"), "HyperX Mic")
+            self.assertEqual(reloaded.get("buses.bus_1.dsp.highpass.cutoff_hz"), 175.0)
+            self.assertEqual(reloaded.get("buses.bus_1.device.saved_input_name"), "HyperX Mic")
         finally:
             reloaded.close()
 

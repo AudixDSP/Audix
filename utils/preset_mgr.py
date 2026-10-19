@@ -44,7 +44,6 @@ DEFAULT_PRESETS: dict[str, dict[str, Any]] = {
             "vst3": {"enabled": False, "dry_wet": 1.0, "plugins": []},
         },
         "engine": {"force_mono": False, "input_gain": 1.0},
-        "sidetone": {"enabled": False},
     },
     "Gaming": {
         "name": "Gaming",
@@ -75,7 +74,6 @@ DEFAULT_PRESETS: dict[str, dict[str, Any]] = {
             "vst3": {"enabled": False, "dry_wet": 1.0, "plugins": []},
         },
         "engine": {"force_mono": False, "input_gain": 1.0},
-        "sidetone": {"enabled": False},
     },
     "Work Meetings": {
         "name": "Work Meetings",
@@ -106,7 +104,6 @@ DEFAULT_PRESETS: dict[str, dict[str, Any]] = {
             "vst3": {"enabled": False, "dry_wet": 1.0, "plugins": []},
         },
         "engine": {"force_mono": False, "input_gain": 1.0},
-        "sidetone": {"enabled": False},
     },
     "Music": {
         "name": "Music",
@@ -137,7 +134,6 @@ DEFAULT_PRESETS: dict[str, dict[str, Any]] = {
             "vst3": {"enabled": False, "dry_wet": 1.0, "plugins": []},
         },
         "engine": {"force_mono": False, "input_gain": 1.0},
-        "sidetone": {"enabled": False},
     },
     "Broadcasting": {
         "name": "Broadcasting",
@@ -168,7 +164,6 @@ DEFAULT_PRESETS: dict[str, dict[str, Any]] = {
             "vst3": {"enabled": False, "dry_wet": 1.0, "plugins": []},
         },
         "engine": {"force_mono": False, "input_gain": 1.0},
-        "sidetone": {"enabled": False},
     },
 }
 

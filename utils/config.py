@@ -306,43 +306,44 @@ class ConfigManager:
         """Return list of all available preset profile names."""
         return self._preset_mgr.list_presets()
 
-    def get_active_preset(self) -> str:
-        """Return the name of the currently active preset profile."""
+    def get_active_preset(self, bus_id: str | None = None) -> str:
+        """Return the name of the currently active preset profile for the given bus."""
         with self._lock:
-            return str(self._settings.get("active_preset", "Default"))
+            target = bus_id or self._settings.get("active_bus", "bus_1")
+            buses = self._settings.get("buses", {})
+            if target in buses:
+                return str(buses[target].get("active_preset", "Default"))
+            return "Default"
 
     def _apply_preset_internal(self, name: str, notify: bool = True, bus_id: str | None = None) -> None:
         preset_data = self._preset_mgr.load_preset(name)
+        target = bus_id or self.get_active_bus()
         with self._lock:
-            target_bus = bus_id or self._settings.get("active_bus", "bus_1")
-            if "dsp" in preset_data:
-                if "buses" in self._settings and target_bus in self._settings["buses"]:
-                    base_dsp = copy.deepcopy(
-                        self._defaults.get("buses", {}).get("bus_1", {}).get("dsp", self._defaults.get("dsp", {}))
-                    )
-                    self._settings["buses"][target_bus]["dsp"] = _merge(base_dsp, preset_data["dsp"])
-                    self._settings["buses"][target_bus]["active_preset"] = name
-                if "dsp" in self._settings:
-                    base_dsp = copy.deepcopy(self._defaults.get("dsp", {}))
-                    self._settings["dsp"] = _merge(base_dsp, preset_data["dsp"])
-            if "engine" in preset_data:
-                for k, v in preset_data["engine"].items():
-                    self._settings["engine"][k] = v
-            if "sidetone" in preset_data:
-                for k, v in preset_data["sidetone"].items():
-                    self._settings["sidetone"][k] = v
-            self._settings["active_preset"] = name
+            buses = self._settings.get("buses", {})
+            if target not in buses:
+                raise KeyError(f"Bus '{target}' does not exist.")
+
+            template_dsp = self._defaults.get("buses", {}).get("bus_1", {}).get("dsp", {})
+            buses[target]["dsp"] = _merge(copy.deepcopy(template_dsp), preset_data.get("dsp", {}))
+
+            if "engine" in preset_data and isinstance(preset_data["engine"], dict):
+                bus_engine = buses[target].setdefault("engine", {})
+                for k in ("raw_input_gain", "input_gain", "output_gain", "force_mono"):
+                    if k in preset_data["engine"]:
+                        bus_engine[k] = copy.deepcopy(preset_data["engine"][k])
+
+            buses[target]["active_preset"] = name
+
+            target_dsp = copy.deepcopy(buses[target]["dsp"])
+            target_engine = copy.deepcopy(buses[target].get("engine", {}))
             snapshot = copy.deepcopy(self._settings)
 
         if notify:
-            listeners = tuple(self._listeners)
-            for listener in listeners:
+            for listener in tuple(self._listeners):
                 try:
-                    listener("", copy.deepcopy(snapshot))
-                    listener("active_preset", name)
-                    if "buses" in snapshot and target_bus in snapshot["buses"]:
-                        listener(f"buses.{target_bus}.dsp", copy.deepcopy(snapshot["buses"][target_bus]["dsp"]))
-                        listener(f"buses.{target_bus}.active_preset", name)
+                    listener(f"buses.{target}.dsp", target_dsp)
+                    listener(f"buses.{target}.engine", target_engine)
+                    listener(f"buses.{target}.active_preset", name)
                 except Exception as exc:
                     self._logger.exception(f"Config listener failed on preset change: {exc}")
         self._enqueue_persist(("write", snapshot))
@@ -353,73 +354,88 @@ class ConfigManager:
 
     def save_current_as_preset(self, name: str | None = None, description: str = "", bus_id: str | None = None) -> str:
         """Save current active DSP and engine settings into the target preset file."""
-        target_name = name or self.get_active_preset()
         target_bus = bus_id or self.get_active_bus()
+        target_name = name or self.get_active_preset(bus_id=target_bus)
         with self._lock:
-            snapshot = copy.deepcopy(self._settings)
-            bus_dsp = {}
-            if "buses" in snapshot and target_bus in snapshot["buses"]:
-                bus_dsp = snapshot["buses"][target_bus].get("dsp", {})
-            elif "dsp" in snapshot:
-                bus_dsp = snapshot.get("dsp", {})
-
+            buses = self._settings.get("buses", {})
+            if target_bus not in buses:
+                raise KeyError(f"Bus '{target_bus}' does not exist.")
+            bus_cfg = buses[target_bus]
+            bus_dsp = copy.deepcopy(bus_cfg.get("dsp", {}))
+            bus_engine = {
+                k: copy.deepcopy(bus_cfg.get("engine", {}).get(k))
+                for k in ("raw_input_gain", "input_gain", "output_gain", "force_mono")
+                if k in bus_cfg.get("engine", {})
+            }
             payload = {
                 "name": target_name,
                 "description": description,
                 "dsp": bus_dsp,
-                "engine": snapshot.get("engine", {}),
-                "sidetone": snapshot.get("sidetone", {}),
+                "engine": bus_engine,
             }
+
         saved_name = self._preset_mgr.save_preset(target_name, payload, description=description)
         with self._lock:
-            self._settings["active_preset"] = saved_name
-            if "buses" in self._settings and target_bus in self._settings["buses"]:
-                self._settings["buses"][target_bus]["active_preset"] = saved_name
-            final_snapshot = copy.deepcopy(self._settings)
+            self._settings["buses"][target_bus]["active_preset"] = saved_name
+            snapshot = copy.deepcopy(self._settings)
+
         for listener in tuple(self._listeners):
             try:
+                listener(f"buses.{target_bus}.active_preset", saved_name)
                 listener("preset.saved", saved_name)
             except Exception as exc:
                 self._logger.exception(f"Config listener failed on preset.saved: {exc}")
-        self._enqueue_persist(("write", final_snapshot))
+        self._enqueue_persist(("write", snapshot))
         return saved_name
 
     def create_preset(self, name: str, description: str = "", bus_id: str | None = None) -> str:
         """Create a new preset file from current settings and set it as active."""
         target_bus = bus_id or self.get_active_bus()
         with self._lock:
-            snapshot = copy.deepcopy(self._settings)
-            bus_dsp = {}
-            if "buses" in snapshot and target_bus in snapshot["buses"]:
-                bus_dsp = snapshot["buses"][target_bus].get("dsp", {})
-            elif "dsp" in snapshot:
-                bus_dsp = snapshot.get("dsp", {})
-
+            buses = self._settings.get("buses", {})
+            if target_bus not in buses:
+                raise KeyError(f"Bus '{target_bus}' does not exist.")
+            bus_cfg = buses[target_bus]
+            bus_dsp = copy.deepcopy(bus_cfg.get("dsp", {}))
+            bus_engine = {
+                k: copy.deepcopy(bus_cfg.get("engine", {}).get(k))
+                for k in ("raw_input_gain", "input_gain", "output_gain", "force_mono")
+                if k in bus_cfg.get("engine", {})
+            }
             payload = {
                 "name": name,
                 "description": description,
                 "dsp": bus_dsp,
-                "engine": snapshot.get("engine", {}),
-                "sidetone": snapshot.get("sidetone", {}),
+                "engine": bus_engine,
             }
+
         created_name = self._preset_mgr.create_preset(name, payload, description=description)
-        self.apply_preset(created_name, bus_id=target_bus)
+        with self._lock:
+            self._settings["buses"][target_bus]["active_preset"] = created_name
+            snapshot = copy.deepcopy(self._settings)
+
         for listener in tuple(self._listeners):
             try:
+                listener(f"buses.{target_bus}.active_preset", created_name)
                 listener("preset.created", created_name)
             except Exception as exc:
                 self._logger.exception(f"Config listener failed on preset.created: {exc}")
+        self._enqueue_persist(("write", snapshot))
         return created_name
 
     def delete_preset(self, name: str) -> str:
-        """Delete a preset file. If active, switches to the next available preset."""
-        current_active = self.get_active_preset()
+        """Delete a preset file. If active on any bus, switches that bus to the fallback preset."""
+        with self._lock:
+            buses = self._settings.get("buses", {})
+            affected_buses = [bid for bid, b_cfg in buses.items() if b_cfg.get("active_preset") == name]
+
         self._preset_mgr.delete_preset(name)
         all_presets = self.list_presets()
-        fallback_name = current_active
-        if current_active == name:
-            fallback_name = all_presets[0] if all_presets else "Default"
-            self.apply_preset(fallback_name)
+        fallback_name = all_presets[0] if all_presets else "Default"
+
+        for bus_id in affected_buses:
+            self._apply_preset_internal(fallback_name, notify=True, bus_id=bus_id)
+
         for listener in tuple(self._listeners):
             try:
                 listener("preset.deleted", name)
@@ -428,26 +444,26 @@ class ConfigManager:
         return fallback_name
 
     def rename_preset(self, old_name: str, new_name: str) -> str:
-        """Rename a preset file. If active, updates the active preset reference."""
-        current_active = self.get_active_preset()
+        """Rename a preset file. If active on any bus, updates the active preset reference."""
         renamed = self._preset_mgr.rename_preset(old_name, new_name)
-        if current_active == old_name:
-            with self._lock:
-                self._settings["active_preset"] = renamed
-                snapshot = copy.deepcopy(self._settings)
-            for listener in tuple(self._listeners):
-                try:
-                    listener("active_preset", renamed)
-                    listener("preset.renamed", (old_name, renamed))
-                except Exception as exc:
-                    self._logger.exception(f"Config listener failed on preset.renamed: {exc}")
+        affected_buses: list[str] = []
+        with self._lock:
+            buses = self._settings.get("buses", {})
+            for bid, b_cfg in buses.items():
+                if b_cfg.get("active_preset") == old_name:
+                    b_cfg["active_preset"] = renamed
+                    affected_buses.append(bid)
+            snapshot = copy.deepcopy(self._settings)
+
+        for listener in tuple(self._listeners):
+            try:
+                for bid in affected_buses:
+                    listener(f"buses.{bid}.active_preset", renamed)
+                listener("preset.renamed", (old_name, renamed))
+            except Exception as exc:
+                self._logger.exception(f"Config listener failed on preset.renamed: {exc}")
+        if affected_buses:
             self._enqueue_persist(("write", snapshot))
-        else:
-            for listener in tuple(self._listeners):
-                try:
-                    listener("preset.renamed", (old_name, renamed))
-                except Exception as exc:
-                    self._logger.exception(f"Config listener failed on preset.renamed: {exc}")
         return renamed
 
     # ── Multi-Bus Management ──────────────────────────────────────────
