@@ -43,6 +43,13 @@ class PrepareExecutor:
                 cls._instance = PrepareExecutor()
             return cls._instance
 
+    @classmethod
+    def unregister(cls, flt: BaseFilter) -> None:
+        inst = cls._instance
+        if inst is not None:
+            with inst._reg_lock:
+                inst._registered_filters.discard(flt)
+
     def __init__(self) -> None:
         self._queue: queue.Queue[tuple[BaseFilter, int]] = queue.Queue()
         self._registered_filters: set[BaseFilter] = set()
@@ -60,6 +67,8 @@ class PrepareExecutor:
 
     def submit_spare_replenish(self, flt: BaseFilter) -> None:
         """Submit background task to replenish spare runtime without altering lifecycle state."""
+        if flt.state == FilterState.RELEASED:
+            return
         with self._reg_lock:
             self._registered_filters.add(flt)
         self._queue.put((flt, "spare"))
@@ -274,6 +283,7 @@ class BaseFilter(ABC):
             pending, self._pending_rt = self._pending_rt, None
             self._free_runtime(pending)
         self._drain_graveyard()
+        PrepareExecutor.unregister(self)
 
     def _drain_graveyard(self) -> None:
         """Drain and release retired runtimes off the audio thread."""
@@ -309,10 +319,18 @@ class BaseFilter(ABC):
             if gen != self._cfg_gen or self._lifecycle_state == FilterState.RELEASED:
                 if rt is not None:
                     self._graveyard.put(rt)
-                return
-            self._pending_rt = rt
-            self._lifecycle_state = FilterState.READY
-            self._last_error = None
+                is_released = (self._lifecycle_state == FilterState.RELEASED)
+            else:
+                is_released = False
+                self._pending_rt = rt
+                self._lifecycle_state = FilterState.READY
+                self._last_error = None
+
+        if is_released:
+            self._drain_graveyard()
+            return
+        elif gen != self._cfg_gen:
+            return
 
     # --- Declarative Template Configuration ---
 
@@ -376,8 +394,9 @@ class BaseFilter(ABC):
                 self.request_reset()
             self.enabled = new_enabled
             if new_enabled and not self.is_ready:
-                # Do not re-trigger prepare if explicitly FAILED (requires explicit retry)
-                if self._lifecycle_state not in (FilterState.PREPARING, FilterState.FAILED, FilterState.RELEASED):
+                if self._lifecycle_state == FilterState.FAILED:
+                    self.retry()
+                elif self._lifecycle_state not in (FilterState.PREPARING, FilterState.RELEASED):
                     self.request_prepare()
 
         # Apply specific parameter updates
@@ -415,6 +434,8 @@ class BaseFilter(ABC):
                 self._handle_active_reset(self._rt)
             if "reset" in self.__dict__:
                 self.__dict__["reset"]()
+            if not (self.enabled and self._rt is not None):
+                self._was_active = False
 
         is_active = self.enabled and self._rt is not None
 

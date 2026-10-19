@@ -99,8 +99,11 @@ class DSPPipeline:
         for flt in new_chain:
             if flt not in old_chain_set:
                 flt.request_reset()
-                if flt.enabled and flt.state == FilterState.UNPREPARED:
-                    flt.request_prepare()
+                if flt.enabled:
+                    if flt.state == FilterState.FAILED:
+                        flt.retry()
+                    elif flt.state == FilterState.UNPREPARED:
+                        flt.request_prepare()
         self._active_chain = new_chain
 
     @classmethod

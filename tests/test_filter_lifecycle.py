@@ -33,7 +33,7 @@ except (ImportError, AttributeError):
         FAILED = "FAILED"
         RELEASED = "RELEASED"
 
-from dsp.base_filter import BaseFilter
+from dsp.base_filter import BaseFilter, PrepareExecutor
 from dsp.filters import HighPassFilter, DeepFilterNet, RNNoiseFilter
 from dsp.pipeline import DSPPipeline
 from core.engine import AudioEngine
@@ -597,6 +597,90 @@ class TestPhase4PipelineEngine(unittest.TestCase):
         finally:
             engine.stop()
             config.close()
+
+
+class TestFilterLifecycleBugFixes(unittest.TestCase):
+    """Tests for PrepareExecutor leak, FAILED retry on configure, and stale _was_active reset fix."""
+
+    def test_prepare_executor_unregister_on_release(self) -> None:
+        """1. Light filter request_prepare + wait_until_ready is in registered_filters; release() removes it."""
+        flt = HighPassFilter(480, 1, 48000, {"enabled": True, "cutoff_hz": 100.0, "q": 0.707})
+        flt.request_prepare()
+        self.assertTrue(flt.wait_until_ready(timeout=2.0))
+        executor = PrepareExecutor.shared()
+        with executor._reg_lock:
+            self.assertIn(flt, executor._registered_filters)
+        flt.release()
+        with executor._reg_lock:
+            self.assertNotIn(flt, executor._registered_filters)
+
+    def test_failed_filter_recovers_on_reenable(self) -> None:
+        """2. Subclass BaseFilter with _build_runtime raising on 1st call and succeeding after; configure off then on reaches READY."""
+        class FlakyFilter(BaseFilter):
+            filter_key = "flaky"
+
+            def __init__(self) -> None:
+                super().__init__(480, 1)
+                self.calls = 0
+
+            def _build_runtime(self, gen: int):
+                self.calls += 1
+                if self.calls == 1:
+                    raise RuntimeError("First call fails")
+                return object()
+
+            def _free_runtime(self, rt):
+                pass
+
+            def _process_active(self, rt, frame, far_end_ref=None):
+                return frame, None
+
+        flt = FlakyFilter()
+        flt.enabled = True
+        flt.request_prepare()
+
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline and flt.state != FilterState.FAILED:
+            time.sleep(0.005)
+        self.assertEqual(flt.state, FilterState.FAILED)
+
+        flt.configure("dsp.flaky.enabled", False)
+        self.assertFalse(flt.enabled)
+        self.assertEqual(flt.state, FilterState.FAILED)
+
+        flt.configure("dsp.flaky.enabled", True)
+        self.assertTrue(flt.enabled)
+        self.assertTrue(flt.wait_until_ready(timeout=2.0))
+        self.assertEqual(flt.state, FilterState.READY)
+
+    def test_disabled_active_filter_reset_no_blip(self) -> None:
+        """3. Ready active filter, process a few frames, disable, request_reset, output equals input bit-exactly."""
+        class InvertFilter(BaseFilter):
+            filter_key = "invert"
+
+            def __init__(self) -> None:
+                super().__init__(480, 1)
+
+            def _build_runtime(self, gen: int):
+                return object()
+
+            def _process_active(self, rt, frame, far_end_ref=None):
+                return -frame, None
+
+        flt = InvertFilter()
+        flt.warm_up()
+        flt.enabled = True
+
+        frame = np.ones((480, 1), dtype=np.float32) * 0.5
+        for _ in range(5):
+            out, _ = flt.process(frame.copy())
+            np.testing.assert_allclose(out, -0.5)
+
+        flt.enabled = False
+        flt.request_reset()
+
+        out, _ = flt.process(frame.copy())
+        np.testing.assert_array_equal(out, frame)
 
 
 if __name__ == "__main__":

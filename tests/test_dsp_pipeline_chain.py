@@ -182,6 +182,30 @@ class TestDSPPipelineDynamicChain(unittest.TestCase):
         self.assertTrue(len(prepare_called) > 0, "request_prepare must be called for newly added enabled filter")
         self.assertTrue(len(reset_called) > 0, "request_reset must be called for newly added filter")
 
+    def test_failed_enabled_filter_retried_when_readded(self) -> None:
+        pipeline = DSPPipeline(
+            self.filters_by_id,
+            active_chain_ids=["highpass", "compressor"],
+            dsp_prefix=self.dsp_prefix,
+        )
+        self.assertIn(self.filter_c, pipeline.active_chain)
+
+        # Mark filter as enabled and FAILED
+        self.filter_c.enabled = True
+        self.filter_c.state = FilterState.FAILED
+
+        # Remove compressor from chain
+        pipeline.set_chain(["highpass"])
+        self.assertNotIn(self.filter_c, pipeline.active_chain)
+
+        retry_called: list[bool] = []
+        self.filter_c.retry = lambda: retry_called.append(True)
+
+        # Re-add compressor to chain
+        pipeline.set_chain(["highpass", "compressor"])
+        self.assertIn(self.filter_c, pipeline.active_chain)
+        self.assertTrue(len(retry_called) > 0, "retry must be called for re-added enabled FAILED filter")
+
     def test_empty_chain_passes_audio_unmodified(self) -> None:
         pipeline = DSPPipeline(
             self.filters_by_id,
