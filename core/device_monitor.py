@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import enum
 import threading
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Callable
 
 try:
     import sounddevice as sd
@@ -47,6 +47,7 @@ class InputDeviceMonitor:
         engine: AudioEngine,
         poll_interval_ms: int = 1000,
         max_retries: int | None = None,
+        in_use_provider: Callable[[], set[int]] | None = None,
     ) -> None:
         self._logger = get_logger(__name__)
         self._device_manager = device_manager
@@ -55,6 +56,7 @@ class InputDeviceMonitor:
         self._engine = engine
         self._poll_interval_s = max(0.01, poll_interval_ms / 1000.0)
         self._max_retries = max_retries
+        self._in_use_provider = in_use_provider
 
         # Query initial original device name
         try:
@@ -126,10 +128,8 @@ class InputDeviceMonitor:
             if stream is not None and (stream.closed or (not stream.active and not self._stop_event.is_set())):
                 is_failed = True
 
-            if is_failed:
+            if is_failed or self._state in (DeviceState.LOST, DeviceState.RECONNECTING):
                 self._handle_stream_failure()
-            elif self._is_using_backup:
-                self._check_original_device_recovery()
 
     def _handle_stream_failure(self) -> None:
         if self._state == DeviceState.CONNECTED:
@@ -139,7 +139,9 @@ class InputDeviceMonitor:
             )
 
         self._state = DeviceState.RECONNECTING
-        self._logger.info("Attempting input device recovery / failover. State: RECONNECTING")
+        self._logger.info(
+            f"Attempting input device reconnection on '{self._original_device_name}'. State: RECONNECTING"
+        )
 
         if self._max_retries is not None and self._retry_count >= self._max_retries:
             self._state = DeviceState.FAILED
@@ -148,12 +150,18 @@ class InputDeviceMonitor:
             )
             return
 
-        new_stream, new_device_id, new_device_name = self._find_and_create_replacement_stream()
-        if new_stream is not None:
+        target_id = self._find_original_device()
+        if target_id is not None:
             try:
+                new_stream = self._device_manager.create_input_stream(
+                    target_id,
+                    self._stream_config,
+                    self._engine.input_callback,
+                    finished_callback=self.on_stream_finished,
+                )
                 new_stream.start()
             except Exception as exc:
-                self._logger.warning(f"Failed to start replacement input stream on ID {new_device_id}: {exc}")
+                self._logger.warning(f"Failed to start input stream on ID {target_id}: {exc}")
                 try:
                     new_stream.close()
                 except Exception:
@@ -168,17 +176,14 @@ class InputDeviceMonitor:
 
             self._stream_failed.clear()
             self._engine.replace_input_stream(new_stream)
-            self._active_device_id = new_device_id
-            self._active_device_name = new_device_name
-            self._is_using_backup = (
-                new_device_id != self._original_device_id
-                or new_device_name != self._original_device_name
-            )
+            self._active_device_id = target_id
+            self._original_device_id = target_id
+            self._active_device_name = self._original_device_name
+            self._is_using_backup = False
             self._state = DeviceState.CONNECTED
             self._retry_count = 0
-            backup_msg = " (backup device)" if self._is_using_backup else " (original device)"
             self._logger.info(
-                f"Input device stream restored on '{self._active_device_name}' (ID {self._active_device_id}){backup_msg}. State: CONNECTED"
+                f"Input device stream restored on '{self._active_device_name}' (ID {self._active_device_id}). State: CONNECTED"
             )
         else:
             self._retry_count += 1
@@ -188,103 +193,27 @@ class InputDeviceMonitor:
                     f"Input device recovery failed: retries exhausted ({self._retry_count}/{self._max_retries}). State: FAILED"
                 )
 
-    def _find_and_create_replacement_stream(self):
+    def _find_original_device(self) -> int | None:
+        """Find the original input device ID if present in the clean device list."""
         host_api_idx = self._device_manager.default_host_api_index()
         clean_inputs, _ = self._device_manager.get_clean_device_list(host_api_idx)
         if not clean_inputs:
             clean_inputs, _ = self._device_manager.get_clean_device_list(None)
 
         if not clean_inputs:
-            return None, None, None
+            return None
 
-        # Determine default input device ID
-        default_dev_idx: int | None = None
-        if host_api_idx is not None:
-            try:
-                for api in self._device_manager.list_host_apis():
-                    if api["index"] == host_api_idx:
-                        default_dev_idx = api.get("default_input_device")
-                        break
-            except Exception:
-                pass
+        if (
+            self._original_device_id in clean_inputs
+            and clean_inputs[self._original_device_id] == self._original_device_name
+        ):
+            return self._original_device_id
 
-        if default_dev_idx is None or default_dev_idx < 0:
-            try:
-                default_dev = sd.default.device
-                if isinstance(default_dev, (list, tuple)) and len(default_dev) > 0:
-                    default_dev_idx = default_dev[0]
-            except Exception:
-                default_dev_idx = None
+        for idx, name in clean_inputs.items():
+            if name == self._original_device_name:
+                return idx
 
-        # Build candidate device list prioritizing system default, excluding currently failed device
-        candidates: list[int] = []
-        if default_dev_idx is not None and default_dev_idx in clean_inputs and default_dev_idx != self._active_device_id:
-            candidates.append(default_dev_idx)
+        if self._original_device_id in clean_inputs:
+            return self._original_device_id
 
-        for dev_id in clean_inputs:
-            if dev_id != self._active_device_id and dev_id not in candidates:
-                candidates.append(dev_id)
-
-        # Try each candidate
-        for cand_id in candidates:
-            try:
-                stream = self._device_manager.create_input_stream(
-                    cand_id,
-                    self._stream_config,
-                    self._engine.input_callback,
-                    finished_callback=self.on_stream_finished,
-                )
-                return stream, cand_id, clean_inputs.get(cand_id, str(cand_id))
-            except Exception as exc:
-                self._logger.debug(f"Candidate backup device ID {cand_id} creation failed: {exc}")
-                continue
-
-        return None, None, None
-
-    def _check_original_device_recovery(self) -> None:
-        host_api_idx = self._device_manager.default_host_api_index()
-        clean_inputs, _ = self._device_manager.get_clean_device_list(host_api_idx)
-        if not clean_inputs:
-            clean_inputs, _ = self._device_manager.get_clean_device_list(None)
-
-        if not clean_inputs:
-            return
-
-        target_id: int | None = None
-        if self._original_device_id in clean_inputs and clean_inputs[self._original_device_id] == self._original_device_name:
-            target_id = self._original_device_id
-        else:
-            for idx, name in clean_inputs.items():
-                if name == self._original_device_name:
-                    target_id = idx
-                    break
-
-        if target_id is None and self._original_device_id in clean_inputs:
-            target_id = self._original_device_id
-
-        if target_id is None:
-            return
-
-        try:
-            new_stream = self._device_manager.create_input_stream(
-                target_id,
-                self._stream_config,
-                self._engine.input_callback,
-                finished_callback=self.on_stream_finished,
-            )
-            new_stream.start()
-        except Exception as exc:
-            self._logger.debug(f"Original device '{self._original_device_name}' detected but stream start failed: {exc}")
-            return
-
-        self._stream_failed.clear()
-        self._engine.replace_input_stream(new_stream)
-        self._active_device_id = target_id
-        self._active_device_name = clean_inputs.get(target_id, self._original_device_name)
-        self._original_device_id = target_id
-        self._is_using_backup = False
-        self._state = DeviceState.CONNECTED
-        self._retry_count = 0
-        self._logger.info(
-            f"Original input device restored: '{self._active_device_name}' (ID {self._active_device_id}). State: CONNECTED"
-        )
+        return None

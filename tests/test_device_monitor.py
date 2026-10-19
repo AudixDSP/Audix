@@ -1,4 +1,4 @@
-"""Unit tests for InputDeviceMonitor failover state machine and lifecycle."""
+"""Unit tests for InputDeviceMonitor reconnection state machine and lifecycle."""
 import time
 import unittest
 from unittest.mock import MagicMock, patch
@@ -50,112 +50,17 @@ class TestInputDeviceMonitor(unittest.TestCase):
         self.assertEqual(monitor.original_device_id, 1)
         self.assertEqual(monitor.original_device_name, "Primary Mic")
 
-    @patch("core.device_monitor.sd.default")
     @patch("core.device_monitor.sd.query_devices")
-    def test_failover_to_default_backup_device(self, mock_query, mock_default):
+    def test_stream_failure_does_not_switch_to_other_devices(self, mock_query):
+        """When input stream fails, monitor must NOT switch to other clean or default devices."""
         mock_query.return_value = {"name": "Primary Mic"}
-        mock_default.device = [2, 0]
-
-        # Host API index 0
-        self.device_mgr.default_host_api_index.return_value = 0
-        self.device_mgr.list_host_apis.return_value = [
-            {"index": 0, "name": "WASAPI", "default_input_device": 2, "default_output_device": 0}
-        ]
-        # Clean inputs when primary fails: device 2 (default backup), device 3 (other backup)
-        self.device_mgr.get_clean_device_list.return_value = (
-            {2: "Default USB Mic", 3: "Internal Mic"},
-            {},
-        )
-
-        mock_backup_stream = MagicMock()
-        mock_backup_stream.active = True
-        mock_backup_stream.closed = False
-        self.device_mgr.create_input_stream.return_value = mock_backup_stream
-
-        monitor = InputDeviceMonitor(
-            self.device_mgr,
-            original_device_id=1,
-            stream_config=self.stream_config,
-            engine=self.engine,
-            poll_interval_ms=20,
-        )
-
-        # Trigger stream failure via finished callback
-        monitor.on_stream_finished()
-        monitor.start()
-
-        time.sleep(0.1)
-        monitor.stop()
-
-        self.assertTrue(monitor.is_using_backup_device)
-        self.assertEqual(monitor.active_device_id, 2)
-        self.assertEqual(monitor.active_device_name, "Default USB Mic")
-        self.assertEqual(monitor.state, DeviceState.CONNECTED)
-        self.engine.replace_input_stream.assert_called_with(mock_backup_stream)
-        mock_backup_stream.start.assert_called_once()
-
-    @patch("core.device_monitor.sd.default")
-    @patch("core.device_monitor.sd.query_devices")
-    def test_failover_to_first_clean_device_when_no_default(self, mock_query, mock_default):
-        mock_query.return_value = {"name": "Primary Mic"}
-        mock_default.device = [-1, -1]
-
-        self.device_mgr.default_host_api_index.return_value = None
-        self.device_mgr.list_host_apis.return_value = []
-        # Clean inputs: device 4, device 5 (primary device 1 is absent)
-        self.device_mgr.get_clean_device_list.return_value = (
-            {4: "Clean Mic 4", 5: "Clean Mic 5"},
-            {},
-        )
-
-        mock_backup_stream = MagicMock()
-        mock_backup_stream.active = True
-        mock_backup_stream.closed = False
-        self.device_mgr.create_input_stream.return_value = mock_backup_stream
-
-        monitor = InputDeviceMonitor(
-            self.device_mgr,
-            original_device_id=1,
-            stream_config=self.stream_config,
-            engine=self.engine,
-            poll_interval_ms=20,
-        )
-
-        monitor.on_stream_finished()
-        monitor.start()
-        time.sleep(0.1)
-        monitor.stop()
-
-        self.assertTrue(monitor.is_using_backup_device)
-        self.assertEqual(monitor.active_device_id, 4)
-        self.assertEqual(monitor.active_device_name, "Clean Mic 4")
-        self.assertEqual(monitor.state, DeviceState.CONNECTED)
-
-    @patch("core.device_monitor.sd.default")
-    @patch("core.device_monitor.sd.query_devices")
-    def test_failover_retries_next_candidate_if_first_fails(self, mock_query, mock_default):
-        mock_query.return_value = {"name": "Primary Mic"}
-        mock_default.device = [2, 0]
 
         self.device_mgr.default_host_api_index.return_value = 0
-        self.device_mgr.list_host_apis.return_value = [
-            {"index": 0, "name": "WASAPI", "default_input_device": 2, "default_output_device": 0}
-        ]
+        # Device 1 is absent, but other devices 2 and 3 are available
         self.device_mgr.get_clean_device_list.return_value = (
-            {2: "Broken Default Mic", 3: "Working Secondary Mic"},
+            {2: "Other Mic 2", 3: "Other Mic 3"},
             {},
         )
-
-        mock_working_stream = MagicMock()
-        mock_working_stream.active = True
-        mock_working_stream.closed = False
-
-        def create_side_effect(device_id, *args, **kwargs):
-            if device_id == 2:
-                raise RuntimeError("Device 2 busy")
-            return mock_working_stream
-
-        self.device_mgr.create_input_stream.side_effect = create_side_effect
 
         monitor = InputDeviceMonitor(
             self.device_mgr,
@@ -165,56 +70,48 @@ class TestInputDeviceMonitor(unittest.TestCase):
             poll_interval_ms=20,
         )
 
-        monitor.on_stream_finished()
-        monitor.start()
-        time.sleep(0.1)
-        monitor.stop()
-
-        self.assertTrue(monitor.is_using_backup_device)
-        self.assertEqual(monitor.active_device_id, 3)
-        self.assertEqual(monitor.active_device_name, "Working Secondary Mic")
-        self.assertEqual(monitor.state, DeviceState.CONNECTED)
-
-    @patch("core.device_monitor.sd.default")
-    @patch("core.device_monitor.sd.query_devices")
-    def test_restoration_to_original_device(self, mock_query, mock_default):
-        mock_query.return_value = {"name": "Primary Mic"}
-        mock_default.device = [2, 0]
-
-        self.device_mgr.default_host_api_index.return_value = 0
-        self.device_mgr.list_host_apis.return_value = [
-            {"index": 0, "name": "WASAPI", "default_input_device": 2, "default_output_device": 0}
-        ]
-
-        # Phase 1: Primary Mic (1) fails, only 2 and 3 available
-        self.device_mgr.get_clean_device_list.return_value = (
-            {2: "Default USB Mic", 3: "Internal Mic"},
-            {},
-        )
-        mock_backup_stream = MagicMock()
-        mock_backup_stream.active = True
-        mock_backup_stream.closed = False
-        self.device_mgr.create_input_stream.return_value = mock_backup_stream
-
-        monitor = InputDeviceMonitor(
-            self.device_mgr,
-            original_device_id=1,
-            stream_config=self.stream_config,
-            engine=self.engine,
-            poll_interval_ms=20,
-        )
-
-        # Failover to backup
         monitor.on_stream_finished()
         monitor.start()
         time.sleep(0.08)
+        monitor.stop()
 
-        self.assertTrue(monitor.is_using_backup_device)
-        self.assertEqual(monitor.active_device_id, 2)
+        # Must not switch to device 2 or 3
+        self.assertEqual(monitor.state, DeviceState.RECONNECTING)
+        self.assertEqual(monitor.active_device_id, 1)
+        self.assertFalse(monitor.is_using_backup_device)
+        self.device_mgr.create_input_stream.assert_not_called()
 
-        # Phase 2: Primary Mic (1) reappears!
+    @patch("core.device_monitor.sd.query_devices")
+    def test_stream_failure_reconnects_when_original_device_reappears(self, mock_query):
+        """When the original device reappears, the monitor reconnects and restores the stream."""
+        mock_query.return_value = {"name": "Primary Mic"}
+
+        self.device_mgr.default_host_api_index.return_value = 0
+
+        # Phase 1: Device 1 is missing
         self.device_mgr.get_clean_device_list.return_value = (
-            {1: "Primary Mic", 2: "Default USB Mic", 3: "Internal Mic"},
+            {2: "Other Mic"},
+            {},
+        )
+
+        monitor = InputDeviceMonitor(
+            self.device_mgr,
+            original_device_id=1,
+            stream_config=self.stream_config,
+            engine=self.engine,
+            poll_interval_ms=20,
+        )
+
+        monitor.on_stream_finished()
+        monitor.start()
+        time.sleep(0.06)
+
+        self.assertEqual(monitor.state, DeviceState.RECONNECTING)
+        self.device_mgr.create_input_stream.assert_not_called()
+
+        # Phase 2: Device 1 is reconnected!
+        self.device_mgr.get_clean_device_list.return_value = (
+            {1: "Primary Mic", 2: "Other Mic"},
             {},
         )
         mock_restored_stream = MagicMock()
@@ -222,24 +119,67 @@ class TestInputDeviceMonitor(unittest.TestCase):
         mock_restored_stream.closed = False
         self.device_mgr.create_input_stream.return_value = mock_restored_stream
 
-        time.sleep(0.1)
+        time.sleep(0.08)
         monitor.stop()
 
-        self.assertFalse(monitor.is_using_backup_device)
+        self.assertEqual(monitor.state, DeviceState.CONNECTED)
         self.assertEqual(monitor.active_device_id, 1)
         self.assertEqual(monitor.active_device_name, "Primary Mic")
-        self.assertEqual(monitor.state, DeviceState.CONNECTED)
+        self.assertFalse(monitor.is_using_backup_device)
+        self.device_mgr.create_input_stream.assert_called_once_with(
+            1,
+            self.stream_config,
+            self.engine.input_callback,
+            finished_callback=monitor.on_stream_finished,
+        )
+        mock_restored_stream.start.assert_called_once()
         self.engine.replace_input_stream.assert_called_with(mock_restored_stream)
 
-    @patch("core.device_monitor.sd.default")
     @patch("core.device_monitor.sd.query_devices")
-    def test_fail_state_when_retries_exhausted(self, mock_query, mock_default):
+    def test_reconnect_by_name_when_device_id_changes(self, mock_query):
+        """If USB reconnects with a different device ID, match and reconnect by device name."""
         mock_query.return_value = {"name": "Primary Mic"}
-        mock_default.device = [1, 0]
+
+        self.device_mgr.default_host_api_index.return_value = 0
+        # Reconnected with new ID 5
+        self.device_mgr.get_clean_device_list.return_value = (
+            {5: "Primary Mic", 2: "Other Mic"},
+            {},
+        )
+
+        mock_restored_stream = MagicMock()
+        mock_restored_stream.active = True
+        mock_restored_stream.closed = False
+        self.device_mgr.create_input_stream.return_value = mock_restored_stream
+
+        monitor = InputDeviceMonitor(
+            self.device_mgr,
+            original_device_id=1,
+            stream_config=self.stream_config,
+            engine=self.engine,
+            poll_interval_ms=20,
+        )
+
+        monitor.on_stream_finished()
+        monitor.start()
+        time.sleep(0.08)
+        monitor.stop()
+
+        self.assertEqual(monitor.state, DeviceState.CONNECTED)
+        self.assertEqual(monitor.active_device_id, 5)
+        self.assertEqual(monitor.active_device_name, "Primary Mic")
+        self.assertFalse(monitor.is_using_backup_device)
+        self.device_mgr.create_input_stream.assert_called_once()
+        self.assertEqual(self.device_mgr.create_input_stream.call_args[0][0], 5)
+
+    @patch("core.device_monitor.sd.query_devices")
+    def test_fail_state_when_retries_exhausted(self, mock_query):
+        """When retries are exhausted without original device recovery, enter FAILED state."""
+        mock_query.return_value = {"name": "Primary Mic"}
 
         self.device_mgr.default_host_api_index.return_value = None
         self.device_mgr.list_host_apis.return_value = []
-        # No clean inputs available at all
+        # No matching device available
         self.device_mgr.get_clean_device_list.return_value = ({}, {})
 
         monitor = InputDeviceMonitor(
