@@ -624,5 +624,127 @@ class TestMultiBusVST3Manager(unittest.TestCase):
         self.assertEqual(len(self.mgr_1._attached_filters), 0)
 
 
+class TestVST3ManagerConfigSync(unittest.TestCase):
+    """Verify live synchronization between ConfigManager and VST3Manager."""
+
+    def setUp(self) -> None:
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        cfg_path = Path(self.tmp_dir.name) / "config.json"
+        self.config = ConfigManager.load(path=cfg_path)
+        self.manager = VST3Manager(self.config, bus_id="bus_1")
+        self.filter = self.manager.create_filter(channel=0, frame_samples=480, sample_rate=48000)
+
+    def tearDown(self) -> None:
+        self.manager.close()
+        if hasattr(self, "config") and self.config:
+            self.config.close()
+        if hasattr(self, "tmp_dir"):
+            self.tmp_dir.cleanup()
+
+    def test_config_set_master_enabled_syncs_manager_and_filter(self) -> None:
+        # 1. config.set("buses.bus_1.dsp.vst3.enabled", True) -> manager.master_enabled is True
+        # and an attached filter created via create_filter() has enabled is True; setting False reverses it.
+        self.config.set("buses.bus_1.dsp.vst3.enabled", True)
+        self.assertTrue(self.manager.master_enabled)
+        self.assertTrue(self.filter.enabled)
+
+        self.config.set("buses.bus_1.dsp.vst3.enabled", False)
+        self.assertFalse(self.manager.master_enabled)
+        self.assertFalse(self.filter.enabled)
+
+    def test_apply_preset_updates_master_flags_and_filter(self) -> None:
+        # 2. config.apply_preset(<preset with vst3.enabled=False, dry_wet=0.5>)
+        # updates master_enabled / master_dry_wet and the attached filter.
+        self.manager.set_master_enabled(True)
+        self.manager.set_master_dry_wet(1.0)
+        self.assertTrue(self.manager.master_enabled)
+        self.assertTrue(self.filter.enabled)
+        self.assertAlmostEqual(self.manager.master_dry_wet, 1.0)
+        self.assertAlmostEqual(self.filter.dry_wet, 1.0)
+
+        preset_payload = {
+            "name": "CustomVST3Preset",
+            "dsp": {
+                "vst3": {
+                    "enabled": False,
+                    "dry_wet": 0.5,
+                    "plugins": [],
+                }
+            },
+        }
+        self.config.preset_manager.save_preset("CustomVST3Preset", preset_payload)
+        self.config.apply_preset("CustomVST3Preset", bus_id="bus_1")
+
+        self.assertFalse(self.manager.master_enabled)
+        self.assertAlmostEqual(self.manager.master_dry_wet, 0.5)
+        self.assertFalse(self.filter.enabled)
+        self.assertAlmostEqual(self.filter.dry_wet, 0.5)
+
+    def test_factory_reset_clears_rack_and_restores_defaults(self) -> None:
+        # 3. Emit "" via config.factory_reset() -> rack is empty (manager.items == [])
+        # and master flags equal defaults.
+        fake_plugin = MagicMock()
+        fake_plugin.release = MagicMock()
+        fake_item = VST3Item(
+            item_id="mock-1",
+            path="mock_plugin.vst3",
+            name="MockPlugin",
+            enabled=True,
+            dry_wet=0.7,
+            plugin=fake_plugin,
+        )
+        with self.manager._lock:
+            self.manager._items.append(fake_item)
+            self.manager._master_enabled = True
+            self.manager._master_dry_wet = 0.7
+            self.manager._sync_filters_locked()
+
+        self.assertEqual(len(self.manager.items), 1)
+        self.assertTrue(self.manager.master_enabled)
+        self.assertEqual(len(self.filter.plugins), 1)
+
+        self.config.factory_reset()
+
+        self.assertEqual(self.manager.items, [])
+        self.assertFalse(self.manager.master_enabled)
+        self.assertAlmostEqual(self.manager.master_dry_wet, 1.0)
+        self.assertEqual(len(self.filter.plugins), 0)
+        self.assertFalse(self.filter.enabled)
+        self.assertAlmostEqual(self.filter.dry_wet, 1.0)
+        fake_plugin.release.assert_called_once()
+
+    def test_set_master_enabled_writes_config_without_recursion(self) -> None:
+        # 4. manager.set_master_enabled(True) still writes config and does not recurse infinitely
+        # (listener sees equal value).
+        self.manager.set_master_enabled(True)
+        self.assertTrue(self.config.get("buses", "bus_1", "dsp", "vst3", "enabled"))
+        self.assertTrue(self.manager.master_enabled)
+        self.assertTrue(self.filter.enabled)
+
+        self.manager.set_master_enabled(False)
+        self.assertFalse(self.config.get("buses", "bus_1", "dsp", "vst3", "enabled"))
+        self.assertFalse(self.manager.master_enabled)
+        self.assertFalse(self.filter.enabled)
+
+    def test_bus_2_manager_ignores_bus_1_enabled_changes(self) -> None:
+        # 5. A manager of bus_2 ignores buses.bus_1.dsp.vst3.enabled.
+        if "bus_2" not in self.config.get_buses():
+            self.config.add_bus("Bus 2")
+        mgr_2 = VST3Manager(self.config, bus_id="bus_2")
+        flt_2 = mgr_2.create_filter(channel=0, frame_samples=480, sample_rate=48000)
+        try:
+            self.assertFalse(mgr_2.master_enabled)
+            self.assertFalse(flt_2.enabled)
+
+            self.config.set("buses.bus_1.dsp.vst3.enabled", True)
+
+            self.assertTrue(self.manager.master_enabled)
+            self.assertTrue(self.filter.enabled)
+            self.assertFalse(mgr_2.master_enabled)
+            self.assertFalse(flt_2.enabled)
+        finally:
+            mgr_2.close()
+
+
 if __name__ == "__main__":
     unittest.main()

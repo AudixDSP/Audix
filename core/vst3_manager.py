@@ -337,6 +337,12 @@ class VST3Manager:
                             p_params = p_entry.get("parameters") if isinstance(p_entry.get("parameters"), dict) else None
                             self._load_queue.put((str(p_path), None, p_enabled, p_dw, False, p_params))
 
+        if config:
+            try:
+                config.subscribe(self._on_config_changed)
+            except Exception:
+                pass
+
     @property
     def bus_id(self) -> str:
         """Return the ID of the audio bus owning this VST3 rack."""
@@ -521,8 +527,153 @@ class VST3Manager:
         self._save_rack_config()
         self._notify_changes()
 
+    def _replace_rack(self, plugins: list[dict[str, Any]] | None) -> None:
+        self.close_plugin_editor()
+        while True:
+            try:
+                self._load_queue.get_nowait()
+                self._load_queue.task_done()
+            except queue.Empty:
+                break
+        with self._lock:
+            for it in self._items:
+                if it.plugin is not None and hasattr(it.plugin, "release"):
+                    try:
+                        it.plugin.release()
+                    except Exception:
+                        pass
+            self._items.clear()
+            self._sync_filters_locked()
+
+        if isinstance(plugins, list):
+            for p_entry in plugins:
+                if isinstance(p_entry, dict) and "path" in p_entry:
+                    p_path = p_entry["path"]
+                    p_enabled = bool(p_entry.get("enabled", True))
+                    p_dw = float(p_entry.get("dry_wet", 1.0))
+                    p_params = (
+                        p_entry.get("parameters")
+                        if isinstance(p_entry.get("parameters"), dict)
+                        else None
+                    )
+                    self._load_queue.put((str(p_path), None, p_enabled, p_dw, False, p_params))
+
+        self._notify_changes()
+
+    def _on_config_changed(self, path: str, value: Any) -> None:
+        p = f"buses.{self._bus_id}.dsp"
+
+        if path == p + ".vst3.plugins":
+            return
+
+        if path == p + ".vst3.enabled":
+            new_val = bool(value)
+            changed = False
+            with self._lock:
+                if new_val != self._master_enabled:
+                    self._master_enabled = new_val
+                    self._sync_filters_locked()
+                    changed = True
+            if changed:
+                self._notify_changes()
+            return
+
+        if path == p + ".vst3.dry_wet":
+            try:
+                clamped = float(max(0.0, min(1.0, float(value))))
+            except (TypeError, ValueError):
+                return
+            changed = False
+            with self._lock:
+                if clamped != self._master_dry_wet:
+                    self._master_dry_wet = clamped
+                    self._sync_filters_locked()
+                    changed = True
+            if changed:
+                self._notify_changes()
+            return
+
+        vst3_dict = None
+        if path == p + ".vst3":
+            if isinstance(value, dict):
+                vst3_dict = value
+        elif path == p:
+            if isinstance(value, dict):
+                vst3_dict = value.get("vst3")
+        elif path == "":
+            if isinstance(value, dict):
+                try:
+                    buses = value.get("buses")
+                    if isinstance(buses, dict) and self._bus_id in buses:
+                        vst3_dict = buses[self._bus_id]["dsp"]["vst3"]
+                except (KeyError, TypeError):
+                    vst3_dict = None
+
+        if not isinstance(vst3_dict, dict):
+            return
+
+        master_changed = False
+        with self._lock:
+            if "enabled" in vst3_dict:
+                new_enabled = bool(vst3_dict["enabled"])
+                if new_enabled != self._master_enabled:
+                    self._master_enabled = new_enabled
+                    master_changed = True
+
+            if "dry_wet" in vst3_dict:
+                try:
+                    new_dw = float(max(0.0, min(1.0, float(vst3_dict["dry_wet"]))))
+                    if new_dw != self._master_dry_wet:
+                        self._master_dry_wet = new_dw
+                        master_changed = True
+                except (TypeError, ValueError):
+                    pass
+
+            if master_changed:
+                self._sync_filters_locked()
+
+        plugins = vst3_dict.get("plugins")
+        if isinstance(plugins, list):
+            target_sig = [
+                (str(item.get("path", "")), bool(item.get("enabled", True)), float(item.get("dry_wet", 1.0)))
+                for item in plugins
+                if isinstance(item, dict) and "path" in item
+            ]
+            with self._lock:
+                current_sig = [
+                    (str(it.path), bool(it.enabled), float(it.dry_wet))
+                    for it in self._items
+                ]
+            with self._load_queue.mutex:
+                for task in self._load_queue.queue:
+                    if len(task) >= 4:
+                        current_sig.append((str(task[0]), bool(task[2]), float(task[3])))
+                    elif len(task) >= 1:
+                        current_sig.append((str(task[0]), True, 1.0))
+
+            differ = False
+            if len(target_sig) != len(current_sig):
+                differ = True
+            else:
+                for (tp, te, tdw), (cp, ce, cdw) in zip(target_sig, current_sig):
+                    if tp != cp or te != ce or abs(tdw - cdw) > 1e-4:
+                        differ = True
+                        break
+
+            if differ:
+                self._replace_rack(plugins)
+            elif master_changed:
+                self._notify_changes()
+        elif master_changed:
+            self._notify_changes()
+
     def close(self) -> None:
         """Close any open plugin editor and release all loaded plugins in this rack."""
+        if self._config:
+            try:
+                self._config.unsubscribe(self._on_config_changed)
+            except Exception:
+                pass
         self.close_plugin_editor()
         with self._lock:
             for it in self._items:
