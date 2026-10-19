@@ -21,6 +21,7 @@ class VST3HostCard(BaseFilterCard):
     def __init__(
         self,
         bridge: ConfigBridge,
+        dsp_prefix: str,
         parent: QWidget | None = None,
         vst3_manager: VST3Manager | None = None,
         on_open_vst3: Callable[[], None] | None = None,
@@ -32,11 +33,12 @@ class VST3HostCard(BaseFilterCard):
         super().__init__(
             bridge,
             "VST3 Effects Rack",
-            "dsp.vst3",
+            "vst3",
+            dsp_prefix=dsp_prefix,
             description="Custom plugin effects",
             parent=parent,
             initially_expanded=initially_expanded,
-            enable_config_key="dsp.vst3.enabled",
+            enable_config_key="vst3.enabled",
         )
 
         # ── Status and Summary Row in Card Body ───────────────────────
@@ -119,7 +121,7 @@ class VST3HostCard(BaseFilterCard):
         self._refresh_status()
 
     def _on_dry_wet_changed(self, value: float) -> None:
-        self._bridge.set("dsp.vst3.dry_wet", value)
+        self._set("vst3.dry_wet", value)
         if self._vst3_manager:
             self._vst3_manager.set_master_dry_wet(value)
 
@@ -128,7 +130,7 @@ class VST3HostCard(BaseFilterCard):
 
     def _refresh_status(self) -> None:
         """Update the visual status badge, plugin count, and icon."""
-        master_enabled = bool(self._bridge.get("dsp", "vst3", "enabled"))
+        master_enabled = bool(self._get("vst3.enabled", default=False))
         if self._vst3_manager:
             master_enabled = self._vst3_manager.master_enabled
             items = self._vst3_manager.items
@@ -139,7 +141,7 @@ class VST3HostCard(BaseFilterCard):
             active = 0
 
         self._toggle.set_checked_no_signal(master_enabled)
-        initial_dw = float(self._bridge.get("dsp", "vst3", "dry_wet"))
+        initial_dw = float(self._get("vst3.dry_wet", default=1.0) or 1.0)
         self._dry_wet_slider.set_value(initial_dw)
 
         muted_col = get_theme_color("text_muted")
@@ -176,8 +178,11 @@ class VST3HostCard(BaseFilterCard):
         elif hasattr(win, "_stack") and hasattr(win._stack, "slide_to_index"):
             win._stack.slide_to_index(1)
 
+    def _refresh_extra(self) -> None:
+        self._refresh_status()
+
     def _on_config_changed(self, path: str, value: Any) -> None:
         super()._on_config_changed(path, value)
-        if path in ("dsp.vst3.enabled", "dsp.vst3.dry_wet", "dsp.vst3", ""):
+        if path in (self._path("vst3.enabled"), self._path("vst3.dry_wet"), self._path("vst3")):
             self._refresh_status()
 

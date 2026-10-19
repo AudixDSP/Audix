@@ -32,17 +32,19 @@ class WebRTCNSCard(BaseFilterCard):
     def __init__(
         self,
         bridge: ConfigBridge,
+        dsp_prefix: str,
         parent: QWidget | None = None,
         initially_expanded: bool = False,
     ) -> None:
         super().__init__(
             bridge,
             "WebRTC Noise Suppression",
-            "dsp.webrtc_ns",
+            "webrtc_ns",
+            dsp_prefix=dsp_prefix,
             description="Multi-band spectral suppression",
             parent=parent,
             initially_expanded=initially_expanded,
-            enable_config_key="dsp.webrtc_ns.enabled",
+            enable_config_key="webrtc_ns.enabled",
         )
 
         self._updating_controls = False
@@ -104,26 +106,17 @@ class WebRTCNSCard(BaseFilterCard):
             return
         data = self._level_combo.currentData()
         if data is not None:
-            self._bridge.set("dsp.webrtc_ns.level", str(data))
+            self._set("webrtc_ns.level", str(data))
 
     def _on_aec_toggle(self, enabled: bool) -> None:
-        self._bridge.set("dsp.webrtc_ns.analyze_linear_aec", enabled)
+        self._set("webrtc_ns.analyze_linear_aec", enabled)
 
     def _on_config_changed(self, path: str, value: Any) -> None:
         super()._on_config_changed(path, value)
-        if path == "dsp.webrtc_ns.level":
+        if path == self._path("webrtc_ns.level"):
             self._set_combo_level(str(value))
-        elif path == "dsp.webrtc_ns.analyze_linear_aec":
+        elif path == self._path("webrtc_ns.analyze_linear_aec"):
             self._aec_toggle.set_checked_no_signal(bool(value))
-        elif path == "":
-            try:
-                cfg = value.get("dsp", {}).get("webrtc_ns", {})
-                if "level" in cfg:
-                    self._set_combo_level(str(cfg["level"]))
-                if "analyze_linear_aec" in cfg:
-                    self._aec_toggle.set_checked_no_signal(bool(cfg["analyze_linear_aec"]))
-            except (AttributeError, TypeError):
-                pass
 
     def _set_combo_level(self, level: str) -> None:
         self._updating_controls = True
@@ -134,9 +127,12 @@ class WebRTCNSCard(BaseFilterCard):
         finally:
             self._updating_controls = False
 
+    def _refresh_extra(self) -> None:
+        lvl = self._get("webrtc_ns.level")
+        self._set_combo_level(str(lvl) if lvl else "high")
+        aec_linear = self._get("webrtc_ns.analyze_linear_aec")
+        self._aec_toggle.set_checked_no_signal(bool(aec_linear) if aec_linear is not None else False)
+
     def load_initial_state(self) -> None:
         super().load_initial_state()
-        lvl = self._bridge.get("dsp", "webrtc_ns", "level")
-        self._set_combo_level(str(lvl) if lvl else "high")
-        aec_linear = self._bridge.get("dsp", "webrtc_ns", "analyze_linear_aec")
-        self._aec_toggle.set_checked_no_signal(bool(aec_linear) if aec_linear is not None else False)
+        self._refresh_extra()

@@ -16,17 +16,19 @@ class WebRTCAGCCard(BaseFilterCard):
     def __init__(
         self,
         bridge: ConfigBridge,
+        dsp_prefix: str,
         parent: QWidget | None = None,
         initially_expanded: bool = False,
     ) -> None:
         super().__init__(
             bridge,
             "WebRTC Auto Gain Control (AGC2)",
-            "dsp.webrtc_agc",
+            "webrtc_agc",
+            dsp_prefix=dsp_prefix,
             description="Digital speech level normalization",
             parent=parent,
             initially_expanded=initially_expanded,
-            enable_config_key="dsp.webrtc_agc.enabled",
+            enable_config_key="webrtc_agc.enabled",
         )
 
         binding = get_webrtc_binding()
@@ -66,21 +68,17 @@ class WebRTCAGCCard(BaseFilterCard):
         self.load_initial_state()
 
     def _on_adaptive_toggle(self, enabled: bool) -> None:
-        self._bridge.set("dsp.webrtc_agc.adaptive_digital", enabled)
+        self._set("webrtc_agc.adaptive_digital", enabled)
 
     def _on_config_changed(self, path: str, value: Any) -> None:
         super()._on_config_changed(path, value)
-        if path == "dsp.webrtc_agc.adaptive_digital":
+        if path == self._path("webrtc_agc.adaptive_digital"):
             self._adaptive_toggle.set_checked_no_signal(bool(value))
-        elif path == "":
-            try:
-                cfg = value.get("dsp", {}).get("webrtc_agc", {})
-                if "adaptive_digital" in cfg:
-                    self._adaptive_toggle.set_checked_no_signal(bool(cfg["adaptive_digital"]))
-            except (AttributeError, TypeError):
-                pass
+
+    def _refresh_extra(self) -> None:
+        val = self._get("webrtc_agc.adaptive_digital")
+        self._adaptive_toggle.set_checked_no_signal(bool(val) if val is not None else True)
 
     def load_initial_state(self) -> None:
         super().load_initial_state()
-        val = self._bridge.get("dsp", "webrtc_agc", "adaptive_digital")
-        self._adaptive_toggle.set_checked_no_signal(bool(val) if val is not None else True)
+        self._refresh_extra()

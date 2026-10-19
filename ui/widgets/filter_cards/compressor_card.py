@@ -10,11 +10,12 @@ from ui.widgets.base_filter_card import BaseFilterCard
 class CompressorCard(BaseFilterCard):
     """Dynamic range compressor with soft-knee and makeup gain."""
 
-    def __init__(self, bridge: ConfigBridge, parent: QWidget | None = None) -> None:
+    def __init__(self, bridge: ConfigBridge, dsp_prefix: str, parent: QWidget | None = None) -> None:
         super().__init__(
             bridge,
             "Compressor",
-            "dsp.compressor",
+            "compressor",
+            dsp_prefix=dsp_prefix,
             description="Even out vocal dynamics",
             parent=parent,
         )

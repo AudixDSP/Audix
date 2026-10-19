@@ -69,7 +69,6 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
         parent: QWidget | None = None,
         vst3_manager=None,
         on_open_vst3=None,
-        dsp_prefix: str = "dsp",
     ) -> None:
         super().__init__(parent)
         self.setObjectName("DSPCore")
@@ -81,7 +80,7 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
 
         self._bridge = bridge
         self._bus_id = bridge.get_active_bus()
-        self._dsp_prefix = f"buses.{self._bus_id}.dsp" if dsp_prefix == "dsp" else dsp_prefix
+        self._dsp_prefix = f"buses.{self._bus_id}.dsp"
         self._vst3_manager = vst3_manager
         self._on_open_vst3 = on_open_vst3
 
@@ -196,9 +195,14 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
         if not cls:
             return None
         if cls is VST3HostCard:
-            card = cls(self._bridge, vst3_manager=self._vst3_manager, on_open_vst3=self._on_open_vst3)
+            card = cls(
+                self._bridge,
+                dsp_prefix=self._dsp_prefix,
+                vst3_manager=self._vst3_manager,
+                on_open_vst3=self._on_open_vst3,
+            )
         else:
-            card = cls(self._bridge)
+            card = cls(self._bridge, dsp_prefix=self._dsp_prefix)
 
         if self._theme_mode is not None and hasattr(card, "update_theme"):
             card.update_theme(self._theme_mode)
@@ -241,7 +245,7 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
         if path == "active_bus":
             if str(value) != self._bus_id:
                 self.switch_bus(str(value))
-        elif path == "" or path == chain_key:
+        elif path == "" or path == chain_key or path == self._dsp_prefix:
             self._sync_chain_layout()
 
     def _sync_chain_layout(self) -> None:

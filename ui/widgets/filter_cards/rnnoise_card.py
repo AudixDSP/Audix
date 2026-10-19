@@ -20,17 +20,19 @@ class RNNoiseCard(BaseFilterCard):
     def __init__(
         self,
         bridge: ConfigBridge,
+        dsp_prefix: str,
         parent: QWidget | None = None,
         initially_expanded: bool = False,
     ) -> None:
         super().__init__(
             bridge,
             "RNNoise — AI Denoiser",
-            "dsp",
+            "",
+            dsp_prefix=dsp_prefix,
             description="AI noise suppression",
             parent=parent,
             initially_expanded=initially_expanded,
-            enable_config_key="dsp.rnnoise_enabled",
+            enable_config_key="rnnoise_enabled",
         )
 
         # ── VAD Voice Gate Sub-Controls inside body ──
@@ -45,7 +47,7 @@ class RNNoiseCard(BaseFilterCard):
         vad_row.addWidget(self._vad_toggle)
         self._body_layout.addLayout(vad_row)
 
-        initial_thresh = float(self._bridge.get("dsp", "vad_threshold"))
+        initial_thresh = float(self._get("vad_threshold", default=0.5) or 0.5)
         self._vad_threshold = ParamSlider(
             "VAD Threshold",
             0.0,
@@ -69,28 +71,24 @@ class RNNoiseCard(BaseFilterCard):
         self._load_rnnoise_initial()
 
     def _on_vad_toggle(self, enabled: bool) -> None:
-        self._bridge.set("dsp.vad_gate_enabled", enabled)
+        self._set("vad_gate_enabled", enabled)
 
     def _on_vad_threshold(self, value: float) -> None:
-        self._bridge.set("dsp.vad_threshold", value)
+        self._set("vad_threshold", value)
 
     def _on_config_changed(self, path: str, value: Any) -> None:
         super()._on_config_changed(path, value)
-        if path == "dsp.vad_gate_enabled":
+        if path == self._path("vad_gate_enabled"):
             self._vad_toggle.set_checked_no_signal(bool(value))
-        elif path == "dsp.vad_threshold":
+        elif path == self._path("vad_threshold"):
             self._vad_threshold.set_value(float(value))
-        elif path == "":
-            try:
-                dsp_sec = value.get("dsp", {})
-                if "vad_gate_enabled" in dsp_sec:
-                    self._vad_toggle.set_checked_no_signal(bool(dsp_sec["vad_gate_enabled"]))
-            except (AttributeError, TypeError):
-                pass
+
+    def _refresh_extra(self) -> None:
+        vad_enabled = bool(self._get("vad_gate_enabled", default=False))
+        self._vad_toggle.set_checked_no_signal(vad_enabled)
+        vad_thresh = float(self._get("vad_threshold", default=0.5) or 0.5)
+        self._vad_threshold.set_value(vad_thresh)
 
     def _load_rnnoise_initial(self) -> None:
         self.load_initial_state()
-        vad_enabled = bool(self._bridge.get("dsp", "vad_gate_enabled"))
-        self._vad_toggle.set_checked_no_signal(vad_enabled)
-        vad_thresh = float(self._bridge.get("dsp", "vad_threshold"))
-        self._vad_threshold.set_value(vad_thresh)
+        self._refresh_extra()

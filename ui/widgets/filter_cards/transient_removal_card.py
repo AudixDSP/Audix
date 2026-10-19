@@ -10,11 +10,12 @@ from ui.widgets.base_filter_card import BaseFilterCard
 class TransientRemovalCard(BaseFilterCard):
     """Peak-to-RMS transient suppressor for mechanical impacts and clicks."""
 
-    def __init__(self, bridge: ConfigBridge, parent: QWidget | None = None) -> None:
+    def __init__(self, bridge: ConfigBridge, dsp_prefix: str, parent: QWidget | None = None) -> None:
         super().__init__(
             bridge,
             "Transient Removal",
-            "dsp.transient_removal",
+            "transient_removal",
+            dsp_prefix=dsp_prefix,
             description="Suppress clicks & key clatter",
             parent=parent,
         )

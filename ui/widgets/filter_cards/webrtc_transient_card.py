@@ -14,17 +14,19 @@ class WebRTCTransientCard(BaseFilterCard):
     def __init__(
         self,
         bridge: ConfigBridge,
+        dsp_prefix: str,
         parent: QWidget | None = None,
         initially_expanded: bool = False,
     ) -> None:
         super().__init__(
             bridge,
             "WebRTC Transient Suppressor",
-            "dsp.webrtc_transient",
+            "webrtc_transient",
+            dsp_prefix=dsp_prefix,
             description="Fast keyclick and pop suppression",
             parent=parent,
             initially_expanded=initially_expanded,
-            enable_config_key="dsp.webrtc_transient.enabled",
+            enable_config_key="webrtc_transient.enabled",
         )
 
         binding = get_webrtc_binding()

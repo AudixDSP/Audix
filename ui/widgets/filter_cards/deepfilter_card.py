@@ -43,17 +43,19 @@ class DeepFilterCard(BaseFilterCard):
     def __init__(
         self,
         bridge: ConfigBridge,
+        dsp_prefix: str,
         parent: QWidget | None = None,
         initially_expanded: bool = False,
     ) -> None:
         super().__init__(
             bridge,
             "DeepFilterNet — AI Denoiser",
-            "dsp.deepfilter",
+            "deepfilter",
+            dsp_prefix=dsp_prefix,
             description="Neural noise suppression (DeepFilterNet3)",
             parent=parent,
             initially_expanded=initially_expanded,
-            enable_config_key="dsp.deepfilter_enabled",
+            enable_config_key="deepfilter_enabled",
         )
 
         self._updating_controls = False
@@ -152,23 +154,19 @@ class DeepFilterCard(BaseFilterCard):
             return
         name = self._model_combo.itemData(index) or ""
         if name:
-            self._bridge.set("dsp.deepfilter.model_name", name)
+            self._set("deepfilter.model_name", name)
 
     # ── Config change reflection ──────────────────────────────────────────────
 
     def _on_config_changed(self, path: str, value: Any) -> None:
         super()._on_config_changed(path, value)
 
-        if path == "dsp.deepfilter.model_name":
+        if path == self._path("deepfilter.model_name"):
             self._sync_combo_to_model(str(value or ""))
-        elif path == "":
-            try:
-                dsp_sec = value.get("dsp", {})
-                df_sec = dsp_sec.get("deepfilter", {})
-                if "model_name" in df_sec:
-                    self._sync_combo_to_model(str(df_sec["model_name"] or ""))
-            except (AttributeError, TypeError):
-                pass
+
+    def _refresh_extra(self) -> None:
+        model_name = str(self._get("deepfilter.model_name") or "DeepFilterNet3-LL")
+        self._sync_combo_to_model(model_name)
 
     def _sync_combo_to_model(self, model_name: str) -> None:
         """Update combo selection to match an externally-changed model name."""
@@ -185,5 +183,4 @@ class DeepFilterCard(BaseFilterCard):
 
     def _load_deepfilter_initial_state(self) -> None:
         self.load_initial_state()
-        model_name = str(self._bridge.get("dsp", "deepfilter", "model_name") or "DeepFilterNet3-LL")
-        self._populate_models(current_name=model_name)
+        self._refresh_extra()

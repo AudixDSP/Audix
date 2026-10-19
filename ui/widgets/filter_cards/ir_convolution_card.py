@@ -37,17 +37,19 @@ class IRConvolutionCard(BaseFilterCard):
     def __init__(
         self,
         bridge: ConfigBridge,
+        dsp_prefix: str,
         parent: QWidget | None = None,
         initially_expanded: bool = False,
     ) -> None:
         super().__init__(
             bridge,
             "IR Convolution",
-            "dsp.ir_convolution",
+            "ir_convolution",
+            dsp_prefix=dsp_prefix,
             description="Impulse response acoustic simulation",
             parent=parent,
             initially_expanded=initially_expanded,
-            enable_config_key="dsp.ir_convolution.enabled",
+            enable_config_key="ir_convolution.enabled",
         )
 
         self._updating_controls = False
@@ -86,7 +88,7 @@ class IRConvolutionCard(BaseFilterCard):
 
         # ── Mix Slider (Dry / Wet 0% - 100%) ───────────────────────────
         # Dynamically fetch backend/core configured default via bridge
-        current_mix = float(self._bridge.get("dsp", "ir_convolution", "mix"))
+        current_mix = float(self._get("ir_convolution.mix", default=0.5) or 0.5)
         self._mix_slider = self._add_slider(
             "Mix",
             "mix",
@@ -118,7 +120,7 @@ class IRConvolutionCard(BaseFilterCard):
 
     def _on_profiles_dir_changed(self, _path: str) -> None:
         """Dynamically repopulate profiles whenever files in IR profile directories change."""
-        current_file = str(self._bridge.get("dsp", "ir_convolution", "ir_file") or "")
+        current_file = str(self._get("ir_convolution.ir_file") or "")
         self._populate_profiles(current_file=current_file)
 
 
@@ -192,29 +194,25 @@ class IRConvolutionCard(BaseFilterCard):
         if self._updating_controls or index < 0:
             return
         file_val = self._profile_combo.itemData(index) or ""
-        self._bridge.set("dsp.ir_convolution.ir_file", file_val)
+        self._set("ir_convolution.ir_file", file_val)
 
     def _on_manage_irc_clicked(self) -> None:
         from ui.widgets.ir_dialog import IRManagerDialog
 
         dialog = IRManagerDialog(self._bridge, self.window())
         dialog.exec()
-        current_file = str(self._bridge.get("dsp", "ir_convolution", "ir_file") or "")
+        current_file = str(self._get("ir_convolution.ir_file") or "")
         self._populate_profiles(current_file=current_file)
 
     def _on_config_changed(self, path: str, value: Any) -> None:
         super()._on_config_changed(path, value)
 
-        if path == "dsp.ir_convolution.ir_file":
+        if path == self._path("ir_convolution.ir_file"):
             self._sync_combo_to_file(str(value or ""))
-        elif path == "":
-            try:
-                dsp_sec = value.get("dsp", {})
-                ir_sec = dsp_sec.get("ir_convolution", {})
-                if "ir_file" in ir_sec:
-                    self._sync_combo_to_file(str(ir_sec["ir_file"] or ""))
-            except (AttributeError, TypeError):
-                pass
+
+    def _refresh_extra(self) -> None:
+        ir_file = str(self._get("ir_convolution.ir_file") or "")
+        self._sync_combo_to_file(ir_file)
 
     def _sync_combo_to_file(self, file_path: str) -> None:
         if self._updating_controls:
@@ -238,8 +236,7 @@ class IRConvolutionCard(BaseFilterCard):
 
     def _load_ir_initial_state(self) -> None:
         self.load_initial_state()
-        ir_file = str(self._bridge.get("dsp", "ir_convolution", "ir_file") or "")
-        self._populate_profiles(current_file=ir_file)
+        self._refresh_extra()
 
     def update_theme(self, theme_mode: str | None = None) -> None:
         """Update icons and styling on theme change."""

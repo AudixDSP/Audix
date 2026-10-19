@@ -10,11 +10,12 @@ from ui.widgets.base_filter_card import BaseFilterCard
 class LimiterCard(BaseFilterCard):
     """Peak limiter to prevent clipping at the output stage."""
 
-    def __init__(self, bridge: ConfigBridge, parent: QWidget | None = None) -> None:
+    def __init__(self, bridge: ConfigBridge, dsp_prefix: str, parent: QWidget | None = None) -> None:
         super().__init__(
             bridge,
             "Soft Limiter",
-            "dsp.limiter",
+            "limiter",
+            dsp_prefix=dsp_prefix,
             description="Prevent audio clipping",
             parent=parent,
         )

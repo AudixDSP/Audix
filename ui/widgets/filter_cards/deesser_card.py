@@ -12,11 +12,12 @@ class DeEsserCard(BaseFilterCard):
 
     _MIN_GAP_HZ = 500.0
 
-    def __init__(self, bridge: ConfigBridge, parent: QWidget | None = None) -> None:
+    def __init__(self, bridge: ConfigBridge, dsp_prefix: str, parent: QWidget | None = None) -> None:
         super().__init__(
             bridge,
             "De-Esser",
-            "dsp.deesser",
+            "deesser",
+            dsp_prefix=dsp_prefix,
             description="Tame harsh sibilance",
             parent=parent,
         )
@@ -38,11 +39,11 @@ class DeEsserCard(BaseFilterCard):
         if low_val > high_val - self._MIN_GAP_HZ:
             new_high = min(self._high_slider._max, low_val + self._MIN_GAP_HZ)
             self._high_slider.set_value(new_high)
-            self._bridge.set("dsp.deesser.high_hz", new_high)
+            self._set("deesser.high_hz", new_high)
 
     def _on_high_freq_changed(self, high_val: float) -> None:
         low_val = self._low_slider.value()
         if high_val < low_val + self._MIN_GAP_HZ:
             new_low = max(self._low_slider._min, high_val - self._MIN_GAP_HZ)
             self._low_slider.set_value(new_low)
-            self._bridge.set("dsp.deesser.low_hz", new_low)
+            self._set("deesser.low_hz", new_low)

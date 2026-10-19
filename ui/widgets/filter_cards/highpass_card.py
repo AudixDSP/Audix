@@ -10,11 +10,12 @@ from ui.widgets.base_filter_card import BaseFilterCard
 class HighPassCard(BaseFilterCard):
     """RBJ biquad high-pass filter — removes sub-audible rumble and DC offset."""
 
-    def __init__(self, bridge: ConfigBridge, parent: QWidget | None = None) -> None:
+    def __init__(self, bridge: ConfigBridge, dsp_prefix: str, parent: QWidget | None = None) -> None:
         super().__init__(
             bridge,
             "High-Pass Filter",
-            "dsp.highpass",
+            "highpass",
+            dsp_prefix=dsp_prefix,
             description="Cut low rumble & DC offset",
             parent=parent,
         )

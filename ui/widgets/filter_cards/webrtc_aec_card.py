@@ -16,17 +16,19 @@ class WebRTCAECCard(BaseFilterCard):
     def __init__(
         self,
         bridge: ConfigBridge,
+        dsp_prefix: str,
         parent: QWidget | None = None,
         initially_expanded: bool = False,
     ) -> None:
         super().__init__(
             bridge,
             "WebRTC Acoustic Echo Cancellation",
-            "dsp.webrtc_aec",
+            "webrtc_aec",
+            dsp_prefix=dsp_prefix,
             description="Speaker loopback cancellation (AEC3)",
             parent=parent,
             initially_expanded=initially_expanded,
-            enable_config_key="dsp.webrtc_aec.enabled",
+            enable_config_key="webrtc_aec.enabled",
         )
 
         # Warning banner if WebRTC APM native library is unavailable
@@ -72,24 +74,20 @@ class WebRTCAECCard(BaseFilterCard):
         self.load_initial_state()
 
     def _on_hp_toggled(self, enabled: bool) -> None:
-        self._bridge.set("dsp.webrtc_aec.enforce_high_pass", enabled)
+        self._set("webrtc_aec.enforce_high_pass", enabled)
 
     def _on_config_changed(self, path: str, value: Any) -> None:
         super()._on_config_changed(path, value)
-        if path == "dsp.webrtc_aec.enforce_high_pass":
+        if path == self._path("webrtc_aec.enforce_high_pass"):
             self._hp_toggle.set_checked_no_signal(bool(value))
-        elif path == "":
-            try:
-                cfg = value.get("dsp", {}).get("webrtc_aec", {})
-                if "enforce_high_pass" in cfg:
-                    self._hp_toggle.set_checked_no_signal(bool(cfg["enforce_high_pass"]))
-            except (AttributeError, TypeError):
-                pass
 
-    def load_initial_state(self) -> None:
-        super().load_initial_state()
-        val = self._bridge.get("dsp", "webrtc_aec", "enforce_high_pass")
+    def _refresh_extra(self) -> None:
+        val = self._get("webrtc_aec.enforce_high_pass")
         if val is not None:
             self._hp_toggle.set_checked_no_signal(bool(val))
         else:
             self._hp_toggle.set_checked_no_signal(True)
+
+    def load_initial_state(self) -> None:
+        super().load_initial_state()
+        self._refresh_extra()

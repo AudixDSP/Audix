@@ -197,6 +197,8 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
         bridge: ConfigBridge,
         title: str,
         config_prefix: str,
+        *,
+        dsp_prefix: str,
         description: str = "",
         parent: QWidget | None = None,
         initially_expanded: bool = False,
@@ -204,8 +206,10 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
     ) -> None:
         super().__init__(parent)
         self._bridge = bridge
-        self._config_prefix = config_prefix
-        self._enable_key = enable_config_key or f"{config_prefix}.enabled"
+        self._dsp_prefix = dsp_prefix
+        section = config_prefix
+        self._config_prefix = f"{dsp_prefix}.{section}" if section else dsp_prefix
+        self._enable_key = f"{dsp_prefix}.{enable_config_key}" if enable_config_key else f"{self._config_prefix}.enabled"
         self._title = title
         self._description = description
         self._sliders: dict[str, ParamSlider] = {}
@@ -654,6 +658,24 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
         self._header.setChecked(enabled)
         self._bridge.set(self._enable_key, enabled)
 
+    # -- Path and config helpers --------------------------------------------
+
+    def _path(self, rel: str) -> str:
+        """Compute full config path under this card's dsp_prefix."""
+        return f"{self._dsp_prefix}.{rel}" if rel else self._dsp_prefix
+
+    def _get(self, rel: str, default: Any = None) -> Any:
+        """Fetch config value relative to this card's dsp_prefix."""
+        return self._bridge.get(self._path(rel), default=default)
+
+    def _set(self, rel: str, value: Any) -> None:
+        """Set config value relative to this card's dsp_prefix."""
+        self._bridge.set(self._path(rel), value)
+
+    def _refresh_extra(self) -> None:
+        """No-op hook for subclasses to refresh custom controls on reset or preset change."""
+        pass
+
     # -- Slider helpers -----------------------------------------------------
 
     def _add_slider(
@@ -671,8 +693,7 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
     ) -> ParamSlider:
         """Create a ``ParamSlider``, add it to the card body, and wire it to
         ``ConfigManager`` via the bridge. Initial values are fetched dynamically from the backend bridge."""
-        config_keys = self._config_prefix.split(".")
-        backend_val = self._bridge.get(*config_keys, param_name)
+        backend_val = self._bridge.get(f"{self._config_prefix}.{param_name}")
         initial_val = float(backend_val if backend_val is not None else default)
 
         slider = ParamSlider(
@@ -699,8 +720,9 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
     # -- External config change reflection ----------------------------------
 
     def _on_config_changed(self, path: str, value: Any) -> None:
-        if path == "":
-            self._handle_full_reset(value)
+        if path == "" or path == self._dsp_prefix:
+            self.load_initial_state()
+            self._refresh_extra()
             self._update_container_accessibility()
             return
         if path == self._enable_key:
@@ -714,41 +736,17 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
             if param in self._sliders:
                 self._sliders[param].set_value(float(value))
 
-    def _handle_full_reset(self, snapshot: dict) -> None:
-        try:
-            enable_keys = self._enable_key.split(".")
-            sec = snapshot
-            for k in enable_keys:
-                sec = sec[k]
-            enabled = bool(sec)
-            self._toggle.set_checked_no_signal(enabled)
-            self._header.setChecked(enabled)
-        except (KeyError, TypeError):
-            pass
-
-        try:
-            section = snapshot
-            for key in self._config_prefix.split("."):
-                section = section[key]
-            for param_name, slider in self._sliders.items():
-                if param_name in section:
-                    slider.set_value(float(section[param_name]))
-        except (KeyError, TypeError):
-            pass
-
     # -- Initial state loader -----------------------------------------------
 
     def load_initial_state(self) -> None:
         """Read current config values into widgets."""
         try:
-            enable_keys = self._enable_key.split(".")
-            enabled = bool(self._bridge.get(*enable_keys))
+            enabled = bool(self._bridge.get(self._enable_key))
             self._toggle.set_checked_no_signal(enabled)
             self._header.setChecked(enabled)
 
-            keys = self._config_prefix.split(".")
             for param_name, slider in self._sliders.items():
-                val = self._bridge.get(*keys, param_name)
+                val = self._bridge.get(f"{self._config_prefix}.{param_name}")
                 if val is not None:
                     slider.set_value(float(val))
         except (KeyError, TypeError):

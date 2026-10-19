@@ -10,11 +10,12 @@ from ui.widgets.base_filter_card import BaseFilterCard
 class NoiseGateCard(BaseFilterCard):
     """Envelope noise gate with attack, hold, and release envelope."""
 
-    def __init__(self, bridge: ConfigBridge, parent: QWidget | None = None) -> None:
+    def __init__(self, bridge: ConfigBridge, dsp_prefix: str, parent: QWidget | None = None) -> None:
         super().__init__(
             bridge,
             "Smart Noise Gate",
-            "dsp.noise_gate",
+            "noise_gate",
+            dsp_prefix=dsp_prefix,
             description="Mute background noise below threshold",
             parent=parent,
         )

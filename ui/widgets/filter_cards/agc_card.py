@@ -10,11 +10,12 @@ from ui.widgets.base_filter_card import BaseFilterCard
 class AGCCard(BaseFilterCard):
     """Slow RMS automatic gain control for level normalisation."""
 
-    def __init__(self, bridge: ConfigBridge, parent: QWidget | None = None) -> None:
+    def __init__(self, bridge: ConfigBridge, dsp_prefix: str, parent: QWidget | None = None) -> None:
         super().__init__(
             bridge,
             "Auto Gain Control",
-            "dsp.agc",
+            "agc",
+            dsp_prefix=dsp_prefix,
             description="Auto volume leveling",
             parent=parent,
         )
