@@ -41,7 +41,7 @@ class ConfigBridge(QObject):
         self.config_changed.emit(path, value)
         if path.startswith("preset.") or path == "active_preset" or path.endswith(".active_preset"):
             self.preset_list_changed.emit()
-        if path == "buses" or path.startswith("buses.") or path == "active_bus" or path == "bus.deleted":
+        if path in ("bus.added", "bus.deleted", "active_bus"):
             self.bus_list_changed.emit()
 
     # -- convenience wrappers (call from GUI thread) ------------------------
@@ -105,7 +105,6 @@ class ConfigBridge(QObject):
     def set_active_bus(self, bus_id: str) -> None:
         """Switch active bus context."""
         self._config.set_active_bus(bus_id)
-        self.bus_list_changed.emit()
 
     def get_buses(self) -> dict[str, Any]:
         """Return multi-bus dictionary."""
@@ -117,19 +116,14 @@ class ConfigBridge(QObject):
 
     def add_bus(self, name: str | None = None, clone_from: str | None = None, max_buses: int | None = None) -> str:
         """Add a new independent audio bus."""
-        new_id = self._config.add_bus(name=name, clone_from=clone_from, max_buses=max_buses)
-        self.bus_list_changed.emit()
-        return new_id
+        return self._config.add_bus(name=name, clone_from=clone_from, max_buses=max_buses)
 
     def delete_bus(self, bus_id: str) -> str:
         """Delete an audio bus."""
-        fallback = self._config.delete_bus(bus_id)
-        self.bus_list_changed.emit()
-        return fallback
+        return self._config.delete_bus(bus_id)
 
     def rename_bus(self, bus_id: str, new_name: str) -> None:
         """Rename an audio bus."""
         self._config.rename_bus(bus_id, new_name)
-        self.bus_list_changed.emit()
 
 

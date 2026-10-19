@@ -19,6 +19,7 @@ from PyQt6.QtWidgets import (
 from ui.accessibility import FocusContainerMixin, announce
 from ui.config_bridge import ConfigBridge
 from ui.theme import get_icon, get_theme_color
+from utils.config import MAX_BUSES
 
 
 class BusTabItem(QFrame):
@@ -172,7 +173,7 @@ class BusTabBar(QFrame, FocusContainerMixin):
     bus_added = pyqtSignal(str)
     bus_deleted = pyqtSignal(str)
 
-    def __init__(self, bridge: ConfigBridge, parent: QWidget | None = None, max_buses: int = 5) -> None:
+    def __init__(self, bridge: ConfigBridge, parent: QWidget | None = None, max_buses: int = MAX_BUSES) -> None:
         super().__init__(parent)
         self.setObjectName("BusTabBar")
         self.setAccessibleName("")
@@ -203,7 +204,6 @@ class BusTabBar(QFrame, FocusContainerMixin):
 
         self._rebuild_tabs()
 
-        self._bridge.bus_list_changed.connect(self._rebuild_tabs)
         self._bridge.config_changed.connect(self._on_config_changed)
         self._apply_add_btn_style()
 
@@ -310,7 +310,6 @@ class BusTabBar(QFrame, FocusContainerMixin):
         new_bus_id = self._bridge.add_bus(max_buses=self._max_buses)
         if new_bus_id:
             self._bridge.set_active_bus(new_bus_id)
-            self._rebuild_tabs()
             self.bus_added.emit(new_bus_id)
 
     def _on_tab_close_requested(self, bus_id: str) -> None:
@@ -334,8 +333,10 @@ class BusTabBar(QFrame, FocusContainerMixin):
         if reply == QMessageBox.StandardButton.Yes:
             self._bridge.delete_bus(bus_id)
             self._running_buses.discard(bus_id)
-            self._rebuild_tabs()
             self.bus_deleted.emit(bus_id)
+            active_id = self._bridge.get_active_bus()
+            if active_id in self._tab_items:
+                self._tab_items[active_id].setFocus()
 
     def _on_tab_rename_requested(self, bus_id: str) -> None:
         buses = self._bridge.get_buses()
@@ -352,7 +353,14 @@ class BusTabBar(QFrame, FocusContainerMixin):
                 self._tab_items[bus_id].set_bus_name(new_name.strip())
 
     def _on_config_changed(self, path: str, value: Any) -> None:
-        if path == "active_bus":
+        if path == "bus.added":
+            self._rebuild_tabs()
+        elif path == "bus.deleted":
+            self._rebuild_tabs()
+            active_id = self._bridge.get_active_bus()
+            if active_id in self._tab_items:
+                self._tab_items[active_id].setFocus()
+        elif path == "active_bus":
             active_id = str(value)
             for b_id, item in self._tab_items.items():
                 item.set_active(b_id == active_id)

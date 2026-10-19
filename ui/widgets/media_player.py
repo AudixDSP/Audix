@@ -382,7 +382,6 @@ class MediaPlayerPanel(QWidget, FocusContainerMixin):
         self._audio_bridge.playlist_changed.connect(self._on_playlist_changed)
         self._audio_bridge.track_changed.connect(self._on_track_changed)
         self._bridge.config_changed.connect(self._on_config_changed)
-        self._bridge.bus_list_changed.connect(self._refresh_bus_routing_checkboxes)
 
         # Periodic UI update timer for seek bar & time readout
         self._timer = QTimer(self)
@@ -772,8 +771,8 @@ class MediaPlayerPanel(QWidget, FocusContainerMixin):
 
         buses = self._bridge.get_buses()
         target_buses = self._controller.target_buses
-        if not target_buses:
-            target_buses = list(buses.keys())
+        if target_buses is None:
+            target_buses = []
 
         for bus_id, bus_info in buses.items():
             name = bus_info.get("name", bus_id)
@@ -1053,7 +1052,9 @@ class MediaPlayerPanel(QWidget, FocusContainerMixin):
         self._controller.set_ducking_enabled(checked)
 
     def _on_config_changed(self, path: str, value: Any) -> None:
-        if path == "background_audio.volume":
+        if path in ("bus.added", "bus.deleted") or (path.startswith("buses.") and path.endswith(".name")):
+            self._refresh_bus_routing_checkboxes()
+        elif path == "background_audio.volume":
             self._vol_slider.set_value(float(value))
             self._controller.set_volume(float(value))
         elif path == "background_audio.monitor_volume":

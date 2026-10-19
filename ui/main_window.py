@@ -79,9 +79,6 @@ class AudixMainWindow(QMainWindow):
         # Lifecycle & state flags
         self._is_quitting = False
         self._has_shown_tray_hint = False
-        self._pre_mute_gain = float(self._bridge.get("engine", "input_gain"))
-        if self._pre_mute_gain <= 0.0:
-            self._pre_mute_gain = 1.0
 
         # Persistent VST3 Rack & Plugin Manager (with Qt main thread runner for JUCE compatibility)
         self._vst3_bridge = VST3Bridge(parent=self)
@@ -272,35 +269,6 @@ class AudixMainWindow(QMainWindow):
         else:
             self._stack.setCurrentIndex(page_index)
 
-    @property
-    def _engine(self) -> AudioEngine | None:
-        """Return AudioEngine instance for the active bus."""
-        active_bus = self._bridge.get_active_bus()
-        return self._bus_engines.get(active_bus, None)
-
-    @_engine.setter
-    def _engine(self, engine: AudioEngine | None) -> None:
-        active_bus = self._bridge.get_active_bus()
-        if engine is None:
-            self._bus_engines.pop(active_bus, None)
-        else:
-            self._bus_engines[active_bus] = engine
-
-    @property
-    def _in_stream(self):
-        active_bus = self._bridge.get_active_bus()
-        return self._bus_in_streams.get(active_bus, None)
-
-    @property
-    def _out_stream(self):
-        active_bus = self._bridge.get_active_bus()
-        return self._bus_out_streams.get(active_bus, None)
-
-    @property
-    def _monitor(self) -> InputDeviceMonitor | None:
-        active_bus = self._bridge.get_active_bus()
-        return self._bus_monitors.get(active_bus, None)
-
     def _on_bus_selected(self, bus_id: str) -> None:
         """Handle routing bus tab selection."""
         self._rack.switch_bus(bus_id)
@@ -326,8 +294,9 @@ class AudixMainWindow(QMainWindow):
 
     def _on_bus_deleted(self, bus_id: str) -> None:
         """Handle deleted bus by stopping its engine if running."""
-        if bus_id in self._bus_engines:
-            self._stop_engine(bus_id=bus_id)
+        self._stop_engine(bus_id=bus_id)
+        if hasattr(self, "_bus_tab_bar"):
+            self._bus_tab_bar.set_bus_running(bus_id, False)
         active_bus = self._bridge.get_active_bus()
         self._rack.switch_bus(active_bus)
         is_running = active_bus in self._bus_engines
@@ -386,7 +355,7 @@ class AudixMainWindow(QMainWindow):
     # ── Mute / Unmute Logic ───────────────────────────────────────────
  
     def toggle_mic_mute(self) -> None:
-        """Toggle microphone mute status via engine.mic_muted without mutating gain settings."""
+        """Toggle global engine.mic_muted master mute affecting all buses without mutating gain settings."""
         current_muted = bool(self._bridge.get("engine", "mic_muted", default=False))
         new_muted = not current_muted
         self._bridge.set("engine.mic_muted", new_muted)
@@ -443,10 +412,12 @@ class AudixMainWindow(QMainWindow):
 
     def _on_config_changed(self, path: str, value: Any) -> None:
         if path == "":
-            for eng in self._bus_engines.values():
-                eng.reset_state()
-            if isinstance(value, dict) and "engine" in value and "mic_muted" in value["engine"]:
-                self._tray_manager.update_mute_state(bool(value["engine"]["mic_muted"]))
+            existing_buses = self._config.get_buses()
+            for bus_id in list(self._bus_engines.keys()):
+                if bus_id not in existing_buses:
+                    self._stop_engine(bus_id=bus_id)
+            muted = bool(self._bridge.get("engine", "mic_muted", default=False))
+            self._tray_manager.update_mute_state(muted)
         elif path == "ui.theme":
             self._theme_mode = str(value)
             apply_theme(self, self._theme_mode, self._show_focus_indicator)
@@ -517,6 +488,11 @@ class AudixMainWindow(QMainWindow):
             bus_id = self._bridge.get_active_bus()
 
         self._stop_engine(bus_id=bus_id)
+        engine = None
+        monitor = None
+        in_stream = None
+        out_stream = None
+        started_successfully = False
         try:
             frame_ms = self._config.get("audio", "frame_ms")
             sc = self._dm.get_stream_config(input_dev, output_dev, frame_ms)
@@ -526,7 +502,7 @@ class AudixMainWindow(QMainWindow):
                 sc,
                 self._config,
                 background_audio=self._bg_audio,
-                vst3_manager=self.__dict__.get("_vst3_manager", None),
+                vst3_manager=self._vst3_manager,
                 bus_id=bus_id,
             )
             engine.prepare()
@@ -561,6 +537,7 @@ class AudixMainWindow(QMainWindow):
             self._bus_monitors[bus_id] = monitor
             self._bus_in_streams[bus_id] = in_stream
             self._bus_out_streams[bus_id] = out_stream
+            started_successfully = True
 
             if hasattr(self, "_bus_tab_bar"):
                 self._bus_tab_bar.set_bus_running(bus_id, True)
@@ -582,6 +559,36 @@ class AudixMainWindow(QMainWindow):
                 "Engine Error",
                 f"Failed to start audio engine for bus '{bus_id}':\n\n{exc}",
             )
+        finally:
+            if not started_successfully:
+                if monitor is not None:
+                    try:
+                        monitor.stop()
+                    except Exception:
+                        pass
+                if in_stream is not None:
+                    try:
+                        in_stream.stop()
+                    except Exception:
+                        pass
+                    try:
+                        in_stream.close()
+                    except Exception:
+                        pass
+                if out_stream is not None:
+                    try:
+                        out_stream.stop()
+                    except Exception:
+                        pass
+                    try:
+                        out_stream.close()
+                    except Exception:
+                        pass
+                if engine is not None:
+                    try:
+                        engine.stop()
+                    except Exception:
+                        pass
 
     def _stop_engine(self, bus_id: str | None = None) -> None:
         """Tear down the running engine for the specified bus and release resources."""
@@ -684,7 +691,7 @@ class AudixMainWindow(QMainWindow):
             self._hotkey_manager.close()
         self._stop_all_engines()
         self._bg_audio.close()
-        if "_vst3_manager" in self.__dict__ and self._vst3_manager:
+        if self._vst3_manager:
             self._vst3_manager.close_plugin_editor()
         if self._tray_manager:
             self._tray_manager.close()
