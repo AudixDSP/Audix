@@ -365,7 +365,7 @@ class TestBackgroundAudioMultiBusProducer(unittest.TestCase):
         self.controller.register_bus("bus_2")
         self.controller.set_target_buses(["bus_1", "bus_2"])
 
-        N = 5
+        N = 4
         for _ in range(N):
             self.controller._tick_once()
 
@@ -462,6 +462,114 @@ class TestBackgroundAudioMultiBusProducer(unittest.TestCase):
         self.controller.close()
         thread.join(timeout=2.0)
         self.assertFalse(thread.is_alive())
+
+
+class TestBackgroundAudioSPSCQueueContract(unittest.TestCase):
+    """Unit tests for lock-free single-producer single-consumer queue contract and safety."""
+
+    def setUp(self) -> None:
+        self.controller = BackgroundAudioController(target_rate=48000, channels=2)
+        num_samples = 48000
+        mono = np.ones(num_samples, dtype=np.float32)
+        multi = np.ones((num_samples, 2), dtype=np.float32)
+        self.controller._active_audio = LoadedTrackAudio(
+            index=0,
+            path="test_track.mp3",
+            multi=multi,
+            mono=mono,
+            duration_seconds=1.0,
+            num_samples=num_samples,
+        )
+        self.controller._current_index = 0
+        self.controller._playlist = [MagicMock()]
+        self.controller._playing = True
+        self.controller._paused = False
+        self.controller._volume = 1.0
+        self.controller._last_volume = 1.0
+
+    def tearDown(self) -> None:
+        self.controller.close()
+
+    def test_producer_drops_frame_when_queue_full(self) -> None:
+        """Register a bus, fill queue to capacity, tick once more: no exception, size not decreased, dropped_frames increased."""
+        self.controller.register_bus("bus_1")
+        self.controller.set_target_buses(["bus_1"])
+        voice = self.controller._bus_voices["bus_1"]
+
+        # Capacity of BoundedFrameQueue is 8
+        for _ in range(8):
+            self.controller._tick_once()
+
+        self.assertEqual(voice.queue.size, 8)
+        self.assertEqual(voice.dropped_frames, 0)
+
+        # Producer ticks once more with full queue
+        self.controller._tick_once()
+
+        # Producer must never consume: size unchanged, dropped_frames incremented
+        self.assertEqual(voice.queue.size, 8)
+        self.assertEqual(voice.dropped_frames, 1)
+
+    def test_consumer_trim_latency_cap(self) -> None:
+        """With 8 frames queued, one mix_into call leaves at most 4 frames queued and mixes newest-available frame."""
+        self.controller.register_bus("bus_1")
+        self.controller.set_target_buses(["bus_1"])
+        voice = self.controller._bus_voices["bus_1"]
+
+        # Write 8 distinct frames directly to voice queue
+        for i in range(8):
+            slot = voice.queue.reserve_write()
+            slot.fill(float(i + 1))
+            committed = voice.queue.commit_write(480)
+            self.assertTrue(committed)
+
+        self.assertEqual(voice.queue.size, 8)
+
+        output = np.zeros(480, dtype=np.float32)
+        self.controller.mix_into(output, mono=True, mic_frame=None, bus_id="bus_1")
+
+        # After consumer trim to 4 frames and consuming 1 frame, at most 4 frames queued (specifically 3)
+        self.assertLessEqual(voice.queue.size, 4)
+        self.assertEqual(voice.queue.size, 3)
+        # Verify frame 5 (value 5.0) was mixed (trimmed frames 1..4, head of remaining 4 frames consumed)
+        np.testing.assert_allclose(output, 5.0, atol=1e-5)
+
+    def test_target_buses_flush_and_unregister_bus_safety(self) -> None:
+        """set_target_buses([]) sets flush_gen and mix_into empties queue; unregister_bus leaves queue indices untouched."""
+        self.controller.register_bus("bus_1")
+        self.controller.set_target_buses(["bus_1"])
+        voice = self.controller._bus_voices["bus_1"]
+
+        for _ in range(3):
+            self.controller._tick_once()
+        self.assertEqual(voice.queue.size, 3)
+        self.assertEqual(voice.flush_gen, 0)
+        self.assertEqual(voice.flush_seen, 0)
+
+        # Untarget bus_1 -> flush_gen increments, but queue is not cleared by control thread
+        self.controller.set_target_buses([])
+        self.assertEqual(voice.flush_gen, 1)
+        self.assertEqual(voice.queue.size, 3)
+
+        # Next mix_into call from Tier-2 consumer thread clears the queue
+        output = np.zeros(480, dtype=np.float32)
+        self.controller.mix_into(output, mono=True, mic_frame=None, bus_id="bus_1")
+        self.assertEqual(voice.flush_seen, 1)
+        self.assertEqual(voice.queue.size, 0)
+        np.testing.assert_allclose(output, 0.0, atol=1e-5)
+
+        # Verify unregister_bus does not touch queue indices
+        self.controller.register_bus("bus_2")
+        self.controller.set_target_buses(["bus_2"])
+        voice_2 = self.controller._bus_voices["bus_2"]
+        for _ in range(2):
+            self.controller._tick_once()
+        size_before = voice_2.queue.size
+        self.assertGreater(size_before, 0)
+
+        self.controller.unregister_bus("bus_2")
+        self.assertNotIn("bus_2", self.controller._bus_voices)
+        self.assertEqual(voice_2.queue.size, size_before)
 
 
 if __name__ == "__main__":

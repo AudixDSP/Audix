@@ -200,6 +200,9 @@ class _BusVoice:
     last_duck_gain: float
     mono_scratch: np.ndarray
     ramp_scratch: np.ndarray
+    flush_gen: int = 0
+    flush_seen: int = 0
+    dropped_frames: int = 0
 
 
 class BackgroundAudioController:
@@ -838,11 +841,8 @@ class BackgroundAudioController:
             if self.is_bus_targeted(bus_id):
                 slot = voice.queue.reserve_write()
                 if slot.shape[0] == 0:
-                    try:
-                        voice.queue.get_nowait()
-                    except queue.Empty:
-                        pass
-                    slot = voice.queue.reserve_write()
+                    voice.dropped_frames += 1
+                    continue
                 if slot.shape[0] >= frame.shape[0]:
                     np.copyto(slot[:frame.shape[0], :], frame)
                     voice.queue.commit_write(frame.shape[0])
@@ -960,12 +960,11 @@ class BackgroundAudioController:
         self._bus_voices = new_voices
 
     def unregister_bus(self, bus_id: str) -> None:
-        """Unregister an audio bus voice and clear its queue (copy-on-write)."""
+        """Unregister an audio bus voice (copy-on-write)."""
         if bus_id not in self._bus_voices:
             return
         new_voices = dict(self._bus_voices)
-        voice = new_voices.pop(bus_id)
-        voice.queue.clear()
+        new_voices.pop(bus_id)
         self._bus_voices = new_voices
 
     @property
@@ -980,7 +979,7 @@ class BackgroundAudioController:
         for bus_id in (old_targets - new_targets):
             voice = self._bus_voices.get(bus_id)
             if voice is not None:
-                voice.queue.clear()
+                voice.flush_gen += 1
 
     def is_bus_targeted(self, bus_id: str) -> bool:
         return bus_id in self._target_buses
@@ -1004,6 +1003,16 @@ class BackgroundAudioController:
         voice = self._bus_voices.get(bus_id)
         if voice is None:
             return
+
+        if voice.flush_gen != voice.flush_seen:
+            voice.flush_seen = voice.flush_gen
+            voice.queue.clear()
+
+        while voice.queue.size > 4:
+            try:
+                voice.queue.get_nowait()
+            except queue.Empty:
+                break
 
         try:
             frame_slot, n = voice.queue.get_nowait()
