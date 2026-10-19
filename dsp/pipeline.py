@@ -184,7 +184,7 @@ class DSPPipeline:
         }
 
         initial_chain = config.get(dsp_prefix, "chain") if config else None
-        if not initial_chain or not isinstance(initial_chain, list):
+        if not isinstance(initial_chain, list):
             initial_chain = list(CANONICAL_ORDER)
         initial_chain = sanitize_chain(initial_chain)
 

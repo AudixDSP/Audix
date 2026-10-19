@@ -1,13 +1,19 @@
 """Unit tests for DSPPipeline dynamic signal chain execution order and COW reordering."""
 from __future__ import annotations
 
+import json
+from pathlib import Path
+import shutil
+import tempfile
 import unittest
 from unittest.mock import MagicMock
 import numpy as np
 
 from dsp.base_filter import BaseFilter, FilterState
 from dsp.pipeline import DSPPipeline
+from dsp.registry import CANONICAL_ORDER
 from utils.config import ConfigManager
+from utils.preset_mgr import PresetManager
 
 
 class OrderTrackerFilter(BaseFilter):
@@ -221,6 +227,59 @@ class TestDSPPipelineDynamicChain(unittest.TestCase):
             self.assertEqual(len(pipeline.filters), 15)
         finally:
             config.close()
+
+
+class TestDSPPipelineConfiguredChain(unittest.TestCase):
+    """Verify DSPPipeline.create_standard dynamic chain initialization from ConfigManager."""
+
+    def setUp(self) -> None:
+        self.temp_dir = Path(tempfile.mkdtemp())
+        self.config_path = self.temp_dir / "config.json"
+        self.preset_dir = self.temp_dir / "presets"
+        self.preset_mgr = PresetManager(self.preset_dir)
+
+        default_file = Path(__file__).resolve().parents[1] / "config-default.json"
+        with default_file.open("r", encoding="utf-8") as f:
+            self.defaults = json.load(f)
+
+        self.config = ConfigManager(self.defaults, self.config_path, preset_mgr=self.preset_mgr)
+
+    def tearDown(self) -> None:
+        self.config.close()
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def test_empty_chain_preserved_and_process_passthrough(self) -> None:
+        self.config.set("buses.bus_1.dsp.chain", [])
+        pipeline = DSPPipeline.create_standard(1, 48000, 480, self.config, dsp_prefix="buses.bus_1.dsp")
+        self.assertEqual(len(pipeline.active_chain), 0)
+
+        frame = np.zeros((480, 1), dtype=np.float32)
+        out, prob = pipeline.process(frame)
+        self.assertIs(out, frame)
+        self.assertIsNone(prob)
+
+    def test_duplicate_and_unknown_ids_sanitized(self) -> None:
+        self.config.set("buses.bus_1.dsp.chain", ["limiter", "limiter", "does_not_exist", "highpass"])
+        pipeline = DSPPipeline.create_standard(1, 48000, 480, self.config, dsp_prefix="buses.bus_1.dsp")
+        expected_types = [
+            type(pipeline.filters_by_id["limiter"]).__name__,
+            type(pipeline.filters_by_id["highpass"]).__name__,
+        ]
+        self.assertEqual([type(f).__name__ for f in pipeline.active_chain], expected_types)
+        self.assertEqual([type(f).__name__ for f in pipeline.active_chain], ["SoftLimiter", "HighPassFilter"])
+        self.assertEqual(len(pipeline.active_chain), 2)
+        self.assertIs(pipeline.active_chain[0], pipeline.filters_by_id["limiter"])
+        self.assertIs(pipeline.active_chain[1], pipeline.filters_by_id["highpass"])
+
+    def test_missing_or_invalid_chain_falls_back_to_canonical_order(self) -> None:
+        # A missing/invalid chain value (set it to a string) must still fall back to the full canonical order (length 15)
+        self.config.set("buses.bus_1.dsp.chain", "invalid_chain_string")
+        pipeline = DSPPipeline.create_standard(1, 48000, 480, self.config, dsp_prefix="buses.bus_1.dsp")
+        self.assertEqual(len(pipeline.active_chain), 15)
+        self.assertEqual(
+            list(pipeline.active_chain),
+            [pipeline.filters_by_id[fid] for fid in CANONICAL_ORDER],
+        )
 
 
 if __name__ == "__main__":

@@ -23,6 +23,7 @@ from dsp.registry import (
     get_filter_spec,
     get_specs_by_category,
     is_canonical_order,
+    sanitize_chain,
     sort_chain_canonical,
 )
 from ui.accessibility import DynamicFocusChainMixin, DynamicFocusManager, announce
@@ -229,7 +230,7 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
         """Fetch current chain list from config for the configured dsp_prefix."""
         chain_val = self._bridge.get(self._dsp_prefix, "chain")
         if isinstance(chain_val, list):
-            return list(chain_val)
+            return sanitize_chain(list(chain_val))
         return []
 
     def switch_bus(self, bus_id: str) -> None:
