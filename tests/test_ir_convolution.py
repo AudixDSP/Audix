@@ -998,24 +998,37 @@ class TestIRLayoutAndPackaging(unittest.TestCase):
                 os.chmod(str(bundled_profiles), stat.S_IWRITE | stat.S_IREAD)
 
     def test_legacy_config_mix_migration(self):
-
         """ConfigManager migrates legacy percentage mix values > 1.0 to [0.0, 1.0] range."""
         from utils.config import ConfigManager
         raw_cfg = {
-            "dsp": {
-                "ir_convolution": {
-                    "enabled": True,
-                    "mix": 50.0,
-                    "ir_file": "test.wav",
+            "buses": {
+                "bus_1": {
+                    "dsp": {
+                        "ir_convolution": {
+                            "enabled": True,
+                            "mix": 50.0,
+                            "ir_file": "test.wav",
+                        }
+                    }
                 }
             }
         }
         ConfigManager._migrate_legacy_settings(raw_cfg)
-        self.assertEqual(raw_cfg["dsp"]["ir_convolution"]["mix"], 0.5)
+        self.assertEqual(raw_cfg["buses"]["bus_1"]["dsp"]["ir_convolution"]["mix"], 0.5)
 
-        raw_cfg2 = {"dsp": {"ir_convolution": {"mix": 150.0}}}
+        raw_cfg2 = {
+            "buses": {
+                "bus_1": {
+                    "dsp": {
+                        "ir_convolution": {
+                            "mix": 150.0,
+                        }
+                    }
+                }
+            }
+        }
         ConfigManager._migrate_legacy_settings(raw_cfg2)
-        self.assertEqual(raw_cfg2["dsp"]["ir_convolution"]["mix"], 1.0)
+        self.assertEqual(raw_cfg2["buses"]["bus_1"]["dsp"]["ir_convolution"]["mix"], 1.0)
 
 
 class TestPipelineIRSlot(unittest.TestCase):

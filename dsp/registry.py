@@ -2,7 +2,7 @@
 
 Defines the single source of truth for the complete collection of DSP filters,
 their canonical acoustic engineering ranks, metadata, categories, configuration keys,
-and UI/backend class associations.
+and filter class associations.
 """
 from __future__ import annotations
 
@@ -26,56 +26,38 @@ from dsp.filters import (
     WebRTCNSFilter,
     WebRTCTransientFilter,
 )
-from ui.widgets.filter_cards import (
-    AGCCard,
-    CompressorCard,
-    DeEsserCard,
-    DeepFilterCard,
-    HighPassCard,
-    IRConvolutionCard,
-    LimiterCard,
-    NoiseGateCard,
-    RNNoiseCard,
-    TransientRemovalCard,
-    VST3HostCard,
-    WebRTCAECCard,
-    WebRTCAGCCard,
-    WebRTCNSCard,
-    WebRTCTransientCard,
-)
 
 
 @dataclass(frozen=True)
 class FilterSpec:
-    """Canonical specification for an Audix DSP filter node and its UI card."""
+    """Canonical specification for an Audix DSP filter node."""
 
     filter_id: str
     category: str
     enable_key_rel: str
     filter_cls: type
-    card_cls: type
     canonical_rank: int = 0
 
 
 # Canonical audio engineering sequence (from rank 0 to N).
 # Inserting a new filter anywhere in this sequence automatically updates canonical
 # ranks and sorting across the entire application via enumerate.
-_RAW_SPECS: tuple[tuple[str, str, str, type, type], ...] = (
-    ("highpass", "Cleanup & EQ", "highpass.enabled", HighPassFilter, HighPassCard),
-    ("webrtc_aec", "Cleanup & EQ", "webrtc_aec.enabled", WebRTCAECFilter, WebRTCAECCard),
-    ("transient_removal", "Clicks & Transients", "transient_removal.enabled", TransientRemovalFilter, TransientRemovalCard),
-    ("webrtc_transient", "Clicks & Transients", "webrtc_transient.enabled", WebRTCTransientFilter, WebRTCTransientCard),
-    ("noise_gate", "Noise Suppression", "noise_gate.enabled", NoiseGateFilter, NoiseGateCard),
-    ("webrtc_ns", "Noise Suppression", "webrtc_ns.enabled", WebRTCNSFilter, WebRTCNSCard),
-    ("deepfilter", "Noise Suppression", "deepfilter_enabled", DeepFilterNetFilter, DeepFilterCard),
-    ("rnnoise", "Noise Suppression", "rnnoise_enabled", RNNoiseFilter, RNNoiseCard),
-    ("ir_convolution", "Effects & Plugins", "ir_convolution.enabled", IRConvolutionFilter, IRConvolutionCard),
-    ("vst3", "Effects & Plugins", "vst3.enabled", VST3HostFilter, VST3HostCard),
-    ("deesser", "Dynamics & Leveling", "deesser.enabled", DeEsserFilter, DeEsserCard),
-    ("agc", "Dynamics & Leveling", "agc.enabled", AGCFilter, AGCCard),
-    ("webrtc_agc", "Dynamics & Leveling", "webrtc_agc.enabled", WebRTCAGCFilter, WebRTCAGCCard),
-    ("compressor", "Dynamics & Leveling", "compressor.enabled", CompressorFilter, CompressorCard),
-    ("limiter", "Dynamics & Leveling", "limiter.enabled", LimiterFilter, LimiterCard),
+_RAW_SPECS: tuple[tuple[str, str, str, type], ...] = (
+    ("highpass", "Cleanup & EQ", "highpass.enabled", HighPassFilter),
+    ("webrtc_aec", "Cleanup & EQ", "webrtc_aec.enabled", WebRTCAECFilter),
+    ("transient_removal", "Clicks & Transients", "transient_removal.enabled", TransientRemovalFilter),
+    ("webrtc_transient", "Clicks & Transients", "webrtc_transient.enabled", WebRTCTransientFilter),
+    ("noise_gate", "Noise Suppression", "noise_gate.enabled", NoiseGateFilter),
+    ("webrtc_ns", "Noise Suppression", "webrtc_ns.enabled", WebRTCNSFilter),
+    ("deepfilter", "Noise Suppression", "deepfilter_enabled", DeepFilterNetFilter),
+    ("rnnoise", "Noise Suppression", "rnnoise_enabled", RNNoiseFilter),
+    ("ir_convolution", "Effects & Plugins", "ir_convolution.enabled", IRConvolutionFilter),
+    ("vst3", "Effects & Plugins", "vst3.enabled", VST3HostFilter),
+    ("deesser", "Dynamics & Leveling", "deesser.enabled", DeEsserFilter),
+    ("agc", "Dynamics & Leveling", "agc.enabled", AGCFilter),
+    ("webrtc_agc", "Dynamics & Leveling", "webrtc_agc.enabled", WebRTCAGCFilter),
+    ("compressor", "Dynamics & Leveling", "compressor.enabled", CompressorFilter),
+    ("limiter", "Dynamics & Leveling", "limiter.enabled", LimiterFilter),
 )
 
 CANONICAL_FILTER_SPECS: tuple[FilterSpec, ...] = tuple(
@@ -84,10 +66,9 @@ CANONICAL_FILTER_SPECS: tuple[FilterSpec, ...] = tuple(
         category=cat,
         enable_key_rel=ek,
         filter_cls=fcls,
-        card_cls=ccls,
         canonical_rank=idx,
     )
-    for idx, (fid, cat, ek, fcls, ccls) in enumerate(_RAW_SPECS)
+    for idx, (fid, cat, ek, fcls) in enumerate(_RAW_SPECS)
 )
 
 FILTER_REGISTRY: dict[str, FilterSpec] = {s.filter_id: s for s in CANONICAL_FILTER_SPECS}
@@ -98,6 +79,17 @@ CANONICAL_ORDER: list[str] = [s.filter_id for s in CANONICAL_FILTER_SPECS]
 def get_filter_spec(filter_id: str) -> FilterSpec | None:
     """Retrieve the FilterSpec for a given filter_id, or None if unknown."""
     return FILTER_REGISTRY.get(filter_id)
+
+
+def sanitize_chain(chain: list[str]) -> list[str]:
+    """Sanitize filter chain: keep the first occurrence of each id, drop ids not in FILTER_REGISTRY, preserve order."""
+    seen: set[str] = set()
+    result: list[str] = []
+    for fid in chain:
+        if fid in FILTER_REGISTRY and fid not in seen:
+            seen.add(fid)
+            result.append(fid)
+    return result
 
 
 def sort_chain_canonical(chain: list[str]) -> list[str]:

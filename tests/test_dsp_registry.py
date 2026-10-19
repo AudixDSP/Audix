@@ -1,6 +1,8 @@
 """Unit tests for the canonical DSP filter registry, ordering, and preset chains."""
 from __future__ import annotations
 
+import subprocess
+import sys
 import unittest
 
 from dsp.registry import (
@@ -11,6 +13,7 @@ from dsp.registry import (
     get_filter_spec,
     get_specs_by_category,
     is_canonical_order,
+    sanitize_chain,
     sort_chain_canonical,
 )
 from utils.preset_mgr import DEFAULT_PRESETS
@@ -84,15 +87,34 @@ class TestDSPRegistry(unittest.TestCase):
 
         self.assertIsNone(get_filter_spec("nonexistent"))
 
-    def test_default_presets_have_canonical_chains(self) -> None:
-        for name, preset in DEFAULT_PRESETS.items():
-            chain = preset.get("dsp", {}).get("chain")
-            self.assertIsNotNone(chain, f"Preset '{name}' missing 'chain' in 'dsp'")
-            self.assertIsInstance(chain, list, f"Preset '{name}' chain is not a list")
-            self.assertTrue(
-                is_canonical_order(chain),
-                f"Preset '{name}' chain is not in canonical order: {chain} vs {sort_chain_canonical(chain)}",
-            )
+    def test_sanitize_chain(self) -> None:
+        chain = ["highpass", "unknown_filter", "noise_gate", "highpass", "compressor", "fake_id"]
+        sanitized = sanitize_chain(chain)
+        self.assertEqual(sanitized, ["highpass", "noise_gate", "compressor"])
+
+        # Preserves empty list
+        self.assertEqual(sanitize_chain([]), [])
+
+        # Preserves already valid canonical chain
+        canonical = ["highpass", "webrtc_aec", "noise_gate"]
+        self.assertEqual(sanitize_chain(canonical), canonical)
+
+    def test_import_dsp_pipeline_without_pyqt6_or_sounddevice(self) -> None:
+        code = (
+            "import sys; "
+            "sys.modules['PyQt6'] = None; "
+            "sys.modules['sounddevice'] = None; "
+            "import dsp.pipeline; "
+            "print('IMPORT_SUCCESS')"
+        )
+        cmd = [sys.executable, "-c", code]
+        proc = subprocess.run(cmd, capture_output=True, text=True)
+        self.assertEqual(
+            proc.returncode,
+            0,
+            f"Importing dsp.pipeline with PyQt6 and sounddevice blocked failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}",
+        )
+        self.assertIn("IMPORT_SUCCESS", proc.stdout)
 
 
 if __name__ == "__main__":

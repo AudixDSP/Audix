@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import MagicMock
 import numpy as np
 
-from dsp.base_filter import BaseFilter
+from dsp.base_filter import BaseFilter, FilterState
 from dsp.pipeline import DSPPipeline
 from utils.config import ConfigManager
 
@@ -32,19 +32,21 @@ class TestDSPPipelineDynamicChain(unittest.TestCase):
 
     def setUp(self) -> None:
         self.tracker: list[str] = []
-        self.filter_a = OrderTrackerFilter("filter_a", self.tracker)
-        self.filter_b = OrderTrackerFilter("filter_b", self.tracker)
-        self.filter_c = OrderTrackerFilter("filter_c", self.tracker)
+        self.filter_a = OrderTrackerFilter("highpass", self.tracker)
+        self.filter_b = OrderTrackerFilter("noise_gate", self.tracker)
+        self.filter_c = OrderTrackerFilter("compressor", self.tracker)
         self.filters_by_id = {
-            "filter_a": self.filter_a,
-            "filter_b": self.filter_b,
-            "filter_c": self.filter_c,
+            "highpass": self.filter_a,
+            "noise_gate": self.filter_b,
+            "compressor": self.filter_c,
         }
+        self.dsp_prefix = "buses.bus_1.dsp"
 
     def test_initial_active_chain_from_chain_ids(self) -> None:
         pipeline = DSPPipeline(
             self.filters_by_id,
-            active_chain_ids=["filter_b", "filter_a"],
+            active_chain_ids=["noise_gate", "highpass"],
+            dsp_prefix=self.dsp_prefix,
         )
         self.assertEqual(len(pipeline.active_chain), 2)
         self.assertIs(pipeline.active_chain[0], self.filter_b)
@@ -52,60 +54,147 @@ class TestDSPPipelineDynamicChain(unittest.TestCase):
 
         frame = np.zeros((480, 1), dtype=np.float32)
         pipeline.process(frame)
-        self.assertEqual(self.tracker, ["filter_b", "filter_a"])
+        self.assertEqual(self.tracker, ["noise_gate", "highpass"])
 
     def test_reorder_via_configure_chain_key(self) -> None:
         pipeline = DSPPipeline(
             self.filters_by_id,
-            active_chain_ids=["filter_a", "filter_b", "filter_c"],
-            dsp_prefix="dsp",
+            active_chain_ids=["highpass", "noise_gate", "compressor"],
+            dsp_prefix=self.dsp_prefix,
         )
 
-        # Dynamic reorder via config key
-        pipeline.configure("dsp.chain", ["filter_c", "filter_a"])
-        self.assertEqual([f.filter_id for f in pipeline.active_chain], ["filter_c", "filter_a"])
+        # Dynamic reorder via bus-scoped config key
+        pipeline.configure(f"{self.dsp_prefix}.chain", ["compressor", "highpass"])
+        self.assertEqual([f.filter_id for f in pipeline.active_chain], ["compressor", "highpass"])
 
         self.tracker.clear()
         frame = np.zeros((480, 1), dtype=np.float32)
         pipeline.process(frame)
-        self.assertEqual(self.tracker, ["filter_c", "filter_a"])
+        self.assertEqual(self.tracker, ["compressor", "highpass"])
 
-    def test_reorder_via_full_reset_snapshot(self) -> None:
+    def test_duplicate_ids_run_each_filter_once(self) -> None:
         pipeline = DSPPipeline(
             self.filters_by_id,
-            active_chain_ids=["filter_a", "filter_b"],
-            dsp_prefix="dsp",
+            active_chain_ids=["highpass"],
+            dsp_prefix=self.dsp_prefix,
         )
-
-        # Full reset e.g. on preset load (path == "")
-        pipeline.configure("", {"dsp": {"chain": ["filter_b", "filter_c", "filter_a"]}})
-        self.assertEqual(
-            [f.filter_id for f in pipeline.active_chain],
-            ["filter_b", "filter_c", "filter_a"],
+        pipeline.configure(
+            f"{self.dsp_prefix}.chain",
+            ["highpass", "noise_gate", "highpass", "noise_gate"],
         )
+        self.assertEqual([f.filter_id for f in pipeline.active_chain], ["highpass", "noise_gate"])
 
         self.tracker.clear()
         frame = np.zeros((480, 1), dtype=np.float32)
         pipeline.process(frame)
-        self.assertEqual(self.tracker, ["filter_b", "filter_c", "filter_a"])
+        self.assertEqual(self.tracker, ["highpass", "noise_gate"])
+
+    def test_unknown_ids_dropped(self) -> None:
+        pipeline = DSPPipeline(
+            self.filters_by_id,
+            active_chain_ids=["highpass"],
+            dsp_prefix=self.dsp_prefix,
+        )
+        pipeline.configure(
+            f"{self.dsp_prefix}.chain",
+            ["highpass", "unknown_filter_id", "compressor", "another_unknown"],
+        )
+        self.assertEqual([f.filter_id for f in pipeline.active_chain], ["highpass", "compressor"])
+
+        self.tracker.clear()
+        frame = np.zeros((480, 1), dtype=np.float32)
+        pipeline.process(frame)
+        self.assertEqual(self.tracker, ["highpass", "compressor"])
+
+    def test_path_of_another_bus_ignored(self) -> None:
+        pipeline = DSPPipeline(
+            self.filters_by_id,
+            active_chain_ids=["highpass", "noise_gate"],
+            dsp_prefix=self.dsp_prefix,
+        )
+        pipeline.configure("buses.bus_2.dsp.chain", ["compressor"])
+        self.assertEqual([f.filter_id for f in pipeline.active_chain], ["highpass", "noise_gate"])
+
+        pipeline.configure("buses.bus_2.dsp", {"chain": ["compressor"]})
+        self.assertEqual([f.filter_id for f in pipeline.active_chain], ["highpass", "noise_gate"])
+
+    def test_legacy_path_dsp_chain_ignored(self) -> None:
+        pipeline = DSPPipeline(
+            self.filters_by_id,
+            active_chain_ids=["highpass", "noise_gate"],
+            dsp_prefix=self.dsp_prefix,
+        )
+        pipeline.configure("dsp.chain", ["compressor"])
+        self.assertEqual([f.filter_id for f in pipeline.active_chain], ["highpass", "noise_gate"])
+
+        pipeline.configure("", {"dsp": {"chain": ["compressor"]}})
+        self.assertEqual([f.filter_id for f in pipeline.active_chain], ["highpass", "noise_gate"])
+
+    def test_preset_style_dict_path_updates_chain_and_vad(self) -> None:
+        pipeline = DSPPipeline(
+            self.filters_by_id,
+            active_chain_ids=["highpass"],
+            vad_gate_enabled=False,
+            vad_threshold=0.3,
+            dsp_prefix=self.dsp_prefix,
+        )
+        pipeline.configure(
+            self.dsp_prefix,
+            {
+                "chain": ["noise_gate", "compressor"],
+                "vad_gate_enabled": True,
+                "vad_threshold": 0.75,
+            },
+        )
+        self.assertEqual([f.filter_id for f in pipeline.active_chain], ["noise_gate", "compressor"])
+        self.assertTrue(pipeline.vad_gate_enabled)
+        self.assertAlmostEqual(pipeline.vad_threshold, 0.75)
+
+        self.tracker.clear()
+        frame = np.zeros((480, 1), dtype=np.float32)
+        pipeline.process(frame)
+        self.assertEqual(self.tracker, ["noise_gate", "compressor"])
+
+    def test_filter_enabled_outside_chain_prepared_when_added(self) -> None:
+        pipeline = DSPPipeline(
+            self.filters_by_id,
+            active_chain_ids=["highpass"],
+            dsp_prefix=self.dsp_prefix,
+        )
+        # filter_c is not in initial active chain
+        self.assertNotIn(self.filter_c, pipeline.active_chain)
+        self.filter_c.enabled = True
+        self.assertEqual(self.filter_c.state, FilterState.UNPREPARED)
+
+        prepare_called: list[bool] = []
+        reset_called: list[bool] = []
+        self.filter_c.request_prepare = lambda: prepare_called.append(True)
+        self.filter_c.request_reset = lambda: reset_called.append(True)
+
+        pipeline.set_chain(["highpass", "compressor"])
+        self.assertIn(self.filter_c, pipeline.active_chain)
+        self.assertTrue(len(prepare_called) > 0, "request_prepare must be called for newly added enabled filter")
+        self.assertTrue(len(reset_called) > 0, "request_reset must be called for newly added filter")
 
     def test_empty_chain_passes_audio_unmodified(self) -> None:
         pipeline = DSPPipeline(
             self.filters_by_id,
             active_chain_ids=[],
+            dsp_prefix=self.dsp_prefix,
         )
         self.assertEqual(len(pipeline.active_chain), 0)
 
         frame = np.ones((480, 1), dtype=np.float32) * 0.42
         out, prob = pipeline.process(frame)
-        self.assertEqual(prob, None)
+        self.assertIsNone(prob)
         np.testing.assert_allclose(out, 0.42)
         self.assertEqual(self.tracker, [])
 
     def test_reset_and_release_all_preallocated_filters(self) -> None:
         pipeline = DSPPipeline(
             self.filters_by_id,
-            active_chain_ids=["filter_a"],
+            active_chain_ids=["highpass"],
+            dsp_prefix=self.dsp_prefix,
         )
         pipeline.reset()
         self.assertTrue(self.filter_a.reset_called)
@@ -118,9 +207,10 @@ class TestDSPPipelineDynamicChain(unittest.TestCase):
             mock_rnnoise = MagicMock(spec=BaseFilter)
             mock_rnnoise.reports_vad = False
             mock_rnnoise.enabled = False
-            pipeline = DSPPipeline.create_standard(1, 48000, 480, config, mock_rnnoise)
+            pipeline = DSPPipeline.create_standard(
+                1, 48000, 480, config, mock_rnnoise, dsp_prefix="buses.bus_1.dsp"
+            )
 
-            # dsp.chain in config-default.json is ["highpass", "noise_gate", "rnnoise", "compressor", "limiter"]
             expected_active_ids = ["highpass", "noise_gate", "rnnoise", "compressor", "limiter"]
             actual_active_ids = [
                 fid for fid, f in pipeline.filters_by_id.items() if f in pipeline.active_chain

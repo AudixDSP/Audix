@@ -30,6 +30,7 @@ from ui.theme import get_icon, get_theme_color
 from ui.widgets.base_filter_card import BaseFilterCard
 from ui.widgets.device_panel import DeviceSettingsPanel
 from ui.widgets.filter_cards import VST3HostCard
+from ui.widgets.filter_cards.registry import get_card_class
 
 FILTER_DISPLAY_NAMES: dict[str, str] = {
     "highpass": "High-Pass Filter",
@@ -191,10 +192,9 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
 
     def _create_card(self, filter_id: str) -> BaseFilterCard | None:
         """Instantiate a UI filter card on-demand for the given filter_id."""
-        spec = get_filter_spec(filter_id)
-        if not spec or not spec.card_cls:
+        cls = get_card_class(filter_id)
+        if not cls:
             return None
-        cls = spec.card_cls
         if cls is VST3HostCard:
             card = cls(self._bridge, vst3_manager=self._vst3_manager, on_open_vst3=self._on_open_vst3)
         else:
