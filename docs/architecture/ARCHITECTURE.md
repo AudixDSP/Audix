@@ -271,10 +271,67 @@ IR convolution (`dsp/filters/ir_convolution.py`) provides cabinet/room acoustic 
 
 ## 8. Multi-Bus Routing & Endpoint Architecture
 
+The Audix multi-bus architecture partitions audio capture, digital signal processing, and render endpoints into independent, fully isolated audio routes.
+
+### 8.1 Per-Bus Configuration Schema & Domain Isolation
+
+All bus-specific configuration lives strictly and exclusively under the `buses.<bus_id>.*` namespace:
+* `buses.<bus_id>.name`: Human-readable bus identifier (e.g., "Primary Bus", "Discord Route").
+* `buses.<bus_id>.active_preset`: Name of the persisted profile currently active for this bus.
+* `buses.<bus_id>.device`: Hardware bindings `{saved_input_name, saved_output_name}`.
+* `buses.<bus_id>.dsp`: Signal processing pipeline configuration, including `chain` (ordered list of filter IDs), individual filter parameter sections (`highpass`, `noise_gate`, `compressor`, etc.), and VAD settings (`vad_gate_enabled`, `vad_threshold`).
+* `buses.<bus_id>.engine`: Audio transport parameters `{raw_input_gain, input_gain, output_gain, force_mono}`.
+
+**Global Key Boundaries:**
+* **Removed Legacy Sections:** The legacy top-level `dsp` configuration block, `device.saved_input_name`, `device.saved_output_name`, and global `engine.raw_input_gain`/`input_gain`/`output_gain`/`force_mono` values have been removed.
+* **Global Parameters:** The global namespace retains only system-wide parameters:
+  * `engine.mic_muted`: Global master mute affecting all buses simultaneously.
+  * `engine.*_min/*_max/*_step`: Universal slider and gain boundary constraints.
+  * `device.host_api_name`, `device.loopback_device_index`: Global driver interfaces.
+  * `sidetone.*`: Sidetone configuration and device binding.
+  * `background_audio.*`: Media player volume, playlist, and target bus selection.
+  * `audio.*`: System audio engine constraints (`target_rate`, `frame_ms`, queue capacities).
+  * `active_bus`: UI presentation focus selection only; it never alters audio processing, downmixing, or copies data between buses.
+
+### 8.2 One AudioEngine Per Bus
+
+* **Strict 1:1 Mapping:** Exactly one `AudioEngine` instance is created per active bus. Each engine operates an independent Tier-2 processing loop (`audio-core-<bus_id>`) driven by its dedicated hardware/virtual input callback.
+* **Pipeline Ownership:** An engine builds and owns exclusively its own channel pipelines (`buses.<bus_id>.dsp`), accumulators, and resamplers. It responds strictly to configuration paths matching `buses.<bus_id>.*` and the minimal set of global keys (`engine.mic_muted`, `device.loopback_device_index`, `sidetone.source_bus`).
+* **Lifecycle Isolation:** Creating (`config.add_bus`) or deleting (`config.delete_bus` followed by `engine.stop()`) a bus never terminates or interrupts Tier-2 processing workers on other running buses.
+
+### 8.3 Scoped Notification Protocol
+
+To preserve real-time predictability and prevent inter-bus cross-talk, configuration observers adhere to a strict notification protocol:
+* **Empty Path (`""`):** The full snapshot path `""` is emitted exclusively by `factory_reset()`.
+* **Narrowest Path Publication:** All individual parameter mutations emit the narrowest possible key path (for example, `buses.bus_2.dsp.chain` or `buses.bus_1.engine.input_gain`).
+* **Structural Bus Events:** Adding or removing buses emits explicit structural events: `bus.added`, `bus.deleted`, and `active_bus`.
+* **Zero Cross-Talk:** Engines ignore updates targeting foreign buses in $O(1)$ time, eliminating redundant pipeline invalidations or lock-free resets.
+
+### 8.4 Master Mute & Independent Gain Ramping
+
+* **Master Mute (`engine.mic_muted`):** Toggling master mute atomically zeroes microphone gain across all active buses simultaneously, without pausing background audio playback or interfering with sidetone pipelines.
+* **Bus-Local Gain Ramping:** Modifying `raw_input_gain`, `input_gain`, or `output_gain` on a bus applies a smooth linear ramp across canonical frames strictly within that bus's engine, leaving all other active buses untouched.
+
+### 8.5 Background-Audio Mixer Thread with Per-Bus Queues & Duckers
+
+* **Audio-Clocked Producer Thread:** A dedicated background thread (`bg-audio-mixer`) decodes and renders background audio frames locked to the real-time audio clock (480 samples per 10 ms frame at 48 kHz).
+* **Per-Bus Lock-Free Queues:** Rendered frames are routed to destination buses based on `background_audio.target_buses`. Each targeted bus voice maintains an independent bounded SPSC queue; untargeted buses receive zero frames.
+* **Isolated Auto-Duckers:** Each bus voice owns an independent `AutoDucker` envelope follower sidechained to its own microphone input. Loud speech on Bus 1 attenuates background music strictly on Bus 1, while Bus 2 remains unducked at nominal levels.
+
+### 8.6 Single Sidetone Source Bus
+
+* **Dedicated Sidetone Tap:** Sidetone monitoring (`core/sidetone.py`) taps canonical post-mix audio frames from exactly one user-configured bus (`sidetone.source_bus`, default `"bus_1"`).
+* **Isolated Monitoring Worker:** Captured frames are pushed non-blocking via SPSC queue to a dedicated sidetone output worker thread, ensuring downstream output buffer underruns, latency spikes, or device disconnects cannot stall the primary Tier-2 processing loop.
+
+### 8.7 Per-Bus VST3 Host Rack
+
+* **Independent Plugin Instances:** Third-party VST3 hosting operates per bus. Each bus instantiates its own `VST3HostFilter` and rack, maintaining independent plugin chains, parameter states, and dry/wet balances without cross-bus memory contention.
+
+### 8.8 Channel Downmixing & Output Backpressure
+
 * **Channel Downmixing:** Non-matching physical channel counts are converted to canonical formats using standardized downmix matrices prior to pipeline ingestion.
 * **Isolated Multi-Channel Processing:** Multi-channel layouts maintain independent filter state instances per channel to preserve adaptive filter parameters and gain tracking.
 * **Output Bus Backpressure Isolation:** Each destination output queue manages localized backpressure. Overflow on a stalled output device drops frames locally, isolating other active output destinations and the core audio pipeline from blocking stalls.
-* **Sidetone Monitoring Bus:** An independent, optional secondary output endpoint (`core/sidetone.py`). Conforming to §10, device resolution and stream opening are deferred lazily until explicit user activation. Operating on a dedicated background worker thread with a condition-variable mailbox, it receives post-mix canonical frames via non-blocking boundary queue insertion and performs local resampling if needed, ensuring monitoring stalls or device errors never impact the main audio pipeline.
 
 ---
 
