@@ -1,4 +1,4 @@
-"""Unit tests for AudioEngine.replace_input_stream and stream lifecycle."""
+import time
 import unittest
 from unittest.mock import MagicMock
 
@@ -56,13 +56,9 @@ class TestEngineStreamManagement(unittest.TestCase):
         engine2.stop()
         self.assertEqual(len(self.config._listeners), initial_listeners)
 
-    def test_factory_reset_and_preset_change_reset_engine_state(self):
+    def test_factory_reset_resets_engine_state(self):
         self.engine._reset_requested.clear()
         self.config.factory_reset()
-        self.assertTrue(self.engine._reset_requested.is_set())
-
-        self.engine._reset_requested.clear()
-        self.config.apply_preset("Default")
         self.assertTrue(self.engine._reset_requested.is_set())
 
 
@@ -123,56 +119,100 @@ class TestAudioEngineMultiBus(unittest.TestCase):
         self.config.factory_reset()
         self.config.close()
 
-    def test_default_bus_instantiation(self):
-        self.assertEqual(self.engine.active_bus_id, "bus_1")
-        self.assertIn("bus_1", self.engine.bus_pipelines)
-        self.assertIs(self.engine._pipelines, self.engine.bus_pipelines["bus_1"])
+    def test_engine_has_channels_pipelines_with_bus_prefix(self):
+        """(a) the engine has exactly channels pipelines, all with prefix buses.<id>.dsp."""
+        self.assertEqual(len(self.engine._pipelines), self.engine.channels)
+        for pipeline in self.engine._pipelines:
+            self.assertEqual(pipeline.dsp_prefix, f"buses.{self.engine.bus_id}.dsp")
 
-    def test_add_bus_and_switch(self):
-        new_bus_id = self.config.add_bus("Secondary Bus")
-        self.assertIsNotNone(new_bus_id)
-        # Accessing or switching to the new bus creates and activates its pipelines
-        self.config.set_active_bus(new_bus_id)
-        self.assertEqual(self.engine.active_bus_id, new_bus_id)
-        self.assertIn(new_bus_id, self.engine.bus_pipelines)
-        self.assertIs(self.engine._pipelines, self.engine.bus_pipelines[new_bus_id])
+        multi_config = {
+            "input_rate": 48000.0,
+            "output_rate": 48000.0,
+            "input_block": 480,
+            "output_block": 480,
+            "in_channels": 2,
+            "out_channels": 2,
+        }
+        engine_multi = AudioEngine(multi_config, self.config, bus_id="bus_1")
+        try:
+            self.assertEqual(engine_multi.channels, 2)
+            self.assertEqual(len(engine_multi._pipelines), 2)
+            for pipeline in engine_multi._pipelines:
+                self.assertEqual(pipeline.dsp_prefix, "buses.bus_1.dsp")
+        finally:
+            engine_multi.stop()
 
-    def test_bus_pipeline_chain_isolation(self):
+    def test_pipeline_chain_isolation_between_engines(self):
+        """(b) two engines on bus_1 and bus_2: writing buses.bus_2.dsp.chain changes only engine 2, writing legacy dsp.chain changes neither."""
         bus_2_id = self.config.add_bus("Aux Bus")
-        self.assertIn(bus_2_id, self.engine.bus_pipelines)
-
-        # Set bus_1 chain to only highpass
-        self.config.set("buses.bus_1.dsp.chain", ["highpass"])
-        bus_1_chain = [getattr(f, "filter_key", getattr(f, "filter_id", None)) for f in self.engine.bus_pipelines["bus_1"][0].active_chain]
-        self.assertEqual(bus_1_chain, ["highpass"])
-
-        # Set bus_2 chain to compressor and limiter
-        self.config.set(f"buses.{bus_2_id}.dsp.chain", ["compressor", "limiter"])
-        bus_2_chain = [getattr(f, "filter_key", getattr(f, "filter_id", None)) for f in self.engine.bus_pipelines[bus_2_id][0].active_chain]
-        self.assertEqual(bus_2_chain, ["compressor", "limiter"])
-
-        # bus_1 chain should remain strictly untouched
-        bus_1_chain_after = [getattr(f, "filter_key", getattr(f, "filter_id", None)) for f in self.engine.bus_pipelines["bus_1"][0].active_chain]
-        self.assertEqual(bus_1_chain_after, ["highpass"])
-
-    def test_delete_bus_cleans_pipeline(self):
-        bus_2_id = self.config.add_bus("Temp Bus")
-        self.assertIn(bus_2_id, self.engine.bus_pipelines)
-
-        self.config.delete_bus(bus_2_id)
-        self.assertNotIn(bus_2_id, self.engine.bus_pipelines)
-        self.assertEqual(self.engine.active_bus_id, "bus_1")
-
-    def test_concurrent_multi_bus_engines(self):
-        bus_2_id = self.config.add_bus("Parallel Bus")
         engine_2 = AudioEngine(self.stream_config, self.config, bus_id=bus_2_id)
         try:
-            self.assertEqual(self.engine.bus_id, "bus_1")
-            self.assertEqual(engine_2.bus_id, bus_2_id)
-            self.assertTrue(self.engine.running.is_set())
-            self.assertTrue(engine_2.running.is_set())
+            bus_1_initial = [getattr(f, "filter_key", getattr(f, "filter_id", None)) for f in self.engine._pipelines[0].active_chain]
+            bus_2_initial = [getattr(f, "filter_key", getattr(f, "filter_id", None)) for f in engine_2._pipelines[0].active_chain]
+
+            # Writing buses.bus_2.dsp.chain changes only engine 2
+            self.config.set(f"buses.{bus_2_id}.dsp.chain", ["compressor", "limiter"])
+            bus_2_chain = [getattr(f, "filter_key", getattr(f, "filter_id", None)) for f in engine_2._pipelines[0].active_chain]
+            self.assertEqual(bus_2_chain, ["compressor", "limiter"])
+
+            bus_1_chain = [getattr(f, "filter_key", getattr(f, "filter_id", None)) for f in self.engine._pipelines[0].active_chain]
+            self.assertEqual(bus_1_chain, bus_1_initial)
+
+            # Writing legacy dsp.chain changes neither engine
+            self.config.set("dsp.chain", ["highpass"])
+            bus_1_after_legacy = [getattr(f, "filter_key", getattr(f, "filter_id", None)) for f in self.engine._pipelines[0].active_chain]
+            bus_2_after_legacy = [getattr(f, "filter_key", getattr(f, "filter_id", None)) for f in engine_2._pipelines[0].active_chain]
+            self.assertEqual(bus_1_after_legacy, bus_1_initial)
+            self.assertEqual(bus_2_after_legacy, ["compressor", "limiter"])
         finally:
             engine_2.stop()
+
+    def test_per_bus_input_gain_is_independent(self):
+        """(c) per-bus input_gain is independent."""
+        bus_2_id = self.config.add_bus("Aux Bus")
+        engine_2 = AudioEngine(self.stream_config, self.config, bus_id=bus_2_id)
+        try:
+            self.assertEqual(self.engine.input_gain, 1.0)
+            self.assertEqual(engine_2.input_gain, 1.0)
+
+            # Change engine_2 via config
+            self.config.set(f"buses.{bus_2_id}.engine.input_gain", 1.8)
+            self.assertEqual(engine_2.input_gain, 1.8)
+            self.assertEqual(self.engine.input_gain, 1.0)
+
+            # Change engine 1 via method
+            self.engine.adjust_input_gain(0.4)
+            self.assertEqual(self.engine.input_gain, 1.4)
+            self.assertEqual(engine_2.input_gain, 1.8)
+        finally:
+            engine_2.stop()
+
+    def test_add_and_delete_bus_never_kills_worker(self):
+        """(d) config.add_bus() / delete_bus() while the worker runs never kills the worker thread."""
+        self.assertTrue(self.engine.worker.is_alive())
+
+        bus_2_id = self.config.add_bus("Temp Bus")
+        time.sleep(0.05)
+        self.assertTrue(self.engine.worker.is_alive())
+
+        engine_2 = AudioEngine(self.stream_config, self.config, bus_id=bus_2_id)
+        try:
+            self.assertTrue(engine_2.worker.is_alive())
+
+            # Deleting bus_2 while both workers run must not kill either worker thread
+            self.config.delete_bus(bus_2_id)
+            time.sleep(0.05)
+            self.assertTrue(self.engine.worker.is_alive())
+            self.assertTrue(engine_2.worker.is_alive())
+        finally:
+            engine_2.stop()
+
+    def test_factory_reset_keeps_worker_alive(self):
+        """(e) factory_reset keeps the worker alive."""
+        self.assertTrue(self.engine.worker.is_alive())
+        self.config.factory_reset()
+        time.sleep(0.05)
+        self.assertTrue(self.engine.worker.is_alive())
 
 
 if __name__ == "__main__":

@@ -33,7 +33,7 @@ class TestInputGain(unittest.TestCase):
     def test_adjust_input_gain(self):
         self.engine.adjust_input_gain(1.0)
         self.assertEqual(self.engine.input_gain, 2.0)
-        self.assertEqual(self.config.get("engine", "input_gain"), 2.0)
+        self.assertEqual(self.config.get("buses", self.engine.bus_id, "engine", "input_gain"), 2.0)
 
         # Test clamping at max
         self.engine.adjust_input_gain(20.0)
@@ -44,7 +44,7 @@ class TestInputGain(unittest.TestCase):
         self.assertEqual(self.engine.input_gain, 0.0)
 
     def test_input_gain_config_subscription(self):
-        self.config.set("engine.input_gain", 3.5)
+        self.config.set(f"buses.{self.engine.bus_id}.engine.input_gain", 3.5)
         self.assertEqual(self.engine.input_gain, 3.5)
 
     def test_input_gain_applied_before_background_audio_mono(self):
@@ -180,7 +180,7 @@ class TestInputGain(unittest.TestCase):
     def test_adjust_raw_input_gain(self):
         self.engine.adjust_raw_input_gain(0.5)
         self.assertEqual(self.engine.raw_input_gain, 1.5)
-        self.assertEqual(self.config.get("engine", "raw_input_gain"), 1.5)
+        self.assertEqual(self.config.get("buses", self.engine.bus_id, "engine", "raw_input_gain"), 1.5)
 
         # Clamping at max
         self.engine.adjust_raw_input_gain(20.0)
@@ -204,9 +204,44 @@ class TestInputGain(unittest.TestCase):
     def test_adjust_output_gain(self):
         self.engine.adjust_output_gain(0.5)
         self.assertEqual(self.engine.output_gain, 1.5)
-        self.assertEqual(self.config.get("engine", "output_gain"), 1.5)
+        self.assertEqual(self.config.get("buses", self.engine.bus_id, "engine", "output_gain"), 1.5)
         # input_gain must remain unchanged
         self.assertEqual(self.engine.input_gain, 1.0)
+
+    def test_output_gain_ramp_on_gain_change(self):
+        self.engine.last_output_gain = 1.0
+        self.engine.output_gain = 3.0
+
+        buffer = np.ones(480, dtype=np.float32)
+        self.engine._apply_output_gain(buffer, mono=True)
+
+        self.assertAlmostEqual(buffer[0], 1.0, places=4)
+        self.assertAlmostEqual(buffer[-1], 3.0, places=4)
+        self.assertEqual(self.engine.last_output_gain, 3.0)
+
+        buffer2 = np.ones(480, dtype=np.float32)
+        self.engine._apply_output_gain(buffer2, mono=True)
+        np.testing.assert_allclose(buffer2, 3.0, rtol=1e-5)
+
+    def test_output_gain_applied_after_background_audio_mono(self):
+        self.engine.output_gain = 2.0
+        self.engine.last_output_gain = 2.0
+
+        processed_frame = np.ones(480, dtype=np.float32) * 0.1
+        self.engine._pipelines[0].process = MagicMock(return_value=(processed_frame, None))
+
+        def mock_mix_into(output, mono, *args, **kwargs):
+            output += 0.4
+
+        self.engine._background_audio.mix_into = MagicMock(side_effect=mock_mix_into)
+
+        chunk = np.ones((480, 1), dtype=np.float32)
+        self.engine._process_mono(chunk, 480)
+
+        # In _process_mono, (0.1 mic + 0.4 bg) * 2.0 output_gain = 1.0
+        out_frame, rows = self.engine.output_queue.get_nowait()
+        self.assertEqual(rows, 480)
+        np.testing.assert_allclose(out_frame[:rows, 0], 1.0, rtol=1e-5)
 
     def test_mic_muted_silences_input_without_modifying_gain_values(self):
         self.engine.input_gain = 1.5

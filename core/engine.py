@@ -26,6 +26,7 @@ class AudioEngine:
         config,
         background_audio: BackgroundAudioController | None = None,
         vst3_manager=None,
+        sidetone_monitor: SidetoneMonitor | None = None,
         bus_id: str | None = None,
     ) -> None:
         self._logger = get_logger(__name__)
@@ -40,36 +41,31 @@ class AudioEngine:
         self._worker_poll_timeout = config.get("audio", "worker_poll_timeout_ms") / 1000
         self._clip_min = config.get("audio", "output_clip_min")
         self._clip_max = config.get("audio", "output_clip_max")
-        self.raw_input_gain = self.last_raw_input_gain = float(config.get("engine", "raw_input_gain", default=1.0))
-        self.input_gain = self.last_input_gain = float(config.get("engine", "input_gain", default=1.0))
-        self.output_gain = float(config.get("engine", "output_gain", default=1.0))
-        self.mic_muted = bool(config.get("engine", "mic_muted", default=False))
-        self.force_mono = config.get("engine", "force_mono")
+
+        self._bus_id = str(bus_id) if bus_id is not None else str(config.get_active_bus())
+
+        self.raw_input_gain = self.last_raw_input_gain = float(
+            config.get("buses", self._bus_id, "engine", "raw_input_gain")
+        )
+        self.input_gain = self.last_input_gain = float(
+            config.get("buses", self._bus_id, "engine", "input_gain")
+        )
+        self.output_gain = self.last_output_gain = float(
+            config.get("buses", self._bus_id, "engine", "output_gain")
+        )
+        self.mic_muted = bool(config.get("engine", "mic_muted"))
+        self.force_mono = bool(config.get("buses", self._bus_id, "engine", "force_mono"))
+
         # Pre-allocated ramp scratch space for canonical Tier-2 frames.
         self._frame_ramp_positions = np.arange(self._frame_samples, dtype=np.float32)
         self._raw_input_gain_ramp = np.empty((self._frame_samples,), dtype=np.float32)
         self._input_gain_ramp = np.empty((self._frame_samples,), dtype=np.float32)
+        self._output_gain_ramp = np.empty((self._frame_samples,), dtype=np.float32)
 
-        # Multi-bus pipeline registry: each bus maintains independent channel pipelines
-        self._bus_pipelines: dict[str, list[DSPPipeline]] = {}
-        self._is_dedicated_bus = (bus_id is not None)
-        self._bus_id = str(bus_id) if bus_id is not None else str(config.get("active_bus", default="bus_1"))
-        self._active_bus_id = self._bus_id
+        self._pipelines = self._build_pipelines()
 
-        # Instantiate pipelines for all registered buses to support dynamic inspection and hot-swapping
-        buses = config.get("buses", default={})
-        if not buses or not isinstance(buses, dict):
-            buses = {self._bus_id: {"name": "Primary Bus"}}
-
-        for b_id in buses.keys():
-            self._create_bus_pipeline(b_id)
-
-        if self._bus_id not in self._bus_pipelines:
-            self._create_bus_pipeline(self._bus_id)
-
-        self._pipelines = self._bus_pipelines[self._bus_id]
         self._device_manager = AudioDeviceManager(config)
-        self._sidetone_monitor = SidetoneMonitor(self._device_manager, config)
+        self._sidetone_monitor = sidetone_monitor
         self._owns_background_audio = (background_audio is None)
         if background_audio is not None:
             self._background_audio = background_audio
@@ -81,14 +77,14 @@ class AudioEngine:
                 config=config,
                 device_manager=self._device_manager,
             )
-        self._background_audio.set_volume(config.get("background_audio", "volume", default=1.0))
-        if config.get("background_audio", "monitor_enabled", default=False):
-            self._background_audio.set_monitor_enabled(
-                True, config.get("background_audio", "monitor_device_index", default=None)
+            self._background_audio.set_volume(config.get("background_audio", "volume", default=1.0))
+            if config.get("background_audio", "monitor_enabled", default=False):
+                self._background_audio.set_monitor_enabled(
+                    True, config.get("background_audio", "monitor_device_index", default=None)
+                )
+            self._background_audio.set_monitor_volume(
+                config.get("background_audio", "monitor_volume", default=1.0)
             )
-        self._background_audio.set_monitor_volume(
-            config.get("background_audio", "monitor_volume", default=1.0)
-        )
         converter = config.get("audio", "resampler_converter")
         self._input_resampler = StreamingResampler(self.channels or 1, converter)
         self._output_resampler = StreamingResampler(self.channels or 1, converter)
@@ -163,178 +159,118 @@ class AudioEngine:
         config.subscribe(self._apply_config_change)
         self.worker.start()
 
-    def _create_bus_pipeline(self, bus_id: str) -> list[DSPPipeline]:
-        """Instantiate independent channel pipelines for a specific bus."""
-        prefix = f"buses.{bus_id}.dsp"
-        pipelines = [
+    def _build_pipelines(self) -> list[DSPPipeline]:
+        """Build independent channel pipelines for this engine's bus."""
+        prefix = f"buses.{self._bus_id}.dsp"
+        return [
             DSPPipeline.create_standard(
                 1,
                 self._target_rate,
                 self._frame_samples,
                 self._config,
-                vst3_filter=self._vst3_manager.create_filter(channel=ch, frame_samples=self._frame_samples, sample_rate=self._target_rate)
+                vst3_filter=self._vst3_manager.create_filter(
+                    channel=ch,
+                    frame_samples=self._frame_samples,
+                    sample_rate=self._target_rate,
+                )
                 if self._vst3_manager
                 else None,
                 dsp_prefix=prefix,
             )
             for ch in range(max(1, self.channels))
         ]
-        self._bus_pipelines[bus_id] = pipelines
-        return pipelines
-
-    def switch_active_bus(self, bus_id: str) -> None:
-        """Switch real-time processing to target bus pipeline."""
-        if bus_id not in self._bus_pipelines:
-            self._create_bus_pipeline(bus_id)
-            for p in self._bus_pipelines[bus_id]:
-                p.prepare()
-        self._bus_id = bus_id
-        self._active_bus_id = bus_id
-        self._pipelines = self._bus_pipelines[bus_id]
-        self.reset_state()
 
     @property
     def bus_id(self) -> str:
         return self._bus_id
 
-    @property
-    def active_bus_id(self) -> str:
-        return self._active_bus_id
-
-    @property
-    def bus_pipelines(self) -> dict[str, list[DSPPipeline]]:
-        return self._bus_pipelines
-
     def prepare(self) -> None:
         """Prepare all pipelines prior to stream start."""
-        for bus_pipes in self._bus_pipelines.values():
-            for pipeline in bus_pipes:
-                pipeline.prepare()
+        for pipeline in self._pipelines:
+            pipeline.prepare()
 
     def _apply_config_change(self, path: str, value) -> None:
         """Copy UI mutations into callback/DSP-owned scalar state without I/O."""
         if path == "":
-            if isinstance(value, dict) and "buses" in value and isinstance(value["buses"], dict):
-                for b_id in value["buses"].keys():
-                    if b_id not in self._bus_pipelines:
-                        pipes = self._create_bus_pipeline(b_id)
-                        for p in pipes:
-                            p.prepare()
-            if isinstance(value, dict) and "active_bus" in value:
-                act = str(value["active_bus"])
-                if act != self._active_bus_id and not self._is_dedicated_bus:
-                    self.switch_active_bus(act)
-            if isinstance(value, dict) and "engine" in value:
-                self.raw_input_gain = float(value["engine"].get("raw_input_gain", self.raw_input_gain))
-                self.input_gain = float(value["engine"].get("input_gain", self.input_gain))
-                self.output_gain = float(value["engine"].get("output_gain", self.output_gain))
-                self.mic_muted = bool(value["engine"].get("mic_muted", self.mic_muted))
-                previous_force_mono = self.force_mono
-                self.force_mono = value["engine"].get("force_mono", self.force_mono)
-                if self.force_mono != previous_force_mono:
-                    self.reset_state()
-            if isinstance(value, dict) and "background_audio" in value:
-                bg_val = value["background_audio"]
-                if "volume" in bg_val:
-                    self._background_audio.set_volume(bg_val["volume"])
-                if "monitor_volume" in bg_val:
-                    self._background_audio.set_monitor_volume(float(bg_val["monitor_volume"]))
-                if "monitor_enabled" in bg_val:
-                    if bg_val["monitor_enabled"]:
-                        self._background_audio.set_monitor_enabled(
-                            True, bg_val.get("monitor_device_index")
-                        )
-                    else:
-                        self._background_audio.set_monitor_enabled(False)
-                if "ducking" in bg_val and isinstance(bg_val["ducking"], dict):
-                    self._background_audio.configure_ducking(bg_val["ducking"])
-                if "target_buses" in bg_val and isinstance(bg_val["target_buses"], list):
-                    self._background_audio.set_target_buses(bg_val["target_buses"])
-            if isinstance(value, dict) and "sidetone" in value:
-                sidetone_conf = value["sidetone"]
-                if "volume" in sidetone_conf:
-                    self._sidetone_monitor.volume = float(sidetone_conf["volume"])
-                if sidetone_conf.get("enabled", False):
-                    self._sidetone_monitor.enable(sidetone_conf.get("device_index"))
-                else:
-                    self._sidetone_monitor.disable()
-            if isinstance(value, dict) and "device" in value:
-                dev_conf = value["device"]
-                if "loopback_device_index" in dev_conf:
-                    self._start_loopback_stream(dev_conf["loopback_device_index"])
-            for bus_pipes in self._bus_pipelines.values():
-                for pipeline in bus_pipes:
-                    pipeline.configure(path, value)
+            if not isinstance(value, dict):
+                return
+            buses = value.get("buses")
+            if not isinstance(buses, dict) or self._bus_id not in buses:
+                return
+            bus_data = buses[self._bus_id]
+            if not isinstance(bus_data, dict):
+                return
+
+            engine_conf = bus_data.get("engine")
+            if isinstance(engine_conf, dict):
+                if "raw_input_gain" in engine_conf:
+                    self.raw_input_gain = float(engine_conf["raw_input_gain"])
+                if "input_gain" in engine_conf:
+                    self.input_gain = float(engine_conf["input_gain"])
+                if "output_gain" in engine_conf:
+                    self.output_gain = float(engine_conf["output_gain"])
+                if "force_mono" in engine_conf:
+                    self.force_mono = bool(engine_conf["force_mono"])
+
+            global_engine = value.get("engine")
+            if isinstance(global_engine, dict) and "mic_muted" in global_engine:
+                self.mic_muted = bool(global_engine["mic_muted"])
+
+            dev_conf = value.get("device")
+            if isinstance(dev_conf, dict) and "loopback_device_index" in dev_conf:
+                self._start_loopback_stream(dev_conf["loopback_device_index"])
+
+            dsp_dict = bus_data.get("dsp")
+            if isinstance(dsp_dict, dict):
+                for pipeline in self._pipelines:
+                    pipeline.configure(f"buses.{self._bus_id}.dsp", dsp_dict)
+
             self.reset_state()
             return
-        if path == "active_bus":
-            if not self._is_dedicated_bus:
-                self.switch_active_bus(str(value))
-        elif path == "bus.deleted":
-            del_id = str(value)
-            if del_id in self._bus_pipelines:
-                for p in self._bus_pipelines[del_id]:
-                    p.release()
-                del self._bus_pipelines[del_id]
-        elif path.startswith("buses."):
-            parts = path.split(".")
-            b_id = parts[1]
-            if b_id not in self._bus_pipelines:
-                pipes = self._create_bus_pipeline(b_id)
-                for p in pipes:
-                    p.prepare()
-            for pipeline in self._bus_pipelines[b_id]:
-                pipeline.configure(path, value)
-        elif path == "engine.input_gain":
-            self.input_gain = float(value)
+
+        bus_prefix = f"buses.{self._bus_id}."
+        if path.startswith(bus_prefix):
+            sub = path[len(bus_prefix):]
+            if sub == "dsp" or sub.startswith("dsp."):
+                for pipeline in self._pipelines:
+                    pipeline.configure(path, value)
+            elif sub == "engine":
+                if isinstance(value, dict):
+                    if "raw_input_gain" in value:
+                        self.raw_input_gain = float(value["raw_input_gain"])
+                    if "input_gain" in value:
+                        self.input_gain = float(value["input_gain"])
+                    if "output_gain" in value:
+                        self.output_gain = float(value["output_gain"])
+                    if "force_mono" in value:
+                        prev_force_mono = self.force_mono
+                        self.force_mono = bool(value["force_mono"])
+                        if self.force_mono != prev_force_mono:
+                            self.reset_state()
+            elif sub.startswith("engine."):
+                eng_key = sub[len("engine."):]
+                if eng_key == "raw_input_gain":
+                    self.raw_input_gain = float(value)
+                elif eng_key == "input_gain":
+                    self.input_gain = float(value)
+                elif eng_key == "output_gain":
+                    self.output_gain = float(value)
+                elif eng_key == "force_mono":
+                    prev_force_mono = self.force_mono
+                    self.force_mono = bool(value)
+                    if self.force_mono != prev_force_mono:
+                        self.reset_state()
+            # everything else under the bus (name, device, active_preset) is ignored
+            return
+
+        if path.startswith("buses."):
+            # any other buses.* path: ignore
+            return
+
+        if path == "engine.mic_muted":
+            self.mic_muted = bool(value)
         elif path == "device.loopback_device_index":
             self._start_loopback_stream(value)
-        elif path == "engine.output_gain":
-            self.output_gain = float(value)
-        elif path == "engine.mic_muted":
-            self.mic_muted = bool(value)
-        elif path == "engine.raw_input_gain":
-            self.raw_input_gain = float(value)
-        elif path == "engine.force_mono":
-            self.force_mono = value
-            self.reset_state()
-        elif path == "background_audio.volume":
-            self._background_audio.set_volume(value)
-        elif path == "background_audio.monitor_enabled":
-            if value:
-                self._background_audio.set_monitor_enabled(
-                    True, self._config.get("background_audio", "monitor_device_index", default=None)
-                )
-            else:
-                self._background_audio.set_monitor_enabled(False)
-        elif path == "background_audio.monitor_volume":
-            self._background_audio.set_monitor_volume(float(value))
-        elif path == "background_audio.ducking.enabled":
-            self._background_audio.set_ducking_enabled(bool(value))
-        elif path == "background_audio.ducking.threshold_db":
-            self._background_audio.set_ducking_threshold(float(value))
-        elif path == "background_audio.ducking.attenuation_db":
-            self._background_audio.set_ducking_attenuation(float(value))
-        elif path.startswith("background_audio.ducking."):
-            sub = path.split(".", 2)[-1]
-            self._background_audio.configure_ducking({sub: value})
-        elif path == "background_audio.monitor_device_index":
-            self._background_audio.set_monitor_device(value)
-        elif path == "background_audio.target_buses":
-            if isinstance(value, list):
-                self._background_audio.set_target_buses(value)
-        elif path == "sidetone.enabled":
-            if value:
-                self._sidetone_monitor.enable(self._config.get("sidetone", "device_index"))
-            else:
-                self._sidetone_monitor.disable()
-        elif path == "sidetone.device_index":
-            self._sidetone_monitor.set_device(value)
-        elif path == "sidetone.volume":
-            self._sidetone_monitor.volume = float(value)
-        elif path.startswith("dsp.") or any(path.startswith(f"{p.dsp_prefix}.") for p in self._pipelines):
-            for pipeline in self._pipelines:
-                pipeline.configure(path, value)
 
     # The callbacks only transfer audio to/from bounded queues; they never run DSP.
     def input_callback(self, indata, frames, time, status) -> None:
@@ -398,27 +334,30 @@ class AudioEngine:
             # processing thread, not by the UI thread (ARCHITECTURE.md thread-ownership
             # invariant).
             if self._reset_requested.is_set():
-                self._mono_accum_head = 0
-                self._mono_accum_length = 0
-                self._multi_accum_head = 0
-                self._multi_accum_length = 0
-                self._input_resampler.reset()
-                self._output_resampler.reset()
-                self._mono_input_resampler.reset()
-                self._mono_output_resampler.reset()
-                self._ref_accum_head = 0
-                self._ref_accum_length = 0
-                self._ref_queue.clear()
-                self._ref_resampler.reset()
-                # Reset all pipeline filter state (delay lines, history arrays,
-                # etc.) on the Tier-2 thread that owns them, per §4.1.
-                for bus_pipes in self._bus_pipelines.values():
-                    for pipeline in bus_pipes:
+                try:
+                    self._mono_accum_head = 0
+                    self._mono_accum_length = 0
+                    self._multi_accum_head = 0
+                    self._multi_accum_length = 0
+                    self._input_resampler.reset()
+                    self._output_resampler.reset()
+                    self._mono_input_resampler.reset()
+                    self._mono_output_resampler.reset()
+                    self._ref_accum_head = 0
+                    self._ref_accum_length = 0
+                    self._ref_queue.clear()
+                    self._ref_resampler.reset()
+                    # Reset all pipeline filter state (delay lines, history arrays,
+                    # etc.) on the Tier-2 thread that owns them, per §4.1.
+                    for pipeline in self._pipelines:
                         pipeline.reset()
-                self._background_audio.reset_ducking()
-                self._reset_requested.clear()
-                # Signal the output callback to perform its part of the reset.
-                self._reset_output_requested.set()
+                    self._background_audio.reset_ducking()
+                except Exception as exc:
+                    self._logger.exception(f"Error resetting engine state: {exc}")
+                finally:
+                    self._reset_requested.clear()
+                    # Signal the output callback to perform its part of the reset.
+                    self._reset_output_requested.set()
             try:
                 # Live-edge catch-up guarantee (§4.3 / §5):
                 # If the input queue has accumulated backlog (e.g. from an OS spike, filter load, or GC pause),
@@ -487,6 +426,23 @@ class AudioEngine:
             self.last_input_gain = gain
         elif gain != 1.0:
             processed *= gain
+
+    def _apply_output_gain(self, frame: np.ndarray, mono: bool) -> None:
+        gain = self.output_gain
+        if self.last_output_gain != gain:
+            if self._frame_samples > 1:
+                ramp = self._output_gain_ramp
+                np.multiply(self._frame_ramp_positions, (gain - self.last_output_gain) / (self._frame_samples - 1), out=ramp)
+                np.add(ramp, self.last_output_gain, out=ramp)
+                if mono:
+                    frame *= ramp
+                else:
+                    frame *= ramp[:, np.newaxis]
+            else:
+                frame *= gain
+            self.last_output_gain = gain
+        elif gain != 1.0:
+            frame *= gain
 
     @property
     def deepfilter_enabled(self) -> bool:
@@ -691,8 +647,9 @@ class AudioEngine:
                 processed, _ = self._pipelines[0].process(self._mono_frame)
             self._apply_input_gain(processed, mono=True)
             self._background_audio.mix_into(processed, mono=True, mic_frame=processed, bus_id=self._bus_id)
-            if self._sidetone_monitor.is_enabled:
+            if self._sidetone_monitor is not None and self._sidetone_monitor.is_enabled:
                 self._sidetone_monitor.push_frame(processed, mono=True)
+            self._apply_output_gain(processed, mono=True)
             if self.output_rate != self._target_rate:
                 self._mono_resampler_output[:self._frame_samples, 0] = processed
                 resampled = self._mono_output_resampler.process(
@@ -769,8 +726,9 @@ class AudioEngine:
                     processed.fill(0.0)
             self._apply_input_gain(processed, mono=False)
             self._background_audio.mix_into(processed, mono=False, mic_frame=processed, bus_id=self._bus_id)
-            if self._sidetone_monitor.is_enabled:
+            if self._sidetone_monitor is not None and self._sidetone_monitor.is_enabled:
                 self._sidetone_monitor.push_frame(processed, mono=False)
+            self._apply_output_gain(processed, mono=False)
             if self.output_rate != self._target_rate:
                 resampled = self._output_resampler.process(processed, self._48k_to_output, out=self._multi_resampler_output)
                 resampled_rows = resampled.shape[0]
@@ -811,30 +769,37 @@ class AudioEngine:
         Note: Used by the legacy CLI interface. GUI toggle actions mutate settings
         via ConfigBridge -> ConfigManager.set() -> _apply_config_change().
         """
-        keys = path.split(".")
-        self._config.set(path, not self._config.get(*keys))
-        if path in ("dsp.rnnoise_enabled", "dsp.deepfilter_enabled"):
+        if path.startswith("dsp."):
+            target_path = f"buses.{self._bus_id}.{path}"
+        else:
+            target_path = path
+        keys = target_path.split(".")
+        self._config.set(target_path, not self._config.get(*keys))
+        if target_path in (
+            f"buses.{self._bus_id}.dsp.rnnoise_enabled",
+            f"buses.{self._bus_id}.dsp.deepfilter_enabled",
+        ):
             self.reset_state()
 
     def adjust_raw_input_gain(self, delta: float) -> None:
         min_val = self._config.get("engine", "raw_input_gain_min", default=0.0)
         max_val = self._config.get("engine", "raw_input_gain_max", default=2.0)
         self.raw_input_gain = min(max_val, max(min_val, self.raw_input_gain + delta))
-        self._config.set("engine.raw_input_gain", self.raw_input_gain)
+        self._config.set(f"buses.{self._bus_id}.engine.raw_input_gain", self.raw_input_gain)
 
     def adjust_input_gain(self, delta: float) -> None:
         self.input_gain = min(
             self._config.get("engine", "input_gain_max", default=2.0),
             max(self._config.get("engine", "input_gain_min", default=0.0), self.input_gain + delta),
         )
-        self._config.set("engine.input_gain", self.input_gain)
+        self._config.set(f"buses.{self._bus_id}.engine.input_gain", self.input_gain)
 
     def adjust_output_gain(self, delta: float) -> None:
         self.output_gain = min(
             self._config.get("engine", "output_gain_max", default=2.0),
             max(self._config.get("engine", "output_gain_min", default=0.0), self.output_gain + delta),
         )
-        self._config.set("engine.output_gain", self.output_gain)
+        self._config.set(f"buses.{self._bus_id}.engine.output_gain", self.output_gain)
 
     def load_background_audio(self, path: str) -> None:
         """Queue a background-music file for asynchronous decode and
@@ -851,7 +816,7 @@ class AudioEngine:
         return "OFF"
 
     @property
-    def sidetone_monitor(self) -> SidetoneMonitor:
+    def sidetone_monitor(self) -> SidetoneMonitor | None:
         return self._sidetone_monitor
 
     @property
@@ -879,8 +844,8 @@ class AudioEngine:
 
     def stop(self) -> None:
         self.running.clear()
-        self.worker.join(timeout=2.0)
         self._config.unsubscribe(self._apply_config_change)
+        self.worker.join(timeout=2.0)
         self._stop_loopback_stream()
         if self._input_stream is not None:
             try:
@@ -892,12 +857,10 @@ class AudioEngine:
             except Exception:
                 pass
             self._input_stream = None
-        for bus_pipes in self._bus_pipelines.values():
-            for pipeline in bus_pipes:
-                pipeline.release()
+        for pipeline in self._pipelines:
+            pipeline.release()
         if self._owns_background_audio:
             self._background_audio.close()
-        self._sidetone_monitor.close()
 
     @property
     def background_audio(self) -> BackgroundAudioController:
