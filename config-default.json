@@ -36,9 +36,16 @@
   "buses": {
     "bus_1": {
       "name": "Primary Bus",
+      "active_preset": "Default",
       "device": {
         "saved_input_name": null,
         "saved_output_name": null
+      },
+      "engine": {
+        "raw_input_gain": 1.0,
+        "input_gain": 1.0,
+        "output_gain": 1.0,
+        "force_mono": false
       },
       "dsp": {
         "chain": [
@@ -76,53 +83,16 @@
   "device": {
     "host_api_name": "WASAPI",
     "failover_poll_ms": 1000,
-    "saved_input_name": null,
-    "saved_output_name": null,
     "loopback_device_index": null
   },
-  "dsp": {
-    "chain": [
-      "highpass",
-      "noise_gate",
-      "rnnoise",
-      "compressor",
-      "limiter"
-    ],
-    "deepfilter_enabled": false,
-    "deepfilter": {
-      "model_name": "DeepFilterNet3-LL",
-      "atten_lim_db": 100.0,
-      "post_filter_beta": 0.0
-    },
-    "rnnoise_enabled": false,
-    "vad_gate_enabled": false,
-    "vad_threshold": 0.3,
-    "highpass": {"enabled": false, "cutoff_hz": 80.0, "q": 0.707},
-    "webrtc_aec": {"enabled": false, "enforce_high_pass": true, "stream_delay_ms": 0},
-    "transient_removal": {"enabled": false, "attack_ms": 1.0, "release_ms": 50.0, "threshold_ratio": 3.0, "rms_window_ms": 50.0, "max_attenuation_db": 18.0},
-    "webrtc_transient": {"enabled": false, "sensitivity": 0.8, "max_attenuation_db": 18.0, "attack_ms": 1.0, "release_ms": 40.0},
-    "noise_gate": {"enabled": false, "threshold_db": -40.0, "floor_db": -80.0, "attack_ms": 5.0, "hold_ms": 100.0, "release_ms": 200.0},
-    "webrtc_ns": {"enabled": false, "level": "high", "analyze_linear_aec": false},
-    "ir_convolution": {"enabled": false, "mix": 0.25, "ir_file": ""},
-    "deesser": {"enabled": false, "low_hz": 5000.0, "high_hz": 8000.0, "threshold_db": -15.0, "ratio": 4.0, "attack_ms": 1.0, "release_ms": 20.0},
-    "compressor": {"enabled": false, "threshold_db": -20.0, "ratio": 3.0, "knee_width_db": 6.0, "makeup_gain_db": 0.0, "attack_ms": 10.0, "release_ms": 100.0, "rms_window_ms": 10.0},
-    "agc": {"enabled": false, "target_db": -12.0, "max_gain_db": 12.0, "attack_ms": 10.0, "release_ms": 200.0},
-    "webrtc_agc": {"enabled": false, "fixed_gain_db": 0.0, "adaptive_digital": true, "headroom_db": 5.0, "max_gain_db": 30.0, "initial_gain_db": 15.0, "max_gain_change_db_per_sec": 6.0, "max_output_noise_dbfs": -50.0},
-    "limiter": {"enabled": false, "threshold": 0.95, "release_ms": 50.0},
-    "vst3": {"enabled": false, "dry_wet": 1.0, "plugins": []}
-  },
   "engine": {
-    "force_mono": false,
     "mic_muted": false,
-    "raw_input_gain": 1.0,
     "raw_input_gain_step": 0.01,
     "raw_input_gain_min": 0.0,
     "raw_input_gain_max": 2.0,
-    "output_gain": 1.0,
     "output_gain_step": 0.01,
     "output_gain_min": 0.0,
     "output_gain_max": 2.0,
-    "input_gain": 1.0,
     "input_gain_step": 0.01,
     "input_gain_min": 0.0,
     "input_gain_max": 2.0

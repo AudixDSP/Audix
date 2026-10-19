@@ -108,42 +108,32 @@ class ConfigManager:
                 raise ValueError(f"User configuration must be an object: {path}")
             overrides = candidate
 
+        cls._migrate_legacy_overrides(overrides)
+
+        template = defaults["buses"]["bus_1"]
         settings = copy.deepcopy(defaults)
-        cls._migrate_legacy_settings(settings)
-        active_preset = overrides.get("active_preset", defaults.get("active_preset", "Default"))
-        if preset_mgr.has_preset(active_preset):
-            try:
-                preset_data = preset_mgr.load_preset(active_preset)
-                if "dsp" in preset_data:
-                    if "dsp" in settings:
-                        settings["dsp"] = _merge(settings["dsp"], preset_data["dsp"])
-                    for b_cfg in settings.get("buses", {}).values():
-                        if "dsp" in b_cfg:
-                            b_cfg["dsp"] = _merge(b_cfg["dsp"], preset_data["dsp"])
-                if "engine" in preset_data:
-                    for k, v in preset_data["engine"].items():
-                        settings["engine"][k] = v
-                if "sidetone" in preset_data:
-                    for k, v in preset_data["sidetone"].items():
-                        settings["sidetone"][k] = v
-                settings["active_preset"] = active_preset
-            except Exception:
-                pass
+        del settings["buses"]
 
-        # If user overrides are legacy format (flat dsp without buses), sync them to bus_1 as well
-        if "buses" not in overrides and "dsp" in overrides:
-            overrides.setdefault("buses", {}).setdefault("bus_1", {})["dsp"] = copy.deepcopy(overrides["dsp"])
-        if "buses" not in overrides and "device" in overrides:
-            dev_overrides = {}
-            if "saved_input_name" in overrides["device"]:
-                dev_overrides["saved_input_name"] = overrides["device"]["saved_input_name"]
-            if "saved_output_name" in overrides["device"]:
-                dev_overrides["saved_output_name"] = overrides["device"]["saved_output_name"]
-            if dev_overrides:
-                overrides.setdefault("buses", {}).setdefault("bus_1", {})["device"] = dev_overrides
+        overrides_buses = overrides.get("buses")
+        if isinstance(overrides_buses, dict) and overrides_buses:
+            settings["buses"] = {
+                bus_id: _merge(template, bus_override)
+                for bus_id, bus_override in overrides_buses.items()
+            }
+        else:
+            settings["buses"] = {"bus_1": copy.deepcopy(template)}
 
-        # Merge user overrides on top so custom adjustments take precedence and persist
-        settings = _merge(settings, overrides)
+        for section, sec_override in overrides.items():
+            if section == "buses":
+                continue
+            if isinstance(sec_override, dict) and isinstance(settings.get(section), dict):
+                settings[section] = _merge(settings[section], sec_override)
+            else:
+                settings[section] = copy.deepcopy(sec_override)
+
+        if settings.get("active_bus") not in settings["buses"]:
+            settings["active_bus"] = next(iter(settings["buses"].keys()))
+
         cls._migrate_legacy_settings(settings)
         cls._validate(settings)
         instance = cls(defaults, path, preset_mgr=preset_mgr, initial_settings=settings)
@@ -155,16 +145,72 @@ class ConfigManager:
         return instance
 
     @staticmethod
+    def _migrate_legacy_overrides(overrides: dict[str, Any]) -> None:
+        """Migrate legacy top-level overrides into the target bus in place."""
+        has_dsp = "dsp" in overrides
+        has_preset = "active_preset" in overrides
+        dev = overrides.get("device")
+        has_dev_in = isinstance(dev, dict) and "saved_input_name" in dev
+        has_dev_out = isinstance(dev, dict) and "saved_output_name" in dev
+        eng = overrides.get("engine")
+        legacy_eng_keys = [
+            k for k in ("raw_input_gain", "input_gain", "output_gain", "force_mono")
+            if isinstance(eng, dict) and k in eng
+        ]
+
+        if not (has_dsp or has_preset or has_dev_in or has_dev_out or legacy_eng_keys):
+            return
+
+        buses = overrides.get("buses")
+        if not isinstance(buses, dict):
+            buses = {}
+            overrides["buses"] = buses
+
+        active_bus = overrides.get("active_bus")
+        if active_bus and active_bus in buses:
+            target_bus = active_bus
+        elif buses:
+            target_bus = next(iter(buses.keys()))
+        else:
+            target_bus = "bus_1"
+
+        target_cfg = buses.setdefault(target_bus, {})
+
+        if has_dsp:
+            legacy_dsp = overrides.pop("dsp")
+            existing_bus_dsp = target_cfg.get("dsp")
+            if isinstance(existing_bus_dsp, dict) and isinstance(legacy_dsp, dict):
+                target_cfg["dsp"] = _merge(legacy_dsp, existing_bus_dsp)
+            elif "dsp" not in target_cfg:
+                target_cfg["dsp"] = copy.deepcopy(legacy_dsp)
+
+        if has_preset:
+            legacy_preset = overrides.pop("active_preset")
+            if "active_preset" not in target_cfg:
+                target_cfg["active_preset"] = legacy_preset
+
+        if has_dev_in and isinstance(dev, dict):
+            val = dev.pop("saved_input_name")
+            target_dev = target_cfg.setdefault("device", {})
+            if "saved_input_name" not in target_dev:
+                target_dev["saved_input_name"] = val
+
+        if has_dev_out and isinstance(dev, dict):
+            val = dev.pop("saved_output_name")
+            target_dev = target_cfg.setdefault("device", {})
+            if "saved_output_name" not in target_dev:
+                target_dev["saved_output_name"] = val
+
+        if isinstance(eng, dict):
+            for k in legacy_eng_keys:
+                val = eng.pop(k)
+                target_eng = target_cfg.setdefault("engine", {})
+                if k not in target_eng:
+                    target_eng[k] = val
+
+    @staticmethod
     def _migrate_legacy_settings(settings: dict[str, Any]) -> None:
         """Perform one-time migrations for legacy configuration formats."""
-        try:
-            ir_cfg = settings.get("dsp", {}).get("ir_convolution", {})
-            if "mix" in ir_cfg and isinstance(ir_cfg["mix"], (int, float)):
-                if ir_cfg["mix"] > 1.0:
-                    ir_cfg["mix"] = float(min(1.0, max(0.0, ir_cfg["mix"] / 100.0)))
-        except Exception:
-            pass
-
         for b_cfg in settings.get("buses", {}).values():
             try:
                 ir_cfg = b_cfg.get("dsp", {}).get("ir_convolution", {})
@@ -173,24 +219,6 @@ class ConfigManager:
                         ir_cfg["mix"] = float(min(1.0, max(0.0, ir_cfg["mix"] / 100.0)))
             except Exception:
                 pass
-
-        if "buses" not in settings:
-            bus_1_dsp = settings.get("dsp", {})
-            bus_1_device = {
-                "saved_input_name": settings.get("device", {}).get("saved_input_name"),
-                "saved_output_name": settings.get("device", {}).get("saved_output_name"),
-            }
-            settings["buses"] = {
-                "bus_1": {
-                    "name": "Primary Mic",
-                    "device": bus_1_device,
-                    "dsp": copy.deepcopy(bus_1_dsp),
-                }
-            }
-            if "active_bus" not in settings:
-                settings["active_bus"] = "bus_1"
-        elif "active_bus" not in settings:
-            settings["active_bus"] = list(settings["buses"].keys())[0] if settings["buses"] else "bus_1"
 
     @staticmethod
     def _validate(settings: dict[str, Any]) -> None:
@@ -223,10 +251,22 @@ class ConfigManager:
                         def_val = def_val[key]
                     return copy.deepcopy(def_val) if isinstance(def_val, (dict, list)) else def_val
                 except (KeyError, TypeError, IndexError):
-                    if default is not None:
-                        return default
-                    self._logger.warning("Configuration key '%s' not found in settings or defaults.", ".".join(keys))
-                    return None
+                    pass
+
+                # When the path is buses.<id>.<rest>, fall back to the same <rest> under defaults['buses']['bus_1']
+                if len(keys) >= 3 and keys[0] == "buses":
+                    try:
+                        template_val: Any = self._defaults["buses"]["bus_1"]
+                        for key in keys[2:]:
+                            template_val = template_val[key]
+                        return copy.deepcopy(template_val) if isinstance(template_val, (dict, list)) else template_val
+                    except (KeyError, TypeError, IndexError):
+                        pass
+
+                if default is not None:
+                    return default
+                self._logger.warning("Configuration key '%s' not found in settings or defaults.", ".".join(keys))
+                return None
 
     def subscribe(self, listener: Callable[[str, Any], None]) -> None:
         self._listeners.append(listener)
@@ -418,22 +458,17 @@ class ConfigManager:
             return str(self._settings.get("active_bus", "bus_1"))
 
     def set_active_bus(self, bus_id: str) -> None:
-        """Switch active bus context, updating DSP and device bindings."""
+        """Switch active bus context."""
         with self._lock:
             buses = self._settings.get("buses", {})
             if bus_id not in buses:
                 raise KeyError(f"Bus '{bus_id}' does not exist.")
             self._settings["active_bus"] = bus_id
-            if "dsp" in self._settings and "dsp" in buses[bus_id]:
-                self._settings["dsp"] = copy.deepcopy(buses[bus_id]["dsp"])
             snapshot = copy.deepcopy(self._settings)
 
         for listener in tuple(self._listeners):
             try:
                 listener("active_bus", bus_id)
-                listener(f"buses.{bus_id}", copy.deepcopy(snapshot["buses"][bus_id]))
-                if "dsp" in snapshot["buses"][bus_id]:
-                    listener("dsp", copy.deepcopy(snapshot["buses"][bus_id]["dsp"]))
             except Exception as exc:
                 self._logger.exception(f"Config listener failed on active_bus change: {exc}")
         self._enqueue_persist(("write", snapshot))
@@ -469,28 +504,27 @@ class ConfigManager:
 
             display_name = name or f"Bus {idx}"
 
+            template = self._defaults["buses"]["bus_1"]
+            bus_cfg = copy.deepcopy(template)
+            bus_cfg["name"] = display_name
+
             if clone_from and clone_from in buses:
-                bus_cfg = copy.deepcopy(buses[clone_from])
-                bus_cfg["name"] = display_name
-            else:
-                default_bus = self._defaults.get("buses", {}).get("bus_1", {})
-                if default_bus:
-                    bus_cfg = copy.deepcopy(default_bus)
-                else:
-                    bus_cfg = {
-                        "name": display_name,
-                        "device": {"saved_input_name": None, "saved_output_name": None},
-                        "dsp": copy.deepcopy(self._defaults.get("dsp", {})),
-                    }
-                bus_cfg["name"] = display_name
+                source = buses[clone_from]
+                if "dsp" in source:
+                    bus_cfg["dsp"] = copy.deepcopy(source["dsp"])
+                if "engine" in source:
+                    bus_cfg["engine"] = copy.deepcopy(source["engine"])
+                if "active_preset" in source:
+                    bus_cfg["active_preset"] = copy.deepcopy(source["active_preset"])
+
+            bus_cfg["device"] = {"saved_input_name": None, "saved_output_name": None}
 
             self._settings.setdefault("buses", {})[new_id] = bus_cfg
             snapshot = copy.deepcopy(self._settings)
 
         for listener in tuple(self._listeners):
             try:
-                listener(f"buses.{new_id}", copy.deepcopy(bus_cfg))
-                listener("buses", copy.deepcopy(snapshot["buses"]))
+                listener("bus.added", new_id)
             except Exception as exc:
                 self._logger.exception(f"Config listener failed on add_bus: {exc}")
         self._enqueue_persist(("write", snapshot))
@@ -514,18 +548,16 @@ class ConfigManager:
                 self._settings["active_bus"] = fallback_active
 
             bg_target = self._settings.get("background_audio", {}).get("target_buses", [])
-            if bus_id in bg_target:
-                new_targets = [b for b in bg_target if b != bus_id]
-                if not new_targets:
-                    new_targets = [fallback_active]
-                self._settings.setdefault("background_audio", {})["target_buses"] = new_targets
+            if isinstance(bg_target, list) and bus_id in bg_target:
+                self._settings.setdefault("background_audio", {})["target_buses"] = [
+                    b for b in bg_target if b != bus_id
+                ]
 
             snapshot = copy.deepcopy(self._settings)
 
         for listener in tuple(self._listeners):
             try:
                 listener("bus.deleted", bus_id)
-                listener("buses", copy.deepcopy(snapshot["buses"]))
                 if fallback_active != current_active:
                     listener("active_bus", fallback_active)
             except Exception as exc:
@@ -547,7 +579,6 @@ class ConfigManager:
         for listener in tuple(self._listeners):
             try:
                 listener(f"buses.{bus_id}.name", clean_name)
-                listener("buses", copy.deepcopy(snapshot["buses"]))
             except Exception as exc:
                 self._logger.exception(f"Config listener failed on rename_bus: {exc}")
         self._enqueue_persist(("write", snapshot))
@@ -598,6 +629,7 @@ class ConfigManager:
                     self.path.parent.mkdir(parents=True, exist_ok=True)
                     # Persist only user delta overrides compared to baseline defaults
                     delta = _diff(self._defaults, snapshot)
+                    delta["buses"] = copy.deepcopy(snapshot["buses"])
                     temporary = self.path.with_suffix(".tmp")
                     with temporary.open("w", encoding="utf-8") as destination:
                         json.dump(delta, destination, indent=2, sort_keys=True)

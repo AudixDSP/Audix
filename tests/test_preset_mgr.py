@@ -201,20 +201,32 @@ class TestConfigManagerMultiBus(unittest.TestCase):
         buses = self.config.get_buses()
         self.assertIn("bus_1", buses)
         self.assertEqual(buses["bus_1"]["name"], "Primary Bus")
+        self.assertEqual(buses["bus_1"]["active_preset"], "Default")
         self.assertIn("dsp", buses["bus_1"])
         self.assertIn("device", buses["bus_1"])
+        self.assertIn("engine", buses["bus_1"])
+        self.assertEqual(buses["bus_1"]["engine"]["raw_input_gain"], 1.0)
+        self.assertEqual(buses["bus_1"]["engine"]["input_gain"], 1.0)
+        self.assertEqual(buses["bus_1"]["engine"]["output_gain"], 1.0)
+        self.assertFalse(buses["bus_1"]["engine"]["force_mono"])
         self.assertIn("chain", buses["bus_1"]["dsp"])
 
     def test_add_bus_and_switch(self) -> None:
+        events = []
+        self.config.subscribe(lambda path, val: events.append((path, val)))
+
         bus_2_id = self.config.add_bus(name="Stream Mic")
         self.assertEqual(bus_2_id, "bus_2")
         self.assertIn("bus_2", self.config.get_buses())
         self.assertEqual(self.config.get_bus("bus_2")["name"], "Stream Mic")
+        self.assertEqual(events, [("bus.added", "bus_2")])
 
+        events.clear()
         # Mutate bus_2 highpass cutoff and switch active bus
         self.config.set("buses.bus_2.dsp.highpass.cutoff_hz", 140.0)
         self.config.set_active_bus("bus_2")
         self.assertEqual(self.config.get_active_bus(), "bus_2")
+        self.assertEqual(events[-1], ("active_bus", "bus_2"))
 
         # Isolated bus paths
         self.assertEqual(self.config.get("buses.bus_2.dsp.highpass.cutoff_hz"), 140.0)
@@ -242,19 +254,27 @@ class TestConfigManagerMultiBus(unittest.TestCase):
         self.config.set_active_bus(bus_2_id)
         self.assertEqual(self.config.get_active_bus(), "bus_2")
 
-        # Deleting active bus_2 should fall back to bus_1
+        events = []
+        self.config.subscribe(lambda path, val: events.append((path, val)))
+
+        # Deleting active bus_2 should fall back to bus_1 and notify bus.deleted and active_bus
         fallback = self.config.delete_bus("bus_2")
         self.assertEqual(fallback, "bus_1")
         self.assertEqual(self.config.get_active_bus(), "bus_1")
         self.assertNotIn("bus_2", self.config.get_buses())
+        self.assertEqual(events, [("bus.deleted", "bus_2"), ("active_bus", "bus_1")])
 
         # Cannot delete the last remaining bus
         with self.assertRaises(ValueError):
             self.config.delete_bus("bus_1")
 
     def test_rename_bus(self) -> None:
+        events = []
+        self.config.subscribe(lambda path, val: events.append((path, val)))
+
         self.config.rename_bus("bus_1", "Main Vocal")
         self.assertEqual(self.config.get_bus("bus_1")["name"], "Main Vocal")
+        self.assertEqual(events, [("buses.bus_1.name", "Main Vocal")])
 
     def test_per_bus_presets(self) -> None:
         bus_2_id = self.config.add_bus("Gaming Bus")
@@ -278,13 +298,24 @@ class TestConfigManagerMultiBus(unittest.TestCase):
                 "saved_input_name": "Legacy USB Mic",
                 "saved_output_name": "Legacy Headphones",
             },
+            "engine": {
+                "input_gain": 1.5,
+            },
+            "active_preset": "Gaming",
         }
-        ConfigManager._migrate_legacy_settings(legacy_data)
+        ConfigManager._migrate_legacy_overrides(legacy_data)
         self.assertIn("buses", legacy_data)
-        self.assertEqual(legacy_data["active_bus"], "bus_1")
+        self.assertNotIn("dsp", legacy_data)
+        self.assertNotIn("saved_input_name", legacy_data.get("device", {}))
+        self.assertNotIn("saved_output_name", legacy_data.get("device", {}))
+        self.assertNotIn("input_gain", legacy_data.get("engine", {}))
+        self.assertNotIn("active_preset", legacy_data)
         bus_1 = legacy_data["buses"]["bus_1"]
         self.assertEqual(bus_1["dsp"]["highpass"]["cutoff_hz"], 110.0)
         self.assertEqual(bus_1["device"]["saved_input_name"], "Legacy USB Mic")
+        self.assertEqual(bus_1["device"]["saved_output_name"], "Legacy Headphones")
+        self.assertEqual(bus_1["engine"]["input_gain"], 1.5)
+        self.assertEqual(bus_1["active_preset"], "Gaming")
 
 
 if __name__ == "__main__":
