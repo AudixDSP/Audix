@@ -31,7 +31,7 @@ def _create_limiter_params(enabled: bool, threshold: float, release_ms: float, s
     )
 
 
-@njit(fastmath=True, cache=True)
+@njit(fastmath=True, cache=True, nogil=True)
 def _limiter_frame(matrix, output, gain, threshold, release):
     rows = matrix.shape[0]
     channels = matrix.shape[1]

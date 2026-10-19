@@ -51,7 +51,7 @@ def _create_transient_removal_params(enabled: bool, settings: dict, sample_rate:
     )
 
 
-@njit(fastmath=True, cache=True)
+@njit(fastmath=True, cache=True, nogil=True)
 def _transient_removal_frame(matrix, output, rms_squared, gain, attack, release, rms_response, minimum_gain, threshold_ratio):
     rows = matrix.shape[0]
     channels = matrix.shape[1]

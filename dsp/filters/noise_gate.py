@@ -54,7 +54,7 @@ def _create_noise_gate_params(enabled: bool, settings: dict, sample_rate: int) -
     )
 
 
-@njit(fastmath=True, cache=True)
+@njit(fastmath=True, cache=True, nogil=True)
 def _noise_gate_frame(matrix, output, gain, hold, rms_squared, threshold, floor_gain, attack, release, hold_samples):
     rows = matrix.shape[0]
     channels = matrix.shape[1]

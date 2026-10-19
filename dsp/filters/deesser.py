@@ -76,7 +76,7 @@ def _create_deesser_params(enabled: bool, settings: dict, sample_rate: int) -> D
     )
 
 
-@njit(fastmath=True, cache=True)
+@njit(fastmath=True, cache=True, nogil=True)
 def _deesser_frame(matrix, output, z1, z2, band_power, gain, b0, b2, a1, a2, threshold, ratio_exponent, attack, release):
     rows = matrix.shape[0]
     channels = matrix.shape[1]

@@ -45,7 +45,7 @@ def _create_highpass_params(enabled: bool, cutoff_hz: float, q: float, sample_ra
     )
 
 
-@njit(fastmath=True, cache=True)
+@njit(fastmath=True, cache=True, nogil=True)
 def _highpass_frame(matrix, output, z1, z2, b0, b1, b2, a1, a2):
     rows = matrix.shape[0]
     channels = matrix.shape[1]

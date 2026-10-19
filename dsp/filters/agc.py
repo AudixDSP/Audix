@@ -54,7 +54,7 @@ def _create_agc_params(enabled: bool, settings: dict, sample_rate: int) -> AGCPa
     )
 
 
-@njit(fastmath=True, cache=True)
+@njit(fastmath=True, cache=True, nogil=True)
 def _agc_frame(matrix, output, rms_squared, gain, target, max_gain, attack, release, freeze_floor):
     rows = matrix.shape[0]
     channels = matrix.shape[1]

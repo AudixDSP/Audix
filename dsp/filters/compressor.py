@@ -63,7 +63,7 @@ def _create_compressor_params(enabled: bool, settings: dict, sample_rate: int) -
     )
 
 
-@njit(fastmath=True, cache=True)
+@njit(fastmath=True, cache=True, nogil=True)
 def _compressor_frame(
     matrix, output, rms_squared, gain, threshold, attack, release, compression_slope, knee_half, makeup_gain, rms_response, knee_width
 ):
