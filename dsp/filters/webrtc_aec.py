@@ -41,6 +41,7 @@ class WebRTCAECFilter(BaseFilter):
         self.enabled = bool(settings.get("enabled", False))
         self._enforce_high_pass = bool(settings.get("enforce_high_pass", True))
         self._stream_delay_ms = int(settings.get("stream_delay_ms", 0))
+        self._reference_device = str(settings.get("reference_device", "") or "")
 
         self._spare_rt: Optional[WebRTCAPMRuntime] = None
         self._spare_gen: int = 0
@@ -56,6 +57,10 @@ class WebRTCAECFilter(BaseFilter):
     @property
     def stream_delay_ms(self) -> int:
         return self._stream_delay_ms
+
+    @property
+    def reference_device(self) -> str:
+        return self._reference_device
 
     def _create_runtime_instance(self, binding: WebRTCAPMBinding) -> WebRTCAPMRuntime:
         cfg = binding.wap_config_default()
@@ -138,6 +143,9 @@ class WebRTCAECFilter(BaseFilter):
             self._stream_delay_ms = int(params["stream_delay_ms"])
             if self._rt is not None and hasattr(self._rt, "set_delay_ms"):
                 self._rt.set_delay_ms(self._stream_delay_ms)
+
+        if "reference_device" in params:
+            self._reference_device = str(params["reference_device"] or "")
 
         if needs_reprepare:
             self.request_prepare()

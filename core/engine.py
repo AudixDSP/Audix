@@ -30,9 +30,9 @@ class _LoopbackReference:
     ) -> None:
         self.target_rate = int(target_rate)
         self.frame_samples = int(frame_samples)
-        self.converter = converter
+        self.converter = converter or "sinc_fastest"
         self.capacity = int(capacity)
-        self.resampler = StreamingResampler(1, converter)
+        self.resampler = StreamingResampler(1, self.converter)
         self.frame = np.zeros((self.frame_samples,), dtype=np.float32)
         self._stream = None
         if stream is not None:
@@ -63,7 +63,7 @@ class _LoopbackReference:
         self._accum = np.zeros((self._accum_capacity,), dtype=np.float32)
         self._accum_head = 0
         self._accum_length = 0
-        max_ref_sz = max(self.block, self.frame_samples)
+        max_ref_sz = max(self.block, self.frame_samples, 2048)
         self._mono_convert = np.zeros((max_ref_sz,), dtype=np.float32)
         self._resampler_input = np.zeros((max_ref_sz, 1), dtype=np.float32)
         resampler_output_cap = int(np.ceil(max_ref_sz * max(self.target_rate / max(self.rate, 1.0), 1.0))) + 32
@@ -169,6 +169,8 @@ class AudioEngine:
         self._logger = get_logger(__name__)
         self._config = config
         self._vst3_manager = vst3_manager
+        self.input_device = stream_config.get("input_device")
+        self.output_device = stream_config.get("output_device")
         self.input_channels, self.output_channels = stream_config["in_channels"], stream_config["out_channels"]
         self.channels = min(self.input_channels, self.output_channels)
         self.input_rate, self.output_rate = float(stream_config["input_rate"]), float(stream_config["output_rate"])
@@ -395,6 +397,12 @@ class AudioEngine:
                     self.force_mono = bool(value)
                     if self.force_mono != prev_force_mono:
                         self.reset_state()
+            elif sub == "device.saved_output_name":
+                self.output_device = value
+                self._sync_loopback(force_restart=True)
+            elif sub == "device" and isinstance(value, dict) and "saved_output_name" in value:
+                self.output_device = value["saved_output_name"]
+                self._sync_loopback(force_restart=True)
             # everything else under the bus (name, device, active_preset) is ignored
             return
 
@@ -610,11 +618,24 @@ class AudioEngine:
         ref = self._loopback_ref
         return ref.stream if ref is not None else None
 
-    def _sync_loopback(self) -> None:
+    def _sync_loopback(self, force_restart: bool = False) -> None:
         should_run = any(p.needs_far_end_reference for p in self._pipelines)
-        if should_run and self._loopback_ref is None:
-            self._start_loopback_stream(self._loopback_device_index)
+        target_ref_dev = None
+        for p in self._pipelines:
+            dev = p.loopback_reference_device
+            if dev:
+                target_ref_dev = dev
+                break
+
+        effective_dev = target_ref_dev or self._loopback_device_index
+        if should_run:
+            active_dev = getattr(self, "_active_loopback_dev", None)
+            dev_changed = (active_dev != effective_dev)
+            if self._loopback_ref is None or dev_changed or force_restart:
+                self._active_loopback_dev = effective_dev
+                self._start_loopback_stream(effective_dev)
         elif not should_run and self._loopback_ref is not None:
+            self._active_loopback_dev = None
             self._stop_loopback_stream()
 
     def _start_loopback_stream(self, device_index=None) -> None:
@@ -623,15 +644,18 @@ class AudioEngine:
         stream = None
         try:
             capacity = self._config.get("audio", "queue_capacity", default=8)
-            converter = self._config.get("audio", "resampler_converter")
+            converter = self._config.get("audio", "resampler_converter", default="sinc_fastest") or "sinc_fastest"
             ref = _LoopbackReference(
                 target_rate=self._target_rate,
                 frame_samples=self._frame_samples,
                 converter=converter,
                 capacity=capacity,
             )
+            target_device = device_index
+            if target_device is None and hasattr(self, "output_device") and self.output_device is not None:
+                target_device = self.output_device
             stream = self._device_manager.create_loopback_stream(
-                device_index=device_index,
+                device_index=target_device,
                 callback=ref.on_audio,
             )
             if stream is not None:

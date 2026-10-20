@@ -2,9 +2,19 @@
 from __future__ import annotations
 
 from typing import Any
-from PyQt6.QtWidgets import QHBoxLayout, QLabel, QWidget
+from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QCursor
+from PyQt6.QtWidgets import (
+    QComboBox,
+    QHBoxLayout,
+    QLabel,
+    QSizePolicy,
+    QWidget,
+)
 
+from core.device_mgr import AudioDeviceManager
 from dsp.filters.webrtc_apm import get_webrtc_binding
+from ui.accessibility import install_combo_navigation_filter
 from ui.config_bridge import ConfigBridge
 from ui.widgets.base_filter_card import BaseFilterCard
 from ui.widgets.toggle_switch import ToggleSwitch
@@ -31,6 +41,8 @@ class WebRTCAECCard(BaseFilterCard):
             enable_config_key="webrtc_aec.enabled",
         )
 
+        self._dm = AudioDeviceManager(getattr(bridge, "_config", None))
+
         # Warning banner if WebRTC APM native library is unavailable
         binding = get_webrtc_binding()
         if binding is None:
@@ -42,6 +54,26 @@ class WebRTCAECCard(BaseFilterCard):
             self._body_layout.addWidget(self._warning_label)
             self._toggle.setEnabled(False)
             self._toggle.setToolTip("WebRTC APM library not available")
+
+        # ── Reference Output Device ──
+        ref_row = QHBoxLayout()
+        ref_row.setContentsMargins(0, 2, 0, 4)
+        ref_row.setSpacing(8)
+
+        ref_label = QLabel("Reference Device:")
+        ref_label.setObjectName("CardFieldLabel")
+        ref_label.setFixedWidth(120)
+        ref_row.addWidget(ref_label)
+
+        self._ref_combo = QComboBox(self._body)
+        self._ref_combo.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self._ref_combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self._ref_combo.setAccessibleName("Reference Output Device")
+        install_combo_navigation_filter(self._ref_combo)
+        ref_row.addWidget(self._ref_combo)
+        self._body_layout.addLayout(ref_row)
+
+        self._populate_devices()
 
         # ── Enforce High-Pass Switch ──
         hp_row = QHBoxLayout()
@@ -70,16 +102,59 @@ class WebRTCAECCard(BaseFilterCard):
 
         self.sync_tab_order()
 
+        self._ref_combo.currentIndexChanged.connect(self._on_ref_device_changed)
         self._hp_toggle.toggled_signal.connect(self._on_hp_toggled)
         self.load_initial_state()
 
+    def _populate_devices(self) -> None:
+        self._ref_combo.blockSignals(True)
+        self._ref_combo.clear()
+
+        host_idx = self._dm.default_host_api_index()
+        _, outputs = self._dm.get_clean_device_list(host_idx)
+        for idx, name in outputs.items():
+            self._ref_combo.addItem(name, idx)
+        self._ref_combo.blockSignals(False)
+
+    def _on_ref_device_changed(self) -> None:
+        selected_name = self._ref_combo.currentText()
+        if selected_name:
+            self._set("webrtc_aec.reference_device", selected_name)
+
     def _on_hp_toggled(self, enabled: bool) -> None:
         self._set("webrtc_aec.enforce_high_pass", enabled)
+
+    def _select_reference_device(self, val: str) -> None:
+        self._ref_combo.blockSignals(True)
+        selected_idx = -1
+        if val:
+            for i in range(self._ref_combo.count()):
+                if self._ref_combo.itemText(i) == val:
+                    selected_idx = i
+                    break
+
+        if selected_idx >= 0:
+            self._ref_combo.setCurrentIndex(selected_idx)
+        else:
+            default_out_dev = self._dm.default_output_device_index()
+            if default_out_dev is not None:
+                idx = self._ref_combo.findData(default_out_dev)
+                if idx >= 0:
+                    self._ref_combo.setCurrentIndex(idx)
+            elif self._ref_combo.count() > 0:
+                self._ref_combo.setCurrentIndex(0)
+
+        self._ref_combo.blockSignals(False)
 
     def _on_config_changed(self, path: str, value: Any) -> None:
         super()._on_config_changed(path, value)
         if path == self._path("webrtc_aec.enforce_high_pass"):
             self._hp_toggle.set_checked_no_signal(bool(value))
+        elif path == self._path("webrtc_aec.reference_device"):
+            self._select_reference_device(str(value or ""))
+        elif path == "device.host_api_name":
+            self._populate_devices()
+            self._refresh_extra()
 
     def _refresh_extra(self) -> None:
         val = self._get("webrtc_aec.enforce_high_pass")
@@ -87,6 +162,9 @@ class WebRTCAECCard(BaseFilterCard):
             self._hp_toggle.set_checked_no_signal(bool(val))
         else:
             self._hp_toggle.set_checked_no_signal(True)
+
+        ref_val = self._get("webrtc_aec.reference_device") or ""
+        self._select_reference_device(str(ref_val))
 
     def load_initial_state(self) -> None:
         super().load_initial_state()

@@ -99,6 +99,16 @@ class DSPPipeline:
             for f in self._active_chain
         )
 
+    @property
+    def loopback_reference_device(self) -> str | None:
+        """Device name explicitly selected for far-end AEC loopback reference, or None for system default."""
+        for f in self._active_chain:
+            if getattr(f, "filter_key", None) == "webrtc_aec" and bool(getattr(f, "enabled", False)):
+                dev = getattr(f, "reference_device", "")
+                if dev:
+                    return dev
+        return None
+
     def set_chain(self, chain_ids: list[str]) -> None:
         """Atomically swap the active execution tuple to match the given filter IDs."""
         ids = sanitize_chain(chain_ids)

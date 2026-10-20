@@ -8,9 +8,9 @@ import samplerate
 class StreamingResampler:
     """Keeps a libsamplerate converter alive across hardware chunks."""
 
-    def __init__(self, channels: int, converter: str) -> None:
+    def __init__(self, channels: int, converter: str = "sinc_fastest") -> None:
         self.channels = channels
-        self.converter = converter
+        self.converter = converter or "sinc_fastest"
         # Now that reset() is safely routed to the Tier-2 thread (P0-1),
         # this resampler is strictly accessed by a single thread.
         # No lock is needed, adhering to the lock-free Tier-2 architecture.

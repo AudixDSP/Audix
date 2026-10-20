@@ -65,7 +65,7 @@
         "vad_gate_enabled": false,
         "vad_threshold": 0.3,
         "highpass": {"enabled": false, "cutoff_hz": 80.0, "q": 0.707},
-        "webrtc_aec": {"enabled": false, "enforce_high_pass": true, "stream_delay_ms": 0},
+        "webrtc_aec": {"enabled": false, "enforce_high_pass": true, "stream_delay_ms": 0, "reference_device": ""},
         "transient_removal": {"enabled": false, "attack_ms": 1.0, "release_ms": 50.0, "threshold_ratio": 3.0, "rms_window_ms": 50.0, "max_attenuation_db": 18.0},
         "webrtc_transient": {"enabled": false, "sensitivity": 0.8, "max_attenuation_db": 18.0, "attack_ms": 1.0, "release_ms": 40.0},
         "noise_gate": {"enabled": false, "threshold_db": -40.0, "floor_db": -80.0, "attack_ms": 5.0, "hold_ms": 100.0, "release_ms": 200.0},

@@ -70,6 +70,11 @@ class TestWebRTCAECFilter(unittest.TestCase):
             self.assertEqual(self.filter.state, FilterState.READY)
             self.assertTrue(self.filter.is_ready)
 
+    def test_reference_device_configuration(self) -> None:
+        self.assertEqual(self.filter.reference_device, "")
+        self.filter.configure("dsp.webrtc_aec.reference_device", "Speakers (Realtek)")
+        self.assertEqual(self.filter.reference_device, "Speakers (Realtek)")
+
     def test_process_with_and_without_reference(self) -> None:
         self.filter.prepare()
 
@@ -335,6 +340,23 @@ class TestSpeakerReferenceLoopback(unittest.TestCase):
         while ref_queue.size > max_freshness_depth:
             ref_queue.get_nowait()
         self.assertEqual(ref_queue.size, 2)
+
+    def test_loopback_stream_creation(self) -> None:
+        dev_mgr = AudioDeviceManager(self.config)
+        def_idx = dev_mgr.default_loopback_device_index()
+        if def_idx is not None:
+            received = []
+            def cb(data, frames, time, status):
+                received.append(frames)
+
+            stream = dev_mgr.create_loopback_stream(def_idx, cb)
+            self.assertIsNotNone(stream, "Loopback stream should be successfully created")
+            self.assertGreater(stream.samplerate, 0)
+            self.assertGreaterEqual(stream.channels, 1)
+            self.assertGreater(stream.blocksize, 0)
+            stream.start()
+            stream.stop()
+            stream.close()
 
 
 if __name__ == "__main__":

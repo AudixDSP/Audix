@@ -1,3 +1,4 @@
+
 """Audio endpoint discovery and sounddevice stream construction."""
 from __future__ import annotations
 
@@ -5,6 +6,52 @@ try:
     import sounddevice as sd
 except ImportError as exc:
     raise RuntimeError("sounddevice module missing. Please install requirements.txt.") from exc
+
+
+class PyAudioWASAPILoopbackStream:
+    """Wrapper around pyaudiowpatch WASAPI loopback input stream conforming to sounddevice Stream interface."""
+
+    def __init__(self, pa, stream, samplerate: float, channels: int, blocksize: int) -> None:
+        self._pa = pa
+        self._stream = stream
+        self.samplerate = float(samplerate)
+        self.channels = int(channels)
+        self.blocksize = int(blocksize)
+        self._closed = False
+
+    def start(self) -> None:
+        if not self._closed and self._stream:
+            try:
+                self._stream.start_stream()
+            except Exception:
+                pass
+
+    def stop(self) -> None:
+        if not self._closed and self._stream:
+            try:
+                self._stream.stop_stream()
+            except Exception:
+                pass
+
+    def close(self) -> None:
+        if not self._closed:
+            self._closed = True
+            if self._stream:
+                try:
+                    self._stream.stop_stream()
+                except Exception:
+                    pass
+                try:
+                    self._stream.close()
+                except Exception:
+                    pass
+                self._stream = None
+            if self._pa:
+                try:
+                    self._pa.terminate()
+                except Exception:
+                    pass
+                self._pa = None
 
 
 class AudioDeviceManager:
@@ -170,8 +217,12 @@ class AudioDeviceManager:
             raise ValueError("Selected devices must have at least one channel.")
         input_rate, output_rate = float(input_info["default_samplerate"]), float(output_info["default_samplerate"])
         return dict(
-            in_channels=input_channels, out_channels=output_channels,
-            input_rate=input_rate, output_rate=output_rate,
+            input_device=input_device,
+            output_device=output_device,
+            in_channels=input_channels,
+            out_channels=output_channels,
+            input_rate=input_rate,
+            output_rate=output_rate,
             input_block=int(round(input_rate * frame_ms / 1000)),
             output_block=int(round(output_rate * frame_ms / 1000)),
         )
@@ -217,6 +268,19 @@ class AudioDeviceManager:
         """Discover candidate WASAPI and loopback audio output devices."""
         loopback_devices = {}
         try:
+            import pyaudiowpatch as pyaudio
+            p = pyaudio.PyAudio()
+            try:
+                for dev in p.get_loopback_device_info_generator():
+                    loopback_devices[int(dev["index"])] = str(dev["name"])
+            finally:
+                p.terminate()
+            if loopback_devices:
+                return loopback_devices
+        except Exception:
+            pass
+
+        try:
             devices = list(sd.query_devices())
             hostapis = list(sd.query_hostapis())
             for index, device in enumerate(devices):
@@ -243,11 +307,31 @@ class AudioDeviceManager:
         if cfg_idx is not None and int(cfg_idx) >= 0:
             return int(cfg_idx)
 
+        # 1. Match default WASAPI output via pyaudiowpatch
+        try:
+            import pyaudiowpatch as pyaudio
+            p = pyaudio.PyAudio()
+            try:
+                wasapi_info = p.get_host_api_info_by_type(pyaudio.paWASAPI)
+                def_out_idx = wasapi_info.get("defaultOutputDevice")
+                if def_out_idx is not None:
+                    def_out = p.get_device_info_by_index(def_out_idx)
+                    def_name = def_out.get("name", "").strip().lower()
+                    for lb in p.get_loopback_device_info_generator():
+                        if def_name in lb.get("name", "").strip().lower():
+                            return int(lb["index"])
+                for lb in p.get_loopback_device_info_generator():
+                    return int(lb["index"])
+            finally:
+                p.terminate()
+        except Exception:
+            pass
+
+        # 2. Fallback to sounddevice discovery
         try:
             devices = list(sd.query_devices())
             hostapis = list(sd.query_hostapis())
 
-            # 1. Search for dedicated loopback/stereo mix capture devices
             for index, device in enumerate(devices):
                 name = device.get("name", "").lower()
                 if device.get("max_input_channels", 0) > 0 and (
@@ -255,7 +339,6 @@ class AudioDeviceManager:
                 ):
                     return index
 
-            # 2. Match default WASAPI output device (physical speaker endpoint)
             out_idx = self.default_output_device_index()
             if out_idx is not None and out_idx < len(devices):
                 dev = devices[out_idx]
@@ -264,7 +347,6 @@ class AudioDeviceManager:
                 if "wasapi" in host_api:
                     return out_idx
 
-            # 3. Fallback to first WASAPI output device
             for index, device in enumerate(devices):
                 api_idx = device.get("hostapi", 0)
                 host_api = hostapis[api_idx]["name"].lower() if api_idx < len(hostapis) else ""
@@ -276,6 +358,97 @@ class AudioDeviceManager:
 
     def create_loopback_stream(self, device_index: int | None, callback, finished_callback=None):
         """Open a non-blocking loopback input stream capturing speaker playback."""
+        # 1. Try pyaudiowpatch for native Windows WASAPI loopback capture
+        try:
+            import pyaudiowpatch as pyaudio
+            import numpy as np
+
+            p = pyaudio.PyAudio()
+            try:
+                wasapi_info = p.get_host_api_info_by_type(pyaudio.paWASAPI)
+            except Exception:
+                wasapi_info = None
+
+            loopback_devices = [dev for dev in p.get_loopback_device_info_generator()]
+            target_lb = None
+
+            if device_index is not None:
+                for lb in loopback_devices:
+                    if lb["index"] == device_index:
+                        target_lb = lb
+                        break
+
+            if target_lb is None:
+                target_name = None
+                if device_index is not None:
+                    try:
+                        dev_info = sd.query_devices(device_index)
+                        target_name = dev_info.get("name", "").strip().lower()
+                    except Exception:
+                        pass
+
+                if not target_name:
+                    out_idx = self.default_output_device_index()
+                    if out_idx is not None:
+                        try:
+                            dev_info = sd.query_devices(out_idx)
+                            target_name = dev_info.get("name", "").strip().lower()
+                        except Exception:
+                            pass
+
+                if target_name:
+                    for lb in loopback_devices:
+                        lb_name = lb.get("name", "").strip().lower()
+                        if target_name in lb_name or lb_name.startswith(target_name):
+                            target_lb = lb
+                            break
+
+            if target_lb is None and wasapi_info is not None:
+                def_out_idx = wasapi_info.get("defaultOutputDevice")
+                if def_out_idx is not None:
+                    try:
+                        def_out = p.get_device_info_by_index(def_out_idx)
+                        def_name = def_out.get("name", "").strip().lower()
+                        for lb in loopback_devices:
+                            if def_name in lb.get("name", "").strip().lower():
+                                target_lb = lb
+                                break
+                    except Exception:
+                        pass
+
+            if target_lb is None and loopback_devices:
+                target_lb = loopback_devices[0]
+
+            if target_lb is not None:
+                rate = int(target_lb["defaultSampleRate"])
+                channels = max(1, min(2, target_lb["maxInputChannels"]))
+                blocksize = int(round(rate * 0.01))
+
+                def _pa_callback(in_data, frame_count, time_info, status):
+                    if in_data:
+                        arr = np.frombuffer(in_data, dtype=np.float32)
+                        if arr.size == frame_count * channels:
+                            callback(arr.reshape(frame_count, channels), frame_count, time_info, status)
+                    return (None, pyaudio.paContinue)
+
+                pa_stream = p.open(
+                    format=pyaudio.paFloat32,
+                    channels=channels,
+                    rate=rate,
+                    input=True,
+                    input_device_index=target_lb["index"],
+                    frames_per_buffer=blocksize,
+                    stream_callback=_pa_callback,
+                )
+                return PyAudioWASAPILoopbackStream(p, pa_stream, rate, channels, blocksize)
+            else:
+                p.terminate()
+        except ImportError:
+            pass
+        except Exception:
+            pass
+
+        # 2. Fallback to sounddevice InputStream (only valid for actual input devices)
         if device_index is None:
             device_index = self.default_loopback_device_index()
         if device_index is None:
@@ -286,7 +459,10 @@ class AudioDeviceManager:
         except Exception:
             return None
 
-        channels = max(1, min(2, dev_info.get("max_output_channels", 0) or dev_info.get("max_input_channels", 0) or 2))
+        if dev_info.get("max_input_channels", 0) <= 0:
+            return None
+
+        channels = max(1, min(2, dev_info.get("max_input_channels", 0) or 2))
         rate = float(dev_info.get("default_samplerate", 48000.0))
         frame_ms = self._config.get("audio", "frame_ms", default=10)
         blocksize = int(round(rate * frame_ms / 1000))
@@ -326,5 +502,3 @@ class AudioDeviceManager:
                 )
             except Exception:
                 return None
-
-
