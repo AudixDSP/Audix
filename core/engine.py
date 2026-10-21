@@ -271,6 +271,11 @@ class AudioEngine:
         self._loopback_device_index: int | None = (
             config.get("device", "loopback_device_index", default=None) if config else None
         )
+        self._loopback_failed = False
+        self._loopback_opening = False
+        self._loopback_token = 0
+        self._loopback_lock = threading.Lock()
+        self._stopped = False
 
         # Thread-safe reset coordination flags (per ARCHITECTURE.md "Strict Unidirectional
         # Thread Decoupling" invariant). These allow the UI thread to request state reset
@@ -351,8 +356,11 @@ class AudioEngine:
             dev_conf = value.get("device")
             if isinstance(dev_conf, dict) and "loopback_device_index" in dev_conf:
                 self._loopback_device_index = dev_conf["loopback_device_index"]
+                self._loopback_failed = False
+                self._loopback_token += 1
                 if self._loopback_ref is not None:
-                    self._start_loopback_stream(self._loopback_device_index)
+                    self._stop_loopback_stream()
+                self._sync_loopback()
 
             st_conf = value.get("sidetone")
             if isinstance(st_conf, dict) and "source_bus" in st_conf:
@@ -417,8 +425,11 @@ class AudioEngine:
             self.mic_muted = bool(value)
         elif path == "device.loopback_device_index":
             self._loopback_device_index = value
+            self._loopback_failed = False
+            self._loopback_token += 1
             if self._loopback_ref is not None:
-                self._start_loopback_stream(self._loopback_device_index)
+                self._stop_loopback_stream()
+            self._sync_loopback()
         elif path == "sidetone.source_bus":
             self._sidetone_source_bus = str(value)
 
@@ -629,68 +640,93 @@ class AudioEngine:
         return ref.stream if ref is not None else None
 
     def _sync_loopback(self, force_restart: bool = False) -> None:
+        if force_restart:
+            self._loopback_failed = False
+            self._loopback_token += 1
+            if self._loopback_ref is not None:
+                self._stop_loopback_stream()
         should_run = any(p.needs_far_end_reference for p in self._pipelines)
-        target_ref_dev = None
-        for p in self._pipelines:
-            dev = p.loopback_reference_device
-            if dev:
-                target_ref_dev = dev
-                break
+        if not should_run:
+            self._loopback_failed = False        # allow a fresh attempt the next time AEC is needed
+            self._loopback_token += 1            # cancels a pending background open
+            if self._loopback_ref is not None:
+                self._stop_loopback_stream()
+            return
+        if self._loopback_ref is not None or self._loopback_opening or self._loopback_failed or self._stopped:
+            return
+        self._request_loopback_open()
 
-        effective_dev = target_ref_dev or self._loopback_device_index
-        if should_run:
-            active_dev = getattr(self, "_active_loopback_dev", None)
-            dev_changed = (active_dev != effective_dev)
-            if self._loopback_ref is None or dev_changed or force_restart:
-                self._active_loopback_dev = effective_dev
-                self._start_loopback_stream(effective_dev)
-        elif not should_run and self._loopback_ref is not None:
-            self._active_loopback_dev = None
-            self._stop_loopback_stream()
+    def _request_loopback_open(self) -> None:
+        self._loopback_opening = True
+        token = self._loopback_token
+        device_index = self._loopback_device_index
+        t = threading.Thread(
+            target=self._loopback_open_worker,
+            args=(token, device_index),
+            name=f"loopback-open-{self._bus_id}",
+            daemon=True,
+        )
+        t.start()
 
-    def _start_loopback_stream(self, device_index=None) -> None:
-        """Start the speaker loopback reference stream if available."""
-        self._stop_loopback_stream()
-        stream = None
+    def _build_loopback_reference(self, device_index=None) -> _LoopbackReference | None:
+        capacity = self._config.get("audio", "queue_capacity", default=8)
+        converter = self._config.get("audio", "resampler_converter", default="sinc_fastest") or "sinc_fastest"
+        ref = _LoopbackReference(
+            target_rate=self._target_rate,
+            frame_samples=self._frame_samples,
+            converter=converter,
+            capacity=capacity,
+        )
+        target_device = device_index
+        if target_device is None and hasattr(self, "output_device") and self.output_device is not None:
+            target_device = self.output_device
+        stream = self._device_manager.create_loopback_stream(
+            device_index=target_device,
+            callback=ref.on_audio,
+        )
+        if stream is None:
+            return None
+        ref.stream = stream
+        return ref
+
+    def _loopback_open_worker(self, token: int, device_index=None) -> None:
+        ref: _LoopbackReference | None = None
         try:
-            capacity = self._config.get("audio", "queue_capacity", default=8)
-            converter = self._config.get("audio", "resampler_converter", default="sinc_fastest") or "sinc_fastest"
-            ref = _LoopbackReference(
-                target_rate=self._target_rate,
-                frame_samples=self._frame_samples,
-                converter=converter,
-                capacity=capacity,
+            ref = self._build_loopback_reference(device_index)
+            if ref is None or ref.stream is None:
+                self._logger.warning("Could not start WASAPI loopback reference stream: device not available")
+                self._loopback_failed = True
+                return
+            ref.stream.start()
+            self._logger.info(
+                "WASAPI Loopback reference stream started (rate=%d, ch=%d, block=%d)",
+                int(ref.rate), ref.channels, ref.block,
             )
-            target_device = device_index
-            if target_device is None and hasattr(self, "output_device") and self.output_device is not None:
-                target_device = self.output_device
-            stream = self._device_manager.create_loopback_stream(
-                device_index=target_device,
-                callback=ref.on_audio,
-            )
-            if stream is not None:
-                ref.stream = stream
-                stream.start()
-                self._loopback_ref = ref
-                self._logger.info(
-                    "WASAPI Loopback reference stream started (rate=%d, ch=%d, block=%d)",
-                    int(ref.rate), ref.channels, ref.block,
-                )
+            with self._loopback_lock:
+                if token == self._loopback_token and not self._stopped and self._loopback_ref is None:
+                    self._loopback_ref = ref
+                    ref = None
         except Exception as exc:
             self._logger.warning("Could not start WASAPI loopback reference stream: %s", exc)
-            if stream is not None:
+            self._loopback_failed = True
+        finally:
+            if ref is not None and ref.stream is not None:
                 try:
-                    stream.stop()
+                    ref.stream.stop()
                 except Exception:
                     pass
                 try:
-                    stream.close()
+                    ref.stream.close()
                 except Exception:
                     pass
-            self._loopback_ref = None
+            self._loopback_opening = False
+
+    def _start_loopback_stream(self, device_index=None) -> None:
+        self._request_loopback_open()
 
     def _stop_loopback_stream(self) -> None:
-        ref, self._loopback_ref = self._loopback_ref, None
+        with self._loopback_lock:
+            ref, self._loopback_ref = self._loopback_ref, None
         if ref is not None and ref.stream is not None:
             try:
                 ref.stream.stop()
@@ -959,6 +995,8 @@ class AudioEngine:
         self.reset_state()
 
     def stop(self) -> None:
+        self._stopped = True
+        self._loopback_token += 1
         self.running.clear()
         self._config.unsubscribe(self._apply_config_change)
         self.worker.join(timeout=2.0)

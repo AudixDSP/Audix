@@ -1,4 +1,5 @@
 import time
+import threading
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -272,6 +273,14 @@ class TestLoopbackReferenceLifecycle(unittest.TestCase):
         mock_stream.blocksize = 480
         return mock_stream
 
+    def _wait_until(self, predicate, timeout: float = 2.0) -> bool:
+        deadline = time.perf_counter() + timeout
+        while time.perf_counter() < deadline:
+            if predicate():
+                return True
+            time.sleep(0.01)
+        return bool(predicate())
+
     @patch.object(AudioDeviceManager, "create_loopback_stream")
     def test_default_config_never_calls_create_loopback_stream(self, mock_create):
         """1. A fresh engine with the default config (no AEC) never calls create_loopback_stream."""
@@ -298,6 +307,7 @@ class TestLoopbackReferenceLifecycle(unittest.TestCase):
             self.config.set("buses.bus_1.dsp.chain", ["webrtc_aec"])
             self.config.set("buses.bus_1.dsp.webrtc_aec.enabled", True)
 
+            self.assertTrue(self._wait_until(lambda: engine.loopback_stream is not None))
             mock_create.assert_called_once()
             mock_stream.start.assert_called_once()
             self.assertEqual(engine.loopback_stream, mock_stream)
@@ -305,6 +315,7 @@ class TestLoopbackReferenceLifecycle(unittest.TestCase):
 
             # Disabling it calls stream.stop() and stream.close()
             self.config.set("buses.bus_1.dsp.webrtc_aec.enabled", False)
+            self.assertTrue(self._wait_until(lambda: engine.loopback_stream is None))
             mock_stream.stop.assert_called_once()
             mock_stream.close.assert_called_once()
             self.assertIsNone(engine.loopback_stream)
@@ -313,6 +324,7 @@ class TestLoopbackReferenceLifecycle(unittest.TestCase):
             # Re-enabling opens stream again
             mock_stream.reset_mock()
             self.config.set("buses.bus_1.dsp.webrtc_aec.enabled", True)
+            self.assertTrue(self._wait_until(lambda: engine.loopback_stream is not None))
             self.assertEqual(mock_create.call_count, 2)
             mock_stream.start.assert_called_once()
             self.assertEqual(engine.loopback_stream, mock_stream)
@@ -320,6 +332,7 @@ class TestLoopbackReferenceLifecycle(unittest.TestCase):
             # Removing from chain calls stream.stop() and stream.close()
             mock_stream.reset_mock()
             self.config.set("buses.bus_1.dsp.chain", ["highpass"])
+            self.assertTrue(self._wait_until(lambda: engine.loopback_stream is None))
             mock_stream.stop.assert_called_once()
             mock_stream.close.assert_called_once()
             self.assertIsNone(engine.loopback_stream)
@@ -344,6 +357,7 @@ class TestLoopbackReferenceLifecycle(unittest.TestCase):
             self.config.set("buses.bus_1.dsp.chain", ["webrtc_aec"])
             self.config.set("buses.bus_1.dsp.webrtc_aec.enabled", True)
 
+            self.assertTrue(self._wait_until(lambda: engine_1.loopback_stream is not None))
             mock_create.assert_called_once()
             self.assertEqual(engine_1.loopback_stream, mock_stream)
             self.assertIsNone(engine_2.loopback_stream)
@@ -373,6 +387,7 @@ class TestLoopbackReferenceLifecycle(unittest.TestCase):
         self.config.set("buses.bus_1.dsp.webrtc_aec.enabled", True)
         engine = AudioEngine(self.stream_config, self.config, bus_id="bus_1")
         try:
+            self.assertTrue(self._wait_until(lambda: engine._loopback_ref is not None))
             ref = engine._loopback_ref
             self.assertIsNotNone(ref)
             # Empty queue returns None
@@ -394,6 +409,147 @@ class TestLoopbackReferenceLifecycle(unittest.TestCase):
             self.assertIsNone(ref.fetch_frame())
         finally:
             engine.stop()
+
+    @patch.object(AudioDeviceManager, "create_loopback_stream")
+    def test_failing_creator_latches_and_does_not_block_ui(self, mock_create):
+        """1. Failing creator (raises, counts calls, sleeps 0.3 s): enable AEC.
+        Assert config.set returns in < 100 ms, wait for 1 call, then perform 10 unrelated
+        changes and assert call count is still 1.
+        """
+        call_count = 0
+
+        def failing_create(*args, **kwargs):
+            nonlocal call_count
+            call_count += 1
+            time.sleep(0.3)
+            raise RuntimeError("WASAPI loopback not supported")
+
+        mock_create.side_effect = failing_create
+
+        engine = AudioEngine(self.stream_config, self.config, bus_id="bus_1")
+        try:
+            self.config.set("buses.bus_1.dsp.chain", ["webrtc_aec"])
+            t0 = time.perf_counter()
+            self.config.set("buses.bus_1.dsp.webrtc_aec.enabled", True)
+            elapsed = time.perf_counter() - t0
+            self.assertLess(elapsed, 0.1)
+
+            self.assertTrue(self._wait_until(lambda: call_count == 1))
+            self.assertTrue(self._wait_until(lambda: engine._loopback_failed))
+
+            for i in range(10):
+                self.config.set("buses.bus_1.dsp.compressor.threshold_db", -20.0 - i)
+
+            self.assertEqual(call_count, 1)
+        finally:
+            engine.stop()
+
+    @patch.object(AudioDeviceManager, "create_loopback_stream")
+    def test_failure_retry_on_disable_enable(self, mock_create):
+        """2. After that failure, disable AEC, then enable it again: exactly one more attempt."""
+        call_count = 0
+
+        def failing_create(*args, **kwargs):
+            nonlocal call_count
+            call_count += 1
+            time.sleep(0.05)
+            raise RuntimeError("WASAPI loopback not supported")
+
+        mock_create.side_effect = failing_create
+
+        engine = AudioEngine(self.stream_config, self.config, bus_id="bus_1")
+        try:
+            self.config.set("buses.bus_1.dsp.chain", ["webrtc_aec"])
+            self.config.set("buses.bus_1.dsp.webrtc_aec.enabled", True)
+
+            self.assertTrue(self._wait_until(lambda: call_count == 1))
+            self.assertTrue(self._wait_until(lambda: engine._loopback_failed))
+
+            self.config.set("buses.bus_1.dsp.webrtc_aec.enabled", False)
+            self.assertFalse(engine._loopback_failed)
+
+            self.config.set("buses.bus_1.dsp.webrtc_aec.enabled", True)
+            self.assertTrue(self._wait_until(lambda: call_count == 2))
+            self.assertTrue(self._wait_until(lambda: engine._loopback_failed))
+            self.assertEqual(call_count, 2)
+        finally:
+            engine.stop()
+
+    @patch.object(AudioDeviceManager, "create_loopback_stream")
+    def test_device_index_change_retries_after_failure(self, mock_create):
+        """3. Changing device.loopback_device_index after a failure triggers exactly one more attempt."""
+        call_count = 0
+
+        def failing_create(*args, **kwargs):
+            nonlocal call_count
+            call_count += 1
+            time.sleep(0.05)
+            raise RuntimeError("WASAPI loopback not supported")
+
+        mock_create.side_effect = failing_create
+
+        engine = AudioEngine(self.stream_config, self.config, bus_id="bus_1")
+        try:
+            self.config.set("buses.bus_1.dsp.chain", ["webrtc_aec"])
+            self.config.set("buses.bus_1.dsp.webrtc_aec.enabled", True)
+
+            self.assertTrue(self._wait_until(lambda: call_count == 1))
+            self.assertTrue(self._wait_until(lambda: engine._loopback_failed))
+
+            self.config.set("device.loopback_device_index", 2)
+            self.assertTrue(self._wait_until(lambda: call_count == 2))
+            self.assertTrue(self._wait_until(lambda: engine._loopback_failed))
+            self.assertEqual(call_count, 2)
+        finally:
+            engine.stop()
+
+    @patch.object(AudioDeviceManager, "create_loopback_stream")
+    def test_successful_creator_opens_and_closes(self, mock_create):
+        """4. Successful creator: engine.loopback_stream becomes non-None; disabling AEC closes it."""
+        mock_stream = self._make_mock_stream()
+        mock_create.return_value = mock_stream
+
+        engine = AudioEngine(self.stream_config, self.config, bus_id="bus_1")
+        try:
+            self.config.set("buses.bus_1.dsp.chain", ["webrtc_aec"])
+            self.config.set("buses.bus_1.dsp.webrtc_aec.enabled", True)
+
+            self.assertTrue(self._wait_until(lambda: engine.loopback_stream is not None))
+            self.assertEqual(engine.loopback_stream, mock_stream)
+
+            self.config.set("buses.bus_1.dsp.webrtc_aec.enabled", False)
+            self.assertTrue(self._wait_until(lambda: engine.loopback_stream is None))
+            mock_stream.stop.assert_called_once()
+            mock_stream.close.assert_called_once()
+        finally:
+            engine.stop()
+
+    @patch.object(AudioDeviceManager, "create_loopback_stream")
+    def test_stop_while_open_in_progress_discards_stream(self, mock_create):
+        """5. engine.stop() while an open is still in progress: the late stream is stopped/closed and loopback_stream stays None."""
+        mock_stream = self._make_mock_stream()
+        started_event = threading.Event()
+        release_event = threading.Event()
+
+        def slow_create(*args, **kwargs):
+            started_event.set()
+            release_event.wait(timeout=2.0)
+            return mock_stream
+
+        mock_create.side_effect = slow_create
+
+        engine = AudioEngine(self.stream_config, self.config, bus_id="bus_1")
+        self.config.set("buses.bus_1.dsp.chain", ["webrtc_aec"])
+        self.config.set("buses.bus_1.dsp.webrtc_aec.enabled", True)
+
+        self.assertTrue(started_event.wait(timeout=2.0))
+        engine.stop()
+        release_event.set()
+
+        self.assertTrue(self._wait_until(lambda: not engine._loopback_opening))
+        self.assertIsNone(engine.loopback_stream)
+        mock_stream.stop.assert_called()
+        mock_stream.close.assert_called()
 
 
 if __name__ == "__main__":

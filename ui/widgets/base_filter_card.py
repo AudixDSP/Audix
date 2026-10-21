@@ -484,8 +484,7 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
         new_state = not self._toggle.isChecked()
         self._toggle.setChecked(new_state)
         self._toggle._animate(new_state)
-        self._header.setChecked(new_state)
-        self._bridge.set(self._enable_key, new_state)
+        self._on_toggle(new_state)
 
     def _find_dsp_core(self) -> QWidget | None:
         w = self.parentWidget()

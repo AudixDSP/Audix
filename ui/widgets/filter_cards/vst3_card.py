@@ -116,14 +116,10 @@ class VST3HostCard(BaseFilterCard):
     def _on_toggle(self, enabled: bool) -> None:
         """Handle master enable/bypass toggle."""
         super()._on_toggle(enabled)
-        if self._vst3_manager:
-            self._vst3_manager.set_master_enabled(enabled)
         self._refresh_status()
 
     def _on_dry_wet_changed(self, value: float) -> None:
         self._set("vst3.dry_wet", value)
-        if self._vst3_manager:
-            self._vst3_manager.set_master_dry_wet(value)
 
     def _on_manager_changed(self) -> None:
         self._refresh_status()
