@@ -1,6 +1,7 @@
 """Core processing thread, hardware callbacks, and output-bus routing."""
 from __future__ import annotations
 
+from dataclasses import dataclass
 import threading
 import queue
 import time
@@ -15,6 +16,12 @@ from dsp.filters import DeepFilterNet, RNNoiseFilter
 from dsp.pipeline import DSPPipeline
 from utils.logger import get_logger
 from utils.resampler import StreamingResampler
+
+
+@dataclass(frozen=True)
+class _ChainPlan:
+    transitional: tuple
+    final: tuple
 
 
 class _LoopbackReference:
@@ -206,6 +213,12 @@ class AudioEngine:
         self._output_gain_ramp = np.empty((self._frame_samples,), dtype=np.float32)
 
         self._pipelines = self._build_pipelines()
+        self._chain_lock = threading.Lock()
+        t = tuple(p.active_chain for p in self._pipelines)
+        self._pending_plan = _ChainPlan(t, t)
+        self._applied_plan = self._pending_plan
+        self._frames_since_commit = 0
+        self._final_pending = False
 
         self._device_manager = AudioDeviceManager(config)
         self._sidetone_monitor = sidetone_monitor
@@ -326,6 +339,14 @@ class AudioEngine:
         for pipeline in self._pipelines:
             pipeline.prepare()
 
+    def _apply_chain(self, chain_ids: list[str]) -> None:
+        with self._chain_lock:
+            results = [p.plan_chain(chain_ids) for p in self._pipelines]
+            self._pending_plan = _ChainPlan(
+                tuple(r[0] for r in results),
+                tuple(r[1] for r in results),
+            )
+
     def _apply_config_change(self, path: str, value) -> None:
         """Copy UI mutations into callback/DSP-owned scalar state without I/O."""
         if path == "":
@@ -368,8 +389,13 @@ class AudioEngine:
 
             dsp_dict = bus_data.get("dsp")
             if isinstance(dsp_dict, dict):
-                for pipeline in self._pipelines:
-                    pipeline.configure(f"buses.{self._bus_id}.dsp", dsp_dict)
+                if "chain" in dsp_dict and isinstance(dsp_dict["chain"], list):
+                    self._apply_chain(dsp_dict["chain"])
+                    for pipeline in self._pipelines:
+                        pipeline.configure(f"buses.{self._bus_id}.dsp", dsp_dict, apply_chain=False)
+                else:
+                    for pipeline in self._pipelines:
+                        pipeline.configure(f"buses.{self._bus_id}.dsp", dsp_dict)
 
             self._sync_loopback()
             self.reset_state()
@@ -378,7 +404,25 @@ class AudioEngine:
         bus_prefix = f"buses.{self._bus_id}."
         if path.startswith(bus_prefix):
             sub = path[len(bus_prefix):]
-            if sub == "dsp" or sub.startswith("dsp."):
+            if sub == "dsp.chain":
+                if isinstance(value, list):
+                    self._apply_chain(value)
+                    for pipeline in self._pipelines:
+                        pipeline.configure(path, value, apply_chain=False)
+                else:
+                    for pipeline in self._pipelines:
+                        pipeline.configure(path, value)
+                self._sync_loopback()
+            elif sub == "dsp":
+                if isinstance(value, dict) and "chain" in value and isinstance(value["chain"], list):
+                    self._apply_chain(value["chain"])
+                    for pipeline in self._pipelines:
+                        pipeline.configure(path, value, apply_chain=False)
+                else:
+                    for pipeline in self._pipelines:
+                        pipeline.configure(path, value)
+                self._sync_loopback()
+            elif sub.startswith("dsp."):
                 for pipeline in self._pipelines:
                     pipeline.configure(path, value)
                 self._sync_loopback()
@@ -485,6 +529,17 @@ class AudioEngine:
 
     def _processing_loop(self) -> None:
         while self.running.is_set() or not self.input_queue.empty():
+            if self._final_pending and self._frames_since_commit >= 1:
+                for pipeline, chain in zip(self._pipelines, self._applied_plan.final):
+                    pipeline.commit_chain(chain)
+                self._final_pending = False
+            plan = self._pending_plan
+            if plan is not self._applied_plan:
+                for pipeline, chain in zip(self._pipelines, plan.transitional):
+                    pipeline.commit_chain(chain)
+                self._applied_plan = plan
+                self._frames_since_commit = 0
+                self._final_pending = plan.transitional != plan.final
             # Check if a reset was requested by the UI thread. If so, reset accumulator
             # state that is owned by this processing thread. This must happen here (not in
             # the UI thread) because _mono_accum_* and _multi_accum_* are owned by the
@@ -789,6 +844,7 @@ class AudioEngine:
                 processed, _ = self._pipelines[0].process(self._mono_frame, far_end_ref=ref_frame)
             except TypeError:
                 processed, _ = self._pipelines[0].process(self._mono_frame)
+            self._frames_since_commit += 1
             self._apply_input_gain(processed, mono=True)
             self._background_audio.mix_into(processed, mono=True, mic_frame=processed, bus_id=self._bus_id)
             if (
@@ -868,6 +924,7 @@ class AudioEngine:
                 if probability is not None:
                     probability_sum += probability
                     probability_count += 1
+            self._frames_since_commit += 1
             if self.vad_gate_enabled and probability_count:
                 average_probability = probability_sum / probability_count
                 if average_probability < self.vad_threshold:

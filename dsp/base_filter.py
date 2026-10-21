@@ -145,6 +145,7 @@ class BaseFilter(ABC):
         self._fade_out_ramp = (1.0 - ramp_1d)[:, np.newaxis] if channels > 1 else (1.0 - ramp_1d)
         self._was_active: bool = False
         self._has_processed: bool = False
+        self._retiring: bool = False
 
         # Generation counters (Single-Writer rule)
         self._cfg_gen: int = 0       # Written only by control thread
@@ -181,7 +182,17 @@ class BaseFilter(ABC):
     @property
     def is_active(self) -> bool:
         """Return True if the filter is enabled and an active runtime is available on audio thread."""
-        return self.enabled and self._rt is not None
+        return self.enabled and self._rt is not None and not self._retiring
+
+    @property
+    def retiring(self) -> bool:
+        return self._retiring
+
+    def retire(self) -> None:
+        self._retiring = True
+
+    def unretire(self) -> None:
+        self._retiring = False
 
     # Backward compatibility properties for existing test suite
     @property
@@ -434,10 +445,10 @@ class BaseFilter(ABC):
                 self._handle_active_reset(self._rt)
             if "reset" in self.__dict__:
                 self.__dict__["reset"]()
-            if not (self.enabled and self._rt is not None):
+            if not (self.enabled and self._rt is not None and not self._retiring):
                 self._was_active = False
 
-        is_active = self.enabled and self._rt is not None
+        is_active = self.enabled and self._rt is not None and not self._retiring
 
         # Initial frame fast-path: if filter was pre-prepared and active on very first frame,
         # skip crossfade directly into steady-state active.

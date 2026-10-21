@@ -65,6 +65,9 @@ class DSPPipeline:
         else:
             self._active_chain = tuple(filters)
 
+        self._target_chain: tuple[BaseFilter, ...] = self._active_chain
+        self._planned_chain: tuple[BaseFilter, ...] = self._active_chain
+
     @property
     def dsp_prefix(self) -> str:
         return self._dsp_prefix
@@ -81,6 +84,8 @@ class DSPPipeline:
             fid = getattr(f, "filter_id", None) or f"{f.__class__.__name__.lower()}_{i}"
             self._filters_by_id[fid] = f
         self._active_chain = tuple(new_filters)
+        self._target_chain = self._active_chain
+        self._planned_chain = self._active_chain
 
     @property
     def active_chain(self) -> tuple[BaseFilter, ...]:
@@ -92,37 +97,76 @@ class DSPPipeline:
         return self._filters_by_id
 
     @property
+    def target_chain(self) -> tuple[BaseFilter, ...]:
+        """Target execution chain requested by the control/UI thread."""
+        return self._target_chain
+
+    @property
     def needs_far_end_reference(self) -> bool:
-        """True if any filter in the active execution chain requires far-end AEC reference frames."""
+        """True if any filter in the target execution chain requires far-end AEC reference frames."""
         return any(
             getattr(f, "filter_key", None) == "webrtc_aec" and bool(getattr(f, "enabled", False))
-            for f in self._active_chain
+            for f in self._target_chain
         )
 
     @property
     def loopback_reference_device(self) -> str | None:
         """Device name explicitly selected for far-end AEC loopback reference, or None for system default."""
-        for f in self._active_chain:
+        for f in self._target_chain:
             if getattr(f, "filter_key", None) == "webrtc_aec" and bool(getattr(f, "enabled", False)):
                 dev = getattr(f, "reference_device", "")
                 if dev:
                     return dev
         return None
 
-    def set_chain(self, chain_ids: list[str]) -> None:
-        """Atomically swap the active execution tuple to match the given filter IDs."""
+    def commit_chain(self, chain: tuple[BaseFilter, ...]) -> None:
+        """Atomically swap the active execution chain tuple on Tier-2."""
+        self._active_chain = chain
+
+    def plan_chain(self, chain_ids: list[str]) -> tuple[tuple[BaseFilter, ...], tuple[BaseFilter, ...]]:
+        """Compute transitional and final execution chains for a requested chain update."""
         ids = sanitize_chain(chain_ids)
-        new_chain = tuple(self._filters_by_id[fid] for fid in ids if fid in self._filters_by_id)
-        old_chain_set = set(self._active_chain)
-        for flt in new_chain:
-            if flt not in old_chain_set:
+        target = tuple(self._filters_by_id[f] for f in ids if f in self._filters_by_id)
+        baseline = self._planned_chain
+        baseline_set, target_set = set(baseline), set(target)
+        for flt in target:
+            if flt not in baseline_set:
                 flt.request_reset()
                 if flt.enabled:
                     if flt.state == FilterState.FAILED:
                         flt.retry()
                     elif flt.state == FilterState.UNPREPARED:
                         flt.request_prepare()
-        self._active_chain = new_chain
+            flt.unretire()
+        departing = [f for f in baseline if f not in target_set]
+        for f in departing:
+            f.retire()
+        transitional = list(target)
+        for d in departing:
+            d_idx = baseline.index(d)
+            insert_idx = 0
+            found = False
+            for prev in reversed(baseline[:d_idx]):
+                if prev in transitional:
+                    insert_idx = transitional.index(prev) + 1
+                    found = True
+                    break
+            if not found:
+                insert_idx = 0
+            transitional.insert(insert_idx, d)
+        self._target_chain = target
+        self._planned_chain = tuple(transitional)
+        return self._planned_chain, target
+
+    def set_chain(self, chain_ids: list[str]) -> None:
+        """Immediately swap the active execution tuple to match the given filter IDs."""
+        transitional, final = self.plan_chain(chain_ids)
+        self.commit_chain(final)
+        self._planned_chain = final
+        final_set = set(final)
+        for flt in transitional:
+            if flt not in final_set:
+                flt.unretire()
 
     @classmethod
     def create_standard(
@@ -240,10 +284,10 @@ class DSPPipeline:
                 if wait and hasattr(audio_filter, "wait_until_ready"):
                     audio_filter.wait_until_ready()
 
-    def configure(self, path: str, value: Any) -> None:
+    def configure(self, path: str, value: Any, apply_chain: bool = True) -> None:
         """Configure pipeline and child filters strictly matching this pipeline's dsp_prefix."""
         if path == self._dsp_prefix and isinstance(value, dict):
-            if "chain" in value and isinstance(value["chain"], list):
+            if apply_chain and "chain" in value and isinstance(value["chain"], list):
                 self.set_chain(value["chain"])
             if "vad_gate_enabled" in value:
                 self.vad_gate_enabled = bool(value["vad_gate_enabled"])
@@ -254,7 +298,7 @@ class DSPPipeline:
         elif path.startswith(f"{self._dsp_prefix}."):
             rel = path[len(self._dsp_prefix) + 1:]
             if rel == "chain":
-                if isinstance(value, list):
+                if apply_chain and isinstance(value, list):
                     self.set_chain(value)
             elif rel == "vad_gate_enabled":
                 self.vad_gate_enabled = bool(value)

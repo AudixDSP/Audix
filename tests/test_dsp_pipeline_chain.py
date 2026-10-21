@@ -252,6 +252,129 @@ class TestDSPPipelineDynamicChain(unittest.TestCase):
         finally:
             config.close()
 
+    def test_plan_chain_transition_ordering_and_retiring(self) -> None:
+        """1. plan_chain removing middle filter -> transitional has departing immediately after old predecessor;
+        removing first filter puts it at index 0; final equals target_chain and never contains retiring filters."""
+        pipeline = DSPPipeline(
+            self.filters_by_id,
+            active_chain_ids=["highpass", "noise_gate", "compressor"],
+            dsp_prefix=self.dsp_prefix,
+        )
+        # Baseline is [highpass, noise_gate, compressor]
+        # Remove middle filter (noise_gate)
+        transitional, final = pipeline.plan_chain(["highpass", "compressor"])
+        self.assertEqual([f.filter_id for f in transitional], ["highpass", "noise_gate", "compressor"])
+        self.assertEqual([f.filter_id for f in final], ["highpass", "compressor"])
+        self.assertEqual(final, pipeline.target_chain)
+        self.assertTrue(self.filter_b.retiring)
+        self.assertFalse(self.filter_a.retiring)
+        self.assertFalse(self.filter_c.retiring)
+        self.assertTrue(all(not f.retiring for f in final))
+
+        # Reset planned chain to [highpass, noise_gate, compressor]
+        pipeline.set_chain(["highpass", "noise_gate", "compressor"])
+        # Remove first filter (highpass)
+        transitional_first, final_first = pipeline.plan_chain(["noise_gate", "compressor"])
+        self.assertEqual([f.filter_id for f in transitional_first], ["highpass", "noise_gate", "compressor"])
+        self.assertEqual([f.filter_id for f in final_first], ["noise_gate", "compressor"])
+        self.assertEqual(final_first, pipeline.target_chain)
+        self.assertTrue(self.filter_a.retiring)
+        self.assertFalse(self.filter_b.retiring)
+        self.assertFalse(self.filter_c.retiring)
+        self.assertTrue(all(not f.retiring for f in final_first))
+
+    def test_plan_chain_readding_retiring_filter_unretires(self) -> None:
+        """2. Re-adding a retiring filter calls unretire() and keeps it in the chain."""
+        pipeline = DSPPipeline(
+            self.filters_by_id,
+            active_chain_ids=["highpass", "noise_gate", "compressor"],
+            dsp_prefix=self.dsp_prefix,
+        )
+        # Remove noise_gate
+        pipeline.plan_chain(["highpass", "compressor"])
+        self.assertTrue(self.filter_b.retiring)
+
+        # Re-add noise_gate
+        transitional, final = pipeline.plan_chain(["highpass", "noise_gate", "compressor"])
+        self.assertFalse(self.filter_b.retiring)
+        self.assertIn(self.filter_b, final)
+        self.assertIn(self.filter_b, transitional)
+        self.assertEqual([f.filter_id for f in final], ["highpass", "noise_gate", "compressor"])
+
+    def test_plan_chain_back_to_back_keeps_first_departing(self) -> None:
+        """3. Two plan_chain calls back to back (second removes another filter) keep first departing filter in 2nd transitional tuple."""
+        pipeline = DSPPipeline(
+            self.filters_by_id,
+            active_chain_ids=["highpass", "noise_gate", "compressor"],
+            dsp_prefix=self.dsp_prefix,
+        )
+        # Call 1: remove noise_gate
+        trans_1, final_1 = pipeline.plan_chain(["highpass", "compressor"])
+        self.assertIn(self.filter_b, trans_1)
+        self.assertTrue(self.filter_b.retiring)
+
+        # Call 2: remove compressor as well
+        trans_2, final_2 = pipeline.plan_chain(["highpass"])
+        self.assertIn(self.filter_b, trans_2)
+        self.assertIn(self.filter_c, trans_2)
+        self.assertTrue(self.filter_b.retiring)
+        self.assertTrue(self.filter_c.retiring)
+        self.assertEqual([f.filter_id for f in final_2], ["highpass"])
+
+    def test_set_chain_immediate_behavior_and_no_retiring_filter(self) -> None:
+        """4. set_chain() keeps its immediate behavior (active_chain equals sanitized target at once) and leaves no filter marked retiring afterwards."""
+        pipeline = DSPPipeline(
+            self.filters_by_id,
+            active_chain_ids=["highpass", "noise_gate", "compressor"],
+            dsp_prefix=self.dsp_prefix,
+        )
+        pipeline.set_chain(["compressor"])
+        self.assertEqual([f.filter_id for f in pipeline.active_chain], ["compressor"])
+        self.assertEqual([f.filter_id for f in pipeline.target_chain], ["compressor"])
+        self.assertFalse(self.filter_a.retiring)
+        self.assertFalse(self.filter_b.retiring)
+        self.assertFalse(self.filter_c.retiring)
+
+    def test_needs_far_end_reference_follows_target_chain(self) -> None:
+        """5. needs_far_end_reference follows target_chain."""
+        mock_aec = OrderTrackerFilter("webrtc_aec", self.tracker)
+        mock_aec.filter_key = "webrtc_aec"
+        mock_aec.enabled = True
+        filters = dict(self.filters_by_id)
+        filters["webrtc_aec"] = mock_aec
+
+        pipeline = DSPPipeline(
+            filters,
+            active_chain_ids=["highpass"],
+            dsp_prefix=self.dsp_prefix,
+        )
+        self.assertFalse(pipeline.needs_far_end_reference)
+
+        # Plan chain containing AEC (target_chain changes, active_chain does not change yet)
+        pipeline.plan_chain(["highpass", "webrtc_aec"])
+        self.assertNotIn(mock_aec, pipeline.active_chain)
+        self.assertIn(mock_aec, pipeline.target_chain)
+        self.assertTrue(pipeline.needs_far_end_reference)
+
+        # Plan chain without AEC
+        pipeline.plan_chain(["highpass"])
+        self.assertNotIn(mock_aec, pipeline.target_chain)
+        self.assertFalse(pipeline.needs_far_end_reference)
+
+    def test_configure_apply_chain_false_does_not_change_chain(self) -> None:
+        """6. configure(..., apply_chain=False) does not change the chain."""
+        pipeline = DSPPipeline(
+            self.filters_by_id,
+            active_chain_ids=["highpass", "noise_gate"],
+            dsp_prefix=self.dsp_prefix,
+        )
+        initial_active = pipeline.active_chain
+        pipeline.configure(f"{self.dsp_prefix}.chain", ["compressor"], apply_chain=False)
+        self.assertEqual(pipeline.active_chain, initial_active)
+
+        pipeline.configure(self.dsp_prefix, {"chain": ["compressor"]}, apply_chain=False)
+        self.assertEqual(pipeline.active_chain, initial_active)
+
 
 class TestDSPPipelineConfiguredChain(unittest.TestCase):
     """Verify DSPPipeline.create_standard dynamic chain initialization from ConfigManager."""

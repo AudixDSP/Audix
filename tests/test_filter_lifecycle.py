@@ -682,6 +682,57 @@ class TestFilterLifecycleBugFixes(unittest.TestCase):
         out, _ = flt.process(frame.copy())
         np.testing.assert_array_equal(out, frame)
 
+    def test_retire_and_unretire_crossfade_lifecycle(self) -> None:
+        """A BaseFilter subclass whose _process_active returns zeros (mute) and an input frame of 0.5:
+        after retire() the next processed frame is a non-identity crossfade (first sample 0.0, last sample close to 0.5),
+        the frame after that is bit-identical to the input; after unretire() it fades back in."""
+        class MuteFilter(BaseFilter):
+            filter_key = "mute"
+
+            def __init__(self) -> None:
+                super().__init__(480, 1)
+
+            def _build_runtime(self, gen: int):
+                return object()
+
+            def _process_active(self, rt, frame, far_end_ref=None):
+                return np.zeros_like(frame), None
+
+        flt = MuteFilter()
+        flt.warm_up()
+        flt.enabled = True
+
+        input_frame = np.ones((480, 1), dtype=np.float32) * 0.5
+
+        # Settle in active state (mute filter returns zeros)
+        for _ in range(3):
+            out, _ = flt.process(input_frame.copy())
+            np.testing.assert_allclose(out, 0.0)
+
+        # 1. After retire(): next processed frame is a non-identity crossfade (Active -> Bypass)
+        flt.retire()
+        out_fade_out, _ = flt.process(input_frame.copy())
+        self.assertAlmostEqual(float(out_fade_out[0, 0]), 0.0, places=5)
+        self.assertAlmostEqual(float(out_fade_out[-1, 0]), 0.5 * 479 / 480, places=4)
+        self.assertFalse(np.allclose(out_fade_out, 0.0))
+        self.assertFalse(np.allclose(out_fade_out, 0.5))
+
+        # 2. Frame after that: bit-identical to the input (steady-state bypass)
+        out_bypass, _ = flt.process(input_frame.copy())
+        np.testing.assert_array_equal(out_bypass, input_frame)
+
+        # 3. After unretire(): fades back in (Bypass -> Active)
+        flt.unretire()
+        out_fade_in, _ = flt.process(input_frame.copy())
+        self.assertAlmostEqual(float(out_fade_in[0, 0]), 0.5, places=5)
+        self.assertAlmostEqual(float(out_fade_in[-1, 0]), 0.5 * (1.0 - 479 / 480), places=4)
+        self.assertFalse(np.allclose(out_fade_in, 0.0))
+        self.assertFalse(np.allclose(out_fade_in, 0.5))
+
+        # Next frame is steady-state active (zeros)
+        out_active_again, _ = flt.process(input_frame.copy())
+        np.testing.assert_allclose(out_active_again, 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()

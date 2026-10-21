@@ -151,6 +151,14 @@ class TestAudioEngineMultiBus(unittest.TestCase):
         self.config.factory_reset()
         self.config.close()
 
+    def _wait_until(self, predicate, timeout: float = 2.0) -> bool:
+        deadline = time.perf_counter() + timeout
+        while time.perf_counter() < deadline:
+            if predicate():
+                return True
+            time.sleep(0.01)
+        return bool(predicate())
+
     def test_engine_has_channels_pipelines_with_bus_prefix(self):
         """(a) the engine has exactly channels pipelines, all with prefix buses.<id>.dsp."""
         self.assertEqual(len(self.engine._pipelines), self.engine.channels)
@@ -184,7 +192,14 @@ class TestAudioEngineMultiBus(unittest.TestCase):
 
             # Writing buses.bus_2.dsp.chain changes only engine 2
             self.config.set(f"buses.{bus_2_id}.dsp.chain", ["compressor", "limiter"])
-            bus_2_chain = [getattr(f, "filter_key", getattr(f, "filter_id", None)) for f in engine_2._pipelines[0].active_chain]
+            input_block = np.zeros((480, engine_2.input_channels), dtype=np.float32)
+            for _ in range(3):
+                engine_2.input_callback(input_block, 480, None, 0)
+                time.sleep(0.01)
+            def get_bus_2_chain():
+                return [getattr(f, "filter_key", getattr(f, "filter_id", None)) for f in engine_2._pipelines[0].active_chain]
+            self.assertTrue(self._wait_until(lambda: get_bus_2_chain() == ["compressor", "limiter"]))
+            bus_2_chain = get_bus_2_chain()
             self.assertEqual(bus_2_chain, ["compressor", "limiter"])
 
             bus_1_chain = [getattr(f, "filter_key", getattr(f, "filter_id", None)) for f in self.engine._pipelines[0].active_chain]
@@ -550,6 +565,195 @@ class TestLoopbackReferenceLifecycle(unittest.TestCase):
         self.assertIsNone(engine.loopback_stream)
         mock_stream.stop.assert_called()
         mock_stream.close.assert_called()
+
+
+class TestEngineChainTransitionAtomicity(unittest.TestCase):
+    """Verify frame-boundary commit, retiring crossfade, and inter-channel atomicity."""
+
+    def setUp(self):
+        self.config = ConfigManager.load()
+        self.config.factory_reset()
+        self.stream_config = {
+            "input_rate": 48000.0,
+            "output_rate": 48000.0,
+            "input_block": 480,
+            "output_block": 480,
+            "in_channels": 2,
+            "out_channels": 2,
+        }
+        self.engine = AudioEngine(self.stream_config, self.config, bus_id="bus_1")
+
+    def tearDown(self):
+        self.engine.stop()
+        self.config.factory_reset()
+        self.config.close()
+
+    def _wait_until(self, predicate, timeout: float = 2.0) -> bool:
+        deadline = time.perf_counter() + timeout
+        while time.perf_counter() < deadline:
+            if predicate():
+                return True
+            time.sleep(0.005)
+        return bool(predicate())
+
+    def test_1_remove_active_filter_crossfades_and_commits_after_one_frame(self):
+        """1. Remove an active filter via config.set: immediately target_chain lacks it;
+        after the audio thread processed one frame active_chain lacks it on every channel pipeline;
+        and the frame processed while it was retiring went through the crossfade (no hard cut:
+        the output difference between consecutive samples at the transition is bounded by the crossfade slope)."""
+        self.config.set("buses.bus_1.dsp.highpass.cutoff_hz", 1000.0)
+        self.config.set("buses.bus_1.dsp.highpass.enabled", True)
+        self.config.set("buses.bus_1.dsp.chain", ["highpass"])
+
+        for p in self.engine._pipelines:
+            p.filters_by_id["highpass"].warm_up()
+
+        dc_input = np.ones((480, 2), dtype=np.float32) * 0.5
+        for _ in range(5):
+            self.engine.input_callback(dc_input.copy(), 480, None, 0)
+            slot, valid = self.engine.output_queue.get(timeout=2.0)
+
+        self.assertLess(float(np.max(np.abs(slot[:valid]))), 0.05)
+
+        # 1. Remove highpass from chain via config.set
+        self.config.set("buses.bus_1.dsp.chain", [])
+
+        # Immediately, target_chain on every pipeline lacks it
+        for p in self.engine._pipelines:
+            self.assertEqual(len(p.target_chain), 0)
+
+        # 2. Feed exactly one frame while it is retiring
+        self.engine.input_callback(dc_input.copy(), 480, None, 0)
+        retiring_slot, valid_retiring = self.engine.output_queue.get(timeout=2.0)
+        self.assertEqual(valid_retiring, 480)
+        retiring_out = retiring_slot[:480, :]
+
+        # The retiring frame went through the crossfade
+        self.assertLess(float(np.abs(retiring_out[0, 0])), 0.05)
+        self.assertGreater(float(retiring_out[-1, 0]), 0.40)
+        diffs = np.abs(np.diff(retiring_out[:, 0]))
+        max_step = float(np.max(diffs))
+        self.assertLess(max_step, 0.02, f"Expected bounded crossfade slope, got step {max_step}")
+
+        # 3. Feed next frame: now active_chain lacks it on every channel pipeline
+        self.engine.input_callback(dc_input.copy(), 480, None, 0)
+        post_slot, valid_post = self.engine.output_queue.get(timeout=2.0)
+        self.assertEqual(valid_post, 480)
+
+        for p in self.engine._pipelines:
+            self.assertEqual(len(p.active_chain), 0)
+
+        np.testing.assert_allclose(post_slot[:480, :], dc_input, atol=1e-5)
+
+    def test_2_channel_atomicity_zero_violations_during_rapid_chain_toggling(self):
+        """2. Channel atomicity: wrap each channel pipeline's process to record whether both channel
+        pipelines have identical chain sequences at call time; feed frames continuously from a helper
+        thread while toggling the chain 200 times; assert zero violations."""
+        violations = []
+        p0 = self.engine._pipelines[0]
+        p1 = self.engine._pipelines[1]
+
+        orig_process_0 = p0.process
+        orig_process_1 = p1.process
+
+        def check_chains():
+            c0 = tuple(getattr(f, "filter_key", getattr(f, "filter_id", id(f))) for f in p0.active_chain)
+            c1 = tuple(getattr(f, "filter_key", getattr(f, "filter_id", id(f))) for f in p1.active_chain)
+            if c0 != c1:
+                violations.append((c0, c1))
+
+        def wrapped_process_0(frame, *args, **kwargs):
+            check_chains()
+            return orig_process_0(frame, *args, **kwargs)
+
+        def wrapped_process_1(frame, *args, **kwargs):
+            check_chains()
+            return orig_process_1(frame, *args, **kwargs)
+
+        p0.process = wrapped_process_0
+        p1.process = wrapped_process_1
+
+        stop_feeding = threading.Event()
+
+        def feeder():
+            block = np.zeros((480, 2), dtype=np.float32)
+            while not stop_feeding.is_set():
+                self.engine.input_callback(block, 480, None, 0)
+                time.sleep(0.001)
+
+        t_feed = threading.Thread(target=feeder, daemon=True)
+        t_feed.start()
+
+        chain_options = [
+            ["highpass", "noise_gate"],
+            ["noise_gate", "compressor"],
+            ["highpass"],
+            ["compressor", "limiter"],
+            [],
+        ]
+
+        try:
+            for i in range(200):
+                self.config.set("buses.bus_1.dsp.chain", chain_options[i % len(chain_options)])
+                time.sleep(0.001)
+        finally:
+            stop_feeding.set()
+            t_feed.join(timeout=2.0)
+
+        self.assertEqual(len(violations), 0, f"Detected channel chain skew violations: {violations[:5]}")
+
+    def test_3_rapid_remove_add_remove_ends_in_last_state(self):
+        """3. A rapid remove / add / remove sequence ends in the state of the LAST request."""
+        self.config.set("buses.bus_1.dsp.chain", ["highpass", "noise_gate", "compressor"])
+        input_block = np.zeros((480, 2), dtype=np.float32)
+        for _ in range(3):
+            self.engine.input_callback(input_block, 480, None, 0)
+            time.sleep(0.005)
+
+        self.config.set("buses.bus_1.dsp.chain", ["highpass", "compressor"])
+        self.config.set("buses.bus_1.dsp.chain", ["highpass", "noise_gate", "compressor"])
+        self.config.set("buses.bus_1.dsp.chain", ["compressor"])
+
+        for p in self.engine._pipelines:
+            self.assertEqual([getattr(f, "filter_key", getattr(f, "filter_id", None)) for f in p.target_chain], ["compressor"])
+
+        def all_pipelines_committed():
+            return all(
+                [getattr(f, "filter_key", getattr(f, "filter_id", None)) for f in p.active_chain] == ["compressor"]
+                for p in self.engine._pipelines
+            )
+
+        deadline = time.perf_counter() + 2.0
+        while time.perf_counter() < deadline:
+            self.engine.input_callback(input_block, 480, None, 0)
+            if all_pipelines_committed():
+                break
+            time.sleep(0.01)
+
+        self.assertTrue(all_pipelines_committed())
+        for p in self.engine._pipelines:
+            self.assertEqual(
+                [getattr(f, "filter_key", getattr(f, "filter_id", None)) for f in p.active_chain],
+                ["compressor"],
+            )
+
+    def test_4_no_extra_threads_or_timers_for_chain_changes(self):
+        """4. The engine creates no extra threads or timers for chain changes
+        (compare threading.active_count() before and after 50 chain changes)."""
+        time.sleep(0.05)
+        before_count = threading.active_count()
+
+        for i in range(50):
+            target = ["highpass", "compressor"] if i % 2 == 0 else ["noise_gate"]
+            self.config.set("buses.bus_1.dsp.chain", target)
+
+        time.sleep(0.05)
+        after_count = threading.active_count()
+        self.assertEqual(
+            after_count,
+            before_count,
+            f"Thread leak detected: before={before_count}, after={after_count}",
+        )
 
 
 if __name__ == "__main__":
