@@ -173,20 +173,10 @@ class PluginParametersDialog(BaseModalDialog):
         self._content_lay.addWidget(card)
 
     def _on_bool_changed(self, param_name: str, value: bool) -> None:
-        if self.item.plugin and hasattr(self.item.plugin, param_name):
-            try:
-                setattr(self.item.plugin, param_name, bool(value))
-                self._manager._save_rack_config()
-            except Exception:
-                pass
+        self._manager.set_plugin_parameter(self.item.item_id, param_name, bool(value))
 
     def _on_float_changed(self, param_name: str, value: float) -> None:
-        if self.item.plugin and hasattr(self.item.plugin, param_name):
-            try:
-                setattr(self.item.plugin, param_name, float(value))
-                self._manager._save_rack_config()
-            except Exception:
-                pass
+        self._manager.set_plugin_parameter(self.item.item_id, param_name, float(value))
 
     def _on_open_native_clicked(self) -> None:
         self.accept()

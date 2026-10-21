@@ -746,5 +746,243 @@ class TestVST3ManagerConfigSync(unittest.TestCase):
             mgr_2.close()
 
 
+
+
+class FakePlugin:
+    """Mock plugin instance for multichannel dual-mono testing."""
+
+    def __init__(self, raw_state: bytes = b"initial_state", gain: float = 1.0) -> None:
+        self.raw_state = raw_state
+        self.gain = gain
+        self.process_call_count = 0
+        self.name = "FakePlugin"
+        self.manufacturer_name = "FakeVendor"
+        self.category = "Effect"
+        self.reported_latency_samples = 0
+
+    def process(self, input_array: np.ndarray, sample_rate: float, reset: bool = False) -> np.ndarray:
+        self.process_call_count += 1
+        return input_array * self.gain
+
+    def reset(self) -> None:
+        pass
+
+    def release(self) -> None:
+        pass
+
+
+class TestMultiChannelVST3Hosting(unittest.TestCase):
+    """Verify per-channel plugin instances (dual-mono) hosting."""
+
+    def setUp(self) -> None:
+        self.tmp_vst = tempfile.NamedTemporaryFile(suffix=".vst3", delete=False)
+        self.tmp_vst.close()
+        self.vst_path = Path(self.tmp_vst.name)
+
+        self.mock_pb = MagicMock()
+        self.pb_patcher = patch("core.vst3_manager._get_pedalboard", return_value=self.mock_pb)
+        self.resolve_patcher = patch("core.vst3_manager.resolve_vst3_path", return_value=self.vst_path)
+
+        def fake_instantiate(resolved_path, parameter_values=None, raw_state=None):
+            plugin = FakePlugin(raw_state=raw_state if raw_state is not None else b"initial_state")
+            if parameter_values:
+                for k, v in parameter_values.items():
+                    setattr(plugin, k, v)
+            return plugin
+
+        self.instantiate_patcher = patch.object(
+            VST3Manager, "_instantiate_plugin", side_effect=fake_instantiate
+        )
+
+        self.pb_patcher.start()
+        self.resolve_patcher.start()
+        self.instantiate_patcher.start()
+
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        cfg_path = Path(self.tmp_dir.name) / "config.json"
+        self.config = ConfigManager.load(path=cfg_path)
+        self.manager = VST3Manager(self.config, bus_id="bus_1")
+
+    def tearDown(self) -> None:
+        self.manager.close()
+        if hasattr(self, "config") and self.config:
+            self.config.close()
+        if hasattr(self, "tmp_dir"):
+            self.tmp_dir.cleanup()
+        self.instantiate_patcher.stop()
+        self.resolve_patcher.stop()
+        self.pb_patcher.stop()
+        try:
+            self.vst_path.unlink(missing_ok=True)
+        except Exception:
+            pass
+
+    def test_stereo_filters_have_different_instances_same_raw_state(self) -> None:
+        flt0 = self.manager.create_filter(channel=0, frame_samples=480, sample_rate=48000)
+        flt1 = self.manager.create_filter(channel=1, frame_samples=480, sample_rate=48000)
+
+        self.manager.load_plugin_async(str(self.vst_path))
+        self.assertTrue(self.manager.wait_for_loads())
+
+        self.assertEqual(len(flt0.plugins), 1)
+        self.assertEqual(len(flt1.plugins), 1)
+
+        p0 = flt0.plugins[0].plugin
+        p1 = flt1.plugins[0].plugin
+
+        self.assertIsNot(p0, p1)
+        self.assertEqual(p0.raw_state, b"initial_state")
+        self.assertEqual(p1.raw_state, b"initial_state")
+
+    def test_processing_frame_calls_each_instance_once(self) -> None:
+        flt0 = self.manager.create_filter(channel=0, frame_samples=480, sample_rate=48000)
+        flt1 = self.manager.create_filter(channel=1, frame_samples=480, sample_rate=48000)
+        self.manager.set_master_enabled(True)
+
+        self.manager.load_plugin_async(str(self.vst_path))
+        self.assertTrue(self.manager.wait_for_loads())
+
+        p0 = flt0.plugins[0].plugin
+        p1 = flt1.plugins[0].plugin
+        self.assertIsNot(p0, p1)
+
+        p0.process_call_count = 0
+        p1.process_call_count = 0
+
+        frame = np.ones((480,), dtype=np.float32) * 0.1
+        flt0.process(frame)
+        flt1.process(frame)
+
+        self.assertEqual(p0.process_call_count, 1)
+        self.assertEqual(p1.process_call_count, 1)
+
+    def test_mono_bus_single_instance_and_no_clone_task(self) -> None:
+        flt0 = self.manager.create_filter(channel=0, frame_samples=480, sample_rate=48000)
+
+        self.manager.load_plugin_async(str(self.vst_path))
+        self.assertTrue(self.manager.wait_for_loads())
+
+        item = self.manager.items[0]
+        self.assertIsNotNone(item.plugin)
+        self.assertEqual(len(item.channel_plugins), 0)
+        self.assertEqual(len(self.manager._required_channels), 0)
+        self.assertEqual(len(flt0.plugins), 1)
+        self.assertIs(flt0.plugins[0].plugin, item.plugin)
+
+    def test_filter_1_passthrough_before_clone_ready(self) -> None:
+        flt0 = self.manager.create_filter(channel=0, frame_samples=480, sample_rate=48000)
+        flt1 = self.manager.create_filter(channel=1, frame_samples=480, sample_rate=48000)
+        self.manager.set_master_enabled(True)
+
+        # Manually add an item where clone is not in channel_plugins yet
+        p0 = FakePlugin(raw_state=b"initial_state", gain=2.0)
+        item = VST3Item(
+            item_id="item-test-4",
+            path=str(self.vst_path),
+            name="TestPlugin",
+            plugin=p0,
+            channel_plugins={},  # channel 1 clone not ready
+        )
+        with self.manager._lock:
+            self.manager._items.append(item)
+            self.manager._sync_filters_locked()
+
+        self.assertEqual(len(flt0.plugins), 1)
+        self.assertEqual(len(flt1.plugins), 0)
+
+        frame = np.linspace(-0.5, 0.5, 480, dtype=np.float32)
+        out, vad = flt1.process(frame)
+        np.testing.assert_array_equal(out, frame)
+        self.assertEqual(vad, 0.0)
+
+    def test_set_plugin_parameter_updates_canonical_and_clone(self) -> None:
+        flt0 = self.manager.create_filter(channel=0, frame_samples=480, sample_rate=48000)
+        flt1 = self.manager.create_filter(channel=1, frame_samples=480, sample_rate=48000)
+
+        self.manager.load_plugin_async(str(self.vst_path))
+        self.assertTrue(self.manager.wait_for_loads())
+
+        item = self.manager.items[0]
+        self.manager.set_plugin_parameter(item.item_id, "gain", 0.75)
+
+        self.assertEqual(item.plugin.gain, 0.75)
+        self.assertEqual(item.channel_plugins[1].gain, 0.75)
+
+    def test_refresh_channel_instances_updates_clone_and_retires_old_via_graveyard(self) -> None:
+        flt0 = self.manager.create_filter(channel=0, frame_samples=480, sample_rate=48000)
+        flt1 = self.manager.create_filter(channel=1, frame_samples=480, sample_rate=48000)
+        self.manager.set_master_enabled(True)
+
+        self.manager.load_plugin_async(str(self.vst_path))
+        self.assertTrue(self.manager.wait_for_loads())
+
+        frame = np.zeros(480, dtype=np.float32)
+        flt1.process(frame)  # swap initial pending into active
+
+        item = self.manager.items[0]
+        old_clone = item.channel_plugins[1]
+        self.assertIs(flt1.plugins[0].plugin, old_clone)
+
+        # Canonical instance receives state change (e.g. from editor)
+        item.plugin.raw_state = b"updated_state_from_gui"
+
+        self.manager.refresh_channel_instances(item.item_id)
+        self.assertTrue(self.manager.wait_for_loads())
+
+        new_clone = item.channel_plugins[1]
+        self.assertIsNot(new_clone, old_clone)
+        self.assertEqual(new_clone.raw_state, b"updated_state_from_gui")
+
+        # Process a frame to execute the make-before-break swap on Tier-2
+        flt1.process(frame)
+        self.assertIs(flt1.plugins[0].plugin, new_clone)
+
+        # Old clone must be in the filter's graveyard
+        self.assertFalse(flt1._graveyard.empty())
+        retired = flt1._graveyard.get_nowait()
+        self.assertIs(retired, old_clone)
+
+    def test_unregister_filter_channel_1_drops_clone(self) -> None:
+        flt0 = self.manager.create_filter(channel=0, frame_samples=480, sample_rate=48000)
+        flt1 = self.manager.create_filter(channel=1, frame_samples=480, sample_rate=48000)
+
+        self.manager.load_plugin_async(str(self.vst_path))
+        self.assertTrue(self.manager.wait_for_loads())
+
+        item = self.manager.items[0]
+        self.assertIn(1, self.manager._required_channels)
+        self.assertIn(1, item.channel_plugins)
+
+        self.manager.unregister_filter(flt1)
+
+        self.assertNotIn(1, self.manager._required_channels)
+        self.assertNotIn(1, item.channel_plugins)
+
+        # flt0 snapshot is still valid
+        self.assertEqual(len(flt0.plugins), 1)
+        self.assertIs(flt0.plugins[0].plugin, item.plugin)
+
+        frame = np.zeros(480, dtype=np.float32)
+        out, _ = flt0.process(frame)
+        self.assertEqual(out.shape, (480,))
+
+    def test_removed_plugin_disappears_from_all_channel_snapshots(self) -> None:
+        flt0 = self.manager.create_filter(channel=0, frame_samples=480, sample_rate=48000)
+        flt1 = self.manager.create_filter(channel=1, frame_samples=480, sample_rate=48000)
+
+        self.manager.load_plugin_async(str(self.vst_path))
+        self.assertTrue(self.manager.wait_for_loads())
+
+        self.assertEqual(len(flt0.plugins), 1)
+        self.assertEqual(len(flt1.plugins), 1)
+
+        item = self.manager.items[0]
+        self.manager.remove_plugin(item.item_id)
+
+        self.assertEqual(len(flt0.plugins), 0)
+        self.assertEqual(len(flt1.plugins), 0)
+        self.assertEqual(len(self.manager.items), 0)
+
+
 if __name__ == "__main__":
     unittest.main()

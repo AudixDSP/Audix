@@ -50,6 +50,7 @@ class VST3HostFilter(PreallocatedFrameFilter):
         cfg = settings or {}
         self.enabled = bool(cfg.get("enabled", False))
         self.dry_wet = float(np.clip(cfg.get("dry_wet", 1.0), 0.0, 1.0))
+        self.channel: int = 0
 
         # Pre-allocated arrays for zero-allocation Tier-2 execution
         # _output is (frame_samples, channels) allocated in super().__init__
