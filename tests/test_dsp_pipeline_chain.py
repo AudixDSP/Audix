@@ -241,12 +241,12 @@ class TestDSPPipelineDynamicChain(unittest.TestCase):
                 1, 48000, 480, config, mock_rnnoise, dsp_prefix="buses.bus_1.dsp"
             )
 
-            expected_active_ids = ["highpass", "noise_gate", "rnnoise", "compressor", "limiter"]
+            expected_active_ids = list(config.get("buses.bus_1.dsp.chain"))
             actual_active_ids = [
                 fid for fid, f in pipeline.filters_by_id.items() if f in pipeline.active_chain
             ]
             self.assertEqual(actual_active_ids, expected_active_ids)
-            self.assertEqual(len(pipeline.active_chain), 5)
+            self.assertEqual(len(pipeline.active_chain), len(expected_active_ids))
             # All 15 filters are still registered in pipeline.filters
             self.assertEqual(len(pipeline.filters), 15)
         finally:

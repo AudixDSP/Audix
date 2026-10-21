@@ -30,7 +30,8 @@ class TestPresetManager(unittest.TestCase):
         self.assertIn("Default", presets)
         self.assertIn("Gaming", presets)
         self.assertIn("Work Meetings", presets)
-        self.assertIn("Music", presets)
+        self.assertNotIn("Music", presets)
+        self.assertEqual(self.mgr.load_preset("Default")["dsp"]["chain"], [])
         self.assertIn("Broadcasting", presets)
         # Default should always be first
         self.assertEqual(presets[0], "Default")
@@ -38,7 +39,8 @@ class TestPresetManager(unittest.TestCase):
     def test_load_and_save_preset(self) -> None:
         data = self.mgr.load_preset("Gaming")
         self.assertEqual(data["name"], "Gaming")
-        self.assertTrue(data["dsp"]["rnnoise_enabled"])
+        self.assertFalse(data["dsp"]["rnnoise_enabled"])
+        self.assertEqual(data["dsp"]["chain"], ["highpass", "webrtc_transient", "noise_gate", "rnnoise", "compressor", "limiter"])
 
         # Modify and save
         data["dsp"]["highpass"]["cutoff_hz"] = 120.0
@@ -100,7 +102,8 @@ class TestConfigManagerPresetIntegration(unittest.TestCase):
 
         self.config.apply_preset("Gaming")
         self.assertEqual(self.config.get_active_preset(), "Gaming")
-        self.assertTrue(self.config.get("buses.bus_1.dsp.rnnoise_enabled"))
+        self.assertFalse(self.config.get("buses.bus_1.dsp.rnnoise_enabled"))
+        self.assertEqual(self.config.get("buses.bus_1.dsp.chain"), ["highpass", "webrtc_transient", "noise_gate", "rnnoise", "compressor", "limiter"])
         bus_1_dsp = self.config.get("buses.bus_1.dsp")
         self.assertIn("deepfilter_enabled", bus_1_dsp)
         self.assertIn("deepfilter", bus_1_dsp)
@@ -351,13 +354,13 @@ class TestConfigManagerMultiBus(unittest.TestCase):
         bus_2_id = self.config.add_bus("Gaming Bus")
         # Apply Gaming preset to bus_2
         self.config.apply_preset("Gaming", bus_id=bus_2_id)
-        self.assertTrue(self.config.get(f"buses.{bus_2_id}.dsp.rnnoise_enabled"))
+        self.assertEqual(self.config.get(f"buses.{bus_2_id}.dsp.chain"), ["highpass", "webrtc_transient", "noise_gate", "rnnoise", "compressor", "limiter"])
 
-        # Apply Music preset to bus_1
-        self.config.apply_preset("Music", bus_id="bus_1")
-        self.assertFalse(self.config.get("buses.bus_1.dsp.rnnoise_enabled"))
-        # Verify bus_2 still has rnnoise_enabled from Gaming preset
-        self.assertTrue(self.config.get(f"buses.{bus_2_id}.dsp.rnnoise_enabled"))
+        # Apply Default preset to bus_1
+        self.config.apply_preset("Default", bus_id="bus_1")
+        self.assertEqual(self.config.get("buses.bus_1.dsp.chain"), [])
+        # Verify bus_2 still has Gaming preset chain
+        self.assertEqual(self.config.get(f"buses.{bus_2_id}.dsp.chain"), ["highpass", "webrtc_transient", "noise_gate", "rnnoise", "compressor", "limiter"])
 
     def test_legacy_config_migration(self) -> None:
         legacy_data = {

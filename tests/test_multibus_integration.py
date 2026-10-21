@@ -125,6 +125,7 @@ class TestMultiBusIntegration(unittest.TestCase):
             p.warm_up(wait=True)
 
         # Enable HighPassFilter on Bus 1 with cutoff 1000 Hz
+        self.config.set("buses.bus_1.dsp.chain", ["highpass"])
         self.config.set("buses.bus_1.dsp.highpass.cutoff_hz", 1000.0)
         self.config.set("buses.bus_1.dsp.highpass.enabled", True)
         for p in self.engine_1._pipelines:

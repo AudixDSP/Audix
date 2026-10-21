@@ -153,7 +153,7 @@ To guarantee glitch-free real-time operation, system implementation must meet th
 * **Named Configuration Profiles (Presets):** Beyond the single 
   default/override layering above, the configuration layer supports 
   multiple named, persisted profiles (e.g., a "Gaming" profile, a 
-  "Streaming" profile, a "Music" profile). Exactly one profile is 
+  "Broadcasting" profile, a "Work Meetings" profile). Exactly one profile is 
   active at a time. Switching the active profile applies the same 
   Copy-On-Write publication and reset flow described in §4.1–§4.2 as a 
   Factory Reset, but restores the selected profile's values instead of 

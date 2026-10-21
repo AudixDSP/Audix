@@ -273,6 +273,9 @@ class DSPPipeline:
             should_prepare = getattr(audio_filter, "enabled", False) or getattr(audio_filter, "is_prewarm", False)
             if should_prepare and hasattr(audio_filter, "request_prepare"):
                 audio_filter.request_prepare()
+        for audio_filter in self._filters_by_id.values():
+            if getattr(audio_filter, "is_prewarm", False) and hasattr(audio_filter, "request_prepare"):
+                audio_filter.request_prepare()
 
     def warm_up(self, wait: bool = False) -> None:
         """Trigger preparation across pipeline filters."""
