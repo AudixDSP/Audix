@@ -63,6 +63,35 @@ class TestEngineStreamManagement(unittest.TestCase):
         self.config.factory_reset()
         self.assertTrue(self.engine._reset_requested.is_set())
 
+    def test_output_callback_backlog_trim(self):
+        outdata = np.zeros((self.engine.output_block, self.engine.output_channels), dtype=np.float32)
+        self.engine.output_callback(outdata, self.engine.output_block, None, 0)
+        initial_dropped = self.engine.dropped_frames
+
+        for _ in range(30):
+            slot = self.engine.output_queue.reserve_write()
+            self.engine.output_queue.commit_write(self.engine.output_block)
+        self.assertEqual(self.engine.output_queue.size, 30)
+
+        self.engine.output_callback(outdata, self.engine.output_block, None, 0)
+        self.assertLessEqual(self.engine.output_queue.size, 2)
+        self.assertGreaterEqual(self.engine.dropped_frames - initial_dropped, 25)
+
+    def test_output_callback_no_drop_below_high_watermark(self):
+        outdata = np.zeros((self.engine.output_block, self.engine.output_channels), dtype=np.float32)
+        self.engine.output_callback(outdata, self.engine.output_block, None, 0)
+        self.engine.output_queue.clear()
+        initial_dropped = self.engine.dropped_frames
+
+        for _ in range(3):
+            slot = self.engine.output_queue.reserve_write()
+            self.engine.output_queue.commit_write(self.engine.output_block)
+        self.assertEqual(self.engine.output_queue.size, 3)
+
+        self.engine.output_callback(outdata, self.engine.output_block, None, 0)
+        self.assertEqual(self.engine.output_queue.size, 2)
+        self.assertEqual(self.engine.dropped_frames, initial_dropped)
+
 
 from core.buffer import BoundedFrameQueue
 import numpy as np

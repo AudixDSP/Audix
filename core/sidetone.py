@@ -354,6 +354,18 @@ class SidetoneMonitor:
         if self._queue is None:
             return
 
+        _BACKLOG_HIGH = 4
+        _BACKLOG_TARGET = 2
+        try:
+            if self._queue.size > _BACKLOG_HIGH:
+                while self._queue.size > _BACKLOG_TARGET:
+                    try:
+                        self._queue.get_nowait()
+                    except queue.Empty:
+                        break
+        except TypeError:
+            pass
+
         offset = 0
         while offset < frames:
             if self._pending_output is None or self._pending_offset >= self._pending_length:

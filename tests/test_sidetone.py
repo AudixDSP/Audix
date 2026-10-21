@@ -10,6 +10,7 @@ import numpy as np
 
 from core.device_mgr import AudioDeviceManager
 from core.engine import AudioEngine
+from core.buffer import BoundedFrameQueue
 from core.sidetone import SidetoneMonitor
 from utils.config import ConfigManager
 
@@ -176,6 +177,18 @@ class TestSidetoneMonitor(unittest.TestCase):
             self.assertTrue(mon2.is_enabled)
         finally:
             mon2.close()
+
+    def test_output_callback_backlog_trim(self):
+        queue = BoundedFrameQueue(capacity=16, frame_shape=(480, 2))
+        self.monitor._queue = queue
+        for _ in range(10):
+            slot = queue.reserve_write()
+            queue.commit_write(480)
+        self.assertEqual(queue.size, 10)
+
+        outdata = np.zeros((480, 2), dtype=np.float32)
+        self.monitor._output_callback(outdata, 480, None, None)
+        self.assertLessEqual(queue.size, 2)
 
 
 class TestSidetoneEngineIntegration(unittest.TestCase):

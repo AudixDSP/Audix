@@ -157,6 +157,9 @@ class _LoopbackReference:
 class AudioEngine:
     """Owns audio transport; DSP remains isolated in :class:`DSPPipeline`."""
 
+    _OUTPUT_BACKLOG_HIGH = 4
+    _OUTPUT_BACKLOG_TARGET = 2
+
     def __init__(
         self,
         stream_config: dict,
@@ -446,6 +449,13 @@ class AudioEngine:
             self._pending_length = 0
             self._pending_offset = 0
             self._reset_output_requested.clear()
+        if self.output_queue.size > self._OUTPUT_BACKLOG_HIGH:
+            while self.output_queue.size > self._OUTPUT_BACKLOG_TARGET:
+                try:
+                    self.output_queue.get_nowait()
+                except queue.Empty:
+                    break
+                self._dropped_frames += 1
         outdata.fill(0.0)
         offset = 0
         while offset < frames:
