@@ -1,16 +1,22 @@
 """Unit tests for BackgroundAudioController playback and volume mixing."""
+import time
 import unittest
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 import numpy as np
 
-from core.background_audio import BackgroundAudioController, LoadedTrackAudio
+from core.background_audio import (
+    BackgroundAudioController,
+    LoadedTrackAudio,
+    _TARGET_LAG_FRAMES,
+    _MAX_LAG_FRAMES,
+)
 
 
 class TestBackgroundAudioController(unittest.TestCase):
     """Test suite for BackgroundAudioController mixing, volume ramping, and bounds."""
 
     def setUp(self) -> None:
-        self.controller = BackgroundAudioController(target_rate=48000, channels=2)
+        self.controller = BackgroundAudioController(target_rate=48000, channels=2, start_producer=False)
         num_samples = 48000
         mono = np.ones(num_samples, dtype=np.float32)
         multi = np.ones((num_samples, 2), dtype=np.float32)
@@ -31,6 +37,12 @@ class TestBackgroundAudioController(unittest.TestCase):
         self.controller.register_bus("bus_1")
         self.controller.set_target_buses(["bus_1"])
 
+        # Warm up bus_1 so reader attaches to epoch and ring is primed with lead frames
+        self.controller._tick_once()
+        dummy = np.zeros(480, dtype=np.float32)
+        self.controller.mix_into(dummy, mono=True, bus_id="bus_1")
+        self.controller._tick_once()
+
     def tearDown(self) -> None:
         self.controller.close()
 
@@ -43,7 +55,8 @@ class TestBackgroundAudioController(unittest.TestCase):
 
         expected_ramp = np.linspace(1.0, 0.4, 480, dtype=np.float32)
         np.testing.assert_allclose(output, expected_ramp, rtol=1e-5, atol=1e-5)
-        self.assertEqual(self.controller._last_volume, 0.4)
+        voice = self.controller._bus_voices['bus_1']
+        self.assertEqual(voice.last_volume, 0.4)
 
         # Subsequent frame at steady volume should use the fast path without ramp
         self.controller._tick_once()
@@ -60,7 +73,8 @@ class TestBackgroundAudioController(unittest.TestCase):
 
         expected_ramp = np.repeat(np.linspace(1.0, 0.6, 480, dtype=np.float32)[:, np.newaxis], 2, axis=1)
         np.testing.assert_allclose(output, expected_ramp, rtol=1e-5, atol=1e-5)
-        self.assertEqual(self.controller._last_volume, 0.6)
+        voice = self.controller._bus_voices['bus_1']
+        self.assertEqual(voice.last_volume, 0.6)
 
     def test_volume_clamping(self) -> None:
         """Verify volume is clamped within [0.0, 2.0]."""
@@ -208,23 +222,24 @@ class TestAutoDuckerDSP(unittest.TestCase):
         self.assertLess(ducker.current_gain, mid_release_gain)
 
     def test_bypass_behavior(self) -> None:
-        """Verify that when disabled, ducker bypasses attenuation entirely."""
+        """Verify that when disabled, AutoDucker returns unity gain 1.0 with zero overhead."""
         from core.background_audio import AutoDucker
 
         ducker = AutoDucker(enabled=False)
-        loud_mic = np.ones(480, dtype=np.float32)
+        loud_mic = np.full(480, 0.9, dtype=np.float32)
 
         start_g, end_g = ducker.process_frame(loud_mic)
         self.assertEqual(start_g, 1.0)
         self.assertEqual(end_g, 1.0)
         self.assertEqual(ducker.current_gain, 1.0)
+        self.assertEqual(ducker.state, "idle")
 
 
 class TestBackgroundAudioDuckingIntegration(unittest.TestCase):
-    """Integration test for BackgroundAudioController mixing with Auto-Ducking."""
+    """Integration test suite for BackgroundAudioController mixing with AutoDucker."""
 
     def setUp(self) -> None:
-        self.controller = BackgroundAudioController(target_rate=48000, channels=2)
+        self.controller = BackgroundAudioController(target_rate=48000, channels=2, start_producer=False)
         num_samples = 48000
         mono = np.ones(num_samples, dtype=np.float32)
         multi = np.ones((num_samples, 2), dtype=np.float32)
@@ -244,6 +259,12 @@ class TestBackgroundAudioDuckingIntegration(unittest.TestCase):
         self.controller._last_volume = 1.0
         self.controller.register_bus("bus_1")
         self.controller.set_target_buses(["bus_1"])
+
+        # Warm up bus_1
+        self.controller._tick_once()
+        dummy = np.zeros(480, dtype=np.float32)
+        self.controller.mix_into(dummy, mono=True, bus_id="bus_1")
+        self.controller._tick_once()
 
     def tearDown(self) -> None:
         self.controller.close()
@@ -276,7 +297,7 @@ class TestBackgroundAudioBusRouting(unittest.TestCase):
     """Test suite for BackgroundAudioController bus routing selectivity."""
 
     def setUp(self) -> None:
-        self.controller = BackgroundAudioController(target_rate=48000, channels=2)
+        self.controller = BackgroundAudioController(target_rate=48000, channels=2, start_producer=False)
         num_samples = 48000
         mono = np.ones(num_samples, dtype=np.float32)
         multi = np.ones((num_samples, 2), dtype=np.float32)
@@ -296,13 +317,19 @@ class TestBackgroundAudioBusRouting(unittest.TestCase):
         self.controller._last_volume = 1.0
         self.controller.register_bus("bus_1")
         self.controller.register_bus("bus_2")
+        self.controller.set_target_buses(["bus_1"])
+
+        # Warm up bus_1
+        self.controller._tick_once()
+        dummy = np.zeros(480, dtype=np.float32)
+        self.controller.mix_into(dummy, mono=True, bus_id="bus_1")
+        self.controller._tick_once()
 
     def tearDown(self) -> None:
         self.controller.close()
 
     def test_bus_routing_selectivity(self) -> None:
         # Default target buses: ["bus_1"]
-        self.controller.set_target_buses(["bus_1"])
         self.assertTrue(self.controller.is_bus_targeted("bus_1"))
         self.assertFalse(self.controller.is_bus_targeted("bus_2"))
 
@@ -334,7 +361,7 @@ class TestBackgroundAudioMultiBusProducer(unittest.TestCase):
     """Unit tests for multi-bus producer thread, queue routing, and independent duckers."""
 
     def setUp(self) -> None:
-        self.controller = BackgroundAudioController(target_rate=48000, channels=2)
+        self.controller = BackgroundAudioController(target_rate=48000, channels=2, start_producer=False)
         num_samples = 48000
         # Ramp track: linear values from 0.0 to 1.0
         ramp = np.linspace(0.0, 1.0, num_samples, dtype=np.float32)
@@ -360,21 +387,27 @@ class TestBackgroundAudioMultiBusProducer(unittest.TestCase):
         self.controller.close()
 
     def test_tick_advances_position_and_delivers_identical_contiguous_audio(self) -> None:
-        """Calling _tick_once() N times advances position by N*480 with identical audio on both buses."""
+        """Calling _tick_once() N times advances position with identical contiguous audio on both buses."""
         self.controller.register_bus("bus_1")
         self.controller.register_bus("bus_2")
         self.controller.set_target_buses(["bus_1", "bus_2"])
 
-        N = 4
-        for _ in range(N):
-            self.controller._tick_once()
+        # Warm up both buses
+        self.controller._tick_once()
+        dummy = np.zeros(480, dtype=np.float32)
+        self.controller.mix_into(dummy, mono=True, bus_id="bus_1")
+        self.controller.mix_into(dummy, mono=True, bus_id="bus_2")
+        self.controller._tick_once()
 
-        self.assertEqual(self.controller._position, N * 480)
+        voice1 = self.controller._bus_voices["bus_1"]
+        voice2 = self.controller._bus_voices["bus_2"]
 
-        # Drain audio from both buses
+        N = 10
+        start_sample = int(round(voice1.read_pos))
         bus1_chunks = []
         bus2_chunks = []
         for _ in range(N):
+            self.controller._tick_once()
             out1 = np.zeros(480, dtype=np.float32)
             out2 = np.zeros(480, dtype=np.float32)
             self.controller.mix_into(out1, mono=True, bus_id="bus_1")
@@ -387,15 +420,20 @@ class TestBackgroundAudioMultiBusProducer(unittest.TestCase):
 
         # Both buses receive identical audio
         np.testing.assert_allclose(bus1_full, bus2_full, rtol=1e-5, atol=1e-5)
-        # Matches ramp track contiguously
-        np.testing.assert_allclose(bus1_full, self.ramp_audio[: N * 480], rtol=1e-5, atol=1e-5)
+        # Matches ramp track contiguously with high accuracy
+        expected = self.ramp_audio[start_sample : start_sample + N * 480]
+        np.testing.assert_allclose(bus1_full, expected, atol=1e-3)
 
     def test_untargeted_bus_receives_nothing(self) -> None:
-        """An untargeted registered bus does not receive queued frames."""
+        """An untargeted registered bus does not receive audio."""
         self.controller.register_bus("bus_1")
         self.controller.register_bus("bus_2")
         self.controller.set_target_buses(["bus_1"])  # bus_2 not targeted
 
+        # Warm up bus_1
+        self.controller._tick_once()
+        dummy = np.zeros(480, dtype=np.float32)
+        self.controller.mix_into(dummy, mono=True, bus_id="bus_1")
         self.controller._tick_once()
 
         out1 = np.zeros(480, dtype=np.float32)
@@ -404,7 +442,9 @@ class TestBackgroundAudioMultiBusProducer(unittest.TestCase):
         self.controller.mix_into(out2, mono=True, bus_id="bus_2")
 
         # bus_1 received audio
-        np.testing.assert_allclose(out1, self.ramp_audio[:480], atol=1e-5)
+        voice1 = self.controller._bus_voices["bus_1"]
+        start_sample = int(round(voice1.read_pos)) - 480
+        np.testing.assert_allclose(out1, self.ramp_audio[start_sample : start_sample + 480], atol=1e-3)
         # bus_2 received nothing (remains zero)
         np.testing.assert_allclose(out2, 0.0, atol=1e-5)
 
@@ -436,6 +476,13 @@ class TestBackgroundAudioMultiBusProducer(unittest.TestCase):
         self.controller.set_ducking_threshold(-35.0)
         self.controller.set_ducking_attenuation(12.0)  # ~0.2512 linear target
 
+        # Warm up both buses
+        self.controller._tick_once()
+        dummy = np.zeros(480, dtype=np.float32)
+        self.controller.mix_into(dummy, mono=True, bus_id="bus_1")
+        self.controller.mix_into(dummy, mono=True, bus_id="bus_2")
+        self.controller._tick_once()
+
         loud_mic = np.full(480, 0.5, dtype=np.float32)  # -6 dBFS (loud speech)
         silent_mic = np.zeros(480, dtype=np.float32)
 
@@ -457,18 +504,19 @@ class TestBackgroundAudioMultiBusProducer(unittest.TestCase):
 
     def test_close_stops_mixer_thread(self) -> None:
         """close() stops the 'bg-audio-mixer' daemon producer thread."""
-        thread = self.controller._mixer_thread
+        threaded_controller = BackgroundAudioController(target_rate=48000, channels=2, start_producer=True)
+        thread = threaded_controller._mixer_thread
         self.assertTrue(thread.is_alive())
-        self.controller.close()
+        threaded_controller.close()
         thread.join(timeout=2.0)
         self.assertFalse(thread.is_alive())
 
 
 class TestBackgroundAudioSPSCQueueContract(unittest.TestCase):
-    """Unit tests for lock-free single-producer single-consumer queue contract and safety."""
+    """Unit tests for lock-free single-producer single-consumer ring contract, pacing, and latency cap."""
 
     def setUp(self) -> None:
-        self.controller = BackgroundAudioController(target_rate=48000, channels=2)
+        self.controller = BackgroundAudioController(target_rate=48000, channels=2, start_producer=False)
         num_samples = 48000
         mono = np.ones(num_samples, dtype=np.float32)
         multi = np.ones((num_samples, 2), dtype=np.float32)
@@ -491,85 +539,338 @@ class TestBackgroundAudioSPSCQueueContract(unittest.TestCase):
         self.controller.close()
 
     def test_producer_drops_frame_when_queue_full(self) -> None:
-        """Register a bus, fill queue to capacity, tick once more: no exception, size not decreased, dropped_frames increased."""
+        """Producer respects consumption lead limit and does not over-run unconsumed ring buffers."""
         self.controller.register_bus("bus_1")
         self.controller.set_target_buses(["bus_1"])
-        voice = self.controller._bus_voices["bus_1"]
 
-        # Capacity of BoundedFrameQueue is 8
-        for _ in range(8):
-            self.controller._tick_once()
-
-        self.assertEqual(voice.queue.size, 8)
-        self.assertEqual(voice.dropped_frames, 0)
-
-        # Producer ticks once more with full queue
+        # Warm up bus_1
+        self.controller._tick_once()
+        dummy = np.zeros(480, dtype=np.float32)
+        self.controller.mix_into(dummy, mono=True, bus_id="bus_1")
         self.controller._tick_once()
 
-        # Producer must never consume: size unchanged, dropped_frames incremented
-        self.assertEqual(voice.queue.size, 8)
-        self.assertEqual(voice.dropped_frames, 1)
+        lead_write_pos = self.controller._ring.write_pos
+        self.assertGreater(lead_write_pos, 0)
+
+        # Producer ticks once more while consumer has not advanced:
+        # write_pos must not advance past lead limit
+        self.controller._tick_once()
+        self.assertEqual(self.controller._ring.write_pos, lead_write_pos)
 
     def test_consumer_trim_latency_cap(self) -> None:
-        """With 8 frames queued, one mix_into call leaves at most 4 frames queued and mixes newest-available frame."""
+        """When reader lag exceeds _MAX_LAG_FRAMES * frame_samples, hard resync restores lag to target."""
         self.controller.register_bus("bus_1")
         self.controller.set_target_buses(["bus_1"])
         voice = self.controller._bus_voices["bus_1"]
 
-        # Write 8 distinct frames directly to voice queue
-        for i in range(8):
-            slot = voice.queue.reserve_write()
-            slot.fill(float(i + 1))
-            committed = voice.queue.commit_write(480)
-            self.assertTrue(committed)
+        # Warm up
+        self.controller._tick_once()
+        dummy = np.zeros(480, dtype=np.float32)
+        self.controller.mix_into(dummy, mono=True, bus_id="bus_1")
+        self.controller._tick_once()
 
-        self.assertEqual(voice.queue.size, 8)
+        self.assertEqual(voice.resyncs, 0)
+
+        # Simulate lag exceeding _MAX_LAG_FRAMES (30 frames)
+        max_lag_samples = _MAX_LAG_FRAMES * 480
+        voice.read_pos = float(self.controller._ring.write_pos - (max_lag_samples + 480))
 
         output = np.zeros(480, dtype=np.float32)
         self.controller.mix_into(output, mono=True, mic_frame=None, bus_id="bus_1")
 
-        # After consumer trim to 4 frames and consuming 1 frame, at most 4 frames queued (specifically 3)
-        self.assertLessEqual(voice.queue.size, 4)
-        self.assertEqual(voice.queue.size, 3)
-        # Verify frame 5 (value 5.0) was mixed (trimmed frames 1..4, head of remaining 4 frames consumed)
-        np.testing.assert_allclose(output, 5.0, atol=1e-5)
+        # Hard resync triggered
+        self.assertEqual(voice.resyncs, 1)
+        # After resync and consuming 1 frame, remaining lag is (_TARGET_LAG_FRAMES - 1) * 480
+        self.assertAlmostEqual(self.controller._ring.write_pos - voice.read_pos, (_TARGET_LAG_FRAMES - 1) * 480, delta=1.0)
 
     def test_target_buses_flush_and_unregister_bus_safety(self) -> None:
-        """set_target_buses([]) sets flush_gen and mix_into empties queue; unregister_bus leaves queue indices untouched."""
+        """set_target_buses([]) sets flush_gen and mix_into resets epoch_seen; unregister_bus removes cleanly without mutating voice."""
         self.controller.register_bus("bus_1")
         self.controller.set_target_buses(["bus_1"])
         voice = self.controller._bus_voices["bus_1"]
 
-        for _ in range(3):
-            self.controller._tick_once()
-        self.assertEqual(voice.queue.size, 3)
+        self.controller._tick_once()
+        dummy = np.zeros(480, dtype=np.float32)
+        self.controller.mix_into(dummy, mono=True, bus_id="bus_1")
+        self.controller._tick_once()
+
         self.assertEqual(voice.flush_gen, 0)
         self.assertEqual(voice.flush_seen, 0)
 
-        # Untarget bus_1 -> flush_gen increments, but queue is not cleared by control thread
+        # Untarget bus_1 -> flush_gen increments
         self.controller.set_target_buses([])
         self.assertEqual(voice.flush_gen, 1)
-        self.assertEqual(voice.queue.size, 3)
 
-        # Next mix_into call from Tier-2 consumer thread clears the queue
+        # Next mix_into call from Tier-2 consumer thread updates flush_seen and resets epoch_seen
         output = np.zeros(480, dtype=np.float32)
         self.controller.mix_into(output, mono=True, mic_frame=None, bus_id="bus_1")
         self.assertEqual(voice.flush_seen, 1)
-        self.assertEqual(voice.queue.size, 0)
+        self.assertIsNone(voice.epoch_seen)
         np.testing.assert_allclose(output, 0.0, atol=1e-5)
 
-        # Verify unregister_bus does not touch queue indices
+        # Verify unregister_bus removes cleanly without mutating voice
         self.controller.register_bus("bus_2")
         self.controller.set_target_buses(["bus_2"])
         voice_2 = self.controller._bus_voices["bus_2"]
-        for _ in range(2):
-            self.controller._tick_once()
-        size_before = voice_2.queue.size
-        self.assertGreater(size_before, 0)
-
         self.controller.unregister_bus("bus_2")
         self.assertNotIn("bus_2", self.controller._bus_voices)
-        self.assertEqual(voice_2.queue.size, size_before)
+
+
+class TestBroadcastRingIntegration(unittest.TestCase):
+    """Integration test suite for multi-bus broadcast ring, drift control, epochs, and pacing."""
+
+    def test_drift_convergence(self) -> None:
+        """Simulate bus B clock 0.1% slower (skip mix_into every 1000 iter) over 20000 ticks.
+        Assert resyncs == 0, underruns == 0 after warm-up, and final lag within +/- 2 frames of target.
+        """
+        controller = BackgroundAudioController(target_rate=48000, channels=2, start_producer=False)
+        num_samples = 48000 * 250
+        ramp = np.linspace(0.0, 1.0, num_samples, dtype=np.float32)
+        multi = np.column_stack([ramp, ramp])
+        controller._active_audio = LoadedTrackAudio(
+            index=0,
+            path="long_ramp.wav",
+            multi=multi,
+            mono=ramp,
+            duration_seconds=250.0,
+            num_samples=num_samples,
+        )
+        controller._current_index = 0
+        controller._playlist = [MagicMock()]
+        controller._playing = True
+        controller.register_bus("bus_A")
+        controller.register_bus("bus_B")
+        controller.set_target_buses(["bus_A", "bus_B"])
+
+        # Warm up
+        controller._tick_once()
+        dummy = np.zeros(480, dtype=np.float32)
+        controller.mix_into(dummy, mono=True, bus_id="bus_A")
+        controller.mix_into(dummy, mono=True, bus_id="bus_B")
+        controller._tick_once()
+
+        voice_A = controller._bus_voices["bus_A"]
+        voice_B = controller._bus_voices["bus_B"]
+        warmup_underruns_A = voice_A.underruns
+        warmup_underruns_B = voice_B.underruns
+
+        out_A = np.zeros(480, dtype=np.float32)
+        out_B = np.zeros(480, dtype=np.float32)
+
+        for i in range(20000):
+            controller._tick_once()
+            controller.mix_into(out_A, mono=True, bus_id="bus_A")
+            if i % 1000 != 999:
+                controller.mix_into(out_B, mono=True, bus_id="bus_B")
+
+        self.assertEqual(voice_A.resyncs, 0)
+        self.assertEqual(voice_B.resyncs, 0)
+        self.assertEqual(voice_A.underruns, warmup_underruns_A)
+        self.assertEqual(voice_B.underruns, warmup_underruns_B)
+
+        final_lag_B_frames = (controller._ring.write_pos - voice_B.read_pos) / 480.0
+        self.assertLessEqual(
+            abs(final_lag_B_frames - _TARGET_LAG_FRAMES),
+            2.0,
+            f"Final lag of B ({final_lag_B_frames:.2f}) not within +/- 2 frames of {_TARGET_LAG_FRAMES}",
+        )
+        controller.close()
+
+    def test_seek_and_track_change_start_new_epoch(self) -> None:
+        """Seek and track change start a new epoch; next mixed samples come from new position for all buses."""
+        controller = BackgroundAudioController(target_rate=48000, channels=2, start_producer=False)
+        num_samples = 48000 * 10
+        ramp = np.arange(num_samples, dtype=np.float32)
+        multi = np.column_stack([ramp, ramp])
+        controller._active_audio = LoadedTrackAudio(
+            index=0,
+            path="long_track.wav",
+            multi=multi,
+            mono=ramp,
+            duration_seconds=10.0,
+            num_samples=num_samples,
+        )
+        controller._current_index = 0
+        controller._playlist = [MagicMock()]
+        controller._playing = True
+        controller.register_bus("bus_1")
+        controller.register_bus("bus_2")
+        controller.set_target_buses(["bus_1", "bus_2"])
+
+        # Warm up
+        controller._tick_once()
+        dummy = np.zeros(480, dtype=np.float32)
+        controller.mix_into(dummy, mono=True, bus_id="bus_1")
+        controller.mix_into(dummy, mono=True, bus_id="bus_2")
+        controller._tick_once()
+
+        gen0 = controller._ring.epoch.generation
+
+        # Seek to 2.0 seconds (sample 96000)
+        controller.seek(2.0)
+        controller._tick_once()
+
+        self.assertGreater(controller._ring.epoch.generation, gen0)
+        self.assertEqual(controller._ring.epoch.track_origin, 96000)
+
+        out1 = np.zeros(480, dtype=np.float32)
+        out2 = np.zeros(480, dtype=np.float32)
+        controller.mix_into(out1, mono=True, bus_id="bus_1")
+        controller.mix_into(out2, mono=True, bus_id="bus_2")
+
+        # Mixed samples must be around sample 96000 (new position), not old ring content
+        self.assertGreaterEqual(out1[0], 96000.0)
+        self.assertGreaterEqual(out2[0], 96000.0)
+        controller.close()
+
+    def test_retarget_buses_resync_and_stop_consumption(self) -> None:
+        """Retargeting adds bus -> resyncs to live position (resyncs unchanged, epoch_seen reset); removing stops consumption."""
+        controller = BackgroundAudioController(target_rate=48000, channels=2, start_producer=False)
+        num_samples = 48000 * 5
+        ramp = np.arange(num_samples, dtype=np.float32)
+        controller._active_audio = LoadedTrackAudio(
+            index=0,
+            path="track.wav",
+            multi=np.column_stack([ramp, ramp]),
+            mono=ramp,
+            duration_seconds=5.0,
+            num_samples=num_samples,
+        )
+        controller._current_index = 0
+        controller._playlist = [MagicMock()]
+        controller._playing = True
+        controller.register_bus("bus_1")
+        controller.register_bus("bus_2")
+        controller.set_target_buses(["bus_1"])
+
+        # Warm up bus_1 and run 5 ticks
+        controller._tick_once()
+        dummy = np.zeros(480, dtype=np.float32)
+        controller.mix_into(dummy, mono=True, bus_id="bus_1")
+        for _ in range(5):
+            controller._tick_once()
+            controller.mix_into(dummy, mono=True, bus_id="bus_1")
+
+        # Now target both bus_1 and bus_2
+        controller.set_target_buses(["bus_1", "bus_2"])
+        voice2 = controller._bus_voices["bus_2"]
+        self.assertGreater(voice2.flush_gen, voice2.flush_seen)
+
+        # Mix bus_2 -> resyncs to live position without incrementing resyncs
+        out2 = np.zeros(480, dtype=np.float32)
+        controller.mix_into(out2, mono=True, bus_id="bus_2")
+        self.assertEqual(voice2.resyncs, 0)
+        self.assertIs(voice2.epoch_seen, controller._ring.epoch)
+        self.assertGreater(out2[0], 0.0)
+
+        # Untarget bus_1 -> consumption stops
+        controller.set_target_buses(["bus_2"])
+        voice1 = controller._bus_voices["bus_1"]
+        pos_before = voice1.read_pos
+        out1 = np.zeros(480, dtype=np.float32)
+        controller.mix_into(out1, mono=True, bus_id="bus_1")
+        self.assertEqual(voice1.read_pos, pos_before)
+        np.testing.assert_allclose(out1, 0.0)
+        controller.close()
+
+    def test_idle_and_demand_pacing(self) -> None:
+        """IDLE mode paces playhead in real time; DEMAND mode never advances > _TARGET_LAG_FRAMES + 1 ahead of reader."""
+        controller = BackgroundAudioController(target_rate=48000, channels=2, start_producer=False)
+        num_samples = 48000 * 5
+        ramp = np.arange(num_samples, dtype=np.float32)
+        controller._active_audio = LoadedTrackAudio(
+            index=0,
+            path="track.wav",
+            multi=np.column_stack([ramp, ramp]),
+            mono=ramp,
+            duration_seconds=5.0,
+            num_samples=num_samples,
+        )
+        controller._current_index = 0
+        controller._playlist = [MagicMock()]
+        controller._playing = True
+
+        # IDLE mode with no voices: simulate 10 ticks spaced by 10 ms
+        current_time = 1000.0
+        with patch("time.monotonic") as mock_time:
+            mock_time.return_value = current_time
+            controller._tick_once()
+
+            for _ in range(9):
+                current_time += 0.010
+                mock_time.return_value = current_time
+                controller._tick_once()
+
+        self.assertEqual(controller._position, 10 * 480)
+
+        # Register voice and consume
+        controller.register_bus("bus_1")
+        controller.set_target_buses(["bus_1"])
+        controller._tick_once()
+        dummy = np.zeros(480, dtype=np.float32)
+        controller.mix_into(dummy, mono=True, bus_id="bus_1")
+
+        # Demand mode: call _tick_once() multiple times without consumer advancing
+        voice1 = controller._bus_voices["bus_1"]
+        for _ in range(10):
+            controller._tick_once()
+
+        max_allowed_write = voice1.read_pos + (_TARGET_LAG_FRAMES + 1) * 480
+        self.assertLessEqual(controller._ring.write_pos, max_allowed_write + 480)
+        controller.close()
+
+    def test_global_volume_per_voice_ramp_and_unscaled_ring(self) -> None:
+        """Global volume ramps per voice; ring remains unscaled float; monitor frame gets scaled copy."""
+        controller = BackgroundAudioController(target_rate=48000, channels=2, start_producer=False)
+        num_samples = 48000
+        mono = np.ones(num_samples, dtype=np.float32)
+        multi = np.ones((num_samples, 2), dtype=np.float32)
+        controller._active_audio = LoadedTrackAudio(
+            index=0,
+            path="unity.wav",
+            multi=multi,
+            mono=mono,
+            duration_seconds=1.0,
+            num_samples=num_samples,
+        )
+        controller._current_index = 0
+        controller._playlist = [MagicMock()]
+        controller._playing = True
+        controller.register_bus("bus_1")
+        controller.set_target_buses(["bus_1"])
+
+        # Enable monitor mock
+        controller._monitor = MagicMock()
+        controller._monitor.is_enabled = True
+
+        # Warm up
+        controller._tick_once()
+        dummy = np.zeros(480, dtype=np.float32)
+        controller.mix_into(dummy, mono=True, bus_id="bus_1")
+        controller._tick_once()
+
+        # Consume frame so consumer advances
+        controller.mix_into(dummy, mono=True, bus_id="bus_1")
+
+        # Change volume to 0.5
+        controller.set_volume(0.5)
+        controller._tick_once()
+
+        # Verify ring data remains unscaled (1.0)
+        np.testing.assert_allclose(controller._ring.data[:480], 1.0, atol=1e-5)
+
+        # Verify monitor received scaled copy
+        self.assertTrue(controller._monitor.push_frame.called)
+        pushed_frame = controller._monitor.push_frame.call_args[0][0]
+        self.assertAlmostEqual(float(pushed_frame[0, 0]), 1.0, places=2)
+        self.assertAlmostEqual(float(pushed_frame[-1, 0]), 0.5, places=2)
+
+        # Verify voice mixes with smooth ramp
+        out = np.zeros(480, dtype=np.float32)
+        controller.mix_into(out, mono=True, bus_id="bus_1")
+        expected_ramp = np.linspace(1.0, 0.5, 480, dtype=np.float32)
+        np.testing.assert_allclose(out, expected_ramp, rtol=1e-5, atol=1e-5)
+        controller.close()
 
 
 if __name__ == "__main__":

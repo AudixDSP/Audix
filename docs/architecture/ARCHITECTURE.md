@@ -313,11 +313,13 @@ To preserve real-time predictability and prevent inter-bus cross-talk, configura
 * **Master Mute (`engine.mic_muted`):** Toggling master mute atomically zeroes microphone gain across all active buses simultaneously, without pausing background audio playback or interfering with sidetone pipelines.
 * **Bus-Local Gain Ramping:** Modifying `raw_input_gain`, `input_gain`, or `output_gain` on a bus applies a smooth linear ramp across canonical frames strictly within that bus's engine, leaving all other active buses untouched.
 
-### 8.5 Background-Audio Mixer Thread with Per-Bus Queues & Duckers
+### 8.5 Background-Audio Broadcast Ring with Multi-Clock Fractional Readers & Duckers
 
-* **Audio-Clocked Producer Thread:** A dedicated background thread (`bg-audio-mixer`) decodes and renders background audio frames locked to the real-time audio clock (480 samples per 10 ms frame at 48 kHz).
-* **Per-Bus Lock-Free Queues:** Rendered frames are routed to destination buses based on `background_audio.target_buses`. Each targeted bus voice maintains an independent bounded SPSC queue; untargeted buses receive zero frames.
-* **Isolated Auto-Duckers:** Each bus voice owns an independent `AutoDucker` envelope follower sidechained to its own microphone input. Loud speech on Bus 1 attenuates background music strictly on Bus 1, while Bus 2 remains unducked at nominal levels.
+* **Shared Broadcast Ring Buffer:** A single shared `BroadcastRing` (`core/broadcast_ring.py`) holds unscaled, raw decoded audio on a contiguous timeline addressed by monotonic absolute frame indices (`write_pos`). Only the producer thread (`bg-audio-mixer`) writes into the ring.
+* **Consumption-Paced Producer with Wall-Clock Fallback:** When targeted bus consumers are active (DEMAND mode), the producer keeps a fixed lead (`_TARGET_LAG_FRAMES + 1`) ahead of the fastest reader. When no bus is consuming (IDLE mode), the producer falls back to wall-clock pacing to advance the playlist playhead in real time.
+* **Atomic Epoch Swapping:** Track transitions and seek requests atomically swap an immutable `RingEpoch(generation, base_pos, track_origin)` reference on the ring. Readers detecting an epoch mismatch resynchronize their fractional read heads to the new epoch origin without gap or artifact.
+* **Independent Fractional Readers & Proportional Drift Control:** Each bus voice acts as an independent reader owning its own fractional cursor (`read_pos`) and pre-allocated scratch buffers. Voices execute 4-point Catmull-Rom cubic interpolation with proportional drift control (adjusting step within +/-0.2%), locking across hardware clock drift without skips, dropouts, or high-frequency attenuation.
+* **Isolated Auto-Duckers & Per-Voice Volume Ramping:** Global volume and auto-ducking ramps are applied per-voice on the Tier-2 audio thread inside `mix_into()`. The shared ring buffer strictly retains unscaled audio; monitor listeners receive scaled copies. Each bus voice owns an independent `AutoDucker` sidechained to its own microphone frame.
 
 ### 8.6 Single Sidetone Source Bus
 

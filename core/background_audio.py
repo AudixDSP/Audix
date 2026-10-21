@@ -21,9 +21,16 @@ from typing import Any, Callable
 
 import numpy as np
 
-from core.buffer import BoundedFrameQueue
+from core.broadcast_ring import BroadcastRing, RingEpoch, RingReader
 from utils.audio_loader import AudioStreamReader, load_audio_file, probe_audio_duration
 from utils.logger import get_logger
+
+_RING_SECONDS = 2.0
+_TARGET_LAG_FRAMES = 6  # 6 x 480 samples = 60 ms
+_MAX_LAG_FRAMES = 30
+_DRIFT_KP = 4e-6  # step change per sample of lag error
+_DRIFT_MAX_ADJ = 0.002
+_PRODUCER_POLL_S = 0.005
 
 
 class RepeatMode(enum.Enum):
@@ -194,15 +201,21 @@ class AutoDucker:
 
 @dataclass
 class _BusVoice:
-    """Per-bus audio playback voice holding queue, ducker, and scratch buffers."""
-    queue: BoundedFrameQueue
+    """Per-bus audio playback voice holding fractional reader, ducker, and scratch buffers."""
+    reader: RingReader
+    frame: np.ndarray
     ducker: AutoDucker
     last_duck_gain: float
     mono_scratch: np.ndarray
     ramp_scratch: np.ndarray
+    read_pos: float = 0.0
+    step: float = 1.0
+    epoch_seen: object = None
+    last_volume: float = 1.0
+    underruns: int = 0
+    resyncs: int = 0
     flush_gen: int = 0
     flush_seen: int = 0
-    dropped_frames: int = 0
 
 
 class BackgroundAudioController:
@@ -214,6 +227,7 @@ class BackgroundAudioController:
         channels: int = 2,
         config=None,
         device_manager=None,
+        start_producer: bool = True,
     ) -> None:
         self._logger = get_logger(__name__)
         self._target_rate = target_rate
@@ -260,6 +274,12 @@ class BackgroundAudioController:
         self._mix_ramp = np.empty(self._target_frame_samples, dtype=np.float32)
         self._stream_buf_multi = np.zeros((self._target_frame_samples * 4, self._channels), dtype=np.float32)
         self._stream_buf_mono = np.zeros(self._target_frame_samples * 4, dtype=np.float32)
+
+        # Broadcast ring buffer for multi-clock shared timeline
+        self._ring = BroadcastRing(int(self._target_rate * _RING_SECONDS), self._channels)
+        self._ring_track_index: int = -1
+        self._monitor_frame = np.zeros((self._target_frame_samples, self._channels), dtype=np.float32)
+        self._idle_deadline: float | None = None
 
         # Playback cursor state
         self._current_index: int = -1
@@ -312,7 +332,8 @@ class BackgroundAudioController:
         self._mixer_thread = threading.Thread(
             target=self._mixer_loop, name="bg-audio-mixer", daemon=True
         )
-        self._mixer_thread.start()
+        if start_producer:
+            self._mixer_thread.start()
 
         if self._config is not None:
             self._config.subscribe(self._apply_config_change)
@@ -501,7 +522,13 @@ class BackgroundAudioController:
         """Seek to a timestamp in seconds within the current track."""
         if 0 <= self._current_index < len(self._playlist):
             item = self._playlist[self._current_index]
-            max_dur = item.duration_seconds or (self._active_audio.duration_seconds if self._active_audio else 0.0)
+            item_dur = getattr(item, 'duration_seconds', None)
+            if isinstance(item_dur, (int, float)):
+                max_dur = float(item_dur)
+            elif self._active_audio is not None:
+                max_dur = float(self._active_audio.duration_seconds)
+            else:
+                max_dur = 0.0
             sample_pos = int(max(0.0, min(position_seconds, max_dur)) * self._target_rate)
             self._pending_seek_position = sample_pos
             self._seek_requested.set()
@@ -645,10 +672,30 @@ class BackgroundAudioController:
     def volume(self) -> float:
         return self._volume
 
+    def _playhead_samples(self) -> int:
+        ring = self._ring
+        epoch = ring.epoch
+        active_read_pos = []
+        for bus_id in self._target_buses:
+            voice = self._bus_voices.get(bus_id)
+            if voice is not None and voice.epoch_seen is epoch:
+                active_read_pos.append(voice.read_pos)
+
+        if active_read_pos:
+            abs_pos = max(active_read_pos)
+        else:
+            abs_pos = ring.write_pos - _TARGET_LAG_FRAMES * self._target_frame_samples
+
+        playhead = epoch.track_origin + (abs_pos - epoch.base_pos)
+        return max(0, int(round(playhead)))
+
     def get_playback_status(self) -> dict:
         """Returns a snapshot of the playback state for GUI updates."""
         track = self.current_track
-        pos_samples = self._position
+        if self._playing:
+            pos_samples = self._playhead_samples()
+        else:
+            pos_samples = self._position
         pos_sec = pos_samples / float(self._target_rate) if self._target_rate else 0.0
         dur_sec = track.duration_seconds if track else 0.0
         if dur_sec == 0.0 and self._active_audio is not None and self._active_audio.index == self._current_index:
@@ -809,59 +856,82 @@ class BackgroundAudioController:
     # ------------------------------------------------------------------
 
     def _mixer_loop(self) -> None:
-        frame_dur = 0.010
-        next_deadline = time.monotonic() + frame_dur
         while not self._closing:
-            now = time.monotonic()
-            wait_sec = max(0.0, next_deadline - now)
-            if self._mixer_stop_event.wait(wait_sec):
+            if self._mixer_stop_event.wait(_PRODUCER_POLL_S):
                 break
             if self._closing:
                 break
-            now = time.monotonic()
-            if now < next_deadline:
-                continue
-            frames_due = int((now - next_deadline) / frame_dur) + 1
-            if frames_due > 5:
-                frames_due = 5
-                next_deadline = now
-            else:
-                next_deadline += frames_due * frame_dur
-
-            for _ in range(frames_due):
-                self._tick_once()
+            self._tick_once()
 
     def _tick_once(self) -> None:
-        frame = self._render_next_frame()
-        if frame is None:
-            return
+        if self._seek_requested.is_set():
+            self._render_into_ring()
 
-        voices = self._bus_voices
-        for bus_id, voice in voices.items():
-            if self.is_bus_targeted(bus_id):
-                slot = voice.queue.reserve_write()
-                if slot.shape[0] == 0:
-                    voice.dropped_frames += 1
-                    continue
-                if slot.shape[0] >= frame.shape[0]:
-                    np.copyto(slot[:frame.shape[0], :], frame)
-                    voice.queue.commit_write(frame.shape[0])
+        ring = self._ring
+        current_epoch = ring.epoch
+        frame_samples = self._target_frame_samples
 
-    def _render_next_frame(self) -> np.ndarray | None:
+        # Build the list of active reader positions:
+        # for each voice whose bus is targeted and whose epoch_seen is ring.epoch
+        active_read_pos = []
+        for bus_id in self._target_buses:
+            voice = self._bus_voices.get(bus_id)
+            if voice is not None and voice.epoch_seen is current_epoch:
+                active_read_pos.append(voice.read_pos)
+
+        if active_read_pos:
+            # DEMAND mode: paced by consumer
+            self._idle_deadline = None
+            target_write = max(active_read_pos) + (_TARGET_LAG_FRAMES + 1) * frame_samples
+            min_read = min(active_read_pos)
+            while (
+                ring.write_pos < target_write
+                and (ring.write_pos - min_read) < (ring.capacity - 2 * frame_samples)
+            ):
+                if not self._render_into_ring():
+                    break
+        else:
+            # IDLE mode: nobody consuming, pace by wall clock
+            now = time.monotonic()
+            frame_dur = frame_samples / float(max(1, self._target_rate))
+            if self._idle_deadline is None:
+                self._idle_deadline = now
+
+            if now >= self._idle_deadline:
+                frames_due = int((now - self._idle_deadline) / frame_dur) + 1
+                if frames_due > 5:
+                    frames_due = 5
+                    self._idle_deadline = now + frame_dur
+                else:
+                    self._idle_deadline += frames_due * frame_dur
+                for _ in range(frames_due):
+                    if not self._render_into_ring():
+                        break
+
+    def _render_into_ring(self) -> bool:
         loaded = self._active_audio
 
         # Consume pending seek request
+        seek_applied = False
         if self._seek_requested.is_set():
             self._position = self._pending_seek_position
             if loaded is not None and loaded.reader is not None:
                 loaded.reader.seek(self._position)
             self._seek_requested.clear()
+            seek_applied = True
 
         if not self._playing or self._paused or not self._playlist:
-            return None
+            return False
 
         if loaded is None or loaded.index != self._current_index:
-            return None
+            return False
+
+        # Epoch handling: when loaded.index != self._ring_track_index or right after a seek was applied,
+        # call self._ring.start_new_epoch(track_origin=self._position) (before writing the first frame of the new content)
+        # and update self._ring_track_index.
+        if loaded.index != self._ring_track_index or seek_applied:
+            self._ring.start_new_epoch(track_origin=self._position)
+            self._ring_track_index = loaded.index
 
         frame_len = self._target_frame_samples
 
@@ -874,7 +944,7 @@ class BackgroundAudioController:
             if take <= 0:
                 if reader.is_finished() or self._position >= loaded.num_samples:
                     self._advance_track()
-                return None
+                return False
 
             self._rendered_frame[:take, :] = self._stream_buf_multi[:take, :]
             if take < frame_len:
@@ -889,8 +959,8 @@ class BackgroundAudioController:
 
             if remaining <= 0:
                 if not self._advance_track():
-                    return None
-                return None
+                    return False
+                return False
 
             take = min(frame_len, remaining)
             if source.ndim == 1:
@@ -910,26 +980,39 @@ class BackgroundAudioController:
             if self._position >= source.shape[0]:
                 self._advance_track()
 
-        # Apply global volume with gain ramp
-        effective_start = self._last_volume
-        effective_end = self._volume
+        # The ring always holds raw, unscaled audio
+        self._ring.write(self._rendered_frame)
 
-        if effective_start != effective_end:
-            np.multiply(self._ramp_weights, (effective_end - effective_start), out=self._mix_ramp)
-            np.add(self._mix_ramp, effective_start, out=self._mix_ramp)
-            for ch in range(self._channels):
-                self._rendered_frame[:, ch] *= self._mix_ramp
-            self._last_volume = effective_end
-        elif effective_end != 1.0:
-            self._rendered_frame *= effective_end
-        else:
-            self._last_volume = effective_end
-
-        # Push raw frame ONCE to the local monitor
+        # Monitor: if self._monitor is enabled, apply the global volume
+        # (with the same ramp logic as today, using self._last_volume / self._volume)
+        # to a pre-allocated self._monitor_frame COPY and push_frame that copy.
         if self._monitor is not None and self._monitor.is_enabled:
-            self._monitor.push_frame(self._rendered_frame)
+            np.copyto(self._monitor_frame, self._rendered_frame)
+            effective_start = self._last_volume
+            effective_end = self._volume
 
-        return self._rendered_frame
+            if effective_start != effective_end:
+                np.multiply(self._ramp_weights, (effective_end - effective_start), out=self._mix_ramp)
+                np.add(self._mix_ramp, effective_start, out=self._mix_ramp)
+                for ch in range(self._channels):
+                    self._monitor_frame[:, ch] *= self._mix_ramp
+                self._last_volume = effective_end
+            elif effective_end != 1.0:
+                self._monitor_frame *= effective_end
+            else:
+                self._last_volume = effective_end
+
+            self._monitor.push_frame(self._monitor_frame)
+        else:
+            self._last_volume = self._volume
+
+        return True
+
+    def _render_next_frame(self) -> np.ndarray | None:
+        """Compatibility wrapper for tests and external callers."""
+        if self._render_into_ring():
+            return self._rendered_frame
+        return None
 
     # ------------------------------------------------------------------
     # Bus Voice Management & Routing API
@@ -951,11 +1034,20 @@ class BackgroundAudioController:
             release_ms=self._ducker.release_ms,
         )
         new_voices[bus_id] = _BusVoice(
-            queue=BoundedFrameQueue(8, (self._target_frame_samples, self._channels)),
+            reader=RingReader(self._target_frame_samples, self._channels),
+            frame=np.zeros((self._target_frame_samples, self._channels), dtype=np.float32),
             ducker=ducker,
             last_duck_gain=1.0,
             mono_scratch=np.empty((self._target_frame_samples,), dtype=np.float32),
             ramp_scratch=np.empty((self._target_frame_samples,), dtype=np.float32),
+            read_pos=0.0,
+            step=1.0,
+            epoch_seen=None,
+            last_volume=self._volume,
+            underruns=0,
+            resyncs=0,
+            flush_gen=0,
+            flush_seen=0,
         )
         self._bus_voices = new_voices
 
@@ -976,7 +1068,8 @@ class BackgroundAudioController:
         old_targets = set(self._target_buses)
         self._target_buses = target_list
         new_targets = set(target_list)
-        for bus_id in (old_targets - new_targets):
+        changed = old_targets ^ new_targets
+        for bus_id in changed:
             voice = self._bus_voices.get(bus_id)
             if voice is not None:
                 voice.flush_gen += 1
@@ -998,34 +1091,67 @@ class BackgroundAudioController:
         """Cheap and bus-local mixing into canonical frame in-place.
         Must only be called from Tier-2 audio thread for the specified bus.
         """
+        # 1. voice = self._bus_voices.get(bus_id); return if None or bus_id not in self._target_buses.
         if bus_id is None:
             return
         voice = self._bus_voices.get(bus_id)
         if voice is None:
             return
 
+        # 2. If voice.flush_gen != voice.flush_seen: voice.flush_seen = voice.flush_gen; voice.epoch_seen = None (forces a resync).
         if voice.flush_gen != voice.flush_seen:
             voice.flush_seen = voice.flush_gen
-            voice.queue.clear()
+            voice.epoch_seen = None
 
-        while voice.queue.size > 4:
-            try:
-                voice.queue.get_nowait()
-            except queue.Empty:
-                break
-
-        try:
-            frame_slot, n = voice.queue.get_nowait()
-        except queue.Empty:
+        if bus_id not in self._target_buses:
             return
 
+        # 3. ring = self._ring; epoch = ring.epoch; write_pos = ring.write_pos (read each once).
+        # n = min(output.shape[0], frame_samples).
+        ring = self._ring
+        epoch = ring.epoch
+        write_pos = ring.write_pos
+        frame_samples = self._target_frame_samples
+        n = min(output.shape[0], frame_samples)
         if n <= 0:
             return
 
-        take = min(n, output.shape[0])
+        # 4. If epoch is not voice.epoch_seen: voice.epoch_seen = epoch; voice.read_pos = float(max(epoch.base_pos + 1, write_pos - _TARGET_LAG_FRAMES * frame_samples)); voice.step = 1.0.
+        if epoch is not voice.epoch_seen:
+            voice.epoch_seen = epoch
+            voice.read_pos = float(max(epoch.base_pos + 1, write_pos - _TARGET_LAG_FRAMES * frame_samples))
+            voice.step = 1.0
+
+        # 5. lag = write_pos - voice.read_pos. If lag < n * voice.step + 4: voice.underruns += 1; return (no mixing, no cursor movement).
+        # If lag > _MAX_LAG_FRAMES * frame_samples or lag > ring.capacity - 2 * frame_samples:
+        # hard resync voice.read_pos = float(write_pos - _TARGET_LAG_FRAMES * frame_samples), voice.resyncs += 1, then continue.
+        lag = write_pos - voice.read_pos
+        if lag < n * voice.step + 4:
+            voice.underruns += 1
+            return
+
+        if lag > _MAX_LAG_FRAMES * frame_samples or lag > ring.capacity - 2 * frame_samples:
+            voice.read_pos = float(write_pos - _TARGET_LAG_FRAMES * frame_samples)
+            voice.resyncs += 1
+            lag = write_pos - voice.read_pos
+
+        # 6. Drift control: err = lag - _TARGET_LAG_FRAMES * frame_samples; adj = clip(_DRIFT_KP * err, -_DRIFT_MAX_ADJ, _DRIFT_MAX_ADJ); voice.step = 1.0 + adj.
+        err = (lag - n) - _TARGET_LAG_FRAMES * frame_samples
+        adj = max(-_DRIFT_MAX_ADJ, min(_DRIFT_MAX_ADJ, _DRIFT_KP * err))
+        voice.step = 1.0 + adj
+
+        # 7. voice.reader.read(ring, voice.read_pos, voice.step, voice.frame); voice.read_pos += voice.step * n.
+        voice.reader.read(ring, voice.read_pos, voice.step, voice.frame)
+        voice.read_pos += voice.step * n
+
+        # 8. Gain: total start gain voice.last_duck_gain * voice.last_volume, end gain duck_end * self._volume
+        # (global volume is now applied here, per voice, with the existing ramp mechanism); afterwards voice.last_volume = self._volume.
+        # Then keep the existing ducking / mono-downmix / channel-mapping / accumulate-into-output code, using voice.frame as the source.
+        take = n
         duck_start, duck_end = voice.ducker.process_frame(mic_frame, take)
-        effective_start = voice.last_duck_gain
-        effective_end = duck_end
+        effective_start = voice.last_duck_gain * voice.last_volume
+        effective_end = duck_end * self._volume
+        frame_slot = voice.frame
 
         if effective_start != effective_end and take > 1:
             if take == self._target_frame_samples:
@@ -1048,7 +1174,8 @@ class BackgroundAudioController:
                 for ch in range(output.shape[1]):
                     src_ch = ch if ch < frame_slot.shape[1] else 0
                     output[:take, ch] += frame_slot[:take, src_ch] * ramp_buf[:take]
-            voice.last_duck_gain = effective_end
+            voice.last_duck_gain = duck_end
+            voice.last_volume = self._volume
         else:
             if mono:
                 if frame_slot.ndim > 1 and frame_slot.shape[1] > 1:
@@ -1069,7 +1196,8 @@ class BackgroundAudioController:
                     for ch in range(output.shape[1]):
                         src_ch = ch if ch < frame_slot.shape[1] else 0
                         output[:take, ch] += frame_slot[:take, src_ch]
-            voice.last_duck_gain = effective_end
+            voice.last_duck_gain = duck_end
+            voice.last_volume = self._volume
 
     def _apply_config_change(self, path: str, value: Any) -> None:
         """Handle background_audio configuration updates."""
@@ -1173,7 +1301,8 @@ class BackgroundAudioController:
         self._closing = True
         self._mixer_stop_event.set()
         self._load_queue.put(None)
-        self._mixer_thread.join(timeout=2.0)
+        if self._mixer_thread.is_alive():
+            self._mixer_thread.join(timeout=2.0)
         self._worker.join(timeout=2.0)
         if self._config is not None:
             self._config.unsubscribe(self._apply_config_change)
@@ -1181,6 +1310,4 @@ class BackgroundAudioController:
             self._monitor.close()
             self._monitor = None
         self._clear_active_audio_memory()
-        for voice in self._bus_voices.values():
-            voice.queue.clear()
         self._bus_voices = {}
