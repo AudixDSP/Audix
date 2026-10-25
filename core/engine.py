@@ -249,7 +249,7 @@ class AudioEngine:
         self._mono_output_resampler = StreamingResampler(1, converter)
         self._input_to_48k, self._48k_to_output = self._target_rate / self.input_rate, self.output_rate / self._target_rate
         capacity = config.get("audio", "queue_capacity")
-        self.input_queue = BoundedFrameQueue(capacity, (self.input_block, self.input_channels))
+        self.input_queue = BoundedFrameQueue(capacity, (self.input_block, self.input_channels), signal_consumer=True)
         self.output_queue = BoundedFrameQueue(capacity, (self.output_block, self.output_channels))
         # Account for upsampling growth in the accumulator. The stored samples are
         # resampled to target rate before accumulation, so raw input block size
@@ -972,6 +972,7 @@ class AudioEngine:
         # inside _processing_loop(), ensuring filter memory (_z1, _z2, _gain, etc.)
         # is only ever mutated by its owning thread at safe frame boundaries.
         self._reset_requested.set()
+        self.input_queue.wake()
         # The processing thread will reset pipelines, accumulators, and resamplers,
         # then set _reset_output_requested. The output callback clears both flags.
 
@@ -1058,6 +1059,7 @@ class AudioEngine:
         self._stopped = True
         self._loopback_token += 1
         self.running.clear()
+        self.input_queue.wake()
         self._config.unsubscribe(self._apply_config_change)
         self.worker.join(timeout=2.0)
         self._stop_loopback_stream()
