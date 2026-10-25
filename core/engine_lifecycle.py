@@ -1,0 +1,436 @@
+"""Audio engine lifecycle management off the UI thread.
+
+Strictly decoupled from UI/Qt frameworks per ARCHITECTURE.md invariants.
+Serializes engine start, stop, and stop-all operations on a dedicated
+background thread ('engine-lifecycle') with command coalescing.
+"""
+from __future__ import annotations
+
+import queue
+import sys
+import threading
+from dataclasses import dataclass
+from typing import Any, Callable
+
+from core.device_monitor import InputDeviceMonitor
+from core.engine import AudioEngine
+from utils.logger import get_logger
+
+if sys.platform == "win32":
+    import sounddevice as sd
+else:
+    try:
+        import sounddevice as sd
+    except Exception:
+        sd = None
+
+
+def default_engine_factory(
+    bus_id: str,
+    stream_config: dict,
+    config: Any,
+    background_audio: Any = None,
+    vst3_manager: Any = None,
+    sidetone_monitor: Any = None,
+) -> Any:
+    """Default AudioEngine factory callable."""
+    return AudioEngine(
+        stream_config,
+        config,
+        background_audio=background_audio,
+        vst3_manager=vst3_manager,
+        sidetone_monitor=sidetone_monitor,
+        bus_id=bus_id,
+    )
+
+
+@dataclass
+class _Command:
+    kind: str  # "start", "stop", "stop_all"
+    bus_id: str | None
+    input_dev: int | None = None
+    output_dev: int | None = None
+    vst3_manager: Any = None
+    completion_event: threading.Event | None = None
+
+
+class EngineLifecycle:
+    """Dedicated serialized worker thread managing device opening, AudioEngine construction,
+    and teardown off the UI thread.
+    """
+
+    def __init__(
+        self,
+        config: Any,
+        device_manager: Any,
+        background_audio: Any = None,
+        sidetone_monitor: Any = None,
+        engine_factory: Callable[..., Any] = default_engine_factory,
+        on_started: Callable[[str], None] | None = None,
+        on_failed: Callable[[str, str], None] | None = None,
+        on_stopped: Callable[[str], None] | None = None,
+    ) -> None:
+        self._logger = get_logger(__name__)
+        self._config = config
+        self._dm = device_manager
+        self._bg_audio = background_audio
+        self._sidetone_monitor = sidetone_monitor
+        self._engine_factory = engine_factory
+        self._on_started = on_started
+        self._on_failed = on_failed
+        self._on_stopped = on_stopped
+
+        # Registries guarded by lock
+        self._lock = threading.Lock()
+        self._engines: dict[str, Any] = {}
+        self._monitors: dict[str, Any] = {}
+        self._in_streams: dict[str, Any] = {}
+        self._out_streams: dict[str, Any] = {}
+
+        # Command queue & pending coalescing
+        self._queue: queue.Queue[_Command | None] = queue.Queue()
+        self._pending_commands: list[_Command] = []
+        self._queue_lock = threading.Lock()
+
+        # Dedicated worker thread
+        self._stopped = False
+        self._worker = threading.Thread(
+            target=self._run_loop,
+            name="engine-lifecycle",
+            daemon=True,
+        )
+        self._worker.start()
+
+    # ── Thread-Safe Registry Accessors ────────────────────────────────
+
+    def get_engine(self, bus_id: str) -> Any | None:
+        with self._lock:
+            return self._engines.get(bus_id)
+
+    def get_monitor(self, bus_id: str) -> Any | None:
+        with self._lock:
+            return self._monitors.get(bus_id)
+
+    def get_in_stream(self, bus_id: str) -> Any | None:
+        with self._lock:
+            return self._in_streams.get(bus_id)
+
+    def get_out_stream(self, bus_id: str) -> Any | None:
+        with self._lock:
+            return self._out_streams.get(bus_id)
+
+    def running_bus_ids(self) -> list[str]:
+        with self._lock:
+            return list(self._engines.keys())
+
+    def is_bus_running(self, bus_id: str) -> bool:
+        with self._lock:
+            return bus_id in self._engines
+
+    # ── Command Dispatchers ───────────────────────────────────────────
+
+    def start(
+        self,
+        bus_id: str,
+        input_dev: int,
+        output_dev: int,
+        vst3_manager: Any = None,
+    ) -> None:
+        """Enqueue an asynchronous start command for the given bus. Supersedes pending commands for bus_id."""
+        cmd = _Command(
+            kind="start",
+            bus_id=str(bus_id),
+            input_dev=int(input_dev),
+            output_dev=int(output_dev),
+            vst3_manager=vst3_manager,
+        )
+        self._enqueue(cmd)
+
+    def stop(
+        self,
+        bus_id: str,
+        wait: bool = False,
+        timeout: float = 3.0,
+    ) -> bool:
+        """Enqueue a stop command for the given bus.
+
+        If wait=True, blocks until stop completes or timeout expires.
+        Returns True if completed within timeout, False otherwise.
+        """
+        event = threading.Event() if wait else None
+        cmd = _Command(
+            kind="stop",
+            bus_id=str(bus_id),
+            completion_event=event,
+        )
+        self._enqueue(cmd)
+        if wait and event is not None:
+            return event.wait(timeout=timeout)
+        return True
+
+    def stop_all(
+        self,
+        wait: bool = False,
+        timeout: float = 5.0,
+    ) -> bool:
+        """Enqueue a stop_all command tearing down all running engines.
+
+        If wait=True, blocks until all running engines are stopped or timeout expires.
+        Returns True if completed within timeout, False otherwise.
+        """
+        event = threading.Event() if wait else None
+        cmd = _Command(
+            kind="stop_all",
+            bus_id=None,
+            completion_event=event,
+        )
+        self._enqueue(cmd)
+        if wait and event is not None:
+            return event.wait(timeout=timeout)
+        return True
+
+    def close(self, wait: bool = True, timeout: float = 5.0) -> None:
+        """Shut down the lifecycle worker thread."""
+        self._stopped = True
+        self.stop_all(wait=wait, timeout=timeout)
+        self._queue.put(None)
+        if self._worker.is_alive():
+            self._worker.join(timeout=timeout)
+
+    # ── Queue Management & Coalescing ─────────────────────────────────
+
+    def _enqueue(self, cmd: _Command) -> None:
+        with self._queue_lock:
+            if cmd.kind in ("start", "stop") and cmd.bus_id:
+                # Coalescing: a newer command for the same bus supersedes older PENDING commands.
+                # If an older command had a completion_event (e.g. synchronous stop wait),
+                # pass it along to cmd or signal it to avoid hanging callers.
+                filtered: list[_Command] = []
+                for p in self._pending_commands:
+                    if p.bus_id == cmd.bus_id:
+                        if p.completion_event is not None and cmd.completion_event is None:
+                            cmd.completion_event = p.completion_event
+                        elif p.completion_event is not None:
+                            p.completion_event.set()
+                    else:
+                        filtered.append(p)
+                self._pending_commands = filtered
+
+            self._pending_commands.append(cmd)
+            self._queue.put(cmd)
+
+    # ── Worker Thread Loop ────────────────────────────────────────────
+
+    def _run_loop(self) -> None:
+        while True:
+            try:
+                cmd = self._queue.get()
+                if cmd is None:
+                    break
+
+                with self._queue_lock:
+                    # Check if this command was superseded while pending in queue
+                    if cmd not in self._pending_commands:
+                        if cmd.completion_event is not None:
+                            cmd.completion_event.set()
+                        continue
+                    self._pending_commands.remove(cmd)
+
+                self._process_command(cmd)
+            except Exception as exc:
+                self._logger.error(f"Unexpected error in EngineLifecycle loop: {exc}", exc_info=True)
+            finally:
+                try:
+                    self._queue.task_done()
+                except Exception:
+                    pass
+
+    def _process_command(self, cmd: _Command) -> None:
+        try:
+            if cmd.kind == "start":
+                self._execute_start(cmd)
+            elif cmd.kind == "stop":
+                self._execute_stop(cmd.bus_id)
+            elif cmd.kind == "stop_all":
+                self._execute_stop_all()
+        finally:
+            if cmd.completion_event is not None:
+                cmd.completion_event.set()
+
+    def _execute_stop(self, bus_id: str | None) -> None:
+        if not bus_id:
+            return
+
+        with self._lock:
+            monitor = self._monitors.pop(bus_id, None)
+            out_stream = self._out_streams.pop(bus_id, None)
+            in_stream = self._in_streams.pop(bus_id, None)
+            engine = self._engines.pop(bus_id, None)
+
+        if monitor is not None:
+            try:
+                monitor.stop()
+            except Exception as exc:
+                self._logger.warning(f"Error stopping monitor for bus '{bus_id}': {exc}")
+
+        if out_stream is not None:
+            try:
+                out_stream.stop()
+            except Exception as exc:
+                self._logger.warning(f"Error stopping out_stream for bus '{bus_id}': {exc}")
+            try:
+                out_stream.close()
+            except Exception as exc:
+                self._logger.warning(f"Error closing out_stream for bus '{bus_id}': {exc}")
+
+        if in_stream is not None:
+            try:
+                in_stream.stop()
+            except Exception as exc:
+                self._logger.warning(f"Error stopping in_stream for bus '{bus_id}': {exc}")
+            try:
+                in_stream.close()
+            except Exception as exc:
+                self._logger.warning(f"Error closing in_stream for bus '{bus_id}': {exc}")
+
+        if engine is not None:
+            try:
+                engine.stop()
+            except Exception as exc:
+                self._logger.warning(f"Error stopping engine for bus '{bus_id}': {exc}")
+
+        if self._on_stopped is not None:
+            try:
+                self._on_stopped(bus_id)
+            except Exception as cb_exc:
+                self._logger.error(f"Error in on_stopped callback: {cb_exc}", exc_info=True)
+
+    def _execute_stop_all(self) -> None:
+        with self._lock:
+            bus_ids = list(self._engines.keys())
+        for bid in bus_ids:
+            self._execute_stop(bid)
+
+    def _execute_start(self, cmd: _Command) -> None:
+        bus_id = str(cmd.bus_id)
+        input_dev = cmd.input_dev
+        output_dev = cmd.output_dev
+        vst3_manager = cmd.vst3_manager
+
+        # start implies stopping the existing engine for that bus first
+        self._execute_stop(bus_id)
+
+        engine = None
+        monitor = None
+        in_stream = None
+        out_stream = None
+        started_successfully = False
+
+        try:
+            frame_ms = self._config.get("audio", "frame_ms")
+            sc = self._dm.get_stream_config(input_dev, output_dev, frame_ms)
+
+            # Persist selected devices if bus has none saved yet
+            try:
+                if not self._config.get("buses", bus_id, "device", "saved_input_name"):
+                    in_info = sd.query_devices(input_dev) if sd is not None else None
+                    in_name = in_info.get("name") if in_info else None
+                    if in_name:
+                        self._config.set(f"buses.{bus_id}.device.saved_input_name", in_name)
+            except Exception:
+                pass
+
+            try:
+                if not self._config.get("buses", bus_id, "device", "saved_output_name"):
+                    out_info = sd.query_devices(output_dev) if sd is not None else None
+                    out_name = out_info.get("name") if out_info else None
+                    if out_name:
+                        self._config.set(f"buses.{bus_id}.device.saved_output_name", out_name)
+            except Exception:
+                pass
+
+            # Construct engine via injectable factory
+            engine = self._engine_factory(
+                bus_id,
+                sc,
+                self._config,
+                background_audio=self._bg_audio,
+                vst3_manager=vst3_manager,
+                sidetone_monitor=self._sidetone_monitor,
+            )
+            engine.prepare()
+
+            monitor = InputDeviceMonitor(
+                self._dm,
+                input_dev,
+                sc,
+                engine,
+                poll_interval_ms=self._config.get("device", "failover_poll_ms"),
+            )
+
+            in_stream, out_stream = self._dm.create_streams(
+                input_dev,
+                output_dev,
+                sc,
+                engine.input_callback,
+                engine.output_callback,
+                input_finished_callback=monitor.on_stream_finished,
+            )
+
+            engine.replace_input_stream(in_stream)
+            monitor.start()
+
+            # Start output before input to avoid initial underflows.
+            out_stream.start()
+            in_stream.start()
+
+            with self._lock:
+                self._engines[bus_id] = engine
+                self._monitors[bus_id] = monitor
+                self._in_streams[bus_id] = in_stream
+                self._out_streams[bus_id] = out_stream
+
+            started_successfully = True
+
+            if self._on_started is not None:
+                try:
+                    self._on_started(bus_id)
+                except Exception as cb_exc:
+                    self._logger.error(f"Error in on_started callback: {cb_exc}", exc_info=True)
+
+        except Exception as exc:
+            self._logger.error(f"Failed to start engine for bus '{bus_id}': {exc}", exc_info=True)
+            if not started_successfully:
+                if monitor is not None:
+                    try:
+                        monitor.stop()
+                    except Exception:
+                        pass
+                if in_stream is not None:
+                    try:
+                        in_stream.stop()
+                    except Exception:
+                        pass
+                    try:
+                        in_stream.close()
+                    except Exception:
+                        pass
+                if out_stream is not None:
+                    try:
+                        out_stream.stop()
+                    except Exception:
+                        pass
+                    try:
+                        out_stream.close()
+                    except Exception:
+                        pass
+                if engine is not None:
+                    try:
+                        engine.stop()
+                    except Exception:
+                        pass
+            if self._on_failed is not None:
+                try:
+                    self._on_failed(bus_id, str(exc))
+                except Exception as cb_exc:
+                    self._logger.error(f"Error in on_failed callback: {cb_exc}", exc_info=True)
