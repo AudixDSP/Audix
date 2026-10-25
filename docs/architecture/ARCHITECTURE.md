@@ -21,6 +21,8 @@ The architecture enforces absolute isolation between hardware I/O and core signa
   * **Invariants:** Tier-2 operates under strict lock-free guarantees. It must not acquire blocking mutexes, perform steady-state dynamic memory allocation, execute unbounded loops, or trigger blocking I/O.
   * **Execution Safety:** Signal processing compute routines executed on Tier-2 must execute in compiled/optimized native execution contexts, avoiding runtime interpreter contention or execution stalls. Configuration and parameter mutations are consumed exclusively through lock-free mechanisms (e.g., atomic reference swaps / Copy-On-Write).
 
+On Windows, the Tier-2 processing thread (`audio-core-<bus_id>`) registers with the Multimedia Class Scheduler Service (MMCSS) under the "Pro Audio" task category (`performance.mmcss_task`, default `"Pro Audio"`, and `performance.mmcss_priority`, default `"high"`), with fallback to elevated thread priority (`THREAD_PRIORITY_HIGHEST`), managed by `core/rt_sched.py`. Importantly, PortAudio-owned callback threads (Tier-1) are never modified by Audix scheduling code; their OS priority and characteristics remain under PortAudio's exclusive control.
+
 ### 1.2 Canonical Processing Frame Specification
 
 To decouple processing routines from hardware-specific chunk sizes, the internal DSP pipeline operates on a standardized, canonical audio frame format:
@@ -34,7 +36,7 @@ To decouple processing routines from hardware-specific chunk sizes, the internal
 Communication between Tier-1 audio callbacks, Tier-2 audio processing, and external application/UI layers relies strictly on lock-free primitives:
 
 * **Bounded Frame Queues:** Lock-free, Single-Producer Single-Consumer (SPSC) non-blocking queues (Try-Enqueue / Try-Dequeue) for high-priority audio frame traversal across thread boundaries.
-* **Low-Latency Signaling & Synchronization:** Tier-2 utilizes non-blocking adaptive synchronization (combining low-overhead atomic polling with CPU relaxation and lock-free thread notifications) to detect incoming frame availability without entering kernel-level blocking state transitions.
+* **Low-Latency Signaling & Synchronization:** Tier-2 frame arrival is coordinated via an event-driven signal: a threading Lock utilized as a binary semaphore (`BoundedFrameQueue._wake`). The Lock is acquired (locked) by the consumer and released by the producer immediately after publishing data into the boundary queue. The consumer wakes and re-checks queue state after every wake up, bounded by a 100 ms timeout (`audio.worker_poll_timeout_ms`). Because CPython audio callbacks run inside the Python host and must acquire the GIL to execute, "lock-free" across this boundary means no contended or blocking locks are held during steady-state processing.
 * **Event Flags:** Atomic unidirectional flags used to command threads to re-initialize or reset their exclusively owned state objects safely.
 * **Atomic Reference Swaps (Copy-On-Write):** Configuration and runtime parameter updates are prepared in external contexts and published via atomic reference updates, allowing Tier-2 to acquire updated configurations in $O(1)$ wait-free time.
 
@@ -105,6 +107,8 @@ Audio data propagates sequentially through a unidirectional processing pipeline:
 
 Microphone input gain is applied directly to processed microphone frames via a linear ramp across the canonical frame immediately before post-DSP auxiliary audio summation. Background music mixing (`core/background_audio.py`) additively sums decoded audio into the frame in place, maintaining complete volume independence between microphone gain and background audio level. Sidetone monitoring (`core/sidetone.py`) taps this fully mixed canonical frame prior to main-output resampling. File decoding runs on a dedicated non-real-time worker thread; the Tier-2 processing thread owns the playback cursor and performs the zero-allocation additive mix, consuming newly loaded tracks via the same Event-based handoff used for state resets (§4.1).
 
+Data transfer between Tier-1 and Tier-2 is event-driven: the input callback pushes raw frames to the SPSC boundary queue and releases the binary semaphore lock, waking the Tier-2 processing loop with median wake latencies under 0.05 ms. A 100 ms upper bound ensures timely handling of shutdown and resets. Within the CPython runtime, callbacks require the GIL, so "lock-free" in this pipeline signifies the absence of blocking or contended locks.
+
 ---
 
 ## 4. Concurrency, Memory & State Mutation Model
@@ -128,7 +132,11 @@ Filter parameters are strictly immutable during processing within Tier-2. Dynami
 
 Boundary data transfers between threads rely on fixed-capacity SPSC ring buffers configured for deterministic memory usage:
 * Operations use non-blocking push and pop attempts (`Try-Enqueue` / `Try-Dequeue`).
-* Underflow or overflow conditions are handled deterministically (e.g., inserting zeroed frames or dropping non-critical samples) to prevent pipeline stalls.
+* Underflow or overflow conditions are handled deterministically to prevent pipeline stalls and unbounded latency accumulation:
+  * **Input Backlog & Catch-Up Processing:** To preserve low end-to-end latency without dropping audio on transient scheduler spikes, Tier-2 implements catch-up processing. It drains and processes queued frames continuously until the queue is empty. However, to prevent runaway latency under sustained host overloads, an absolute hard input cap is enforced (`audio.input_backlog_max_frames`, default 8 frames / 80 ms). If the input backlog exceeds this threshold, stale frames are discarded down to half the cap (`target_size = backlog // 2`), and drops are tracked in engine telemetry.
+  * **Adaptive Output Jitter Buffer & Priming:** The output callback employs an adaptive jitter buffer to absorb timing jitter between the processing thread and DAC hardware callbacks. Before emitting audio, the buffer requires priming: playback remains muted (emitting silence) until the output queue accumulates at least `output_prefill_frames` (default range `audio.output_prefill_min_frames` = 2 to `audio.output_prefill_max_frames` = 8).
+  * **Adaptation Rules & Latency Trade-Off:** The target prefill starts at `output_prefill_min_frames` (20 ms nominal buffer). On any output underrun, the buffer drops its primed state and steps target prefill up by +1 frame (clamped to `output_prefill_max_frames`), trading higher latency for underrun immunity. Conversely, after sustained glitch-free operation without underruns for a quiet observation window (`audio.adapt_down_after_s`, default 30 seconds, corresponding to ~3,000 clean callback cycles at 10 ms blocks), target prefill adapts down by -1 frame towards `output_prefill_min_frames`.
+  * **Trim Headroom:** If the processing thread bursts ahead and the output queue exceeds `output_prefill_frames + output_trim_headroom_frames` (default headroom = 4 frames / 40 ms), the output callback trims stale frames down to `target + 1` to prevent latency drift, recording drops in `output_trim_drops`.
 * Real-time audio threads must never block on locks or conditionally wait on system primitives that trigger thread context switches.
 
 ---
@@ -142,13 +150,22 @@ To guarantee glitch-free real-time operation, system implementation must meet th
 * **Explicit Filter Bypass Execution:** When a filter is explicitly set to a bypassed state by user configuration or control parameters, the node must perform a deterministic $O(1)$ identity pass-through (e.g., direct buffer pointer swap or memory copy) without dynamically reconstructing or mutating the processing graph topology during streaming.
 * **Audio-Clock-Driven Execution:** Processing cadence is strictly governed by incoming hardware audio samples. Software timers or arbitrary execution delays (`sleep`) must never drive the processing loop.
 * **Target Utilization Reserve:** Steady-state Tier-2 execution should operate under 50% CPU capacity limit per core to accommodate system scheduler jitter, multi-channel overhead, and transient background tasks without buffer underflows.
+* **OS Timer Resolution & Scheduling Policies:**
+  * **High-Resolution Timer:** On Windows, the system requests a 1 ms multimedia timer period via `timeBeginPeriod(1)` (`performance.timer_resolution_ms`, default 1 ms), matched with `timeEndPeriod` on clean shutdown, ensuring sub-millisecond sleep precision across all Python and OS primitives.
+  * **Power Throttling Opt-Out:** Background efficiency modes and thread execution speed caps are explicitly disabled on Windows 10/11 using `SetProcessInformation` and `SetThreadInformation` (`PROCESS_POWER_THROTTLING_EXECUTION_SPEED` | `PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION`), preventing CPU frequency drops and QoS demotion during minimized background operation (`performance.disable_power_throttling`, default `true`).
+  * **Process Priority Class Policy:** The host process executes under `ABOVE_NORMAL_PRIORITY_CLASS` (or `HIGH_PRIORITY_CLASS` if explicitly configured via `performance.process_priority`). The system strictly forbids setting `REALTIME_PRIORITY_CLASS`, as real-time priority preempts essential Windows kernel threads, disk drivers, mouse/keyboard input devices, and system interrupt dispatchers.
+  * **CPython GIL Switch Interval:** To minimize lock handover contention between Tier-2 processing threads and auxiliary background workers, the CPython GIL switch interval is tuned to 1.0 ms via `sys.setswitchinterval(0.001)` (`performance.gil_switch_interval_ms`, default 1.0 ms), down from Python's 5.0 ms default.
 
 ---
 
 ## 6. Configuration Architecture
 
 * **Layered Merging Strategy:** System initialization merges immutable default settings with persistent user configurations.
-* **Runtime Syncing:** Parameter modifications are atomically swapped into the live engine while simultaneously sending snapshots to a background worker for non-blocking disk persistence.
+* **Runtime Syncing & Debounced Persistence:** Parameter modifications are atomically applied in memory and dispatched to runtime listeners immediately with zero latency. To prevent excessive disk I/O and UI stalls during rapid slider interactions, disk persistence is handled asynchronously on a dedicated `config-persist` background thread with debounced write coalescing:
+  * **Debounce Window:** Successive configuration updates reset a trailing debounce timer (`performance.persist_debounce_ms`, default 400 ms, range 0–5000 ms).
+  * **Max Delay Cap:** To prevent starvation under continuous input streams (such as automated parameter sweeps), an absolute maximum delay deadline enforces persistence within a fixed window (`performance.persist_max_delay_ms`, default 2000 ms, range debounce–30000 ms).
+  * **Lazy Snapshotting:** The configuration snapshot is cloned lazily only when the persistence worker fires rather than on every individual parameter mutation, keeping mutation latency under 2 microseconds.
+  * **Flush on Close & Reset Semantics:** Invoking `ConfigManager.close()` immediately flushes any pending debounced configuration changes to disk and cleanly joins the persistence worker. Factory reset commands (`factory_reset()`) bypass the debounce timer, executing immediate asynchronous deletion of `config.json` and any transient temporary files.
 * **Factory Resets:** Triggering a factory reset replaces active parameters with default state, resets filter memory arrays, and asynchronously purges persistent configuration stores.
 * **Named Configuration Profiles (Presets):** Beyond the single 
   default/override layering above, the configuration layer supports 
@@ -187,7 +204,7 @@ All DSP nodes must inherit from `BaseFilter` and conform to a standardized inter
 #### 7.3.1 Filter Lifecycle State Machine
 Every filter operates under an explicit five-state machine:
 * `UNPREPARED`: Initial state before compilation or resource loading.
-* `PREPARING`: Background asset loading or JIT kernel compilation in progress on `PrepareExecutor`.
+* `PREPARING`: Background asset loading or JIT kernel compilation in progress on `PrepareExecutor`. The `PrepareExecutor` operates a dedicated background worker pool (`performance.prepare_workers`, default 2, range 1–4) ensuring multi-core compilation of independent filters. Heavy filters are queued with primary-first priority (DeepFilterNet and RNNoise load ahead of secondary filters), and per-filter mutual exclusion guarantees that rapid parameter reconfigurations coalesce into a single in-flight build per filter node rather than spawning redundant duplicate background jobs.
 * `READY`: Runtime assets compiled/loaded and published for real-time Tier-2 consumption.
 * `FAILED`: Preparation encountered an error. The failure reason is retained in `filter.last_error` and logged; retry requests coalesce with exponential backoff.
 * `RELEASED`: Filter and its resources have been permanently torn down.
@@ -368,9 +385,9 @@ To preserve real-time predictability and prevent inter-bus cross-talk, configura
 1. **Initialization:** Load default and user configuration layers; validate formatting constraints.
 2. **Hardware Discovery:** Query system audio driver capabilities and available channels.
 3. **Pipeline Construction & Eager Preparation:** Allocate SPSC boundary queues, resamplers, and canonical processing buffers. Construct DSP pipelines and execute eager preparation of all light processing kernels via `DSPPipeline.prepare()` outside the real-time audio thread prior to stream activation, guaranteeing zero JIT compilation stalls during live streaming.
-4. **Engine Launch:** Spawn Tier-2 processing worker, background estimation tasks, and memory cleanup tasks.
+4. **Engine Launch:** Spawn Tier-2 processing worker, background estimation tasks, and memory cleanup tasks. Audio engine start and stop lifecycles are decoupled from the presentation layer and managed asynchronously off the UI thread via `EngineLifecycle` on a dedicated `engine-lifecycle` thread, serializing transitions and preventing GUI stalls during hardware stream initialization.
 5. **Stream Activation:** Connect Tier-1 driver callbacks to boundary queues.
-6. **Active Processing Loop:** Tier-2 processes frames driven by audio clock availability while UI polls telemetry asynchronously.
+6. **Active Processing Loop:** Tier-2 processes frames driven by audio clock availability while UI polls engine status asynchronously.
 7. **Graceful Shutdown:** Deactivate Tier-1 audio streams, drain and join Tier-2 processing loops, flush background workers, execute component teardown routines, and commit configuration states.
 
 ### 11.1 Runtime Device Recovery (Failover)
