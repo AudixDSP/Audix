@@ -11,7 +11,6 @@ from PyQt6.QtWidgets import (
     QLabel,
     QMenu,
     QMessageBox,
-    QPushButton,
     QSizePolicy,
     QWidget,
 )
@@ -20,6 +19,24 @@ from ui.accessibility import FocusContainerMixin, announce
 from ui.config_bridge import ConfigBridge
 from ui.theme import get_icon, get_theme_color
 from utils.config import MAX_BUSES
+
+
+def _get_tab_siblings(widget: QWidget) -> list[QWidget]:
+    """Return all visible, enabled focusable QFrame tab siblings from the same parent layout."""
+    parent = widget.parentWidget()
+    if parent is None:
+        return []
+    layout = parent.layout()
+    if layout is None:
+        return []
+    siblings: list[QWidget] = []
+    for i in range(layout.count()):
+        item = layout.itemAt(i)
+        w = item.widget() if item else None
+        if isinstance(w, QFrame) and not w.isHidden() and w.isEnabled():
+            if w.focusPolicy() & Qt.FocusPolicy.TabFocus:
+                siblings.append(w)
+    return siblings
 
 
 class BusTabItem(QFrame):
@@ -124,6 +141,16 @@ class BusTabItem(QFrame):
             self.rename_requested.emit(self.bus_id)
             event.accept()
             return
+        elif event.key() in (Qt.Key.Key_Right, Qt.Key.Key_Left):
+            siblings = _get_tab_siblings(self)
+            if self in siblings:
+                idx = siblings.index(self)
+                if event.key() == Qt.Key.Key_Right and idx < len(siblings) - 1:
+                    siblings[idx + 1].setFocus(Qt.FocusReason.TabFocusReason)
+                elif event.key() == Qt.Key.Key_Left and idx > 0:
+                    siblings[idx - 1].setFocus(Qt.FocusReason.TabFocusReason)
+            event.accept()
+            return
         super().keyPressEvent(event)
 
     def _update_style(self, theme_mode: str | None = None) -> None:
@@ -159,14 +186,94 @@ class BusTabItem(QFrame):
         self._icon_lbl.setPixmap(get_icon("fa5s.wave-square", color=icon_color, theme_mode=theme_mode).pixmap(QSize(12, 12)))
 
 
+class AddBusTabItem(QFrame):
+    """Add Bus button styled identically to BusTabItem tabs."""
+
+    clicked = pyqtSignal()
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("AddBusTabItem")
+        self.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setAccessibleName("Add Bus")
+
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(10, 5, 10, 5)
+        lay.setSpacing(6)
+
+        self._icon_lbl = QLabel()
+        self._icon_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self._icon_lbl.setAccessibleName("")
+        lay.addWidget(self._icon_lbl)
+
+        self._title_lbl = QLabel("Add Bus")
+        self._title_lbl.setObjectName("AddBusTabTitle")
+        self._title_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self._title_lbl.setAccessibleName("")
+        lay.addWidget(self._title_lbl)
+
+        self._update_style()
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.clicked.emit()
+        super().mousePressEvent(event)
+
+    def keyPressEvent(self, event) -> None:
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Space):
+            self.clicked.emit()
+            event.accept()
+            return
+        elif event.key() in (Qt.Key.Key_Right, Qt.Key.Key_Left):
+            siblings = _get_tab_siblings(self)
+            if self in siblings:
+                idx = siblings.index(self)
+                if event.key() == Qt.Key.Key_Right and idx < len(siblings) - 1:
+                    siblings[idx + 1].setFocus(Qt.FocusReason.TabFocusReason)
+                elif event.key() == Qt.Key.Key_Left and idx > 0:
+                    siblings[idx - 1].setFocus(Qt.FocusReason.TabFocusReason)
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def _update_style(self, theme_mode: str | None = None) -> None:
+        border = get_theme_color("border", theme_mode=theme_mode)
+        border_hover = get_theme_color("border_hover", theme_mode=theme_mode)
+        bg = get_theme_color("bg_dark", theme_mode=theme_mode)
+        text_col = get_theme_color("text_secondary", theme_mode=theme_mode)
+
+        self.setStyleSheet(f"""
+            QFrame#AddBusTabItem {{
+                background-color: {bg};
+                border: 1px dashed {border};
+                border-radius: 6px;
+                padding: 2px 6px;
+            }}
+            QFrame#AddBusTabItem:hover {{
+                border-color: {border_hover};
+            }}
+            QLabel#AddBusTabTitle {{
+                color: {text_col};
+                font-weight: normal;
+                font-size: 12px;
+                background: transparent;
+            }}
+        """)
+        self._icon_lbl.setPixmap(
+            get_icon("fa5s.plus", color=text_col, theme_mode=theme_mode).pixmap(QSize(12, 12))
+        )
+
+
 class BusTabBar(QFrame, FocusContainerMixin):
     """Horizontal Bus Tab Bar placed in the global top header.
 
     Supports:
     - Displaying active buses
-    - `+ Add Bus` button with dynamic limit check (hides when max_buses reached)
+    - `+ Add Bus` tab styled identically to bus tabs (hides when max_buses reached)
     - Right-click context menu on tabs (Rename, Delete)
     - Tab selection switching active bus
+    - Left/Right arrow navigation across all tab items including Add Bus
     """
 
     bus_selected = pyqtSignal(str)
@@ -185,27 +292,23 @@ class BusTabBar(QFrame, FocusContainerMixin):
 
         self._layout = QHBoxLayout(self)
         self._layout.setContentsMargins(0, 0, 0, 0)
-        self._layout.setSpacing(8)
+        self._layout.setSpacing(0)
 
-        # Tab items container
-        self._tabs_box = QHBoxLayout()
+        # Single unified container for all tabs + Add Bus tab
+        self._tabs_container = QWidget(self)
+        self._tabs_container.setObjectName("BusTabsContainer")
+        self._tabs_container.setAccessibleName("")
+        self._tabs_box = QHBoxLayout(self._tabs_container)
         self._tabs_box.setContentsMargins(0, 0, 0, 0)
         self._tabs_box.setSpacing(6)
-        self._layout.addLayout(self._tabs_box)
+        self._layout.addWidget(self._tabs_container)
 
-        # + Add Bus Button
-        self._add_btn = QPushButton("+ Add Bus")
-        self._add_btn.setObjectName("AddBusButton")
-        self._add_btn.setIcon(get_icon("fa5s.plus", color=get_theme_color("text_secondary")))
-        self._add_btn.setIconSize(QSize(11, 11))
-        self._add_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        self._add_btn.clicked.connect(self._on_add_bus_clicked)
-        self._layout.addWidget(self._add_btn)
+        # Add Bus tab item (lives inside the same container as bus tabs)
+        self._add_tab = AddBusTabItem(self._tabs_container)
+        self._add_tab.clicked.connect(self._on_add_bus_clicked)
 
         self._rebuild_tabs()
-
         self._bridge.config_changed.connect(self._on_config_changed)
-        self._apply_add_btn_style()
 
     @property
     def max_buses(self) -> int:
@@ -214,7 +317,7 @@ class BusTabBar(QFrame, FocusContainerMixin):
     @max_buses.setter
     def max_buses(self, value: int) -> None:
         self._max_buses = value
-        self._update_add_btn_visibility()
+        self._update_add_tab_visibility()
 
     def set_bus_running(self, bus_id: str, is_running: bool) -> None:
         """Update live running indicator for a specific bus."""
@@ -228,40 +331,11 @@ class BusTabBar(QFrame, FocusContainerMixin):
     def is_bus_running(self, bus_id: str) -> bool:
         return bus_id in self._running_buses
 
-    def _apply_add_btn_style(self) -> None:
-        border = get_theme_color("border", theme_mode=self._theme_mode)
-        text_sec = get_theme_color("text_secondary", theme_mode=self._theme_mode)
-        bg = get_theme_color("bg_dark", theme_mode=self._theme_mode)
-        hover_bg = get_theme_color("bg_card", theme_mode=self._theme_mode)
-        accent = get_theme_color("accent", theme_mode=self._theme_mode)
-
-        self._add_btn.setStyleSheet(f"""
-            QPushButton#AddBusButton {{
-                background-color: {bg};
-                color: {text_sec};
-                border: 1px dashed {border};
-                border-radius: 6px;
-                padding: 4px 10px;
-                font-size: 11px;
-                font-weight: 500;
-            }}
-            QPushButton#AddBusButton:hover {{
-                border-color: {accent};
-                color: {get_theme_color("text_primary", theme_mode=self._theme_mode)};
-                background-color: {hover_bg};
-            }}
-            QPushButton#AddBusButton:disabled {{
-                color: transparent;
-                border-color: transparent;
-                background-color: transparent;
-            }}
-        """)
-
-    def _update_add_btn_visibility(self) -> None:
+    def _update_add_tab_visibility(self) -> None:
         buses = self._bridge.get_buses()
         has_capacity = len(buses) < self._max_buses
-        self._add_btn.setVisible(has_capacity)
-        self._add_btn.setEnabled(has_capacity)
+        self._add_tab.setVisible(has_capacity)
+        self._add_tab.setEnabled(has_capacity)
 
     def _rebuild_tabs(self) -> None:
         """Clear and rebuild bus tab items from config."""
@@ -270,7 +344,11 @@ class BusTabBar(QFrame, FocusContainerMixin):
         bus_count = len(buses)
         can_delete = bus_count > 1
 
-        # Clear existing tabs
+        # Remove Add Bus tab from layout temporarily
+        self._tabs_box.removeWidget(self._add_tab)
+        self._add_tab.setParent(None)
+
+        # Clear existing bus tabs
         while self._tabs_box.count() > 0:
             item = self._tabs_box.takeAt(0)
             w = item.widget()
@@ -278,12 +356,12 @@ class BusTabBar(QFrame, FocusContainerMixin):
                 w.deleteLater()
         self._tab_items.clear()
 
-        # Build tabs
+        # Build bus tabs
         for b_id, b_info in buses.items():
             name = b_info.get("name", b_id)
             is_active = (b_id == active_id)
             is_running = b_id in self._running_buses
-            tab_item = BusTabItem(b_id, name, is_active, can_delete, is_running=is_running, parent=self)
+            tab_item = BusTabItem(b_id, name, is_active, can_delete, is_running=is_running, parent=self._tabs_container)
             tab_item.selected.connect(self._on_tab_selected)
             tab_item.close_requested.connect(self._on_tab_close_requested)
             tab_item.rename_requested.connect(self._on_tab_rename_requested)
@@ -292,8 +370,11 @@ class BusTabBar(QFrame, FocusContainerMixin):
             self._tabs_box.addWidget(tab_item)
             self._tab_items[b_id] = tab_item
 
-        self._update_add_btn_visibility()
-        self.sync_tab_order()
+        # Re-add Add Bus tab at the end of the same container
+        self._add_tab.setParent(self._tabs_container)
+        self._tabs_box.addWidget(self._add_tab)
+        self._update_add_tab_visibility()
+        self.sync_tab_order(self._tabs_box)
 
     def _on_tab_selected(self, bus_id: str) -> None:
         if bus_id == self._bridge.get_active_bus():
@@ -332,7 +413,7 @@ class BusTabBar(QFrame, FocusContainerMixin):
             "Delete Bus",
             f"Are you sure you want to delete bus '{name}'?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.Yes,
         )
         if reply == QMessageBox.StandardButton.Yes:
             self._bridge.delete_bus(bus_id)
@@ -380,7 +461,6 @@ class BusTabBar(QFrame, FocusContainerMixin):
 
     def update_theme(self, theme_mode: str | None = None) -> None:
         self._theme_mode = theme_mode
-        self._apply_add_btn_style()
-        self._add_btn.setIcon(get_icon("fa5s.plus", color=get_theme_color("text_secondary", theme_mode=theme_mode), theme_mode=theme_mode))
+        self._add_tab._update_style(theme_mode)
         for item in self._tab_items.values():
             item._update_style(theme_mode)

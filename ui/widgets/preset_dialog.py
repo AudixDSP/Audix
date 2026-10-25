@@ -163,13 +163,13 @@ class PresetManagerDialog(BaseModalDialog):
         self._rename_btn.setEnabled(has_sel)
         self._delete_btn.setEnabled(has_sel and preset_count > 1)
 
-    def _on_apply_clicked(self, *args: Any) -> None:
+    def _on_apply_clicked(self, *args) -> None:
         name = self._get_selected_preset_name()
         if name:
             self._bridge.apply_preset(name, bus_id=self._bus_id)
             self._populate_list()
 
-    def _on_save_clicked(self, *args: Any) -> None:
+    def _on_save_clicked(self, *args) -> None:
         name = self._get_selected_preset_name()
         if name:
             reply = QMessageBox.question(
@@ -177,7 +177,7 @@ class PresetManagerDialog(BaseModalDialog):
                 "Overwrite Preset",
                 f"Are you sure you want to overwrite preset '{name}' with current settings?",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.Yes,
             )
             if reply != QMessageBox.StandardButton.Yes:
                 return
@@ -189,7 +189,7 @@ class PresetManagerDialog(BaseModalDialog):
             )
             self._populate_list()
 
-    def _on_new_clicked(self, *args: Any) -> None:
+    def _on_new_clicked(self, *args) -> None:
         name, ok = QInputDialog.getText(
             self,
             "New Preset",
@@ -209,7 +209,7 @@ class PresetManagerDialog(BaseModalDialog):
             self._bridge.create_preset(clean, bus_id=self._bus_id)
             self._populate_list()
 
-    def _on_rename_clicked(self, *args: Any) -> None:
+    def _on_rename_clicked(self, *args) -> None:
         old_name = self._get_selected_preset_name()
         if not old_name:
             return
@@ -234,7 +234,7 @@ class PresetManagerDialog(BaseModalDialog):
             self._bridge.rename_preset(old_name, clean)
             self._populate_list()
 
-    def _on_delete_clicked(self, *args: Any) -> None:
+    def _on_delete_clicked(self, *args) -> None:
         name = self._get_selected_preset_name()
         if not name:
             return
@@ -253,7 +253,7 @@ class PresetManagerDialog(BaseModalDialog):
             "Delete Preset",
             f"Are you sure you want to permanently delete '{name}'?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.Yes,
         )
         if reply == QMessageBox.StandardButton.Yes:
             self._bridge.delete_preset(name)
@@ -269,4 +269,3 @@ class PresetManagerDialog(BaseModalDialog):
         if hasattr(self, "_rename_btn"):
             self._rename_btn.setIcon(get_icon("fa5s.edit", theme_mode=theme_mode))
         self._populate_list()
-

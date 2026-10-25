@@ -92,7 +92,7 @@ from ui.widgets.dsp_rack import DSPCore
 from ui.widgets.media_player import MediaPlayerPanel
 from ui.widgets.settings import SettingsDialog, SettingsPanel
 from ui.widgets.sidebar import RoutingSidebar
-from ui.widgets.vst3_panel import VST3Bridge
+from ui.vst3_bridge import VST3Bridge
 from utils.config import ConfigManager
 
 

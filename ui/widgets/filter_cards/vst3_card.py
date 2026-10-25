@@ -17,7 +17,6 @@ from PyQt6.QtWidgets import (
 )
 
 from core.vst3_manager import VST3Item, VST3Manager
-from ui.accessibility import announce
 from ui.config_bridge import ConfigBridge
 from ui.theme import get_icon, get_theme_color
 from ui.widgets.base_filter_card import BaseFilterCard
@@ -180,7 +179,6 @@ class VST3PluginCard(BaseFilterCard):
         if enabled:
             self._manager.set_master_enabled(True)
             self._bridge.set(f"{self._dsp_prefix}.vst3.enabled", True)
-        announce(f"{self.item.name} {'enabled' if enabled else 'bypassed'}", self._toggle)
 
     def _on_dry_wet_changed(self, value: float) -> None:
         self._manager.set_plugin_dry_wet(self.item.item_id, value)

@@ -648,8 +648,8 @@ class SettingsPanel(QWidget):
             self,
             "Restore Defaults",
             "Are you sure you want to restore all application settings back to factory defaults?",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Yes,
+            QMessageBox.StandardButton.Yes,
         )
         if reply == QMessageBox.StandardButton.Yes:
             self._pending_changes.clear()
