@@ -92,7 +92,7 @@ from ui.widgets.dsp_rack import DSPCore
 from ui.widgets.media_player import MediaPlayerPanel
 from ui.widgets.settings import SettingsDialog, SettingsPanel
 from ui.widgets.sidebar import RoutingSidebar
-from ui.widgets.vst3_panel import VST3Bridge, VST3Panel
+from ui.widgets.vst3_panel import VST3Bridge
 from utils.config import ConfigManager
 
 
@@ -258,7 +258,7 @@ class AudixMainWindow(QMainWindow):
         self._sidebar.bus_selected.connect(self._on_bus_selected)
         content.addWidget(self._sidebar)
 
-        # 2. Stacked Content Views (0: DSP Rack, 1: VST3 Host, 2: Media Player, 3: Settings)
+        # 2. Stacked Content Views (0: DSP Rack, 1: Media Player, 2: Settings)
         self._stack = AnimatedStackedWidget()
         self._stack.setObjectName("ContentStack")
         self._stack.setAccessibleName("Main Content")
@@ -268,28 +268,17 @@ class AudixMainWindow(QMainWindow):
             self._bridge,
             self._dm,
             get_vst3_manager=self._get_vst3_manager,
-            on_open_vst3=lambda: self._sidebar.select_page(1),
         )
         self._rack.setAccessibleName("DSP Core")
         self._rack.device_changed.connect(self._on_device_changed)
         self._stack.addWidget(self._rack)
 
-        # Page 1: VST3 Host Panel
-        active_bus = self._bridge.get_active_bus()
-        self._vst3_panel = VST3Panel(
-            self._bridge,
-            self._get_vst3_manager(active_bus),
-            qt_bridge=self._vst3_bridge,
-        )
-        self._vst3_panel.setAccessibleName("VST3 Host")
-        self._stack.addWidget(self._vst3_panel)
-
-        # Page 2: Media Player Panel
+        # Page 1: Media Player Panel
         self._media_player = MediaPlayerPanel(self._bridge, self._bg_audio)
         self._media_player.setAccessibleName("Media Player")
         self._stack.addWidget(self._media_player)
 
-        # Page 3: Settings Panel
+        # Page 2: Settings Panel
         self._settings_panel = SettingsPanel(self._bridge, self._dm)
         self._settings_panel.setAccessibleName("Settings")
         self._stack.addWidget(self._settings_panel)
@@ -347,7 +336,6 @@ class AudixMainWindow(QMainWindow):
 
     def _on_bus_selected(self, bus_id: str) -> None:
         """Handle routing bus tab selection."""
-        self._vst3_panel.set_manager(self._get_vst3_manager(bus_id))
         self._rack.switch_bus(bus_id)
         self._refresh_engine_status_ui(bus_id)
         if hasattr(self._stack, "slide_to_index"):
@@ -357,7 +345,6 @@ class AudixMainWindow(QMainWindow):
 
     def _on_bus_added(self, bus_id: str) -> None:
         """Handle newly added bus."""
-        self._vst3_panel.set_manager(self._get_vst3_manager(bus_id))
         self._rack.switch_bus(bus_id)
         self._status.setText("Engine: Stopped")
         self._status.setStyleSheet("color: #8b949e; font-weight: 600; font-size: 12px;")
@@ -372,7 +359,6 @@ class AudixMainWindow(QMainWindow):
         if mgr is not None:
             mgr.close()
         active_bus = self._bridge.get_active_bus()
-        self._vst3_panel.set_manager(self._get_vst3_manager(active_bus))
         self._rack.switch_bus(active_bus)
         self._refresh_engine_status_ui(active_bus)
 
@@ -455,11 +441,11 @@ class AudixMainWindow(QMainWindow):
             self.showNormal()
             self.activateWindow()
             self.raise_()
-        self._sidebar.select_page(3)
+        self._sidebar.select_page(2)
         if hasattr(self._stack, "slide_to_index"):
-            self._stack.slide_to_index(3)
+            self._stack.slide_to_index(2)
         else:
-            self._stack.setCurrentIndex(3)
+            self._stack.setCurrentIndex(2)
 
     # ── Theming & Config Changes ──────────────────────────────────────
 
@@ -476,8 +462,6 @@ class AudixMainWindow(QMainWindow):
             self._sidebar.update_theme(theme_mode)
         if hasattr(self, "_rack") and hasattr(self._rack, "update_theme"):
             self._rack.update_theme(theme_mode)
-        if hasattr(self, "_vst3_panel") and hasattr(self._vst3_panel, "update_theme"):
-            self._vst3_panel.update_theme(theme_mode)
         if hasattr(self, "_media_player") and hasattr(self._media_player, "update_theme"):
             self._media_player.update_theme(theme_mode)
         if hasattr(self, "_settings_panel") and hasattr(self._settings_panel, "update_theme"):
@@ -501,7 +485,6 @@ class AudixMainWindow(QMainWindow):
                     if mgr is not None:
                         mgr.close()
             active = self._bridge.get_active_bus()
-            self._vst3_panel.set_manager(self._get_vst3_manager(active))
             self._refresh_engine_status_ui(active)
             muted = bool(self._bridge.get("engine", "mic_muted", default=False))
             self._tray_manager.update_mute_state(muted)

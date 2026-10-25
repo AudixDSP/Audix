@@ -100,7 +100,7 @@ class NavItemDelegate(QStyledItemDelegate):
 class RoutingSidebar(QWidget):
     """Modern collapsible sidebar with smooth width animation, tooltips, and fluent active indicator."""
 
-    page_changed = pyqtSignal(int)  # 0: DSP Core, 1: Media Player, 2: VST3 Host, 3: Settings
+    page_changed = pyqtSignal(int)  # 0: DSP Core, 1: Media Player, 2: Settings
     bus_selected = pyqtSignal(str)
 
     EXPANDED_WIDTH = 200
@@ -156,9 +156,8 @@ class RoutingSidebar(QWidget):
 
         self._primary_items = [
             NavigationItem("fa5s.wave-square", "DSP Core", "Audio DSP Core & Filters", page_index=0),
-            NavigationItem("fa5s.plug", "VST3 Host", "VST3 Plugins & Effects Rack", page_index=1),
-            NavigationItem("fa5s.music", "Media Player", "Background Audio & Playlist", page_index=2),
-            NavigationItem("fa5s.cog", "Settings", "Audio Engine & Application Settings", page_index=3),
+            NavigationItem("fa5s.music", "Media Player", "Background Audio & Playlist", page_index=1),
+            NavigationItem("fa5s.cog", "Settings", "Audio Engine & Application Settings", page_index=2),
         ]
 
         for item_data in self._primary_items:

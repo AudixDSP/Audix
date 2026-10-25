@@ -3,13 +3,16 @@ from __future__ import annotations
 
 from typing import Any, Callable
 
-from PyQt6.QtCore import QPoint, QSize, Qt, pyqtSignal
-from PyQt6.QtGui import QCursor
+import qtawesome as qta
+from PyQt6.QtCore import QPoint, QSize, Qt, QTimer, QUrl, pyqtSignal
+from PyQt6.QtGui import QCursor, QDesktopServices
 from PyQt6.QtWidgets import (
+    QFileDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
     QMenu,
+    QMessageBox,
     QPushButton,
     QScrollArea,
     QVBoxLayout,
@@ -17,7 +20,14 @@ from PyQt6.QtWidgets import (
 )
 
 from core.device_mgr import AudioDeviceManager
-from core.vst3_manager import VST3Manager
+from core.vst3_manager import (
+    VST3Item,
+    VST3Manager,
+    get_user_vst3_dir,
+    import_vst3,
+    is_bundled_vst3,
+    is_user_vst3,
+)
 from dsp.registry import (
     CANONICAL_FILTER_SPECS,
     get_filter_spec,
@@ -31,7 +41,7 @@ from ui.config_bridge import ConfigBridge
 from ui.theme import get_icon, get_theme_color
 from ui.widgets.base_filter_card import BaseFilterCard
 from ui.widgets.device_panel import DeviceSettingsPanel
-from ui.widgets.filter_cards import VST3HostCard
+from ui.widgets.filter_cards import VST3HostCard, VST3PluginCard
 from ui.widgets.filter_cards.registry import get_card_class
 
 FILTER_DISPLAY_NAMES: dict[str, str] = {
@@ -55,11 +65,11 @@ FILTER_DISPLAY_NAMES: dict[str, str] = {
 
 class DSPCore(QScrollArea, DynamicFocusChainMixin):
     """Vertically scrollable DSP Core view containing:
-    0. Bus Tab Bar (Top) for creating, switching, and deleting multi-buses.
-    1. Audio Devices (Left) & Controls/Presets (Right) 2-column header panel.
-    2. Signal Chain Toolbar with '+ Add Filter' categorized menu and 'Auto-Sort Order'.
-    3. Empty-state placeholder when chain is empty.
-    4. Dynamically reorderable filter cards matching ``dsp.chain`` 1:1.
+    0. Audio Devices (Left) & Controls/Presets (Right) 2-column header panel.
+    1. Signal Chain Toolbar with '+ Add Filter' and 'Auto-Sort Order'.
+    2. Empty-state placeholder when chain is empty.
+    3. Dynamically reorderable filter cards matching the active signal chain 1:1,
+       including standalone cards for each loaded VST3 plugin.
     """
 
     device_changed = pyqtSignal(int)
@@ -165,7 +175,7 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
         empty_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
         empty_lay.addWidget(empty_title)
 
-        empty_desc = QLabel("Click '+ Add Filter' to add cleanup, noise suppression, or dynamics processing.")
+        empty_desc = QLabel("Click '+ Add Filter' to add cleanup, noise suppression, dynamics, or VST3 effects.")
         empty_desc.setObjectName("VST3EmptyDesc")
         empty_desc.setAlignment(Qt.AlignmentFlag.AlignCenter)
         empty_lay.addWidget(empty_desc)
@@ -187,8 +197,11 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
         layout.addStretch()
         self.setWidget(container)
 
-        # ── Initial Layout Synchronization & Config Subscription ─────
+        # ── Initial Layout Synchronization & Config/Manager Subscription ──
         bridge.config_changed.connect(self._on_config_changed)
+        init_mgr = self._resolve_vst3_manager()
+        if init_mgr is not None:
+            init_mgr.subscribe_changes(self._on_vst3_manager_changed)
         self._sync_chain_layout()
 
     # -- Card Factory & Lifecycle ------------------------------------------
@@ -198,8 +211,12 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
             return self._get_vst3_manager(self._bus_id)
         return self._vst3_manager
 
+    def _on_vst3_manager_changed(self) -> None:
+        """Handle background VST3Manager mutations by scheduling UI layout sync on Qt thread."""
+        QTimer.singleShot(0, self._sync_chain_layout)
+
     def _create_card(self, filter_id: str) -> BaseFilterCard | None:
-        """Instantiate a UI filter card on-demand for the given filter_id."""
+        """Instantiate a UI filter card on-demand for the given standard filter_id."""
         cls = get_card_class(filter_id)
         if not cls:
             return None
@@ -216,12 +233,6 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
         if self._theme_mode is not None and hasattr(card, "update_theme"):
             card.update_theme(self._theme_mode)
 
-        # Wire reordering, removal, and expansion signals
-        card.move_up_requested.connect(lambda fid=filter_id: self._move_card(fid, -1))
-        card.move_down_requested.connect(lambda fid=filter_id: self._move_card(fid, 1))
-        card.remove_requested.connect(lambda fid=filter_id: self._remove_filter(fid))
-        if hasattr(card, "expansion_changed"):
-            card.expansion_changed.connect(lambda _: self.sync_focus_chain())
         return card
 
     # -- Signal Chain Accessors & Mutators ---------------------------------
@@ -233,23 +244,54 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
             return sanitize_chain(list(chain_val))
         return []
 
+    def _get_chain_items(self) -> list[tuple[str, str, Any]]:
+        """Return list of (card_id, card_type, data) representing the full active chain.
+
+        Expands the single 'vst3' pipeline slot into individual cards for each loaded
+        VST3 plugin, while preserving the exact order relative to other DSP filters.
+        """
+        chain = self._get_chain()
+        mgr = self._resolve_vst3_manager()
+        vst_items = mgr.items if mgr is not None else []
+
+        # Auto-ensure 'vst3' slot is in the pipeline chain when plugins are present
+        if vst_items and "vst3" not in chain:
+            chain = chain + ["vst3"]
+            self._bridge.set(f"{self._dsp_prefix}.chain", chain)
+            self._bridge.set(f"{self._dsp_prefix}.vst3.enabled", True)
+
+        chain_items: list[tuple[str, str, Any]] = []
+        for fid in chain:
+            if fid == "vst3":
+                for it in vst_items:
+                    chain_items.append((f"vst3_{it.item_id}", "vst3", it))
+            else:
+                chain_items.append((f"std_{fid}", "filter", fid))
+        return chain_items
+
     def switch_bus(self, bus_id: str) -> None:
         """Switch active DSP bus and rebind all panels to the new bus prefix."""
         if self._bus_id == bus_id and self._dsp_prefix == f"buses.{bus_id}.dsp":
             return
+        old_mgr = self._resolve_vst3_manager()
+        if old_mgr is not None:
+            old_mgr.unsubscribe_changes(self._on_vst3_manager_changed)
+
         self._bus_id = bus_id
         self._dsp_prefix = f"buses.{bus_id}.dsp"
         if self._bridge.get_active_bus() != bus_id:
             self._bridge.set_active_bus(bus_id)
         if self._device_settings is not None:
             self._device_settings.set_bus_id(bus_id)
+
+        new_mgr = self._resolve_vst3_manager()
+        if new_mgr is not None:
+            new_mgr.subscribe_changes(self._on_vst3_manager_changed)
+
         for fid, card in list(self._cards_by_id.items()):
             DynamicFocusManager.safe_remove_widget(self._cards_layout, card)
         self._cards_by_id.clear()
         self._sync_chain_layout()
-        card = self._cards_by_id.get("vst3")
-        if isinstance(card, VST3HostCard):
-            card.set_vst3_manager(self._resolve_vst3_manager(), self._on_open_vst3)
 
     def _on_config_changed(self, path: str, value: Any) -> None:
         """Sync layout on dsp.chain mutation, bus switch, or full preset reset."""
@@ -267,41 +309,63 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
             self._sync_chain_layout()
 
     def _sync_chain_layout(self) -> None:
-        """Synchronize UI cards with dsp.chain on-demand.
-
-        Instantiates cards for newly added filters, destroys cards for removed filters,
-        and reorders existing cards without re-creating them.
-        """
-        current_chain = self._get_chain()
-        total = len(current_chain)
+        """Synchronize UI cards with the signal chain on-demand."""
+        chain_items = self._get_chain_items()
+        total = len(chain_items)
 
         # 1. Update toolbar count label
         word = "Filter" if total == 1 else "Filters"
         self._count_label.setText(f"{total} {word}")
 
         # 2. Update Auto-Sort button state (disabled when already in canonical order)
-        can_sort = (total > 1) and not is_canonical_order(current_chain)
+        raw_chain = self._get_chain()
+        can_sort = (len(raw_chain) > 1) and not is_canonical_order(raw_chain)
         self._sort_btn.setEnabled(can_sort)
 
         # 3. Toggle empty state visibility
         self._empty_frame.setVisible(total == 0)
         self._cards_container.setVisible(total > 0)
 
-        # 4. Remove and destroy cards that are no longer in current_chain
-        active_set = set(current_chain)
-        to_delete = [fid for fid in self._cards_by_id if fid not in active_set]
-        for fid in to_delete:
-            card = self._cards_by_id.pop(fid)
+        # 4. Remove and destroy cards that are no longer in chain_items
+        active_set = {cid for cid, _, _ in chain_items}
+        to_delete = [cid for cid in self._cards_by_id if cid not in active_set]
+        for cid in to_delete:
+            card = self._cards_by_id.pop(cid)
             DynamicFocusManager.safe_remove_widget(self._cards_layout, card)
 
         # 5. Position, instantiate on demand, and show active cards in exact chain order
-        for idx, fid in enumerate(current_chain):
-            card = self._cards_by_id.get(fid)
+        mgr = self._resolve_vst3_manager()
+        for idx, (cid, ctype, cdata) in enumerate(chain_items):
+            card = self._cards_by_id.get(cid)
             if card is None:
-                card = self._create_card(fid)
-                if card is None:
-                    continue
-                self._cards_by_id[fid] = card
+                if ctype == "vst3":
+                    if mgr is None:
+                        continue
+                    card = VST3PluginCard(
+                        self._bridge,
+                        cdata,
+                        mgr,
+                        self._dsp_prefix,
+                        parent=self._cards_container,
+                    )
+                else:
+                    card = self._create_card(cdata)
+                    if card is None:
+                        continue
+
+                if self._theme_mode is not None and hasattr(card, "update_theme"):
+                    card.update_theme(self._theme_mode)
+
+                # Standard reordering, removal, and expansion signals
+                card.move_up_requested.connect(lambda target_id=cid: self._move_card(target_id, -1))
+                card.move_down_requested.connect(lambda target_id=cid: self._move_card(target_id, 1))
+                card.remove_requested.connect(lambda target_id=cid: self._remove_card(target_id))
+                if hasattr(card, "expansion_changed"):
+                    card.expansion_changed.connect(lambda _: self.sync_focus_chain())
+                self._cards_by_id[cid] = card
+            else:
+                if ctype == "vst3" and hasattr(card, "update_from_item"):
+                    card.update_from_item(cdata)
 
             card.set_chain_position(idx, total)
             card.setVisible(True)
@@ -316,11 +380,11 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
         in exact visual reading order:
         Bus Tab Bar -> Device Settings -> Toolbar -> Active Signal Chain Cards.
         """
-        chain = self._get_chain()
+        chain_items = self._get_chain_items()
         active_cards = [
-            self._cards_by_id[fid]
-            for fid in chain
-            if fid in self._cards_by_id and not self._cards_by_id[fid].isHidden()
+            self._cards_by_id[cid]
+            for cid, _, _ in chain_items
+            if cid in self._cards_by_id and not self._cards_by_id[cid].isHidden()
         ]
 
         self.sync_dynamic_focus_chain(
@@ -330,7 +394,7 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
         )
 
     def _show_add_menu(self) -> None:
-        """Construct and display categorized QMenu for adding filters."""
+        """Construct and display categorized QMenu for adding standard filters and VST3 plugins."""
         menu = QMenu(self)
         current_chain = self._get_chain()
         grouped = get_specs_by_category()
@@ -338,6 +402,8 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
         for category, specs in grouped.items():
             sub_menu = menu.addMenu(category)
             for spec in specs:
+                if spec.filter_id == "vst3":
+                    continue  # VST3 plugins are loaded via dedicated items below
                 title = FILTER_DISPLAY_NAMES.get(spec.filter_id, spec.filter_id)
                 action = sub_menu.addAction(title)
                 if spec.filter_id in current_chain:
@@ -347,15 +413,107 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
                 else:
                     action.triggered.connect(lambda checked=False, fid=spec.filter_id: self._add_filter(fid))
 
+            if category == "Effects & Plugins":
+                sub_menu.addSeparator()
+                vst_act = sub_menu.addAction(get_icon("fa5s.plug"), "VST3 Plugin...")
+                vst_act.triggered.connect(self._browse_vst3_file)
+
         menu.addSeparator()
-        add_all_action = menu.addAction("Add All Filters")
-        all_present = all(s.filter_id in current_chain for s in CANONICAL_FILTER_SPECS)
+        add_all_action = menu.addAction("Add All Standard Filters")
+        all_present = all(s.filter_id in current_chain for s in CANONICAL_FILTER_SPECS if s.filter_id != "vst3")
         if all_present:
             add_all_action.setEnabled(False)
         else:
             add_all_action.triggered.connect(self._add_all_filters)
 
         menu.exec(self._add_btn.mapToGlobal(QPoint(0, self._add_btn.height())))
+
+    def _browse_vst3_file(self) -> None:
+        """Open dialog allowing user to select a .vst3 file or a folder to scan."""
+        dialog = QFileDialog(self.window(), "Select VST3 Plugin or Folder")
+        dialog.setNameFilters(["VST3 Plugins (*.vst3)", "All Files (*.*)"])
+        dialog.setFileMode(QFileDialog.FileMode.ExistingFile)
+
+        folder_btn = QPushButton("Scan Current Folder", dialog)
+        folder_btn.setObjectName("SettingsButton")
+        folder_btn.setIcon(get_icon("fa5s.folder-open"))
+        selected_folder: list[str] = []
+
+        def on_folder_selected() -> None:
+            selected_folder.append(dialog.directory().absolutePath())
+            dialog.accept()
+
+        folder_btn.clicked.connect(on_folder_selected)
+
+        lay = dialog.layout()
+        if lay is not None:
+            lay.addWidget(folder_btn)
+
+        if dialog.exec() == QFileDialog.DialogCode.Accepted:
+            if selected_folder:
+                chosen_path = selected_folder[0]
+            else:
+                files = dialog.selectedFiles()
+                chosen_path = files[0] if files else ""
+
+            if chosen_path:
+                self._handle_vst3_path(chosen_path)
+
+    def _handle_vst3_path(self, chosen_path: str) -> None:
+        """Process chosen path: if folder, scan and load all .vst3 plugins; if file, load it directly."""
+        from pathlib import Path
+        p = Path(chosen_path)
+        if not p.exists():
+            return
+
+        if p.is_dir() and p.suffix.lower() != ".vst3":
+            found = list(p.glob("**/*.vst3"))
+            if not found:
+                QMessageBox.information(
+                    self.window(),
+                    "No Plugins Found",
+                    f"No .vst3 plugins were found in folder:\n{p}",
+                )
+                return
+            for vst_item in found:
+                self._load_vst3_path(str(vst_item))
+        else:
+            self._load_vst3_path(str(p))
+
+    def _load_vst3_path(self, source_path: str) -> None:
+        """Asynchronously load a VST3 plugin file into the active bus manager."""
+        mgr = self._resolve_vst3_manager()
+        if not mgr:
+            return
+        path = source_path
+        if not is_user_vst3(source_path) and not is_bundled_vst3(source_path):
+            try:
+                imported = import_vst3(source_path, overwrite=True)
+                path = str(imported)
+            except Exception:
+                pass
+
+        def on_complete(success: bool, msg: str, item: VST3Item | None) -> None:
+            QTimer.singleShot(0, lambda: self._on_vst3_loaded_result(success, msg, item))
+
+        mgr.load_plugin_async(path, on_complete=on_complete)
+
+    def _on_vst3_loaded_result(self, success: bool, msg: str, item: VST3Item | None) -> None:
+        """Handle asynchronous load completion result on the Qt thread."""
+        if success and item:
+            chain = self._get_chain()
+            if "vst3" not in chain:
+                new_chain = chain + ["vst3"]
+                self._bridge.set(f"{self._dsp_prefix}.chain", new_chain)
+            self._bridge.set(f"{self._dsp_prefix}.vst3.enabled", True)
+            self._sync_chain_layout()
+            card = self._cards_by_id.get(f"vst3_{item.item_id}")
+            if card is not None:
+                card._header.setFocus(Qt.FocusReason.ShortcutFocusReason)
+            announce(f"Loaded {item.name}")
+        else:
+            QMessageBox.critical(self.window(), "Plugin Load Error", msg)
+            announce("Failed to load plugin")
 
     def _add_filter(self, filter_id: str) -> None:
         """Append filter to end of chain, preserve default config enabled state, focus it, and announce."""
@@ -366,21 +524,19 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
         if not spec:
             return
 
-        # 1. Append to end of chain in config (preserves filter's default enabled state)
         new_chain = current_chain + [filter_id]
         self._bridge.set(f"{self._dsp_prefix}.chain", new_chain)
         self._sync_chain_layout()
 
-        # 2. Focus newly added card header and announce
-        card = self._cards_by_id.get(filter_id)
+        card = self._cards_by_id.get(f"std_{filter_id}")
         if card is not None:
             card._header.setFocus(Qt.FocusReason.ShortcutFocusReason)
             announce(f"Added {card.short_title}", card._header)
 
     def _add_all_filters(self) -> None:
-        """Append all remaining registered filters to the chain without forcing them enabled."""
+        """Append all remaining registered standard filters to the chain."""
         current_chain = self._get_chain()
-        to_add = [s.filter_id for s in CANONICAL_FILTER_SPECS if s.filter_id not in current_chain]
+        to_add = [s.filter_id for s in CANONICAL_FILTER_SPECS if s.filter_id != "vst3" and s.filter_id not in current_chain]
         if not to_add:
             return
 
@@ -399,75 +555,87 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
         self._sync_chain_layout()
         announce("Sorted filters to standard audio order", self._sort_btn)
 
-    def _move_card(self, filter_id: str, delta: int) -> None:
-        """Move card up or down in chain, preserve focus on card header, and announce."""
-        current_chain = list(self._get_chain())
-        if filter_id not in current_chain:
+    def _move_card(self, card_id: str, delta: int) -> None:
+        """Move filter card up or down in the chain."""
+        chain_items = self._get_chain_items()
+        cids = [item[0] for item in chain_items]
+        if card_id not in cids:
             return
-        idx = current_chain.index(filter_id)
+        idx = cids.index(card_id)
         new_idx = idx + delta
-        if not (0 <= new_idx < len(current_chain)):
+        if not (0 <= new_idx < len(chain_items)):
             return
 
-        current_chain[idx], current_chain[new_idx] = current_chain[new_idx], current_chain[idx]
-        self._bridge.set(f"{self._dsp_prefix}.chain", current_chain)
-        self._sync_chain_layout()
+        cur_cid, cur_type, cur_data = chain_items[idx]
+        adj_cid, adj_type, adj_data = chain_items[new_idx]
+        mgr = self._resolve_vst3_manager()
 
-        card = self._cards_by_id.get(filter_id)
+        if cur_type == "vst3" and adj_type == "vst3" and mgr is not None:
+            # Reorder within the VST3 host rack
+            items = mgr.items
+            from_vst = next((i for i, it in enumerate(items) if it.item_id == cur_data.item_id), None)
+            to_vst = next((i for i, it in enumerate(items) if it.item_id == adj_data.item_id), None)
+            if from_vst is not None and to_vst is not None:
+                mgr.reorder_plugin(from_vst, to_vst)
+        else:
+            # Reorder across the global dsp.chain
+            raw_chain = list(self._get_chain())
+            cur_chain_id = "vst3" if cur_type == "vst3" else cur_data
+            adj_chain_id = "vst3" if adj_type == "vst3" else adj_data
+            if cur_chain_id in raw_chain and adj_chain_id in raw_chain and cur_chain_id != adj_chain_id:
+                idx1 = raw_chain.index(cur_chain_id)
+                idx2 = raw_chain.index(adj_chain_id)
+                raw_chain[idx1], raw_chain[idx2] = raw_chain[idx2], raw_chain[idx1]
+                self._bridge.set(f"{self._dsp_prefix}.chain", raw_chain)
+
+        self._sync_chain_layout()
+        card = self._cards_by_id.get(card_id)
         if card is not None:
             card._header.setFocus(Qt.FocusReason.ShortcutFocusReason)
             announce(f"Moved {card.short_title} to position {new_idx + 1}", card._header)
 
-    def _remove_filter(self, filter_id: str) -> None:
-        """Remove filter from chain, disable it, move focus to adjacent card or Add button, and announce."""
-        current_chain = list(self._get_chain())
-        if filter_id not in current_chain:
+    def _remove_card(self, card_id: str) -> None:
+        """Remove a filter card (standard filter or VST3 plugin) from the chain."""
+        chain_items = self._get_chain_items()
+        target_item = next((item for item in chain_items if item[0] == card_id), None)
+        if target_item is None:
             return
-        idx = current_chain.index(filter_id)
-        spec = get_filter_spec(filter_id)
-        card = self._cards_by_id.get(filter_id)
-        title = card.short_title if card else filter_id
 
-        # Determine adjacent target for focus
-        target_focus_widget = None
-        if len(current_chain) > 1:
-            if idx + 1 < len(current_chain):
-                adj_id = current_chain[idx + 1]
-            else:
-                adj_id = current_chain[idx - 1]
-            adj_card = self._cards_by_id.get(adj_id)
-            if adj_card is not None:
-                target_focus_widget = adj_card._header
-        else:
-            target_focus_widget = self._add_btn
+        _, ctype, cdata = target_item
+        mgr = self._resolve_vst3_manager()
+        card = self._cards_by_id.get(card_id)
+        title = card.short_title if card else card_id
 
-        # 1. Disable filter in config
-        if spec:
-            self._bridge.set(f"{self._dsp_prefix}.{spec.enable_key_rel}", False)
+        if ctype == "vst3" and mgr is not None:
+            mgr.remove_plugin(cdata.item_id)
+            if not mgr.items:
+                new_chain = [fid for fid in self._get_chain() if fid != "vst3"]
+                self._bridge.set(f"{self._dsp_prefix}.chain", new_chain)
+                self._bridge.set(f"{self._dsp_prefix}.vst3.enabled", False)
+        elif ctype == "filter":
+            spec = get_filter_spec(cdata)
+            if spec:
+                self._bridge.set(f"{self._dsp_prefix}.{spec.enable_key_rel}", False)
+            new_chain = [fid for fid in self._get_chain() if fid != cdata]
+            self._bridge.set(f"{self._dsp_prefix}.chain", new_chain)
 
-        # 2. Remove filter ID from chain in config
-        new_chain = [fid for fid in current_chain if fid != filter_id]
-        self._bridge.set(f"{self._dsp_prefix}.chain", new_chain)
         self._sync_chain_layout()
-
-        # 3. Focus target and announce
-        if target_focus_widget is not None:
-            target_focus_widget.setFocus(Qt.FocusReason.ShortcutFocusReason)
-            announce(f"Removed {title}", target_focus_widget)
-        else:
-            announce(f"Removed {title}")
+        self._add_btn.setFocus(Qt.FocusReason.ShortcutFocusReason)
+        announce(f"Removed {title}")
 
     # -- Device and VST3 Integrations --------------------------------------
 
-    def set_vst3_manager(self, vst3_manager, on_open_vst3=None) -> None:
-        """Inject or update VST3Manager reference on the embedded VST3HostCard."""
+    def set_vst3_manager(self, vst3_manager: VST3Manager | None, on_open_vst3: Callable[[], None] | None = None) -> None:
+        """Inject or update VST3Manager reference on DSPCore."""
+        if self._vst3_manager and self._vst3_manager is not vst3_manager:
+            self._vst3_manager.unsubscribe_changes(self._on_vst3_manager_changed)
         self._vst3_manager = vst3_manager
         self._get_vst3_manager = None
         if on_open_vst3 is not None:
             self._on_open_vst3 = on_open_vst3
-        card = self._cards_by_id.get("vst3")
-        if isinstance(card, VST3HostCard):
-            card.set_vst3_manager(vst3_manager, on_open_vst3)
+        if vst3_manager is not None:
+            vst3_manager.subscribe_changes(self._on_vst3_manager_changed)
+        self._sync_chain_layout()
 
     @property
     def cards(self) -> list[BaseFilterCard]:
@@ -506,6 +674,9 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
             self._device_settings.update_theme(theme_mode)
         self._sort_btn.setIcon(
             get_icon("fa5s.sort-amount-down", color=get_theme_color("text_secondary", theme_mode=theme_mode), theme_mode=theme_mode)
+        )
+        self._add_btn.setIcon(
+            get_icon("fa5s.plus", color="#ffffff", theme_mode=theme_mode)
         )
         self._empty_icon.setPixmap(
             get_icon("fa5s.stream", color=get_theme_color("text_muted", theme_mode=theme_mode), theme_mode=theme_mode).pixmap(32, 32)
