@@ -6,6 +6,7 @@ import json
 import os
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import Any, Callable
 
@@ -87,6 +88,9 @@ class ConfigManager:
         self._persist_cv = threading.Condition(self._persist_lock)
         self._pending_command: _PersistCommand | None = None
         self._closing = False
+        self._first_write_time: float | None = None
+        self._last_write_time: float | None = None
+        self._persist_write_count: int = 0
         self._worker = threading.Thread(target=self._persist_loop, name="config-persist", daemon=True)
         self._worker.start()
 
@@ -252,6 +256,7 @@ class ConfigManager:
             adapt_down = audio["adapt_down_after_s"]
             if not isinstance(adapt_down, int) or isinstance(adapt_down, bool) or not (5 <= adapt_down <= 600):
                 raise ValueError("audio.adapt_down_after_s must be an integer between 5 and 600.")
+
         if "performance" in settings:
             perf = settings["performance"]
             if "timer_resolution_ms" in perf:
@@ -280,6 +285,15 @@ class ConfigManager:
                 gil_interval = perf["gil_switch_interval_ms"]
                 if not isinstance(gil_interval, (int, float)) or isinstance(gil_interval, bool) or not (0.1 <= float(gil_interval) <= 10.0):
                     raise ValueError("performance.gil_switch_interval_ms must be a float between 0.1 and 10.0.")
+            if "persist_debounce_ms" in perf:
+                debounce = perf["persist_debounce_ms"]
+                if not isinstance(debounce, int) or isinstance(debounce, bool) or not (0 <= debounce <= 5000):
+                    raise ValueError("performance.persist_debounce_ms must be an integer between 0 and 5000.")
+            if "persist_max_delay_ms" in perf:
+                max_delay = perf["persist_max_delay_ms"]
+                debounce = perf.get("persist_debounce_ms", 400)
+                if not isinstance(max_delay, int) or isinstance(max_delay, bool) or not (debounce <= max_delay <= 30000):
+                    raise ValueError("performance.persist_max_delay_ms must be an integer between persist_debounce_ms and 30000.")
 
     def get(self, *path: str, default: Any = None) -> Any:
         with self._lock:
@@ -339,14 +353,19 @@ class ConfigManager:
                     target[key] = {}
                 target = target[key]
             target[keys[-1]] = value
-            snapshot = copy.deepcopy(self._settings)
 
         for listener in tuple(self._listeners):
             try:
                 listener(path, value)
             except Exception as exc:
                 self._logger.exception(f"Config listener failed for {path}: {exc}")
-        self._enqueue_persist(("write", snapshot))
+        self._enqueue_persist(("write", None))
+
+    @property
+    def persist_write_count(self) -> int:
+        """Return the total number of successful config file writes committed to disk."""
+        with self._persist_lock:
+            return self._persist_write_count
 
     # ── Dynamic Preset Profiles ───────────────────────────────────────
 
@@ -388,7 +407,6 @@ class ConfigManager:
 
             target_dsp = copy.deepcopy(buses[target]["dsp"])
             target_engine = copy.deepcopy(buses[target].get("engine", {}))
-            snapshot = copy.deepcopy(self._settings)
 
         if notify:
             for listener in tuple(self._listeners):
@@ -398,7 +416,7 @@ class ConfigManager:
                     listener(f"buses.{target}.active_preset", name)
                 except Exception as exc:
                     self._logger.exception(f"Config listener failed on preset change: {exc}")
-        self._enqueue_persist(("write", snapshot))
+        self._enqueue_persist(("write", None))
 
     def apply_preset(self, name: str, bus_id: str | None = None) -> None:
         """Load and apply a preset configuration, broadcasting changes to all listeners."""
@@ -429,7 +447,6 @@ class ConfigManager:
         saved_name = self._preset_mgr.save_preset(target_name, payload, description=description)
         with self._lock:
             self._settings["buses"][target_bus]["active_preset"] = saved_name
-            snapshot = copy.deepcopy(self._settings)
 
         for listener in tuple(self._listeners):
             try:
@@ -437,7 +454,7 @@ class ConfigManager:
                 listener("preset.saved", saved_name)
             except Exception as exc:
                 self._logger.exception(f"Config listener failed on preset.saved: {exc}")
-        self._enqueue_persist(("write", snapshot))
+        self._enqueue_persist(("write", None))
         return saved_name
 
     def create_preset(self, name: str, description: str = "", bus_id: str | None = None) -> str:
@@ -464,7 +481,6 @@ class ConfigManager:
         created_name = self._preset_mgr.create_preset(name, payload, description=description)
         with self._lock:
             self._settings["buses"][target_bus]["active_preset"] = created_name
-            snapshot = copy.deepcopy(self._settings)
 
         for listener in tuple(self._listeners):
             try:
@@ -472,7 +488,7 @@ class ConfigManager:
                 listener("preset.created", created_name)
             except Exception as exc:
                 self._logger.exception(f"Config listener failed on preset.created: {exc}")
-        self._enqueue_persist(("write", snapshot))
+        self._enqueue_persist(("write", None))
         return created_name
 
     def delete_preset(self, name: str) -> str:
@@ -505,8 +521,6 @@ class ConfigManager:
                 if b_cfg.get("active_preset") == old_name:
                     b_cfg["active_preset"] = renamed
                     affected_buses.append(bid)
-            snapshot = copy.deepcopy(self._settings)
-
         for listener in tuple(self._listeners):
             try:
                 for bid in affected_buses:
@@ -515,7 +529,7 @@ class ConfigManager:
             except Exception as exc:
                 self._logger.exception(f"Config listener failed on preset.renamed: {exc}")
         if affected_buses:
-            self._enqueue_persist(("write", snapshot))
+            self._enqueue_persist(("write", None))
         return renamed
 
     # ── Multi-Bus Management ──────────────────────────────────────────
@@ -532,14 +546,13 @@ class ConfigManager:
             if bus_id not in buses:
                 raise KeyError(f"Bus '{bus_id}' does not exist.")
             self._settings["active_bus"] = bus_id
-            snapshot = copy.deepcopy(self._settings)
 
         for listener in tuple(self._listeners):
             try:
                 listener("active_bus", bus_id)
             except Exception as exc:
                 self._logger.exception(f"Config listener failed on active_bus change: {exc}")
-        self._enqueue_persist(("write", snapshot))
+        self._enqueue_persist(("write", None))
 
     def get_buses(self) -> dict[str, dict[str, Any]]:
         """Return a copy of the multi-bus configuration dictionary."""
@@ -588,14 +601,13 @@ class ConfigManager:
             bus_cfg["device"] = {"saved_input_name": None, "saved_output_name": None}
 
             self._settings.setdefault("buses", {})[new_id] = bus_cfg
-            snapshot = copy.deepcopy(self._settings)
 
         for listener in tuple(self._listeners):
             try:
                 listener("bus.added", new_id)
             except Exception as exc:
                 self._logger.exception(f"Config listener failed on add_bus: {exc}")
-        self._enqueue_persist(("write", snapshot))
+        self._enqueue_persist(("write", None))
         return new_id
 
     def delete_bus(self, bus_id: str) -> str:
@@ -629,8 +641,6 @@ class ConfigManager:
                 self._settings.setdefault("sidetone", {})["source_bus"] = fallback_active
                 st_source_changed = True
 
-            snapshot = copy.deepcopy(self._settings)
-
         for listener in tuple(self._listeners):
             try:
                 listener("bus.deleted", bus_id)
@@ -642,7 +652,7 @@ class ConfigManager:
                     listener("sidetone.source_bus", fallback_active)
             except Exception as exc:
                 self._logger.exception(f"Config listener failed on delete_bus: {exc}")
-        self._enqueue_persist(("write", snapshot))
+        self._enqueue_persist(("write", None))
         return fallback_active
 
     def rename_bus(self, bus_id: str, new_name: str) -> None:
@@ -654,14 +664,13 @@ class ConfigManager:
             if "buses" not in self._settings or bus_id not in self._settings["buses"]:
                 raise KeyError(f"Bus '{bus_id}' not found.")
             self._settings["buses"][bus_id]["name"] = clean_name
-            snapshot = copy.deepcopy(self._settings)
 
         for listener in tuple(self._listeners):
             try:
                 listener(f"buses.{bus_id}.name", clean_name)
             except Exception as exc:
                 self._logger.exception(f"Config listener failed on rename_bus: {exc}")
-        self._enqueue_persist(("write", snapshot))
+        self._enqueue_persist(("write", None))
 
     # ── Reset and Persistence ─────────────────────────────────────────
 
@@ -680,21 +689,54 @@ class ConfigManager:
         self._enqueue_persist(("reset", None))
 
     def _enqueue_persist(self, command: _PersistCommand) -> None:
+        action, _ = command
         with self._persist_cv:
-            self._pending_command = command
+            if action == "reset":
+                self._pending_command = command
+                self._first_write_time = None
+                self._last_write_time = None
+            else:
+                now = time.monotonic()
+                if self._first_write_time is None:
+                    self._first_write_time = now
+                self._last_write_time = now
+                self._pending_command = command
             self._persist_cv.notify()
 
     def _persist_loop(self) -> None:
         while True:
             with self._persist_cv:
-                while self._pending_command is None and not self._closing:
-                    self._persist_cv.wait()
+                while True:
+                    if self._closing:
+                        break
+                    if self._pending_command is None:
+                        self._persist_cv.wait()
+                        continue
 
-                if self._pending_command is None and self._closing:
+                    action, _ = self._pending_command
+                    if action == "reset":
+                        break
+
+                    debounce_s = float(self.get("performance", "persist_debounce_ms")) / 1000.0
+                    max_delay_s = float(self.get("performance", "persist_max_delay_ms")) / 1000.0
+                    now = time.monotonic()
+                    deadline = min(
+                        (self._last_write_time or now) + debounce_s,
+                        (self._first_write_time or now) + max_delay_s,
+                    )
+                    wait_time = deadline - now
+                    if wait_time <= 0:
+                        break
+
+                    self._persist_cv.wait(timeout=wait_time)
+
+                if self._closing and self._pending_command is None:
                     return
 
                 command = self._pending_command
                 self._pending_command = None
+                self._first_write_time = None
+                self._last_write_time = None
 
             if command is None:
                 continue
@@ -704,16 +746,32 @@ class ConfigManager:
                 if action == "reset":
                     self.path.unlink(missing_ok=True)
                     self.path.with_suffix(".tmp").unlink(missing_ok=True)
-                elif snapshot is not None:
+                else:
+                    if snapshot is None:
+                        with self._lock:
+                            snapshot = copy.deepcopy(self._settings)
+
                     self.path.parent.mkdir(parents=True, exist_ok=True)
-                    # Persist only user delta overrides compared to baseline defaults
                     delta = _diff(self._defaults, snapshot)
                     delta["buses"] = copy.deepcopy(snapshot["buses"])
                     temporary = self.path.with_suffix(".tmp")
                     with temporary.open("w", encoding="utf-8") as destination:
                         json.dump(delta, destination, indent=2, sort_keys=True)
                         destination.write("\n")
-                    temporary.replace(self.path)
+
+                    # Windows hardening: retry on PermissionError (antivirus/indexer)
+                    for attempt in range(4):
+                        try:
+                            temporary.replace(self.path)
+                            break
+                        except PermissionError:
+                            if attempt < 3:
+                                time.sleep(0.02)
+                            else:
+                                raise
+
+                    with self._persist_lock:
+                        self._persist_write_count += 1
             except Exception as exc:
                 self._logger.exception(f"Failed to persist configuration action {action}: {exc}")
 

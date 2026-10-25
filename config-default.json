@@ -25,7 +25,9 @@
     "mmcss_enabled": true,
     "mmcss_task": "Pro Audio",
     "mmcss_priority": "high",
-    "gil_switch_interval_ms": 1.0
+    "gil_switch_interval_ms": 1.0,
+    "persist_debounce_ms": 400,
+    "persist_max_delay_ms": 2000
   },
   "background_audio": {
     "volume": 1.0,
