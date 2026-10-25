@@ -12,6 +12,7 @@ from core.buffer import BoundedFrameQueue
 from core.background_audio import BackgroundAudioController
 from core.device_mgr import AudioDeviceManager
 from core.sidetone import SidetoneMonitor
+from dsp.base_filter import PrepareExecutor
 from dsp.filters import DeepFilterNet, RNNoiseFilter
 from dsp.pipeline import DSPPipeline
 from utils.logger import get_logger
@@ -231,6 +232,10 @@ class AudioEngine:
         self._raw_input_gain_ramp = np.empty((self._frame_samples,), dtype=np.float32)
         self._input_gain_ramp = np.empty((self._frame_samples,), dtype=np.float32)
         self._output_gain_ramp = np.empty((self._frame_samples,), dtype=np.float32)
+
+        workers = config.get("performance", "prepare_workers") if config else None
+        if workers is not None:
+            PrepareExecutor.configure(workers)
 
         self._pipelines = self._build_pipelines()
         self._chain_lock = threading.Lock()
@@ -509,6 +514,9 @@ class AudioEngine:
             self._out_quiet_threshold = max(
                 1, int(round(self._adapt_down_after_s * (self.output_rate / self.output_block)))
             )
+        elif path == "performance.prepare_workers":
+            if value is not None:
+                PrepareExecutor.configure(int(value))
         elif path == "engine.mic_muted":
             self.mic_muted = bool(value)
         elif path == "device.loopback_device_index":

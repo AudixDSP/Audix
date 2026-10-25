@@ -247,20 +247,27 @@ class DeepFilterNet(BaseFilter):
         """Executed on PrepareExecutor worker thread."""
         self._load_library()
         target_model = self._model_name
-        rt = self._create_runtime_instance(target_model)
-        # Attempt to build spare runtime for RT reset swap
-        try:
-            spare = self._create_runtime_instance(target_model)
-            self._spare_rt = spare
-            self._spare_gen += 1
-            self._spare_consumed_gen = 0
-        except Exception:
-            pass
-        return rt
+        return self._create_runtime_instance(target_model)
+
+    def _after_ready(self, gen: int) -> None:
+        PrepareExecutor.shared().submit_spare_replenish(self)
+
+    def warm_up(self) -> None:
+        super().warm_up()
+        if self.state != FilterState.RELEASED and self._spare_rt is None:
+            try:
+                spare = self._create_runtime_instance(self._model_name)
+                self._spare_rt = spare
+                self._spare_gen += 1
+                self._spare_consumed_gen = 0
+            except Exception:
+                pass
 
     def _replenish_spare(self) -> None:
         """Executed on PrepareExecutor worker thread to build next spare."""
-        if self._spare_rt is None and self._lib is not None:
+        if self.state == FilterState.RELEASED or self._spare_rt is not None:
+            return
+        if self._lib is not None:
             try:
                 spare = self._create_runtime_instance(self._model_name)
                 self._spare_rt = spare

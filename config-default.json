@@ -19,6 +19,7 @@
     "adapt_down_after_s": 30
   },
   "performance": {
+    "prepare_workers": 2,
     "timer_resolution_ms": 1,
     "disable_power_throttling": true,
     "process_priority": "above_normal",

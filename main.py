@@ -18,6 +18,10 @@ def main() -> None:
 
     from core import rt_sched
     rt_sched.apply_process_settings(config.get("performance"))
+    from dsp.base_filter import PrepareExecutor
+    workers = config.get("performance", "prepare_workers")
+    if workers is not None:
+        PrepareExecutor.configure(int(workers))
 
     device_manager = AudioDeviceManager(config)
 

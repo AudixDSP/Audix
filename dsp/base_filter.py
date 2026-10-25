@@ -23,24 +23,35 @@ class FilterState(Enum):
     RELEASED = "RELEASED"
 
 
+_STOP_SENTINEL = object()
+
+
 class PrepareExecutor:
-    """Shared single-worker executor for background preparation, compiling, and asset loading.
+    """Shared worker pool executor for background preparation, compiling, and asset loading.
     
     Adheres strictly to the single-writer invariant and real-time audio constraints:
-    - Background prepare jobs run on a dedicated worker thread, never on Tier-2 audio thread.
-    - Coalesces rapid prepare requests using generation tokens.
+    - Background prepare jobs run on dedicated worker threads, never on Tier-2 audio thread.
+    - Coalesces rapid prepare requests using generation tokens and per-filter exclusivity.
     - Captures, logs, and transitions errors to FilterState.FAILED with last_error.
     - Periodically drains and frees retired runtime assets from the graveyard queue off Tier-2.
     """
 
     _instance: Optional["PrepareExecutor"] = None
     _lock = threading.Lock()
+    _configured_workers: int = 1
+
+    @classmethod
+    def configure(cls, workers: int) -> None:
+        with cls._lock:
+            cls._configured_workers = max(1, int(workers))
+            if cls._instance is not None:
+                cls._instance._set_worker_count(cls._configured_workers)
 
     @classmethod
     def shared(cls) -> "PrepareExecutor":
         with cls._lock:
             if cls._instance is None:
-                cls._instance = PrepareExecutor()
+                cls._instance = PrepareExecutor(workers=cls._configured_workers)
             return cls._instance
 
     @classmethod
@@ -50,14 +61,46 @@ class PrepareExecutor:
             with inst._reg_lock:
                 inst._registered_filters.discard(flt)
 
-    def __init__(self) -> None:
-        self._queue: queue.Queue[tuple[BaseFilter, int]] = queue.Queue()
+    def __init__(self, workers: int = 1) -> None:
+        self._queue: queue.Queue[tuple[Optional[BaseFilter], Any]] = queue.Queue()
         self._registered_filters: set[BaseFilter] = set()
         self._reg_lock = threading.Lock()
+        self._drain_lock = threading.Lock()
         self._logger = get_logger("dsp.PrepareExecutor")
         self._running = True
-        self._worker = threading.Thread(target=self._run_loop, name="PrepareExecutor-worker", daemon=True)
-        self._worker.start()
+        self._workers_lock = threading.Lock()
+        self._workers: list[threading.Thread] = []
+        self._target_workers = max(1, int(workers))
+        self._set_worker_count(self._target_workers)
+
+    def _set_worker_count(self, count: int) -> None:
+        with self._workers_lock:
+            count = max(1, int(count))
+            if len(self._workers) == count:
+                return
+            if count > len(self._workers):
+                for i in range(len(self._workers), count):
+                    worker = threading.Thread(
+                        target=self._run_loop,
+                        name=f"PrepareExecutor-worker-{i}",
+                        daemon=True,
+                    )
+                    self._workers.append(worker)
+                    worker.start()
+            else:
+                self._running = False
+                for _ in self._workers:
+                    self._queue.put((None, _STOP_SENTINEL))
+                self._workers.clear()
+                self._running = True
+                for i in range(count):
+                    worker = threading.Thread(
+                        target=self._run_loop,
+                        name=f"PrepareExecutor-worker-{i}",
+                        daemon=True,
+                    )
+                    self._workers.append(worker)
+                    worker.start()
 
     def submit(self, flt: BaseFilter, gen: int) -> None:
         """Submit a background prepare task for a specific filter generation."""
@@ -74,29 +117,42 @@ class PrepareExecutor:
         self._queue.put((flt, "spare"))
 
     def _drain_all_graveyards(self) -> None:
-        with self._reg_lock:
-            filters = list(self._registered_filters)
-        for flt in filters:
-            try:
-                flt._drain_graveyard()
-            except Exception:
-                pass
+        if not self._drain_lock.acquire(blocking=False):
+            return
+        try:
+            with self._reg_lock:
+                filters = list(self._registered_filters)
+            for flt in filters:
+                try:
+                    flt._drain_graveyard()
+                except Exception:
+                    pass
+        finally:
+            self._drain_lock.release()
 
     def _run_loop(self) -> None:
         while self._running:
             try:
-                flt, gen = self._queue.get(timeout=0.05)
+                item = self._queue.get(timeout=0.05)
             except queue.Empty:
                 self._drain_all_graveyards()
                 continue
 
+            flt, gen = item
+            if gen is _STOP_SENTINEL:
+                self._queue.task_done()
+                break
+
             try:
                 if gen == "spare":
-                    if flt.state != FilterState.RELEASED:
+                    if flt is not None and flt.state != FilterState.RELEASED:
                         try:
                             flt._replenish_spare()
                         except Exception as e:
                             self._logger.warning("Replenish spare failed for %s: %s", flt.__class__.__name__, e)
+                    continue
+
+                if flt is None:
                     continue
 
                 # Discard stale generations or released filters immediately
@@ -159,6 +215,13 @@ class BaseFilter(ABC):
 
         # Graveyard queue for non-realtime destruction off audio thread
         self._graveyard: queue.SimpleQueue[Any] = queue.SimpleQueue()
+        self._graveyard_lock = threading.Lock()
+
+        # In-flight prepare concurrency protection
+        self._prepare_in_flight: bool = False
+        self._prepare_dirty: bool = False
+        self._prepare_thread_id: Optional[int] = None
+        self.last_prepare_ms: float = 0.0
 
     @property
     def state(self) -> FilterState:
@@ -225,6 +288,9 @@ class BaseFilter(ABC):
             self._cfg_gen += 1
             gen = self._cfg_gen
             self._lifecycle_state = FilterState.PREPARING
+            if self._prepare_in_flight:
+                self._prepare_dirty = True
+                return
         PrepareExecutor.shared().submit(self, gen)
 
     def trigger_prepare(self) -> None:
@@ -263,7 +329,9 @@ class BaseFilter(ABC):
             self._lifecycle_state = FilterState.PREPARING
 
         try:
+            t0 = time.perf_counter()
             rt = self._build_runtime(gen)
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
             with self._state_lock:
                 if gen == self._cfg_gen and self._lifecycle_state != FilterState.RELEASED:
                     self._pending_rt = rt
@@ -272,6 +340,10 @@ class BaseFilter(ABC):
                     self._last_error = None
                     self._was_active = True
                     self._has_processed = True
+                    self.last_prepare_ms = elapsed_ms
+                    self._prepare_in_flight = False
+                    self._prepare_dirty = False
+                    self._prepare_thread_id = None
                 else:
                     if rt is not None:
                         self._graveyard.put(rt)
@@ -279,6 +351,9 @@ class BaseFilter(ABC):
             with self._state_lock:
                 self._lifecycle_state = FilterState.FAILED
                 self._last_error = str(exc)
+                self._prepare_in_flight = False
+                self._prepare_dirty = False
+                self._prepare_thread_id = None
             raise
 
     def release(self) -> None:
@@ -287,60 +362,122 @@ class BaseFilter(ABC):
             self._lifecycle_state = FilterState.RELEASED
             self._was_active = False
             self._has_processed = False
+            self._prepare_in_flight = False
+            self._prepare_dirty = False
+            self._prepare_thread_id = None
+        old_rt = None
         if self._rt is not None:
             old_rt, self._rt = self._rt, None
             self._free_runtime(old_rt)
         if self._pending_rt is not None:
             pending, self._pending_rt = self._pending_rt, None
-            self._free_runtime(pending)
+            if pending is not old_rt:
+                self._free_runtime(pending)
         self._drain_graveyard()
         PrepareExecutor.unregister(self)
 
     def _drain_graveyard(self) -> None:
         """Drain and release retired runtimes off the audio thread."""
-        while not self._graveyard.empty():
-            try:
-                dead_rt = self._graveyard.get_nowait()
-                if dead_rt is not None:
-                    self._free_runtime(dead_rt)
-            except queue.Empty:
-                break
+        with self._graveyard_lock:
+            while not self._graveyard.empty():
+                try:
+                    dead_rt = self._graveyard.get_nowait()
+                    if dead_rt is not None:
+                        self._free_runtime(dead_rt)
+                except queue.Empty:
+                    break
+
+    def _after_ready(self, gen: int) -> None:
+        """Hook called on PrepareExecutor after runtime is published and state is READY."""
+        pass
 
     def _run_prepare(self, gen: int) -> None:
         """Executed exclusively on PrepareExecutor background worker thread."""
+        curr_thread = threading.get_ident()
         with self._state_lock:
-            if self._lifecycle_state == FilterState.RELEASED or gen != self._cfg_gen:
+            if self._lifecycle_state == FilterState.RELEASED:
                 return
-            self._lifecycle_state = FilterState.PREPARING
+            if self._prepare_in_flight and self._prepare_thread_id != curr_thread:
+                self._prepare_dirty = True
+                return
+            self._prepare_in_flight = True
+            self._prepare_thread_id = curr_thread
 
-        try:
-            rt = self._build_runtime(gen)
-        except Exception as exc:
+        while True:
             with self._state_lock:
-                if gen == self._cfg_gen and self._lifecycle_state != FilterState.RELEASED:
-                    self._lifecycle_state = FilterState.FAILED
-                    self._last_error = str(exc)
-                    self._logger.exception(
-                        "Prepare failed for %s (gen %d): %s",
-                        self.__class__.__name__, gen, exc
-                    )
-            return
+                if self._lifecycle_state == FilterState.RELEASED:
+                    self._prepare_in_flight = False
+                    self._prepare_dirty = False
+                    self._prepare_thread_id = None
+                    return
+                target_gen = self._cfg_gen
+                self._prepare_dirty = False
+                self._lifecycle_state = FilterState.PREPARING
 
-        with self._state_lock:
-            if gen != self._cfg_gen or self._lifecycle_state == FilterState.RELEASED:
-                if rt is not None:
-                    self._graveyard.put(rt)
+            try:
+                t0 = time.perf_counter()
+                rt = self._build_runtime(target_gen)
+                elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            except Exception as exc:
+                with self._state_lock:
+                    if self._prepare_dirty and self._lifecycle_state != FilterState.RELEASED:
+                        continue
+                    self._prepare_in_flight = False
+                    self._prepare_dirty = False
+                    self._prepare_thread_id = None
+                    if target_gen == self._cfg_gen and self._lifecycle_state != FilterState.RELEASED:
+                        self._lifecycle_state = FilterState.FAILED
+                        self._last_error = str(exc)
+                        self._logger.exception(
+                            "Prepare failed for %s (gen %d): %s",
+                            self.__class__.__name__, target_gen, exc
+                        )
+                return
+
+            with self._state_lock:
                 is_released = (self._lifecycle_state == FilterState.RELEASED)
-            else:
-                is_released = False
-                self._pending_rt = rt
-                self._lifecycle_state = FilterState.READY
-                self._last_error = None
+                if target_gen != self._cfg_gen or is_released:
+                    if rt is not None:
+                        self._graveyard.put(rt)
+                    if is_released:
+                        self._prepare_in_flight = False
+                        self._prepare_dirty = False
+                        self._prepare_thread_id = None
+                        should_continue = False
+                    elif self._prepare_dirty:
+                        should_continue = True
+                    else:
+                        self._prepare_in_flight = False
+                        self._prepare_thread_id = None
+                        should_continue = False
+                else:
+                    self._prepare_in_flight = False
+                    self._prepare_dirty = False
+                    self._prepare_thread_id = None
+                    self._pending_rt = rt
+                    self._lifecycle_state = FilterState.READY
+                    self._last_error = None
+                    self.last_prepare_ms = elapsed_ms
+                    self._logger.info(
+                        "%s prepared in %.1f ms (gen %d)",
+                        self.__class__.__name__, elapsed_ms, target_gen
+                    )
+                    should_continue = False
 
-        if is_released:
-            self._drain_graveyard()
-            return
-        elif gen != self._cfg_gen:
+            if is_released:
+                self._drain_graveyard()
+                return
+            elif should_continue:
+                self._drain_graveyard()
+                continue
+            elif target_gen != self._cfg_gen:
+                self._drain_graveyard()
+                return
+
+            try:
+                self._after_ready(target_gen)
+            except Exception as exc:
+                self._logger.warning("Error in _after_ready for %s: %s", self.__class__.__name__, exc)
             return
 
     # --- Declarative Template Configuration ---

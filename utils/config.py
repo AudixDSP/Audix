@@ -259,6 +259,10 @@ class ConfigManager:
 
         if "performance" in settings:
             perf = settings["performance"]
+            if "prepare_workers" in perf:
+                workers = perf["prepare_workers"]
+                if not isinstance(workers, int) or isinstance(workers, bool) or not (1 <= workers <= 4):
+                    raise ValueError("performance.prepare_workers must be an integer between 1 and 4.")
             if "timer_resolution_ms" in perf:
                 timer_res = perf["timer_resolution_ms"]
                 if not isinstance(timer_res, int) or isinstance(timer_res, bool) or not (0 <= timer_res <= 15):

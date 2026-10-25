@@ -142,19 +142,27 @@ class RNNoiseFilter(BaseFilter):
 
     def _build_runtime(self, gen: int) -> RNNoiseRuntime:
         self._load_library()
-        rt = self._create_runtime_instance()
-        # Build spare runtime for reset swaps if needed
-        try:
-            spare = self._create_runtime_instance()
-            self._spare_rt = spare
-            self._spare_gen += 1
-            self._spare_consumed_gen = 0
-        except Exception:
-            pass
-        return rt
+        return self._create_runtime_instance()
+
+    def _after_ready(self, gen: int) -> None:
+        PrepareExecutor.shared().submit_spare_replenish(self)
+
+    def warm_up(self) -> None:
+        super().warm_up()
+        if self.state != FilterState.RELEASED and self._spare_rt is None:
+            if self._fn_create:
+                try:
+                    spare = self._create_runtime_instance()
+                    self._spare_rt = spare
+                    self._spare_gen += 1
+                    self._spare_consumed_gen = 0
+                except Exception:
+                    pass
 
     def _replenish_spare(self) -> None:
-        if self._spare_rt is None and self._fn_create:
+        if self.state == FilterState.RELEASED or self._spare_rt is not None:
+            return
+        if self._fn_create:
             try:
                 spare = self._create_runtime_instance()
                 self._spare_rt = spare
