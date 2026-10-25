@@ -10,7 +10,13 @@
     "stream_latency": "low",
     "worker_poll_timeout_ms": 100,
     "output_clip_min": -1.0,
-    "output_clip_max": 1.0
+    "output_clip_max": 1.0,
+    "adaptive_buffering": true,
+    "input_backlog_max_frames": 8,
+    "output_prefill_min_frames": 2,
+    "output_prefill_max_frames": 8,
+    "output_trim_headroom_frames": 4,
+    "adapt_down_after_s": 30
   },
   "performance": {
     "timer_resolution_ms": 1,

@@ -145,6 +145,8 @@ class TestInputGain(unittest.TestCase):
         np.testing.assert_allclose(buffer2, 3.0, rtol=1e-5)
 
     def test_output_callback_only_clips(self):
+        # Primed engine plays queued data through output_callback (jitter buffer)
+        self.engine._out_primed = True
         # Put non-zero data into output_queue
         out_frame = np.ones((480, 1), dtype=np.float32) * 1.5
         reserved = self.engine.output_queue.reserve_write()

@@ -228,7 +228,30 @@ class ConfigManager:
             raise ValueError("The canonical audio format must remain 48 kHz with 10 ms frames.")
         if audio["queue_capacity"] < 1:
             raise ValueError("audio.queue_capacity must be positive.")
-
+        if "adaptive_buffering" in audio:
+            if not isinstance(audio["adaptive_buffering"], bool):
+                raise ValueError("audio.adaptive_buffering must be a boolean.")
+        if "input_backlog_max_frames" in audio:
+            ib_max = audio["input_backlog_max_frames"]
+            if not isinstance(ib_max, int) or isinstance(ib_max, bool) or not (2 <= ib_max <= 32):
+                raise ValueError("audio.input_backlog_max_frames must be an integer between 2 and 32.")
+        if "output_prefill_min_frames" in audio:
+            out_min = audio["output_prefill_min_frames"]
+            if not isinstance(out_min, int) or isinstance(out_min, bool) or out_min < 1:
+                raise ValueError("audio.output_prefill_min_frames must be an integer >= 1.")
+        if "output_prefill_max_frames" in audio:
+            out_max = audio["output_prefill_max_frames"]
+            out_min = audio.get("output_prefill_min_frames", 1)
+            if not isinstance(out_max, int) or isinstance(out_max, bool) or not (out_min <= out_max <= 32):
+                raise ValueError("audio.output_prefill_max_frames must be an integer between output_prefill_min_frames and 32.")
+        if "output_trim_headroom_frames" in audio:
+            trim_hr = audio["output_trim_headroom_frames"]
+            if not isinstance(trim_hr, int) or isinstance(trim_hr, bool) or not (1 <= trim_hr <= 16):
+                raise ValueError("audio.output_trim_headroom_frames must be an integer between 1 and 16.")
+        if "adapt_down_after_s" in audio:
+            adapt_down = audio["adapt_down_after_s"]
+            if not isinstance(adapt_down, int) or isinstance(adapt_down, bool) or not (5 <= adapt_down <= 600):
+                raise ValueError("audio.adapt_down_after_s must be an integer between 5 and 600.")
         if "performance" in settings:
             perf = settings["performance"]
             if "timer_resolution_ms" in perf:

@@ -190,6 +190,26 @@ class AudioEngine:
         self._worker_poll_timeout = config.get("audio", "worker_poll_timeout_ms") / 1000
         self._clip_min = config.get("audio", "output_clip_min")
         self._clip_max = config.get("audio", "output_clip_max")
+        self._adaptive_buffering = bool(config.get("audio", "adaptive_buffering"))
+        self._input_backlog_max_frames = int(config.get("audio", "input_backlog_max_frames"))
+        self._output_prefill_min_frames = int(config.get("audio", "output_prefill_min_frames"))
+        self._output_prefill_max_frames = int(config.get("audio", "output_prefill_max_frames"))
+        self._output_trim_headroom_frames = int(config.get("audio", "output_trim_headroom_frames"))
+        self._adapt_down_after_s = int(config.get("audio", "adapt_down_after_s"))
+
+        # Output jitter buffer state (exclusively owned by output_callback thread)
+        self._out_primed = False
+        self._out_target = self._output_prefill_min_frames
+        self._out_quiet_callbacks = 0
+        self._out_quiet_threshold = max(
+            1, int(round(self._adapt_down_after_s * (self.output_rate / self.output_block)))
+        )
+        self._OUTPUT_BACKLOG_TARGET = self._output_prefill_min_frames
+        self._OUTPUT_BACKLOG_HIGH = self._output_prefill_min_frames + self._output_trim_headroom_frames
+
+        self._input_overflow_drops = 0
+        self._output_trim_drops = 0
+        self._output_underruns = 0
 
         self._bus_id = str(bus_id) if bus_id is not None else str(config.get_active_bus())
         self._sidetone_source_bus: str = str(config.get("sidetone", "source_bus", default="bus_1"))
@@ -465,7 +485,31 @@ class AudioEngine:
             # any other buses.* path: ignore
             return
 
-        if path == "engine.mic_muted":
+        if path == "audio.adaptive_buffering":
+            self._adaptive_buffering = bool(value)
+            if not self._adaptive_buffering:
+                self._out_target = self._output_prefill_min_frames
+        elif path == "audio.input_backlog_max_frames":
+            self._input_backlog_max_frames = int(value)
+        elif path == "audio.output_prefill_min_frames":
+            self._output_prefill_min_frames = int(value)
+            if self._out_target < self._output_prefill_min_frames:
+                self._out_target = self._output_prefill_min_frames
+            self._OUTPUT_BACKLOG_TARGET = self._output_prefill_min_frames
+            self._OUTPUT_BACKLOG_HIGH = self._out_target + self._output_trim_headroom_frames
+        elif path == "audio.output_prefill_max_frames":
+            self._output_prefill_max_frames = int(value)
+            if self._out_target > self._output_prefill_max_frames:
+                self._out_target = self._output_prefill_max_frames
+        elif path == "audio.output_trim_headroom_frames":
+            self._output_trim_headroom_frames = int(value)
+            self._OUTPUT_BACKLOG_HIGH = self._out_target + self._output_trim_headroom_frames
+        elif path == "audio.adapt_down_after_s":
+            self._adapt_down_after_s = int(value)
+            self._out_quiet_threshold = max(
+                1, int(round(self._adapt_down_after_s * (self.output_rate / self.output_block)))
+            )
+        elif path == "engine.mic_muted":
             self.mic_muted = bool(value)
         elif path == "device.loopback_device_index":
             self._loopback_device_index = value
@@ -492,39 +536,65 @@ class AudioEngine:
     def output_callback(self, outdata, frames, time, status) -> None:
         if status:
             self._xruns += 1
-        # Check if a reset was requested by the UI thread. If so, drain the output queue
-        # and reset pending state. This must happen here (not in the UI thread) because
-        # output_queue and _pending_* are owned by this callback and _processing_loop,
-        # not by the UI thread (ARCHITECTURE.md thread-ownership invariant).
         if self._reset_output_requested.is_set():
             # Drain all pending frames from the queue to maintain consistency.
             self.output_queue.clear()
-            # Reset pending-output state to empty.
             self._pending_output = None
             self._pending_length = 0
             self._pending_offset = 0
+            self._out_primed = False
+            self._out_quiet_callbacks = 0
+            # Preserves learned self._out_target per task specification
             self._reset_output_requested.clear()
-        if self.output_queue.size > self._OUTPUT_BACKLOG_HIGH:
-            while self.output_queue.size > self._OUTPUT_BACKLOG_TARGET:
+
+        high_watermark = self._out_target + self._output_trim_headroom_frames
+        if self.output_queue.size > high_watermark:
+            trim_target = self._out_target + 1
+            while self.output_queue.size > trim_target:
                 try:
                     self.output_queue.get_nowait()
                 except queue.Empty:
                     break
                 self._dropped_frames += 1
-        outdata.fill(0.0)
+                self._output_trim_drops += 1
+
+        if not self._out_primed:
+            if self.output_queue.size >= self._out_target:
+                self._out_primed = True
+            else:
+                outdata.fill(0.0)
+                return
+
         offset = 0
+        underrun_occurred = False
         while offset < frames:
             if self._pending_output is None or self._pending_offset >= self._pending_length:
                 if self.output_queue.empty():
+                    underrun_occurred = True
                     break
                 self._pending_output, self._pending_length = self.output_queue.reserve_read()
                 self.output_queue.commit_read()
                 self._pending_offset = 0
             available = self._pending_length - self._pending_offset
-            count = min(frames - offset, available)
+            needed = frames - offset
+            count = min(available, needed)
             outdata[offset:offset + count] = self._pending_output[self._pending_offset:self._pending_offset + count]
             self._pending_offset += count
             offset += count
+
+        if underrun_occurred:
+            self._output_underruns += 1
+            self._out_primed = False
+            self._out_quiet_callbacks = 0
+            if self._adaptive_buffering:
+                self._out_target = min(self._output_prefill_max_frames, self._out_target + 1)
+        else:
+            if self._adaptive_buffering:
+                self._out_quiet_callbacks += 1
+                if self._out_quiet_callbacks >= self._out_quiet_threshold:
+                    self._out_target = max(self._output_prefill_min_frames, self._out_target - 1)
+                    self._out_quiet_callbacks = 0
+
         np.clip(outdata, self._clip_min, self._clip_max, out=outdata)
 
     def _processing_loop(self) -> None:
@@ -573,15 +643,7 @@ class AudioEngine:
                         # Signal the output callback to perform its part of the reset.
                         self._reset_output_requested.set()
                 try:
-                    # Live-edge catch-up guarantee (§4.3 / §5):
-                    # If the input queue has accumulated backlog (e.g. from an OS spike, filter load, or GC pause),
-                    # drop stale frames so the pipeline remains strictly locked to real-time live input (< 30ms latency).
-                    while self.input_queue.size > 2:
-                        try:
-                            self.input_queue.get_nowait()
-                            self._dropped_frames += 1
-                        except queue.Empty:
-                            break
+                    self._process_input_backlog()
                     chunk, chunk_rows = self.input_queue.get(timeout=self._worker_poll_timeout)
                 except queue.Empty:
                     continue
@@ -599,6 +661,17 @@ class AudioEngine:
                     self._logger.exception(f"Audio processing error in engine loop: {e}")
                     self._fill_output_silence()
                     continue
+
+    def _process_input_backlog(self) -> None:
+        if self.input_queue.size > self._input_backlog_max_frames:
+            target_size = self._input_backlog_max_frames // 2
+            while self.input_queue.size > target_size:
+                try:
+                    self.input_queue.get_nowait()
+                    self._dropped_frames += 1
+                    self._input_overflow_drops += 1
+                except queue.Empty:
+                    break
 
     def _fill_output_silence(self) -> None:
         reserved = self.output_queue.reserve_write()
@@ -1107,6 +1180,9 @@ class AudioEngine:
         self._dropped_frames = 0
         self._max_process_ms = 0.0
         self._xruns = 0
+        self._output_underruns = 0
+        self._input_overflow_drops = 0
+        self._output_trim_drops = 0
 
 
 # Compatibility for integrations that imported the previous monolithic class.
