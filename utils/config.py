@@ -221,6 +221,10 @@ class ConfigManager:
                 if "mix" in ir_cfg and isinstance(ir_cfg["mix"], (int, float)):
                     if ir_cfg["mix"] > 1.0:
                         ir_cfg["mix"] = float(min(1.0, max(0.0, ir_cfg["mix"] / 100.0)))
+                if "slots" not in ir_cfg:
+                    ir_cfg["slots"] = []
+                if "gain_db" not in ir_cfg:
+                    ir_cfg["gain_db"] = 0.0
             except Exception:
                 pass
 

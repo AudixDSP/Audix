@@ -41,7 +41,7 @@ from ui.config_bridge import ConfigBridge
 from ui.theme import get_icon, get_theme_color
 from ui.widgets.base_filter_card import BaseFilterCard
 from ui.widgets.device_panel import DeviceSettingsPanel
-from ui.widgets.filter_cards import VST3HostCard, VST3PluginCard
+from ui.widgets.filter_cards import IRConvolutionCard, VST3HostCard, VST3PluginCard
 from ui.widgets.filter_cards.registry import get_card_class
 
 FILTER_DISPLAY_NAMES: dict[str, str] = {
@@ -244,11 +244,43 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
             return sanitize_chain(list(chain_val))
         return []
 
+    def _get_ir_slots(self) -> list[dict[str, Any]]:
+        """Fetch current IR slots from config, falling back to legacy single IR configuration if present."""
+        from pathlib import Path
+        slots_val = self._bridge.get(self._dsp_prefix, "ir_convolution", "slots")
+        if isinstance(slots_val, list) and slots_val:
+            return [dict(s) for s in slots_val if isinstance(s, dict)]
+        ir_file = str(self._bridge.get(self._dsp_prefix, "ir_convolution", "ir_file") or "")
+        if ir_file:
+            return [{
+                "id": "ir_default",
+                "name": Path(ir_file).stem,
+                "file": ir_file,
+                "enabled": bool(self._bridge.get(self._dsp_prefix, "ir_convolution", "enabled")),
+                "mix": float(self._bridge.get(self._dsp_prefix, "ir_convolution", "mix")),
+                "gain_db": float(self._bridge.get(self._dsp_prefix, "ir_convolution", "gain_db")),
+            }]
+        return []
+
+    def _save_ir_slots(self, slots: list[dict[str, Any]]) -> None:
+        """Persist IR slots list to config, keeping primary slot synced with legacy fields."""
+        self._bridge.set(f"{self._dsp_prefix}.ir_convolution.slots", slots)
+        if slots:
+            def_mix = self._bridge.get(self._dsp_prefix, "ir_convolution", "mix")
+            def_gain = self._bridge.get(self._dsp_prefix, "ir_convolution", "gain_db")
+            self._bridge.set(f"{self._dsp_prefix}.ir_convolution.ir_file", slots[0].get("file", ""))
+            self._bridge.set(f"{self._dsp_prefix}.ir_convolution.mix", slots[0].get("mix", def_mix))
+            self._bridge.set(f"{self._dsp_prefix}.ir_convolution.gain_db", slots[0].get("gain_db", def_gain))
+            self._bridge.set(f"{self._dsp_prefix}.ir_convolution.enabled", any(s.get("enabled", True) for s in slots))
+        else:
+            self._bridge.set(f"{self._dsp_prefix}.ir_convolution.ir_file", "")
+            self._bridge.set(f"{self._dsp_prefix}.ir_convolution.enabled", False)
+
     def _get_chain_items(self) -> list[tuple[str, str, Any]]:
         """Return list of (card_id, card_type, data) representing the full active chain.
 
-        Expands the single 'vst3' pipeline slot into individual cards for each loaded
-        VST3 plugin, while preserving the exact order relative to other DSP filters.
+        Expands 'vst3' into individual cards for each loaded plugin, and 'ir_convolution'
+        into individual cards for each active IR filter slot.
         """
         chain = self._get_chain()
         mgr = self._resolve_vst3_manager()
@@ -260,11 +292,23 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
             self._bridge.set(f"{self._dsp_prefix}.chain", chain)
             self._bridge.set(f"{self._dsp_prefix}.vst3.enabled", True)
 
+        ir_slots = self._get_ir_slots()
+        if ir_slots and "ir_convolution" not in chain:
+            chain = chain + ["ir_convolution"]
+            self._bridge.set(f"{self._dsp_prefix}.chain", chain)
+            self._bridge.set(f"{self._dsp_prefix}.ir_convolution.enabled", True)
+
         chain_items: list[tuple[str, str, Any]] = []
         for fid in chain:
             if fid == "vst3":
                 for it in vst_items:
                     chain_items.append((f"vst3_{it.item_id}", "vst3", it))
+            elif fid == "ir_convolution":
+                if ir_slots:
+                    for slot in ir_slots:
+                        chain_items.append((f"ir_{slot['id']}", "ir", slot))
+                else:
+                    chain_items.append(("std_ir_convolution", "filter", "ir_convolution"))
             else:
                 chain_items.append((f"std_{fid}", "filter", fid))
         return chain_items
@@ -348,6 +392,13 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
                         self._dsp_prefix,
                         parent=self._cards_container,
                     )
+                elif ctype == "ir":
+                    card = IRConvolutionCard(
+                        self._bridge,
+                        self._dsp_prefix,
+                        slot_data=cdata,
+                        parent=self._cards_container,
+                    )
                 else:
                     card = self._create_card(cdata)
                     if card is None:
@@ -394,7 +445,7 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
         )
 
     def _show_add_menu(self) -> None:
-        """Construct and display categorized QMenu for adding standard filters and VST3 plugins."""
+        """Construct and display categorized QMenu for adding standard filters, VST3 plugins, and IR filters."""
         menu = QMenu(self)
         current_chain = self._get_chain()
         grouped = get_specs_by_category()
@@ -402,8 +453,8 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
         for category, specs in grouped.items():
             sub_menu = menu.addMenu(category)
             for spec in specs:
-                if spec.filter_id == "vst3":
-                    continue  # VST3 plugins are loaded via dedicated items below
+                if spec.filter_id in ("vst3", "ir_convolution"):
+                    continue  # VST3 plugins and IR filters are loaded via dedicated items below
                 title = FILTER_DISPLAY_NAMES.get(spec.filter_id, spec.filter_id)
                 action = sub_menu.addAction(title)
                 if spec.filter_id in current_chain:
@@ -417,16 +468,76 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
                 sub_menu.addSeparator()
                 vst_act = sub_menu.addAction(get_icon("fa5s.plug"), "VST3 Plugin...")
                 vst_act.triggered.connect(self._browse_vst3_file)
+                ir_act = sub_menu.addAction(get_icon("fa5s.wave-square"), "IR Filter...")
+                ir_act.triggered.connect(self._browse_ir_file)
 
         menu.addSeparator()
         add_all_action = menu.addAction("Add All Standard Filters")
-        all_present = all(s.filter_id in current_chain for s in CANONICAL_FILTER_SPECS if s.filter_id != "vst3")
+        all_present = all(s.filter_id in current_chain for s in CANONICAL_FILTER_SPECS if s.filter_id not in ("vst3", "ir_convolution"))
         if all_present:
             add_all_action.setEnabled(False)
         else:
             add_all_action.triggered.connect(self._add_all_filters)
 
         menu.exec(self._add_btn.mapToGlobal(QPoint(0, self._add_btn.height())))
+
+    def _browse_ir_file(self) -> None:
+        """Open file dialog allowing user to select an Impulse Response audio file."""
+        dialog = QFileDialog(self.window(), "Select Impulse Response (IR) File")
+        dialog.setNameFilters([
+            "Audio Files (*.wav *.flac *.aiff *.aif *.mp3)",
+            "WAV Files (*.wav)",
+            "All Files (*.*)",
+        ])
+        dialog.setFileMode(QFileDialog.FileMode.ExistingFile)
+        if dialog.exec() == QFileDialog.DialogCode.Accepted:
+            files = dialog.selectedFiles()
+            if files and files[0]:
+                self._add_ir_filter_file(files[0])
+
+    def _add_ir_filter_file(self, file_path: str) -> None:
+        """Process chosen IR file: validate and append a new IR card to the active chain."""
+        from pathlib import Path
+        import uuid
+        from dsp.filters.ir_convolution import validate_ir_file
+
+        p = Path(file_path)
+        if not p.is_file():
+            return
+
+        valid, err = validate_ir_file(p)
+        if not valid:
+            QMessageBox.critical(self.window(), "Invalid IR File", f"Cannot load IR file:\n{err}")
+            return
+
+        slot_id = uuid.uuid4().hex[:8]
+        slot_name = p.stem
+        def_mix = float(self._bridge.get(self._dsp_prefix, "ir_convolution", "mix"))
+        def_gain = float(self._bridge.get(self._dsp_prefix, "ir_convolution", "gain_db"))
+        new_slot = {
+            "id": slot_id,
+            "name": slot_name,
+            "file": str(p.resolve()),
+            "enabled": True,
+            "mix": def_mix,
+            "gain_db": def_gain,
+        }
+
+        slots = list(self._get_ir_slots())
+        slots.append(new_slot)
+        self._save_ir_slots(slots)
+
+        chain = self._get_chain()
+        if "ir_convolution" not in chain:
+            new_chain = chain + ["ir_convolution"]
+            self._bridge.set(f"{self._dsp_prefix}.chain", new_chain)
+        self._bridge.set(f"{self._dsp_prefix}.ir_convolution.enabled", True)
+
+        self._sync_chain_layout()
+        card = self._cards_by_id.get(f"ir_{slot_id}")
+        if card is not None:
+            card._header.setFocus(Qt.FocusReason.ShortcutFocusReason)
+        announce(f"Added IR filter {slot_name}")
 
     def _browse_vst3_file(self) -> None:
         """Open dialog allowing user to select a .vst3 file or a folder to scan."""
@@ -536,7 +647,10 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
     def _add_all_filters(self) -> None:
         """Append all remaining registered standard filters to the chain."""
         current_chain = self._get_chain()
-        to_add = [s.filter_id for s in CANONICAL_FILTER_SPECS if s.filter_id != "vst3" and s.filter_id not in current_chain]
+        to_add = [
+            s.filter_id for s in CANONICAL_FILTER_SPECS
+            if s.filter_id not in ("vst3", "ir_convolution") and s.filter_id not in current_chain
+        ]
         if not to_add:
             return
 
@@ -577,11 +691,19 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
             to_vst = next((i for i, it in enumerate(items) if it.item_id == adj_data.item_id), None)
             if from_vst is not None and to_vst is not None:
                 mgr.reorder_plugin(from_vst, to_vst)
+        elif cur_type == "ir" and adj_type == "ir":
+            # Reorder within the IR filter slots
+            slots = self._get_ir_slots()
+            from_ir = next((i for i, s in enumerate(slots) if s.get("id") == cur_data.get("id")), None)
+            to_ir = next((i for i, s in enumerate(slots) if s.get("id") == adj_data.get("id")), None)
+            if from_ir is not None and to_ir is not None:
+                slots[from_ir], slots[to_ir] = slots[to_ir], slots[from_ir]
+                self._save_ir_slots(slots)
         else:
             # Reorder across the global dsp.chain
             raw_chain = list(self._get_chain())
-            cur_chain_id = "vst3" if cur_type == "vst3" else cur_data
-            adj_chain_id = "vst3" if adj_type == "vst3" else adj_data
+            cur_chain_id = "vst3" if cur_type == "vst3" else ("ir_convolution" if cur_type == "ir" else cur_data)
+            adj_chain_id = "vst3" if adj_type == "vst3" else ("ir_convolution" if adj_type == "ir" else adj_data)
             if cur_chain_id in raw_chain and adj_chain_id in raw_chain and cur_chain_id != adj_chain_id:
                 idx1 = raw_chain.index(cur_chain_id)
                 idx2 = raw_chain.index(adj_chain_id)
@@ -595,11 +717,21 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
             announce(f"Moved {card.short_title} to position {new_idx + 1}", card._header)
 
     def _remove_card(self, card_id: str) -> None:
-        """Remove a filter card (standard filter or VST3 plugin) from the chain."""
+        """Remove a filter card (standard filter, VST3 plugin, or IR filter) from the chain."""
         chain_items = self._get_chain_items()
-        target_item = next((item for item in chain_items if item[0] == card_id), None)
-        if target_item is None:
+        cids = [item[0] for item in chain_items]
+        if card_id not in cids:
             return
+        idx = cids.index(card_id)
+        target_item = chain_items[idx]
+
+        # Determine adjacent target for focus before removing
+        adj_cid: str | None = None
+        if len(chain_items) > 1:
+            if idx + 1 < len(chain_items):
+                adj_cid = chain_items[idx + 1][0]
+            else:
+                adj_cid = chain_items[idx - 1][0]
 
         _, ctype, cdata = target_item
         mgr = self._resolve_vst3_manager()
@@ -612,6 +744,13 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
                 new_chain = [fid for fid in self._get_chain() if fid != "vst3"]
                 self._bridge.set(f"{self._dsp_prefix}.chain", new_chain)
                 self._bridge.set(f"{self._dsp_prefix}.vst3.enabled", False)
+        elif ctype == "ir":
+            slots = [s for s in self._get_ir_slots() if s.get("id") != cdata.get("id")]
+            self._save_ir_slots(slots)
+            if not slots:
+                new_chain = [fid for fid in self._get_chain() if fid != "ir_convolution"]
+                self._bridge.set(f"{self._dsp_prefix}.chain", new_chain)
+                self._bridge.set(f"{self._dsp_prefix}.ir_convolution.enabled", False)
         elif ctype == "filter":
             spec = get_filter_spec(cdata)
             if spec:
@@ -620,8 +759,15 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
             self._bridge.set(f"{self._dsp_prefix}.chain", new_chain)
 
         self._sync_chain_layout()
-        self._add_btn.setFocus(Qt.FocusReason.ShortcutFocusReason)
-        announce(f"Removed {title}")
+
+        # Restore focus to adjacent card header in the chain, or Add Filter button if chain is empty
+        adj_card = self._cards_by_id.get(adj_cid) if adj_cid else None
+        if adj_card is not None and not adj_card.isHidden():
+            adj_card._header.setFocus(Qt.FocusReason.ShortcutFocusReason)
+            announce(f"Removed {title}", adj_card._header)
+        else:
+            self._add_btn.setFocus(Qt.FocusReason.ShortcutFocusReason)
+            announce(f"Removed {title}", self._add_btn)
 
     # -- Device and VST3 Integrations --------------------------------------
 

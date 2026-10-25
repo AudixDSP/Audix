@@ -1,7 +1,7 @@
 """Impulse Response (IR) Convolution DSP filter node with pre-allocated buffers and zero-allocation execution."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import os
 from pathlib import Path
 import threading
@@ -40,6 +40,8 @@ class IRParams:
     enabled: bool = False
     mix: float = 0.25
     ir_file: str = ""
+    gain_db: float = 0.0
+    linear_gain: float = 1.0
 
 
 @dataclass(frozen=True)
@@ -52,6 +54,20 @@ class _IRAsset:
     mtime: float | None = None
     error: str | None = None
     requested_file: str = ""
+
+
+@dataclass(frozen=True)
+class IRSlotRuntime:
+    """Immutable runtime representation of an individual IR convolution slot."""
+
+    slot_id: str
+    name: str
+    ir_file: str
+    enabled: bool = True
+    mix: float = 0.5
+    gain_db: float = 0.0
+    linear_gain: float = 1.0
+    asset: _IRAsset = field(default_factory=_IRAsset)
 
 
 def validate_ir_file(
@@ -245,9 +261,19 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
         mix_val = cfg.get("mix", 0.25)
         mix = float(np.clip(float(mix_val), 0.0, 1.0))
         ir_file = str(cfg.get("ir_file", "") or "")
+        gain_db = float(np.clip(float(cfg.get("gain_db", 0.0)), -12.0, 12.0))
+        linear_gain = float(10.0 ** (gain_db / 20.0))
 
-        self._params = IRParams(enabled=enabled, mix=mix, ir_file=ir_file)
+        self._params = IRParams(
+            enabled=enabled,
+            mix=mix,
+            ir_file=ir_file,
+            gain_db=gain_db,
+            linear_gain=linear_gain,
+        )
         self._asset = _IRAsset(requested_file=ir_file)
+        self._slots: tuple[IRSlotRuntime, ...] = ()
+        self._pending_slots: tuple[IRSlotRuntime, ...] = ()
         self._rt_error: str | None = None
         self._last_log_time: float = 0.0
 
@@ -258,7 +284,9 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
         self._blend_scratch = np.empty((frame_samples, channels), dtype=np.float32)
         self._conv_output = np.empty((frame_samples, channels), dtype=np.float32)
 
-        if ir_file:
+        if "slots" in cfg and isinstance(cfg["slots"], list):
+            self._apply_slots_config(cfg["slots"])
+        elif ir_file:
             self.request_prepare()
 
     @property
@@ -287,6 +315,16 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
     def mix(self) -> float:
         """Return the Dry/Wet mix blend factor in range [0.0, 1.0]."""
         return self._params.mix
+
+    @property
+    def gain_db(self) -> float:
+        """Return the output gain adjustment in dB in range [-12.0, 12.0]."""
+        return self._params.gain_db
+
+    @property
+    def slots(self) -> tuple[IRSlotRuntime, ...]:
+        """Return the immutable sequence of runtime IR slots."""
+        return self._pending_slots if self._pending_slots else self._slots
 
     @property
     def ir_file(self) -> str:
@@ -484,6 +522,66 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
 
         matrix, mono = self._matrix(frame)
 
+        # Check pending slots swap (make-before-break COW)
+        pending_slots = self._pending_slots
+        if pending_slots is not self._slots:
+            old_slots = self._slots
+            self._slots = pending_slots
+            if old_slots:
+                for s in old_slots:
+                    if s.asset.conv is not None and not any(ns.asset.conv is s.asset.conv for ns in pending_slots):
+                        self._graveyard.put_nowait(s.asset)
+
+        # Multi-slot processing path
+        if self._slots:
+            active_slots = [s for s in self._slots if s.enabled and s.asset.conv is not None]
+            if not active_slots:
+                np.copyto(self._output, matrix)
+                return self._result(mono, sanitize=False), 0.0
+
+            np.copyto(self._output, matrix)
+            for slot in active_slots:
+                np.copyto(self._dry_buffer, self._output)
+                if slot.mix <= 0.0:
+                    if slot.linear_gain != 1.0:
+                        np.multiply(self._output, slot.linear_gain, out=self._output)
+                    continue
+
+                np.copyto(self._plugin_input, self._output.T)
+                try:
+                    proc = slot.asset.conv.process(
+                        self._plugin_input,
+                        self.sample_rate,
+                        reset=False,
+                    )
+                except Exception as exc:
+                    self._report_rt_error(f"Convolution process error: {exc}")
+                    continue
+
+                if proc is None or proc.shape[1] != self.frame_samples:
+                    continue
+
+                if proc.shape == self._plugin_input.shape:
+                    np.copyto(self._conv_output, proc.T)
+                elif self.channels == 1 and proc.ndim == 2:
+                    np.copyto(self._conv_output[:, 0], proc[0, :])
+                else:
+                    continue
+
+                if slot.mix >= 1.0:
+                    np.multiply(self._conv_output, slot.asset.wet_gain, out=self._output)
+                else:
+                    wet_coeff = slot.mix * slot.asset.wet_gain
+                    np.multiply(self._conv_output, wet_coeff, out=self._blend_scratch)
+                    np.multiply(self._dry_buffer, 1.0 - slot.mix, out=self._output)
+                    np.add(self._output, self._blend_scratch, out=self._output)
+
+                if slot.linear_gain != 1.0:
+                    np.multiply(self._output, slot.linear_gain, out=self._output)
+
+            self._rt_error = None
+            return self._result(mono, sanitize=True), 0.0
+
         # Bit-exact identity pass-through when disabled or no IR loaded (§7.4)
         if not params.enabled or asset.conv is None:
             np.copyto(self._output, matrix)
@@ -495,6 +593,8 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
         # 0% Mix (100% dry) optimization: bit-exact pass-through without convolution compute
         if params.mix <= 0.0:
             np.copyto(self._output, self._dry_buffer)
+            if params.linear_gain != 1.0:
+                np.multiply(self._output, params.linear_gain, out=self._output)
             return self._result(mono, sanitize=False), 0.0
 
         # Transpose input to pedalboard's expected (channels, samples) contiguous layout
@@ -541,6 +641,9 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
             # _output = _output + _blend_scratch
             np.add(self._output, self._blend_scratch, out=self._output)
 
+        if params.linear_gain != 1.0:
+            np.multiply(self._output, params.linear_gain, out=self._output)
+
         self._rt_error = None
         return self._result(mono, sanitize=True), 0.0
 
@@ -553,6 +656,12 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
                 asset.conv.reset()
             except Exception:
                 pass
+        for s in self._slots:
+            if s.asset is not None and s.asset.conv is not None and hasattr(s.asset.conv, "reset"):
+                try:
+                    s.asset.conv.reset()
+                except Exception:
+                    pass
         self._dry_buffer.fill(0.0)
         self._plugin_input.fill(0.0)
         self._blend_scratch.fill(0.0)
@@ -570,6 +679,47 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
         self._handle_active_reset(None)
         self._asset = _IRAsset()
         self._params = IRParams()
+        self._slots = ()
+        self._pending_slots = ()
+
+    def _apply_slots_config(self, slots_data: list[dict[str, Any]]) -> None:
+        """Parse slot configurations, build assets off audio thread, and atomically swap slots."""
+        new_slots: list[IRSlotRuntime] = []
+        existing_assets = {s.slot_id: s.asset for s in self._slots}
+
+        for s_dict in slots_data:
+            if not isinstance(s_dict, dict):
+                continue
+            slot_id = str(s_dict.get("id", ""))
+            name = str(s_dict.get("name", ""))
+            ir_file = str(s_dict.get("file", s_dict.get("ir_file", "")) or "")
+            enabled = bool(s_dict.get("enabled", True))
+            mix = float(np.clip(float(s_dict.get("mix", 0.5)), 0.0, 1.0))
+            gain_db = float(np.clip(float(s_dict.get("gain_db", 0.0)), -12.0, 12.0))
+            linear_gain = float(10.0 ** (gain_db / 20.0))
+
+            asset = existing_assets.get(slot_id)
+            if asset is None or asset.requested_file != ir_file or asset.conv is None:
+                asset = self._create_asset(ir_file) if ir_file else _IRAsset()
+
+            new_slots.append(
+                IRSlotRuntime(
+                    slot_id=slot_id,
+                    name=name,
+                    ir_file=ir_file,
+                    enabled=enabled,
+                    mix=mix,
+                    gain_db=gain_db,
+                    linear_gain=linear_gain,
+                    asset=asset,
+                )
+            )
+
+        new_tuple = tuple(new_slots)
+        self._pending_slots = new_tuple
+        if not self._slots:
+            self._slots = new_tuple
+        self.request_reset()
 
     def configure(self, path: str, value: Any) -> None:
         """Apply parameter mutations or snapshot updates off the audio thread (§7.3).
@@ -595,6 +745,23 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
                 self._apply_config_dict(value)
             return
 
+        if path in ("dsp.ir_convolution.slots", "dsp.ir_convolution.instances") or path.endswith(".ir_convolution.slots"):
+            if isinstance(value, list):
+                self._apply_slots_config(value)
+            return
+
+        if path in ("dsp.ir_convolution.gain_db",) or path.endswith(".ir_convolution.gain_db"):
+            gain_val = float(np.clip(float(value), -12.0, 12.0))
+            new_params = IRParams(
+                enabled=current_params.enabled,
+                mix=current_params.mix,
+                ir_file=current_params.ir_file,
+                gain_db=gain_val,
+                linear_gain=float(10.0 ** (gain_val / 20.0)),
+            )
+            self._publish(new_params, current_asset, needs_reset=False)
+            return
+
         if path == "dsp.ir_convolution.enabled":
             new_enabled = bool(value)
             new_asset = current_asset
@@ -606,6 +773,8 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
                 enabled=new_enabled,
                 mix=current_params.mix,
                 ir_file=current_params.ir_file,
+                gain_db=current_params.gain_db,
+                linear_gain=current_params.linear_gain,
             )
             self._publish(new_params, new_asset, needs_reset=needs_reset)
             if new_enabled and current_params.ir_file and not self.is_ready:
@@ -621,6 +790,8 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
                 enabled=current_params.enabled,
                 mix=clamped_mix,
                 ir_file=current_params.ir_file,
+                gain_db=current_params.gain_db,
+                linear_gain=current_params.linear_gain,
             )
             self._publish(new_params, current_asset, needs_reset=needs_reset)
 
@@ -642,6 +813,8 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
                     enabled=current_params.enabled,
                     mix=current_params.mix,
                     ir_file=new_file,
+                    gain_db=current_params.gain_db,
+                    linear_gain=current_params.linear_gain,
                 )
                 self._publish(new_params, new_asset, needs_reset=True)
                 if new_file:
@@ -651,16 +824,26 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
                     enabled=current_params.enabled,
                     mix=current_params.mix,
                     ir_file=new_file,
+                    gain_db=current_params.gain_db,
+                    linear_gain=current_params.linear_gain,
                 )
                 self._publish(new_params, current_asset, needs_reset=False)
 
     def _apply_config_dict(self, cfg: dict) -> None:
+        if "slots" in cfg and isinstance(cfg["slots"], list):
+            self._apply_slots_config(cfg["slots"])
+
         current_params = self._params
         current_asset = self._asset
 
         new_mix = current_params.mix
         if "mix" in cfg:
             new_mix = float(np.clip(float(cfg["mix"]), 0.0, 1.0))
+
+        new_gain = current_params.gain_db
+        if "gain_db" in cfg:
+            new_gain = float(np.clip(float(cfg["gain_db"]), -12.0, 12.0))
+        linear_gain = float(10.0 ** (new_gain / 20.0))
 
         new_enabled = bool(cfg.get("enabled", current_params.enabled))
         new_file = str(cfg.get("ir_file", current_params.ir_file) or "")
@@ -686,6 +869,8 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
             enabled=new_enabled,
             mix=new_mix,
             ir_file=new_file,
+            gain_db=new_gain,
+            linear_gain=linear_gain,
         )
         self._publish(new_params, new_asset, needs_reset=needs_reset)
         if file_changed or (new_enabled and not self.is_ready):

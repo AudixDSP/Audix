@@ -1,247 +1,173 @@
 """Impulse Response (IR) Convolution UI card with standard keyboard navigation and accessibility."""
 from __future__ import annotations
 
-import os
 from pathlib import Path
 from typing import Any
 
-import qtawesome as qta
-from PyQt6.QtCore import QFileSystemWatcher, QSize, Qt
-from PyQt6.QtGui import QCursor
-from PyQt6.QtWidgets import (
-    QComboBox,
-    QFileDialog,
-    QHBoxLayout,
-    QLabel,
-    QPushButton,
-    QSizePolicy,
-    QWidget,
-)
+from PyQt6.QtWidgets import QWidget
 
-from dsp.filters.ir_convolution import (
-    get_ir_profiles_dir,
-    get_user_ir_profiles_dir,
-    list_available_ir_profiles,
-    resolve_ir_path,
-    validate_ir_file,
-)
-from ui.accessibility import install_combo_navigation_filter
 from ui.config_bridge import ConfigBridge
-from ui.theme import get_icon, get_theme_color
 from ui.widgets.base_filter_card import BaseFilterCard
+from ui.widgets.param_slider import ParamSlider
 
 
 class IRConvolutionCard(BaseFilterCard):
-    """Impulse Response Convolution filter card with profile selector and Dry/Wet mix slider."""
+    """Accordion filter card for an IR Convolution filter instance in the DSP Core signal chain.
+
+    Features:
+    - Header: Expand/collapse chevron, order index badge (#X), filter & file name,
+      move up/down, remove, and bypass toggle switch.
+    - Body (no popups):
+      * Mix (Dry/Wet) slider: 0% to 100%
+      * Gain slider: Output volume adjustment (-12 dB to +12 dB)
+    """
 
     def __init__(
         self,
         bridge: ConfigBridge,
         dsp_prefix: str,
+        slot_data: dict[str, Any] | None = None,
         parent: QWidget | None = None,
         initially_expanded: bool = False,
     ) -> None:
-        super().__init__(
-            bridge,
-            "IR Convolution",
-            "ir_convolution",
-            dsp_prefix=dsp_prefix,
-            description="Impulse response acoustic simulation",
-            parent=parent,
-            initially_expanded=initially_expanded,
-            enable_config_key="ir_convolution.enabled",
-        )
-
         self._updating_controls = False
 
-        # ── Profile Selection & Custom WAV Loader ─────────────────────
-        profile_row = QHBoxLayout()
-        profile_row.setContentsMargins(0, 2, 0, 4)
-        profile_row.setSpacing(8)
+        if slot_data is not None:
+            self.slot_id: str = str(slot_data.get("id", ""))
+            self.ir_file: str = str(slot_data.get("file", "") or "")
+            file_name = Path(self.ir_file).name if self.ir_file else ""
+            default_name = Path(self.ir_file).stem if self.ir_file else "IR Filter"
+            self.slot_name: str = str(slot_data.get("name", "") or default_name)
+            enabled = bool(slot_data.get("enabled", True))
+            initial_mix = float(slot_data.get("mix", bridge.get(dsp_prefix, "ir_convolution", "mix")))
+            initial_gain = float(slot_data.get("gain_db", bridge.get(dsp_prefix, "ir_convolution", "gain_db")))
+            card_title = f"[IR] {self.slot_name}"
+            description = file_name if file_name else "Impulse response simulation"
+        else:
+            self.slot_id = ""
+            self.ir_file = str(bridge.get(dsp_prefix, "ir_convolution", "ir_file") or "")
+            file_name = Path(self.ir_file).name if self.ir_file else ""
+            self.slot_name = Path(self.ir_file).stem if self.ir_file else "Convolution"
+            enabled = bool(bridge.get(dsp_prefix, "ir_convolution", "enabled"))
+            initial_mix = float(bridge.get(dsp_prefix, "ir_convolution", "mix"))
+            initial_gain = float(bridge.get(dsp_prefix, "ir_convolution", "gain_db"))
+            card_title = f"[IR] {self.slot_name}" if self.slot_name else "IR Convolution"
+            description = file_name if file_name else "Impulse response acoustic simulation"
 
-        self._profile_label = QLabel("Profile:")
-        self._profile_label.setObjectName("CardFieldLabel")
-        self._profile_label.setFixedWidth(52)
-        profile_row.addWidget(self._profile_label)
+        super().__init__(
+            bridge,
+            card_title,
+            config_prefix="ir_convolution" if not self.slot_id else "",
+            dsp_prefix=dsp_prefix,
+            description=description,
+            parent=parent,
+            initially_expanded=initially_expanded,
+            enable_config_key=None,
+        )
 
-        self._profile_combo = QComboBox(self._body)
-        self._profile_combo.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        self._profile_combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self._profile_combo.setAccessibleName("IR Profile")
-        install_combo_navigation_filter(self._profile_combo)
-        profile_row.addWidget(self._profile_combo)
+        # Re-bind toggle switch
+        self._toggle.toggled_signal.disconnect()
+        self._toggle.set_checked_no_signal(enabled)
+        self._header.setChecked(enabled)
+        self._toggle.toggled_signal.connect(self._on_ir_toggle)
 
-        self._manage_btn = QPushButton(" Manage IRC", self._body)
-        self._manage_btn.setObjectName("SettingsButton")
-        self._manage_btn.setIcon(get_icon("fa5s.cog", color=get_theme_color("text_muted")))
-        self._manage_btn.setIconSize(QSize(13, 13))
-        self._manage_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        self._manage_btn.setAccessibleName("Manage IRC")
-        profile_row.addWidget(self._manage_btn)
-
-        self._body_layout.addLayout(profile_row)
-
-        self._status_label = QLabel(self._body)
-        self._status_label.setObjectName("CardStatusLabel")
-        self._status_label.setVisible(False)
-        self._body_layout.addWidget(self._status_label)
-
-        # ── Mix Slider (Dry / Wet 0% - 100%) ───────────────────────────
-        # Dynamically fetch backend/core configured default via bridge
-        current_mix = float(self._get("ir_convolution.mix", default=0.5) or 0.5)
-        self._mix_slider = self._add_slider(
-            "Mix",
-            "mix",
+        # ── 1. Mix (Dry/Wet) Slider (0% - 100%) ───────────────────────
+        self._mix_slider = ParamSlider(
+            "Mix (Dry/Wet)",
             0.0,
             1.0,
-            default=current_mix,
+            default=initial_mix,
             step=0.01,
             suffix="%",
             decimals=2,
+            parent=self._body,
             display_as_percent=True,
         )
+        self._mix_slider.value_changed.connect(self._on_mix_changed)
+        self._body_layout.addWidget(self._mix_slider)
+        self._sliders["mix"] = self._mix_slider
 
-        self.exclude_from_arrow_nav(self._manage_btn)
+        # ── 2. Gain Slider (-12 dB to +12 dB) ─────────────────────────
+        self._gain_slider = ParamSlider(
+            "Gain",
+            -12.0,
+            12.0,
+            default=initial_gain,
+            step=0.5,
+            suffix=" dB",
+            decimals=1,
+            parent=self._body,
+        )
+        self._gain_slider.value_changed.connect(self._on_gain_changed)
+        self._body_layout.addWidget(self._gain_slider)
+        self._sliders["gain_db"] = self._gain_slider
+
         self.sync_tab_order()
 
-        # ── Wiring ────────────────────────────────────────────────────
-        self._profile_combo.currentIndexChanged.connect(self._on_combo_index_changed)
-        self._manage_btn.clicked.connect(self._on_manage_irc_clicked)
-
-        # Watch assets/ir_profiles/ and user ir_profiles/ folders for live changes
-        self._dir_watcher = QFileSystemWatcher(self)
-        for p_dir in (get_ir_profiles_dir(), get_user_ir_profiles_dir()):
-            if p_dir.is_dir():
-                self._dir_watcher.addPath(os.fspath(p_dir))
-        self._dir_watcher.directoryChanged.connect(self._on_profiles_dir_changed)
-
-        self._populate_profiles()
-        self._load_ir_initial_state()
-
-    def _on_profiles_dir_changed(self, _path: str) -> None:
-        """Dynamically repopulate profiles whenever files in IR profile directories change."""
-        current_file = str(self._get("ir_convolution.ir_file") or "")
-        self._populate_profiles(current_file=current_file)
-
-
-    def _populate_profiles(self, current_file: str = "") -> None:
-        """Populate the dropdown with available profiles and any active custom file."""
-        self._updating_controls = True
-        self._profile_combo.blockSignals(True)
-        self._profile_combo.clear()
-
-        self._profile_combo.addItem("(None)", "")
-
-        available = list_available_ir_profiles()
-        selected_idx = 0
-        resolved_current = resolve_ir_path(current_file) if current_file else None
-
-        for fname in available:
-            display_name = Path(fname).stem
-            resolved_fname = resolve_ir_path(fname)
-            self._profile_combo.addItem(display_name, fname)
-
-            if resolved_current and (
-                resolved_fname == resolved_current
-                or current_file == fname
-                or current_file == display_name
-            ):
-                selected_idx = self._profile_combo.count() - 1
-
-        if resolved_current and selected_idx == 0:
-            # Display cleanly by file stem name without redundant "Custom:" prefix
-            self._profile_combo.addItem(resolved_current.stem, os.fspath(resolved_current))
-            selected_idx = self._profile_combo.count() - 1
-
-        self._profile_combo.setCurrentIndex(selected_idx)
-        self._profile_combo.blockSignals(False)
-        self._updating_controls = False
-        self._update_status_ui(current_file)
-
-    def _update_status_ui(self, current_file: str) -> None:
-        """Update status line and tooltip based on selected IR profile state."""
-        if not hasattr(self, "_status_label"):
+    def _update_slot_prop(self, key: str, value: Any) -> None:
+        """Update a specific parameter in this slot's configuration dictionary."""
+        if not self.slot_id:
             return
-
-        if not current_file:
-            self._status_label.setText("No IR profile selected (bypassed)")
-            self._status_label.setStyleSheet("")
-            self._status_label.setVisible(True)
-            self._profile_combo.setToolTip("No impulse response selected")
+        slots_val = self._bridge.get(self._dsp_prefix, "ir_convolution", "slots")
+        if not isinstance(slots_val, list):
             return
+        slots = [dict(s) for s in slots_val if isinstance(s, dict)]
+        idx = next((i for i, s in enumerate(slots) if s.get("id") == self.slot_id), None)
+        if idx is not None:
+            slots[idx][key] = value
+            self._bridge.set(f"{self._dsp_prefix}.ir_convolution.slots", slots)
+            if idx == 0:
+                # Keep legacy/single keys in sync with primary slot
+                if key == "mix":
+                    self._bridge.set(f"{self._dsp_prefix}.ir_convolution.mix", value)
+                elif key == "gain_db":
+                    self._bridge.set(f"{self._dsp_prefix}.ir_convolution.gain_db", value)
+                elif key == "enabled":
+                    self._bridge.set(f"{self._dsp_prefix}.ir_convolution.enabled", value)
 
-        resolved = resolve_ir_path(current_file)
-        if resolved is None or not resolved.is_file():
-            self._status_label.setText("Error: IR file not found")
-            self._status_label.setStyleSheet("color: #f85149; font-size: 11px;")
-            self._status_label.setVisible(True)
-            self._profile_combo.setToolTip(f"IR file not found: {current_file}")
-            return
+    def _on_ir_toggle(self, enabled: bool) -> None:
+        self._header.setChecked(enabled)
+        if self.slot_id:
+            self._update_slot_prop("enabled", enabled)
+        else:
+            self._bridge.set(f"{self._dsp_prefix}.ir_convolution.enabled", enabled)
 
-        valid, err_msg = validate_ir_file(resolved)
-        if not valid:
-            self._status_label.setText(f"Error: {err_msg}")
-            self._status_label.setStyleSheet("color: #f85149; font-size: 11px;")
-            self._status_label.setVisible(True)
-            self._profile_combo.setToolTip(f"Invalid IR: {err_msg}")
-            return
-
-        self._status_label.setText("")
-        self._status_label.setVisible(False)
-        self._profile_combo.setToolTip(f"Active IR: {resolved.name}")
-
-    def _on_combo_index_changed(self, index: int) -> None:
-        if self._updating_controls or index < 0:
-            return
-        file_val = self._profile_combo.itemData(index) or ""
-        self._set("ir_convolution.ir_file", file_val)
-
-    def _on_manage_irc_clicked(self) -> None:
-        from ui.widgets.ir_dialog import IRManagerDialog
-
-        dialog = IRManagerDialog(self._bridge, self.window())
-        dialog.exec()
-        current_file = str(self._get("ir_convolution.ir_file") or "")
-        self._populate_profiles(current_file=current_file)
-
-    def _on_config_changed(self, path: str, value: Any) -> None:
-        super()._on_config_changed(path, value)
-
-        if path == self._path("ir_convolution.ir_file"):
-            self._sync_combo_to_file(str(value or ""))
-
-    def _refresh_extra(self) -> None:
-        ir_file = str(self._get("ir_convolution.ir_file") or "")
-        self._sync_combo_to_file(ir_file)
-
-    def _sync_combo_to_file(self, file_path: str) -> None:
+    def _on_mix_changed(self, value: float) -> None:
         if self._updating_controls:
             return
-        resolved = resolve_ir_path(file_path) if file_path else None
+        if self.slot_id:
+            self._update_slot_prop("mix", value)
+        else:
+            self._bridge.set(f"{self._dsp_prefix}.ir_convolution.mix", value)
 
-        for idx in range(self._profile_combo.count()):
-            data = self._profile_combo.itemData(idx)
-            if not data and not file_path:
-                self._profile_combo.setCurrentIndex(idx)
-                return
-            if data and (
-                data == file_path
-                or (resolved and resolve_ir_path(data) == resolved)
-                or Path(data).stem == file_path
-            ):
-                self._profile_combo.setCurrentIndex(idx)
-                return
+    def _on_gain_changed(self, value: float) -> None:
+        if self._updating_controls:
+            return
+        if self.slot_id:
+            self._update_slot_prop("gain_db", value)
+        else:
+            self._bridge.set(f"{self._dsp_prefix}.ir_convolution.gain_db", value)
 
-        self._populate_profiles(current_file=file_path)
+    def _on_config_changed(self, path: str, value: Any) -> None:
+        if not self.slot_id:
+            super()._on_config_changed(path, value)
+            return
 
-    def _load_ir_initial_state(self) -> None:
-        self.load_initial_state()
-        self._refresh_extra()
-
-    def update_theme(self, theme_mode: str | None = None) -> None:
-        """Update icons and styling on theme change."""
-        super().update_theme(theme_mode)
-        if hasattr(self, "_manage_btn"):
-            muted_col = get_theme_color("text_muted", theme_mode=theme_mode)
-            self._manage_btn.setIcon(get_icon("fa5s.cog", color=muted_col, theme_mode=theme_mode))
-
+        slots_path = f"{self._dsp_prefix}.ir_convolution.slots"
+        if path in (slots_path, "", self._dsp_prefix):
+            slots = self._bridge.get(self._dsp_prefix, "ir_convolution", "slots")
+            if isinstance(slots, list):
+                for s in slots:
+                    if isinstance(s, dict) and s.get("id") == self.slot_id:
+                        self._updating_controls = True
+                        try:
+                            en = bool(s.get("enabled", True))
+                            self._toggle.set_checked_no_signal(en)
+                            self._header.setChecked(en)
+                            if "mix" in s:
+                                self._mix_slider.set_value(float(s["mix"]))
+                            if "gain_db" in s:
+                                self._gain_slider.set_value(float(s["gain_db"]))
+                        finally:
+                            self._updating_controls = False
+                        break

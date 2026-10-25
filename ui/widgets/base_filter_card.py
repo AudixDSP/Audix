@@ -497,6 +497,13 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
     def _get_rack_cards(self) -> list[BaseFilterCard]:
         rack = self._find_dsp_core()
         if rack is not None:
+            if hasattr(rack, "_get_chain_items"):
+                chain_items = rack._get_chain_items()
+                return [
+                    rack._cards_by_id[cid]
+                    for cid, _, _ in chain_items
+                    if cid in rack._cards_by_id and not rack._cards_by_id[cid].isHidden()
+                ]
             chain = rack._get_chain()
             return [
                 rack._cards_by_id[fid]
@@ -510,7 +517,7 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
         for i in range(parent.layout().count()):
             item = parent.layout().itemAt(i)
             w = item.widget() if item else None
-            if isinstance(w, BaseFilterCard) and not w.isHidden() and getattr(w, "_chain_index", -1) >= 0:
+            if isinstance(w, BaseFilterCard) and not w.isHidden():
                 cards.append(w)
         cards.sort(key=lambda c: getattr(c, "_chain_index", 0))
         return cards
