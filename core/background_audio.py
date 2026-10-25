@@ -856,12 +856,15 @@ class BackgroundAudioController:
     # ------------------------------------------------------------------
 
     def _mixer_loop(self) -> None:
-        while not self._closing:
-            if self._mixer_stop_event.wait(_PRODUCER_POLL_S):
-                break
-            if self._closing:
-                break
-            self._tick_once()
+        from core import rt_sched
+
+        with rt_sched.register_current_thread("bg-audio-mixer"):
+            while not self._closing:
+                if self._mixer_stop_event.wait(_PRODUCER_POLL_S):
+                    break
+                if self._closing:
+                    break
+                self._tick_once()
 
     def _tick_once(self) -> None:
         if self._seek_requested.is_set():

@@ -16,6 +16,9 @@ def main() -> None:
         print(f"Configuration Error: {exc}")
         sys.exit(1)
 
+    from core import rt_sched
+    rt_sched.apply_process_settings(config.get("performance"))
+
     device_manager = AudioDeviceManager(config)
 
     # --- GUI mode ----------------------------------------------------------

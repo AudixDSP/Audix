@@ -229,6 +229,35 @@ class ConfigManager:
         if audio["queue_capacity"] < 1:
             raise ValueError("audio.queue_capacity must be positive.")
 
+        if "performance" in settings:
+            perf = settings["performance"]
+            if "timer_resolution_ms" in perf:
+                timer_res = perf["timer_resolution_ms"]
+                if not isinstance(timer_res, int) or isinstance(timer_res, bool) or not (0 <= timer_res <= 15):
+                    raise ValueError("performance.timer_resolution_ms must be an integer between 0 and 15.")
+            if "disable_power_throttling" in perf:
+                if not isinstance(perf["disable_power_throttling"], bool):
+                    raise ValueError("performance.disable_power_throttling must be a boolean.")
+            if "process_priority" in perf:
+                priority = perf["process_priority"]
+                if priority not in {"normal", "above_normal", "high"}:
+                    raise ValueError("performance.process_priority must be one of 'normal', 'above_normal', 'high'.")
+            if "mmcss_enabled" in perf:
+                if not isinstance(perf["mmcss_enabled"], bool):
+                    raise ValueError("performance.mmcss_enabled must be a boolean.")
+            if "mmcss_task" in perf:
+                task = perf["mmcss_task"]
+                if not isinstance(task, str) or not task.strip():
+                    raise ValueError("performance.mmcss_task must be a non-empty string.")
+            if "mmcss_priority" in perf:
+                mmcss_pri = perf["mmcss_priority"]
+                if mmcss_pri not in {"normal", "high", "critical"}:
+                    raise ValueError("performance.mmcss_priority must be one of 'normal', 'high', 'critical'.")
+            if "gil_switch_interval_ms" in perf:
+                gil_interval = perf["gil_switch_interval_ms"]
+                if not isinstance(gil_interval, (int, float)) or isinstance(gil_interval, bool) or not (0.1 <= float(gil_interval) <= 10.0):
+                    raise ValueError("performance.gil_switch_interval_ms must be a float between 0.1 and 10.0.")
+
     def get(self, *path: str, default: Any = None) -> Any:
         with self._lock:
             keys: list[str] = []

@@ -12,6 +12,15 @@
     "output_clip_min": -1.0,
     "output_clip_max": 1.0
   },
+  "performance": {
+    "timer_resolution_ms": 1,
+    "disable_power_throttling": true,
+    "process_priority": "above_normal",
+    "mmcss_enabled": true,
+    "mmcss_task": "Pro Audio",
+    "mmcss_priority": "high",
+    "gil_switch_interval_ms": 1.0
+  },
   "background_audio": {
     "volume": 1.0,
     "volume_step": 0.01,

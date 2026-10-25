@@ -528,74 +528,77 @@ class AudioEngine:
         np.clip(outdata, self._clip_min, self._clip_max, out=outdata)
 
     def _processing_loop(self) -> None:
-        while self.running.is_set() or not self.input_queue.empty():
-            if self._final_pending and self._frames_since_commit >= 1:
-                for pipeline, chain in zip(self._pipelines, self._applied_plan.final):
-                    pipeline.commit_chain(chain)
-                self._final_pending = False
-            plan = self._pending_plan
-            if plan is not self._applied_plan:
-                for pipeline, chain in zip(self._pipelines, plan.transitional):
-                    pipeline.commit_chain(chain)
-                self._applied_plan = plan
-                self._frames_since_commit = 0
-                self._final_pending = plan.transitional != plan.final
-            # Check if a reset was requested by the UI thread. If so, reset accumulator
-            # state that is owned by this processing thread. This must happen here (not in
-            # the UI thread) because _mono_accum_* and _multi_accum_* are owned by the
-            # processing thread, not by the UI thread (ARCHITECTURE.md thread-ownership
-            # invariant).
-            if self._reset_requested.is_set():
-                try:
-                    self._mono_accum_head = 0
-                    self._mono_accum_length = 0
-                    self._multi_accum_head = 0
-                    self._multi_accum_length = 0
-                    self._input_resampler.reset()
-                    self._output_resampler.reset()
-                    self._mono_input_resampler.reset()
-                    self._mono_output_resampler.reset()
-                    ref = self._loopback_ref
-                    if ref is not None:
-                        ref.reset()
-                    # Reset all pipeline filter state (delay lines, history arrays,
-                    # etc.) on the Tier-2 thread that owns them, per §4.1.
-                    for pipeline in self._pipelines:
-                        pipeline.reset()
-                    self._background_audio.reset_ducking(self._bus_id)
-                except Exception as exc:
-                    self._logger.exception(f"Error resetting engine state: {exc}")
-                finally:
-                    self._reset_requested.clear()
-                    # Signal the output callback to perform its part of the reset.
-                    self._reset_output_requested.set()
-            try:
-                # Live-edge catch-up guarantee (§4.3 / §5):
-                # If the input queue has accumulated backlog (e.g. from an OS spike, filter load, or GC pause),
-                # drop stale frames so the pipeline remains strictly locked to real-time live input (< 30ms latency).
-                while self.input_queue.size > 2:
+        from core import rt_sched
+
+        with rt_sched.register_current_thread(f"audio-core-{self._bus_id}"):
+            while self.running.is_set() or not self.input_queue.empty():
+                if self._final_pending and self._frames_since_commit >= 1:
+                    for pipeline, chain in zip(self._pipelines, self._applied_plan.final):
+                        pipeline.commit_chain(chain)
+                    self._final_pending = False
+                plan = self._pending_plan
+                if plan is not self._applied_plan:
+                    for pipeline, chain in zip(self._pipelines, plan.transitional):
+                        pipeline.commit_chain(chain)
+                    self._applied_plan = plan
+                    self._frames_since_commit = 0
+                    self._final_pending = plan.transitional != plan.final
+                # Check if a reset was requested by the UI thread. If so, reset accumulator
+                # state that is owned by this processing thread. This must happen here (not in
+                # the UI thread) because _mono_accum_* and _multi_accum_* are owned by the
+                # processing thread, not by the UI thread (ARCHITECTURE.md thread-ownership
+                # invariant).
+                if self._reset_requested.is_set():
                     try:
-                        self.input_queue.get_nowait()
-                        self._dropped_frames += 1
-                    except queue.Empty:
-                        break
-                chunk, chunk_rows = self.input_queue.get(timeout=self._worker_poll_timeout)
-            except queue.Empty:
-                continue
-            mono = self.force_mono or self.input_channels == 1 or self.output_channels == 1
-            try:
-                t0 = time.perf_counter()
-                if mono:
-                    self._process_mono(chunk, chunk_rows)
-                else:
-                    self._process_multi(chunk, chunk_rows)
-                elapsed_ms = (time.perf_counter() - t0) * 1000.0
-                if elapsed_ms > self._max_process_ms:
-                    self._max_process_ms = elapsed_ms
-            except Exception as e:
-                self._logger.exception(f"Audio processing error in engine loop: {e}")
-                self._fill_output_silence()
-                continue
+                        self._mono_accum_head = 0
+                        self._mono_accum_length = 0
+                        self._multi_accum_head = 0
+                        self._multi_accum_length = 0
+                        self._input_resampler.reset()
+                        self._output_resampler.reset()
+                        self._mono_input_resampler.reset()
+                        self._mono_output_resampler.reset()
+                        ref = self._loopback_ref
+                        if ref is not None:
+                            ref.reset()
+                        # Reset all pipeline filter state (delay lines, history arrays,
+                        # etc.) on the Tier-2 thread that owns them, per §4.1.
+                        for pipeline in self._pipelines:
+                            pipeline.reset()
+                        self._background_audio.reset_ducking(self._bus_id)
+                    except Exception as exc:
+                        self._logger.exception(f"Error resetting engine state: {exc}")
+                    finally:
+                        self._reset_requested.clear()
+                        # Signal the output callback to perform its part of the reset.
+                        self._reset_output_requested.set()
+                try:
+                    # Live-edge catch-up guarantee (§4.3 / §5):
+                    # If the input queue has accumulated backlog (e.g. from an OS spike, filter load, or GC pause),
+                    # drop stale frames so the pipeline remains strictly locked to real-time live input (< 30ms latency).
+                    while self.input_queue.size > 2:
+                        try:
+                            self.input_queue.get_nowait()
+                            self._dropped_frames += 1
+                        except queue.Empty:
+                            break
+                    chunk, chunk_rows = self.input_queue.get(timeout=self._worker_poll_timeout)
+                except queue.Empty:
+                    continue
+                mono = self.force_mono or self.input_channels == 1 or self.output_channels == 1
+                try:
+                    t0 = time.perf_counter()
+                    if mono:
+                        self._process_mono(chunk, chunk_rows)
+                    else:
+                        self._process_multi(chunk, chunk_rows)
+                    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+                    if elapsed_ms > self._max_process_ms:
+                        self._max_process_ms = elapsed_ms
+                except Exception as e:
+                    self._logger.exception(f"Audio processing error in engine loop: {e}")
+                    self._fill_output_silence()
+                    continue
 
     def _fill_output_silence(self) -> None:
         reserved = self.output_queue.reserve_write()
