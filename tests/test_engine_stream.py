@@ -227,8 +227,8 @@ class TestAudioEngineMultiBus(unittest.TestCase):
             self.assertEqual(engine_2.input_gain, 1.8)
             self.assertEqual(self.engine.input_gain, 1.0)
 
-            # Change engine 1 via method
-            self.engine.adjust_input_gain(0.4)
+            # Change engine 1 via property
+            self.engine.input_gain = 1.4
             self.assertEqual(self.engine.input_gain, 1.4)
             self.assertEqual(engine_2.input_gain, 1.8)
         finally:

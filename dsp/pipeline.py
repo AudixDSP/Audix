@@ -122,6 +122,11 @@ class DSPPipeline:
     def commit_chain(self, chain: tuple[BaseFilter, ...]) -> None:
         """Atomically swap the active execution chain tuple on Tier-2."""
         self._active_chain = chain
+        self._planned_chain = chain
+        final_set = set(chain)
+        for flt in self._filters_by_id.values():
+            if flt not in final_set and flt.retiring:
+                flt.unretire()
 
     def plan_chain(self, chain_ids: list[str]) -> tuple[tuple[BaseFilter, ...], tuple[BaseFilter, ...]]:
         """Compute transitional and final execution chains for a requested chain update."""
@@ -157,16 +162,6 @@ class DSPPipeline:
         self._target_chain = target
         self._planned_chain = tuple(transitional)
         return self._planned_chain, target
-
-    def set_chain(self, chain_ids: list[str]) -> None:
-        """Immediately swap the active execution tuple to match the given filter IDs."""
-        transitional, final = self.plan_chain(chain_ids)
-        self.commit_chain(final)
-        self._planned_chain = final
-        final_set = set(final)
-        for flt in transitional:
-            if flt not in final_set:
-                flt.unretire()
 
     @classmethod
     def create_standard(
@@ -280,11 +275,9 @@ class DSPPipeline:
                 if wait and hasattr(audio_filter, "wait_until_ready"):
                     audio_filter.wait_until_ready()
 
-    def configure(self, path: str, value: Any, apply_chain: bool = True) -> None:
+    def configure(self, path: str, value: Any) -> None:
         """Configure pipeline and child filters strictly matching this pipeline's dsp_prefix."""
         if path == self._dsp_prefix and isinstance(value, dict):
-            if apply_chain and "chain" in value and isinstance(value["chain"], list):
-                self.set_chain(value["chain"])
             if "vad_gate_enabled" in value:
                 self.vad_gate_enabled = bool(value["vad_gate_enabled"])
             if "vad_threshold" in value:
@@ -293,10 +286,7 @@ class DSPPipeline:
                 audio_filter.configure("", {"dsp": value})
         elif path.startswith(f"{self._dsp_prefix}."):
             rel = path[len(self._dsp_prefix) + 1:]
-            if rel == "chain":
-                if apply_chain and isinstance(value, list):
-                    self.set_chain(value)
-            elif rel == "vad_gate_enabled":
+            if rel == "vad_gate_enabled":
                 self.vad_gate_enabled = bool(value)
             elif rel == "vad_threshold":
                 self.vad_threshold = float(value)

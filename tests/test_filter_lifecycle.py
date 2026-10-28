@@ -49,10 +49,7 @@ class TestFilterLifecyclePhase0(unittest.TestCase):
         # Manually enable without being ready
         rnnoise.enabled = True
         # Ensure it is not ready
-        if hasattr(rnnoise, "_is_ready"):
-            rnnoise._is_ready = False
-        if hasattr(rnnoise, "_state"):
-            rnnoise._state = None
+        rnnoise.state = FilterState.UNPREPARED
         if hasattr(rnnoise, "_rt"):
             rnnoise._rt = None
 
@@ -89,10 +86,7 @@ class TestFilterLifecyclePhase0(unittest.TestCase):
                 return frame, None
 
         flt = FailingFilter()
-        if hasattr(flt, "request_prepare"):
-            flt.request_prepare()
-        elif hasattr(flt, "trigger_prepare"):
-            flt.trigger_prepare()
+        flt.request_prepare()
 
         time.sleep(0.1)
         if hasattr(flt, "wait_until_ready"):
@@ -156,18 +150,12 @@ class TestFilterLifecyclePhase0(unittest.TestCase):
 
         flt = ModelTestFilter()
         # Start initial prepare for Model_A
-        if hasattr(flt, "request_prepare"):
-            flt.request_prepare()
-        elif hasattr(flt, "trigger_prepare"):
-            flt.trigger_prepare()
+        flt.request_prepare()
 
         # While prepare for Model_A is in-flight, change model to Model_B
         time.sleep(0.02)
         flt.model_name = "Model_B"
-        if hasattr(flt, "request_prepare"):
-            flt.request_prepare()
-        elif hasattr(flt, "trigger_prepare"):
-            flt.trigger_prepare()
+        flt.request_prepare()
 
         # Wait for all preparation to complete
         time.sleep(0.25)
@@ -349,10 +337,7 @@ class TestFilterLifecyclePhase0(unittest.TestCase):
                 return frame, None
 
         flt = SlowAllocFilter()
-        if hasattr(flt, "request_prepare"):
-            flt.request_prepare()
-        elif hasattr(flt, "trigger_prepare"):
-            flt.trigger_prepare()
+        flt.request_prepare()
 
         # Call release while prepare is in progress
         time.sleep(0.02)

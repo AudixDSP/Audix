@@ -148,23 +148,6 @@ class DeepFilterNet(BaseFilter):
     def model_name(self) -> str:
         return self._model_name
 
-    @property
-    def _state(self) -> Any:
-        # Backward compatibility for tests inspecting _state
-        rt = self._rt or self._pending_rt
-        return rt.handle if rt is not None else None
-
-    @_state.setter
-    def _state(self, val: Any) -> None:
-        # Compatibility hook for tests setting state mock
-        if val is not None and (self._rt is None or getattr(self._rt, "handle", None) != val):
-            rt = DeepFilterRuntime(val, self._model_name, self._frame_samples, self._lib, self._pending_params)
-            self._rt = rt
-            self._pending_rt = rt
-        elif val is None and self._rt is not None:
-            self._rt = None
-            self._pending_rt = None
-
     def _load_library(self) -> None:
         if self._lib is not None:
             return

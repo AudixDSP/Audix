@@ -257,27 +257,6 @@ class BaseFilter(ABC):
     def unretire(self) -> None:
         self._retiring = False
 
-    # Backward compatibility properties for existing test suite
-    @property
-    def _is_ready(self) -> bool:
-        return self.is_ready
-
-    @_is_ready.setter
-    def _is_ready(self, value: bool) -> None:
-        with self._state_lock:
-            self._lifecycle_state = FilterState.READY if value else FilterState.UNPREPARED
-
-    @property
-    def _reset_pending(self) -> bool:
-        return self._reset_gen != self._reset_seen
-
-    @_reset_pending.setter
-    def _reset_pending(self, value: bool) -> None:
-        if value:
-            self._reset_gen += 1
-        else:
-            self._reset_seen = self._reset_gen
-
     # --- Control context methods ---
 
     def request_prepare(self) -> None:
@@ -292,10 +271,6 @@ class BaseFilter(ABC):
                 self._prepare_dirty = True
                 return
         PrepareExecutor.shared().submit(self, gen)
-
-    def trigger_prepare(self) -> None:
-        """Legacy alias for request_prepare."""
-        self.request_prepare()
 
     def retry(self) -> None:
         """Explicitly retry preparation after a FilterState.FAILED failure."""
@@ -316,10 +291,6 @@ class BaseFilter(ABC):
                 break
             time.sleep(0.005)
         return self.is_ready
-
-    def prepare(self) -> None:
-        """Synchronously prepare resources (alias for warm_up)."""
-        self.warm_up()
 
     def warm_up(self) -> None:
         """Synchronously prepare resources, immediately marking the filter ready."""
@@ -574,8 +545,6 @@ class BaseFilter(ABC):
             self._reset_seen = self._reset_gen
             if self._rt is not None:
                 self._handle_active_reset(self._rt)
-            if "reset" in self.__dict__:
-                self.__dict__["reset"]()
             if not (self.enabled and self._rt is not None and not self._retiring):
                 self._was_active = False
 
@@ -715,8 +684,6 @@ class PreallocatedFrameFilter(BaseFilter):
 
     def __init__(self, frame_samples: int, channels: int) -> None:
         super().__init__(frame_samples=frame_samples, channels=channels)
-        self.frame_samples = frame_samples
-        self.channels = channels
         self._output = np.empty((frame_samples, channels), dtype=np.float32)
 
     def _matrix(self, frame: np.ndarray) -> tuple[np.ndarray, bool]:

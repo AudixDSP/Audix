@@ -69,8 +69,9 @@ class TestDSPPipelineDynamicChain(unittest.TestCase):
             dsp_prefix=self.dsp_prefix,
         )
 
-        # Dynamic reorder via bus-scoped config key
-        pipeline.configure(f"{self.dsp_prefix}.chain", ["compressor", "highpass"])
+        # Dynamic reorder via plan_chain and commit_chain
+        _, final = pipeline.plan_chain(["compressor", "highpass"])
+        pipeline.commit_chain(final)
         self.assertEqual([f.filter_id for f in pipeline.active_chain], ["compressor", "highpass"])
 
         self.tracker.clear()
@@ -84,10 +85,10 @@ class TestDSPPipelineDynamicChain(unittest.TestCase):
             active_chain_ids=["highpass"],
             dsp_prefix=self.dsp_prefix,
         )
-        pipeline.configure(
-            f"{self.dsp_prefix}.chain",
+        _, final = pipeline.plan_chain(
             ["highpass", "noise_gate", "highpass", "noise_gate"],
         )
+        pipeline.commit_chain(final)
         self.assertEqual([f.filter_id for f in pipeline.active_chain], ["highpass", "noise_gate"])
 
         self.tracker.clear()
@@ -101,10 +102,10 @@ class TestDSPPipelineDynamicChain(unittest.TestCase):
             active_chain_ids=["highpass"],
             dsp_prefix=self.dsp_prefix,
         )
-        pipeline.configure(
-            f"{self.dsp_prefix}.chain",
+        _, final = pipeline.plan_chain(
             ["highpass", "unknown_filter_id", "compressor", "another_unknown"],
         )
+        pipeline.commit_chain(final)
         self.assertEqual([f.filter_id for f in pipeline.active_chain], ["highpass", "compressor"])
 
         self.tracker.clear()
@@ -144,14 +145,14 @@ class TestDSPPipelineDynamicChain(unittest.TestCase):
             vad_threshold=0.3,
             dsp_prefix=self.dsp_prefix,
         )
-        pipeline.configure(
-            self.dsp_prefix,
-            {
-                "chain": ["noise_gate", "compressor"],
-                "vad_gate_enabled": True,
-                "vad_threshold": 0.75,
-            },
-        )
+        preset_dict = {
+            "chain": ["noise_gate", "compressor"],
+            "vad_gate_enabled": True,
+            "vad_threshold": 0.75,
+        }
+        pipeline.configure(self.dsp_prefix, preset_dict)
+        _, final = pipeline.plan_chain(preset_dict["chain"])
+        pipeline.commit_chain(final)
         self.assertEqual([f.filter_id for f in pipeline.active_chain], ["noise_gate", "compressor"])
         self.assertTrue(pipeline.vad_gate_enabled)
         self.assertAlmostEqual(pipeline.vad_threshold, 0.75)
@@ -177,7 +178,8 @@ class TestDSPPipelineDynamicChain(unittest.TestCase):
         self.filter_c.request_prepare = lambda: prepare_called.append(True)
         self.filter_c.request_reset = lambda: reset_called.append(True)
 
-        pipeline.set_chain(["highpass", "compressor"])
+        _, final = pipeline.plan_chain(["highpass", "compressor"])
+        pipeline.commit_chain(final)
         self.assertIn(self.filter_c, pipeline.active_chain)
         self.assertTrue(len(prepare_called) > 0, "request_prepare must be called for newly added enabled filter")
         self.assertTrue(len(reset_called) > 0, "request_reset must be called for newly added filter")
@@ -195,14 +197,16 @@ class TestDSPPipelineDynamicChain(unittest.TestCase):
         self.filter_c.state = FilterState.FAILED
 
         # Remove compressor from chain
-        pipeline.set_chain(["highpass"])
+        _, final = pipeline.plan_chain(["highpass"])
+        pipeline.commit_chain(final)
         self.assertNotIn(self.filter_c, pipeline.active_chain)
 
         retry_called: list[bool] = []
         self.filter_c.retry = lambda: retry_called.append(True)
 
         # Re-add compressor to chain
-        pipeline.set_chain(["highpass", "compressor"])
+        _, final = pipeline.plan_chain(["highpass", "compressor"])
+        pipeline.commit_chain(final)
         self.assertIn(self.filter_c, pipeline.active_chain)
         self.assertTrue(len(retry_called) > 0, "retry must be called for re-added enabled FAILED filter")
 
@@ -272,7 +276,10 @@ class TestDSPPipelineDynamicChain(unittest.TestCase):
         self.assertTrue(all(not f.retiring for f in final))
 
         # Reset planned chain to [highpass, noise_gate, compressor]
-        pipeline.set_chain(["highpass", "noise_gate", "compressor"])
+        _, final_reset = pipeline.plan_chain(["highpass", "noise_gate", "compressor"])
+        pipeline.commit_chain(final_reset)
+        for f in self.filters_by_id.values():
+            f.unretire()
         # Remove first filter (highpass)
         transitional_first, final_first = pipeline.plan_chain(["noise_gate", "compressor"])
         self.assertEqual([f.filter_id for f in transitional_first], ["highpass", "noise_gate", "compressor"])
@@ -321,20 +328,6 @@ class TestDSPPipelineDynamicChain(unittest.TestCase):
         self.assertTrue(self.filter_c.retiring)
         self.assertEqual([f.filter_id for f in final_2], ["highpass"])
 
-    def test_set_chain_immediate_behavior_and_no_retiring_filter(self) -> None:
-        """4. set_chain() keeps its immediate behavior (active_chain equals sanitized target at once) and leaves no filter marked retiring afterwards."""
-        pipeline = DSPPipeline(
-            self.filters_by_id,
-            active_chain_ids=["highpass", "noise_gate", "compressor"],
-            dsp_prefix=self.dsp_prefix,
-        )
-        pipeline.set_chain(["compressor"])
-        self.assertEqual([f.filter_id for f in pipeline.active_chain], ["compressor"])
-        self.assertEqual([f.filter_id for f in pipeline.target_chain], ["compressor"])
-        self.assertFalse(self.filter_a.retiring)
-        self.assertFalse(self.filter_b.retiring)
-        self.assertFalse(self.filter_c.retiring)
-
     def test_needs_far_end_reference_follows_target_chain(self) -> None:
         """5. needs_far_end_reference follows target_chain."""
         mock_aec = OrderTrackerFilter("webrtc_aec", self.tracker)
@@ -360,20 +353,6 @@ class TestDSPPipelineDynamicChain(unittest.TestCase):
         pipeline.plan_chain(["highpass"])
         self.assertNotIn(mock_aec, pipeline.target_chain)
         self.assertFalse(pipeline.needs_far_end_reference)
-
-    def test_configure_apply_chain_false_does_not_change_chain(self) -> None:
-        """6. configure(..., apply_chain=False) does not change the chain."""
-        pipeline = DSPPipeline(
-            self.filters_by_id,
-            active_chain_ids=["highpass", "noise_gate"],
-            dsp_prefix=self.dsp_prefix,
-        )
-        initial_active = pipeline.active_chain
-        pipeline.configure(f"{self.dsp_prefix}.chain", ["compressor"], apply_chain=False)
-        self.assertEqual(pipeline.active_chain, initial_active)
-
-        pipeline.configure(self.dsp_prefix, {"chain": ["compressor"]}, apply_chain=False)
-        self.assertEqual(pipeline.active_chain, initial_active)
 
 
 class TestDSPPipelineConfiguredChain(unittest.TestCase):

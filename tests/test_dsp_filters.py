@@ -3,6 +3,7 @@ import unittest
 from unittest.mock import MagicMock, patch
 import numpy as np
 
+from dsp.base_filter import FilterState
 from dsp.filters import (
     AutoGainControl,
     Compressor,
@@ -38,16 +39,16 @@ class TestDSPFilterStateLifecycle(unittest.TestCase):
         self.assertGreater(agc._rms_squared[0], 0.0)
 
         agc.configure("dsp.agc.enabled", False)
-        self.assertFalse(agc._reset_pending)
+        self.assertEqual(agc._reset_gen, agc._reset_seen)
 
         agc._gain.fill(0.2)
         agc._rms_squared.fill(0.5)
         agc.configure("dsp.agc.enabled", True)
-        self.assertTrue(agc._reset_pending)
+        self.assertNotEqual(agc._reset_gen, agc._reset_seen)
 
         silent = np.zeros((480, 1), dtype=np.float32)
         agc.process(silent)
-        self.assertFalse(agc._reset_pending)
+        self.assertEqual(agc._reset_gen, agc._reset_seen)
         self.assertEqual(agc._gain[0], 1.0)
         self.assertEqual(agc._rms_squared[0], 0.0)
 
@@ -70,16 +71,16 @@ class TestDSPFilterStateLifecycle(unittest.TestCase):
         self.assertNotEqual(comp._gain[0], 1.0)
 
         comp.configure("dsp.compressor.enabled", False)
-        self.assertFalse(comp._reset_pending)
+        self.assertEqual(comp._reset_gen, comp._reset_seen)
 
         comp._gain.fill(0.2)
         comp._rms_squared.fill(0.5)
         comp.configure("dsp.compressor.enabled", True)
-        self.assertTrue(comp._reset_pending)
+        self.assertNotEqual(comp._reset_gen, comp._reset_seen)
 
         silent = np.zeros((480, 1), dtype=np.float32)
         comp.process(silent)
-        self.assertFalse(comp._reset_pending)
+        self.assertEqual(comp._reset_gen, comp._reset_seen)
         self.assertEqual(comp._gain[0], 1.0)
         self.assertEqual(comp._rms_squared[0], 0.0)
 
@@ -92,15 +93,15 @@ class TestDSPFilterStateLifecycle(unittest.TestCase):
         self.assertLess(lim._gain[0], 1.0)
 
         lim.configure("dsp.limiter.enabled", False)
-        self.assertFalse(lim._reset_pending)
+        self.assertEqual(lim._reset_gen, lim._reset_seen)
 
         lim._gain.fill(0.5)
         lim.configure("dsp.limiter.enabled", True)
-        self.assertTrue(lim._reset_pending)
+        self.assertNotEqual(lim._reset_gen, lim._reset_seen)
 
         silent = np.zeros((480, 1), dtype=np.float32)
         lim.process(silent)
-        self.assertFalse(lim._reset_pending)
+        self.assertEqual(lim._reset_gen, lim._reset_seen)
         self.assertEqual(lim._gain[0], 1.0)
 
     def test_noise_gate_reset_on_toggle(self) -> None:
@@ -119,16 +120,16 @@ class TestDSPFilterStateLifecycle(unittest.TestCase):
         self.assertGreater(gate._hold[0], 0)
 
         gate.configure("dsp.noise_gate.enabled", False)
-        self.assertFalse(gate._reset_pending)
+        self.assertEqual(gate._reset_gen, gate._reset_seen)
 
         gate._hold.fill(100)
         gate._rms_squared.fill(0.5)
         gate.configure("dsp.noise_gate.enabled", True)
-        self.assertTrue(gate._reset_pending)
+        self.assertNotEqual(gate._reset_gen, gate._reset_seen)
 
         silent = np.zeros((480, 1), dtype=np.float32)
         gate.process(silent)
-        self.assertFalse(gate._reset_pending)
+        self.assertEqual(gate._reset_gen, gate._reset_seen)
         self.assertEqual(gate._hold[0], 0)
         self.assertEqual(gate._rms_squared[0], 0.0)
         self.assertEqual(gate._gain[0], gate._params.floor_gain)
@@ -151,14 +152,14 @@ class TestDSPFilterStateLifecycle(unittest.TestCase):
         de._gain.fill(0.2)
 
         de.configure("dsp.deesser.enabled", False)
-        self.assertFalse(de._reset_pending)
+        self.assertEqual(de._reset_gen, de._reset_seen)
 
         de.configure("dsp.deesser.enabled", True)
-        self.assertTrue(de._reset_pending)
+        self.assertNotEqual(de._reset_gen, de._reset_seen)
 
         silent = np.zeros((480, 1), dtype=np.float32)
         de.process(silent)
-        self.assertFalse(de._reset_pending)
+        self.assertEqual(de._reset_gen, de._reset_seen)
         self.assertEqual(de._z1[0], 0.0)
         self.assertEqual(de._z2[0], 0.0)
         self.assertEqual(de._band_power[0], 0.0)
@@ -172,14 +173,14 @@ class TestDSPFilterStateLifecycle(unittest.TestCase):
         hp._z2.fill(0.5)
 
         hp.configure("dsp.highpass.enabled", False)
-        self.assertFalse(hp._reset_pending)
+        self.assertEqual(hp._reset_gen, hp._reset_seen)
 
         hp.configure("dsp.highpass.enabled", True)
-        self.assertTrue(hp._reset_pending)
+        self.assertNotEqual(hp._reset_gen, hp._reset_seen)
 
         silent = np.zeros((480, 1), dtype=np.float32)
         hp.process(silent)
-        self.assertFalse(hp._reset_pending)
+        self.assertEqual(hp._reset_gen, hp._reset_seen)
         self.assertEqual(hp._z1[0], 0.0)
         self.assertEqual(hp._z2[0], 0.0)
 
@@ -198,35 +199,36 @@ class TestDSPFilterStateLifecycle(unittest.TestCase):
         tr._rms_squared.fill(0.8)
 
         tr.configure("dsp.transient_removal.enabled", False)
-        self.assertFalse(tr._reset_pending)
+        self.assertEqual(tr._reset_gen, tr._reset_seen)
 
         tr.configure("dsp.transient_removal.enabled", True)
-        self.assertTrue(tr._reset_pending)
+        self.assertNotEqual(tr._reset_gen, tr._reset_seen)
 
         silent = np.zeros((480, 1), dtype=np.float32)
         tr.process(silent)
-        self.assertFalse(tr._reset_pending)
+        self.assertEqual(tr._reset_gen, tr._reset_seen)
         self.assertEqual(tr._gain[0], 1.0)
         self.assertEqual(tr._rms_squared[0], 0.0)
 
     def test_vst3_host_reset_on_toggle(self) -> None:
         from dsp.filters.vst3_host import VST3HostFilter
         host = VST3HostFilter(480, 1, 48000, {"enabled": False, "dry_wet": 1.0})
-        self.assertFalse(host._reset_pending)
+        self.assertEqual(host._reset_gen, host._reset_seen)
         host.configure("dsp.vst3.enabled", True)
-        self.assertTrue(host._reset_pending)
+        self.assertNotEqual(host._reset_gen, host._reset_seen)
         silent = np.zeros((480, 1), dtype=np.float32)
         host.process(silent)
-        self.assertFalse(host._reset_pending)
+        self.assertEqual(host._reset_gen, host._reset_seen)
 
     def test_rnnoise_reset_on_toggle(self) -> None:
         rnnoise = RNNoiseFilter(480, {"enabled": False})
-        rnnoise._is_ready = True
-        rnnoise.reset = MagicMock()
+        rnnoise.state = FilterState.READY
+        self.assertEqual(rnnoise._reset_gen, rnnoise._reset_seen)
 
         rnnoise.configure("dsp.rnnoise.enabled", True)
+        self.assertNotEqual(rnnoise._reset_gen, rnnoise._reset_seen)
         rnnoise.process(np.zeros((480,), dtype=np.float32))
-        rnnoise.reset.assert_called_once()
+        self.assertEqual(rnnoise._reset_gen, rnnoise._reset_seen)
 
 
 class TestDSPJITWarmUp(unittest.TestCase):

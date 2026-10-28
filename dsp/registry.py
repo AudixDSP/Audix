@@ -10,20 +10,20 @@ from dataclasses import dataclass
 from typing import Any
 
 from dsp.filters import (
-    AGCFilter,
-    CompressorFilter,
-    DeEsserFilter,
-    DeepFilterNetFilter,
+    AutoGainControl,
+    Compressor,
+    DeEsser,
+    DeepFilterNet,
     HighPassFilter,
     IRConvolutionFilter,
-    LimiterFilter,
-    NoiseGateFilter,
     RNNoiseFilter,
-    TransientRemovalFilter,
+    SmartNoiseGate,
+    SoftLimiter,
+    TransientRemoval,
     VST3HostFilter,
     WebRTCAECFilter,
     WebRTCAGCFilter,
-    WebRTCNSFilter,
+    WebRTCNoiseSuppressionFilter,
     WebRTCTransientFilter,
 )
 
@@ -45,19 +45,19 @@ class FilterSpec:
 _RAW_SPECS: tuple[tuple[str, str, type], ...] = (
     ("highpass", "Cleanup & EQ", HighPassFilter),
     ("webrtc_aec", "Cleanup & EQ", WebRTCAECFilter),
-    ("transient_removal", "Clicks & Transients", TransientRemovalFilter),
+    ("transient_removal", "Clicks & Transients", TransientRemoval),
     ("webrtc_transient", "Clicks & Transients", WebRTCTransientFilter),
-    ("noise_gate", "Noise Suppression", NoiseGateFilter),
-    ("webrtc_ns", "Noise Suppression", WebRTCNSFilter),
-    ("deepfilter", "Noise Suppression", DeepFilterNetFilter),
+    ("noise_gate", "Noise Suppression", SmartNoiseGate),
+    ("webrtc_ns", "Noise Suppression", WebRTCNoiseSuppressionFilter),
+    ("deepfilter", "Noise Suppression", DeepFilterNet),
     ("rnnoise", "Noise Suppression", RNNoiseFilter),
     ("ir_convolution", "Effects & Plugins", IRConvolutionFilter),
     ("vst3", "Effects & Plugins", VST3HostFilter),
-    ("deesser", "Dynamics & Leveling", DeEsserFilter),
-    ("agc", "Dynamics & Leveling", AGCFilter),
+    ("deesser", "Dynamics & Leveling", DeEsser),
+    ("agc", "Dynamics & Leveling", AutoGainControl),
     ("webrtc_agc", "Dynamics & Leveling", WebRTCAGCFilter),
-    ("compressor", "Dynamics & Leveling", CompressorFilter),
-    ("limiter", "Dynamics & Leveling", LimiterFilter),
+    ("compressor", "Dynamics & Leveling", Compressor),
+    ("limiter", "Dynamics & Leveling", SoftLimiter),
 )
 
 CANONICAL_FILTER_SPECS: tuple[FilterSpec, ...] = tuple(

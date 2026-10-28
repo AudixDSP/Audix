@@ -705,15 +705,15 @@ class TestIRConvolutionFilter(unittest.TestCase):
         out2, _ = flt.process(imp.copy())
         self.assertEqual(int(np.argmax(np.abs(out2))), 50)
 
-    def test_mix_transition_from_zero_sets_reset_pending(self):
+    def test_mix_transition_from_zero_sets_reset(self):
         """Transitioning from mix=0.0 (bypassed) to mix > 0.0 requests plugin reset to prevent tail leak."""
         flt = IRConvolutionFilter(
             480, 1, 48000,
             settings={"enabled": True, "mix": 0.0, "ir_file": self.test_wav_name}
         )
-        self.assertFalse(flt._reset_pending)
+        self.assertEqual(flt._reset_gen, flt._reset_seen)
         flt.configure("dsp.ir_convolution.mix", 0.5)
-        self.assertTrue(flt._reset_pending)
+        self.assertNotEqual(flt._reset_gen, flt._reset_seen)
 
 
     def test_resampled_44k_ir_position(self):

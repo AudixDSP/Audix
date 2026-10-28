@@ -63,11 +63,6 @@ def get_bundled_vst3_dir() -> Path:
     return bundled_vst3_dir()
 
 
-def get_vst3_dir() -> Path:
-    """Return the read-only bundled directory containing VST3 plugins (side-effect free)."""
-    return get_bundled_vst3_dir()
-
-
 def get_user_vst3_dir(create: bool = False) -> Path:
     """Return the user-writable application VST3 plugins directory in app data.
 
@@ -276,18 +271,6 @@ class VST3Manager:
     - §4.2: State is published to Tier-2 filters via immutable snapshots (Copy-On-Write).
     - §10: Dependencies for optional VST3 hosting are resolved lazily on demand.
     """
-
-    get_bundled_vst3_dir = staticmethod(get_bundled_vst3_dir)
-    get_vst3_dir = staticmethod(get_vst3_dir)
-    get_user_vst3_dir = staticmethod(get_user_vst3_dir)
-    get_vst3_search_paths = staticmethod(get_vst3_search_paths)
-    resolve_vst3_path = staticmethod(resolve_vst3_path)
-    validate_vst3_path = staticmethod(validate_vst3_path)
-    import_vst3 = staticmethod(import_vst3)
-    is_user_vst3 = staticmethod(is_user_vst3)
-    is_bundled_vst3 = staticmethod(is_bundled_vst3)
-    sanitize_vst3_name = staticmethod(sanitize_vst3_name)
-    delete_user_vst3 = staticmethod(delete_user_vst3)
 
     def __init__(
         self,

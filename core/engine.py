@@ -412,11 +412,8 @@ class AudioEngine:
             if isinstance(dsp_dict, dict):
                 if "chain" in dsp_dict and isinstance(dsp_dict["chain"], list):
                     self._apply_chain(dsp_dict["chain"])
-                    for pipeline in self._pipelines:
-                        pipeline.configure(f"buses.{self._bus_id}.dsp", dsp_dict, apply_chain=False)
-                else:
-                    for pipeline in self._pipelines:
-                        pipeline.configure(f"buses.{self._bus_id}.dsp", dsp_dict)
+                for pipeline in self._pipelines:
+                    pipeline.configure(f"buses.{self._bus_id}.dsp", dsp_dict)
 
             self._sync_loopback()
             self.reset_state()
@@ -428,20 +425,12 @@ class AudioEngine:
             if sub == "dsp.chain":
                 if isinstance(value, list):
                     self._apply_chain(value)
-                    for pipeline in self._pipelines:
-                        pipeline.configure(path, value, apply_chain=False)
-                else:
-                    for pipeline in self._pipelines:
-                        pipeline.configure(path, value)
                 self._sync_loopback()
             elif sub == "dsp":
                 if isinstance(value, dict) and "chain" in value and isinstance(value["chain"], list):
                     self._apply_chain(value["chain"])
-                    for pipeline in self._pipelines:
-                        pipeline.configure(path, value, apply_chain=False)
-                else:
-                    for pipeline in self._pipelines:
-                        pipeline.configure(path, value)
+                for pipeline in self._pipelines:
+                    pipeline.configure(path, value)
                 self._sync_loopback()
             elif sub.startswith("dsp."):
                 for pipeline in self._pipelines:
@@ -744,18 +733,6 @@ class AudioEngine:
         return self._pipelines[0].vad_threshold
 
     @property
-    def raw_input_gain_step(self) -> float:
-        return float(self._config.get("engine", "raw_input_gain_step"))
-
-    @property
-    def output_gain_step(self) -> float:
-        return float(self._config.get("engine", "output_gain_step"))
-
-    @property
-    def input_gain_step(self) -> float:
-        return float(self._config.get("engine", "input_gain_step"))
-
-    @property
     def loopback_stream(self):
         ref = self._loopback_ref
         return ref.stream if ref is not None else None
@@ -841,9 +818,6 @@ class AudioEngine:
                 except Exception:
                     pass
             self._loopback_opening = False
-
-    def _start_loopback_stream(self, device_index=None) -> None:
-        self._request_loopback_open()
 
     def _stop_loopback_stream(self) -> None:
         with self._loopback_lock:
@@ -1039,58 +1013,6 @@ class AudioEngine:
         # The processing thread will reset pipelines, accumulators, and resamplers,
         # then set _reset_output_requested. The output callback clears both flags.
 
-    def toggle_feature(self, path: str) -> None:
-        """Toggle a UI-exposed boolean setting and publish it to DSP immediately.
-        
-        Note: Used by the legacy CLI interface. GUI toggle actions mutate settings
-        via ConfigBridge -> ConfigManager.set() -> _apply_config_change().
-        """
-        if path.startswith("dsp."):
-            target_path = f"buses.{self._bus_id}.{path}"
-        else:
-            target_path = path
-        keys = target_path.split(".")
-        self._config.set(target_path, not self._config.get(*keys))
-        if target_path in (
-            f"buses.{self._bus_id}.dsp.rnnoise.enabled",
-            f"buses.{self._bus_id}.dsp.deepfilter.enabled",
-        ):
-            self.reset_state()
-
-    def adjust_raw_input_gain(self, delta: float) -> None:
-        min_val = float(self._config.get("engine", "raw_input_gain_min"))
-        max_val = float(self._config.get("engine", "raw_input_gain_max"))
-        self.raw_input_gain = min(max_val, max(min_val, self.raw_input_gain + delta))
-        self._config.set(f"buses.{self._bus_id}.engine.raw_input_gain", self.raw_input_gain)
-
-    def adjust_input_gain(self, delta: float) -> None:
-        self.input_gain = min(
-            float(self._config.get("engine", "input_gain_max")),
-            max(float(self._config.get("engine", "input_gain_min")), self.input_gain + delta),
-        )
-        self._config.set(f"buses.{self._bus_id}.engine.input_gain", self.input_gain)
-
-    def adjust_output_gain(self, delta: float) -> None:
-        self.output_gain = min(
-            float(self._config.get("engine", "output_gain_max")),
-            max(float(self._config.get("engine", "output_gain_min")), self.output_gain + delta),
-        )
-        self._config.set(f"buses.{self._bus_id}.engine.output_gain", self.output_gain)
-
-    def load_background_audio(self, path: str) -> None:
-        """Queue a background-music file for asynchronous decode and
-        playback. Non-blocking; safe to call from the UI thread."""
-        self._background_audio.enqueue_file(path)
-
-    def stop_background_audio(self) -> None:
-        self._background_audio.stop()
-
-    @property
-    def background_audio_status(self) -> str:
-        if self._background_audio.is_playing:
-            return self._background_audio.current_path or "Playing"
-        return "OFF"
-
     @property
     def sidetone_monitor(self) -> SidetoneMonitor | None:
         return self._sidetone_monitor
@@ -1173,7 +1095,3 @@ class AudioEngine:
         self._output_underruns = 0
         self._input_overflow_drops = 0
         self._output_trim_drops = 0
-
-
-# Compatibility for integrations that imported the previous monolithic class.
-AudioController = AudioEngine

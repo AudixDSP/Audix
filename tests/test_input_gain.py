@@ -28,20 +28,7 @@ class TestInputGain(unittest.TestCase):
 
     def test_input_gain_initial_value_and_step(self):
         self.assertEqual(self.engine.input_gain, 1.0)
-        self.assertEqual(self.engine.input_gain_step, 0.01)
-
-    def test_adjust_input_gain(self):
-        self.engine.adjust_input_gain(1.0)
-        self.assertEqual(self.engine.input_gain, 2.0)
-        self.assertEqual(self.config.get("buses", self.engine.bus_id, "engine", "input_gain"), 2.0)
-
-        # Test clamping at max
-        self.engine.adjust_input_gain(20.0)
-        self.assertEqual(self.engine.input_gain, 2.0)
-
-        # Test clamping at min
-        self.engine.adjust_input_gain(-50.0)
-        self.assertEqual(self.engine.input_gain, 0.0)
+        self.assertEqual(float(self.config.get("engine", "input_gain_step")), 0.01)
 
     def test_input_gain_config_subscription(self):
         self.config.set(f"buses.{self.engine.bus_id}.engine.input_gain", 3.5)
@@ -179,19 +166,6 @@ class TestInputGain(unittest.TestCase):
         # Raw input 0.2 scaled by raw_input_gain 2.5 should arrive at pipeline as 0.5
         np.testing.assert_allclose(pipeline_input_frames[0], 0.5, rtol=1e-5)
 
-    def test_adjust_raw_input_gain(self):
-        self.engine.adjust_raw_input_gain(0.5)
-        self.assertEqual(self.engine.raw_input_gain, 1.5)
-        self.assertEqual(self.config.get("buses", self.engine.bus_id, "engine", "raw_input_gain"), 1.5)
-
-        # Clamping at max
-        self.engine.adjust_raw_input_gain(20.0)
-        self.assertEqual(self.engine.raw_input_gain, 2.0)
-
-        # Clamping at min
-        self.engine.adjust_raw_input_gain(-50.0)
-        self.assertEqual(self.engine.raw_input_gain, 0.0)
-
     def test_raw_input_gain_ramp_on_change(self):
         self.engine.last_raw_input_gain = 1.0
         self.engine.raw_input_gain = 3.0
@@ -202,13 +176,6 @@ class TestInputGain(unittest.TestCase):
         self.assertAlmostEqual(buffer[0], 1.0, places=4)
         self.assertAlmostEqual(buffer[-1], 3.0, places=4)
         self.assertEqual(self.engine.last_raw_input_gain, 3.0)
-
-    def test_adjust_output_gain(self):
-        self.engine.adjust_output_gain(0.5)
-        self.assertEqual(self.engine.output_gain, 1.5)
-        self.assertEqual(self.config.get("buses", self.engine.bus_id, "engine", "output_gain"), 1.5)
-        # input_gain must remain unchanged
-        self.assertEqual(self.engine.input_gain, 1.0)
 
     def test_output_gain_ramp_on_gain_change(self):
         self.engine.last_output_gain = 1.0

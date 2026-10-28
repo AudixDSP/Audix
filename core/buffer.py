@@ -128,7 +128,3 @@ class BoundedFrameQueue:
     def size(self) -> int:
         """Return the number of slots currently available to be read."""
         return (self._write_index - self._read_index) % self._slot_count
-
-    def qsize(self) -> int:
-        """Compatible alias matching Queue.qsize()."""
-        return self.size

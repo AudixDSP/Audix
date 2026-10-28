@@ -66,7 +66,7 @@ class TestWebRTCAECFilter(unittest.TestCase):
         self.filter.release()
 
     def test_lifecycle_and_warm_up(self) -> None:
-        self.filter.prepare()
+        self.filter.warm_up()
         if get_webrtc_binding() is not None:
             self.assertEqual(self.filter.state, FilterState.READY)
             self.assertTrue(self.filter.is_ready)
@@ -77,7 +77,7 @@ class TestWebRTCAECFilter(unittest.TestCase):
         self.assertEqual(self.filter.reference_device, "Speakers (Realtek)")
 
     def test_process_with_and_without_reference(self) -> None:
-        self.filter.prepare()
+        self.filter.warm_up()
 
         in_frame = np.ones((480, 1), dtype=np.float32) * 0.1
         ref_frame = np.ones((480, 1), dtype=np.float32) * 0.05
@@ -93,7 +93,7 @@ class TestWebRTCAECFilter(unittest.TestCase):
 
     def test_zero_allocation_contract(self) -> None:
         """Steady-state process() must perform 0 heap allocations on the audio thread."""
-        self.filter.prepare()
+        self.filter.warm_up()
         in_frame = np.ones((480, 1), dtype=np.float32) * 0.1
         ref_frame = np.ones((480, 1), dtype=np.float32) * 0.05
 
@@ -146,7 +146,7 @@ class TestWebRTCNoiseSuppressionFilter(unittest.TestCase):
         self.filter.release()
 
     def test_lifecycle_and_suppression(self) -> None:
-        self.filter.prepare()
+        self.filter.warm_up()
 
         # Synthetic white noise
         np.random.seed(42)
@@ -165,7 +165,7 @@ class TestWebRTCNoiseSuppressionFilter(unittest.TestCase):
             self.assertEqual(self.filter.level, exp_enum)
 
     def test_zero_allocation_contract(self) -> None:
-        self.filter.prepare()
+        self.filter.warm_up()
         frame = np.zeros((480, 1), dtype=np.float32)
 
         for _ in range(10):
@@ -211,7 +211,7 @@ class TestWebRTCAGCFilter(unittest.TestCase):
         self.filter.release()
 
     def test_process_and_gain_configuration(self) -> None:
-        self.filter.prepare()
+        self.filter.warm_up()
         frame = np.ones((480, 1), dtype=np.float32) * 0.01
         out, _ = self.filter.process(frame)
         self.assertEqual(out.shape, (480, 1))
@@ -222,7 +222,7 @@ class TestWebRTCAGCFilter(unittest.TestCase):
         self.assertFalse(self.filter.adaptive_digital)
 
     def test_zero_allocation_contract(self) -> None:
-        self.filter.prepare()
+        self.filter.warm_up()
         frame = np.zeros((480, 1), dtype=np.float32)
 
         for _ in range(10):
@@ -265,7 +265,7 @@ class TestWebRTCTransientFilter(unittest.TestCase):
         self.filter.release()
 
     def test_process_impulse(self) -> None:
-        self.filter.prepare()
+        self.filter.warm_up()
 
         # Frame containing a transient click
         frame = np.zeros((480, 1), dtype=np.float32)
@@ -274,7 +274,7 @@ class TestWebRTCTransientFilter(unittest.TestCase):
         self.assertEqual(out.shape, (480, 1))
 
     def test_zero_allocation_contract(self) -> None:
-        self.filter.prepare()
+        self.filter.warm_up()
         frame = np.zeros((480, 1), dtype=np.float32)
 
         for _ in range(10):

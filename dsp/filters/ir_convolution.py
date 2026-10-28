@@ -479,12 +479,6 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
                 except Exception:
                     pass
 
-    def _load_ir(self, ir_path_or_name: str) -> bool:
-        """Backward-compatible loader that creates and publishes a new _IRAsset."""
-        asset = self._create_asset(ir_path_or_name)
-        self._asset = asset
-        return asset.conv is not None
-
     def _report_rt_error(self, message: str) -> None:
         """Rate-limited error reporting for audio-thread exceptions (at most once every 5.0 s)."""
         now = time.monotonic()
@@ -739,7 +733,7 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
                 self._apply_config_dict(value)
             return
 
-        if path in ("dsp.ir_convolution.slots", "dsp.ir_convolution.instances") or path.endswith(".ir_convolution.slots"):
+        if path in ("dsp.ir_convolution.slots",) or path.endswith(".ir_convolution.slots"):
             if isinstance(value, list):
                 self._apply_slots_config(value)
             return

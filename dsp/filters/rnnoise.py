@@ -89,23 +89,6 @@ class RNNoiseFilter(BaseFilter):
         if self.enabled:
             self.request_prepare()
 
-    @property
-    def _state(self) -> Any:
-        # Backward compatibility for tests inspecting _state
-        rt = self._rt or self._pending_rt
-        return rt.state if rt is not None else None
-
-    @_state.setter
-    def _state(self, val: Any) -> None:
-        # Compatibility hook for mocks in legacy tests
-        if val is not None and (self._rt is None or getattr(self._rt, "state", None) != val):
-            rt = RNNoiseRuntime(val, self._frame_samples, self._fn_process, self._fn_destroy)
-            self._rt = rt
-            self._pending_rt = rt
-        elif val is None and self._rt is not None:
-            self._rt = None
-            self._pending_rt = None
-
     def _load_library(self) -> None:
         if self._fn_create and self._fn_process:
             return
