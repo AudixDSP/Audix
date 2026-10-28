@@ -55,6 +55,21 @@ The engine is partitioned into logical domains with strict rules governing state
 | **Presentation / Control (`ui/` / `api`)** | Handles user interface rendering, system telemetry visualization, and dispatches configuration updates via Copy-On-Write mutations. | Strictly prohibited from directly touching audio frame queues or executing code within audio thread contexts. |
 | **Utilities & Persistence (`utils/`)** | Provides background configuration persistence, structured logging, resampler resource wrappers, and system diagnostics. | Must not retain cross-request state outside designated configuration management systems or mutate active audio buffers. |
 
+### 2.2 Key Modular Components & System Structure
+
+To maintain clean separation of concerns and eliminate circular dependencies or ad-hoc fallbacks, the system establishes explicit modular abstractions across domains:
+
+* **Composition Root & Application Context (`core/app_context.py`):**
+  Defines the typed `AppContext` dataclass holding core domain dependencies (`config`, `device_manager`, `background_audio`, `sidetone_monitor`). `main.py` serves as the sole composition root where `AppContext` is assembled once and injected into `MainWindow` and controllers, guaranteeing single lifecycle ownership and zero internal fallback constructions.
+* **Native Library Discovery & Loader (`dsp/native_lib.py`):**
+  Provides a centralized, architecture-validated discovery mechanism for compiled native shared libraries (such as RNNoise and DeepFilterNet). Handles cross-platform binary paths, symbol resolution, and graceful fault isolation off the audio thread.
+* **Canonical Frame Accumulator (`utils/frame_accumulator.py`):**
+  Decouples native hardware stream buffer chunk sizes from the canonical 480-sample (10 ms @ 48 kHz) processing pipeline. Provides high-performance, zero-allocation ring-buffer accumulation and slicing, ensuring predictable canonical frames without dynamic memory allocations on Tier-2.
+* **Unified Application Paths (`utils/paths.py`):**
+  Serves as the single authority for application directory resolution across platforms (`%APPDATA%/Audix` on Windows, standard XDG/Library paths on POSIX), managing user configuration, presets, logs, and bundled PyInstaller assets (`sys._MEIPASS`).
+* **Explicit Protocols & Accessibility (`ui/protocols.py`):**
+  Declares runtime-checkable `typing.Protocol` interfaces (`Themable`, `KeyboardNavigable`, `CardOptionContainer`, `FilterCardProtocol`, `SlideNavigable`, `DeviceRefreshable`, `DSPRackProtocol`), replacing ad-hoc duck typing and widget hierarchy crawling with strict, typed structural contracts.
+
 ---
 
 ## 3. Data Flow Architecture
@@ -68,16 +83,18 @@ Audio data propagates sequentially through a unidirectional processing pipeline:
 [SPSC Boundary Queue]
         │
         ▼
-[Resampling & Canonical Framing (48kHz / 480 Samples)] ── (Tier-2 Context / core/ Orchestration)
+[Resampling & Canonical Framing (48kHz / 480 Samples)] ── (Tier-2 Context / utils/frame_accumulator.py)
         │
         ▼
 [Sequential DSP Filter Pipeline]
   ├── High-Pass Filter
-  ├── AEC Drift Compensation
+  ├── AEC Drift Compensation ◄─── [WASAPI Loopback Far-End Reference Stream]
   ├── Acoustic Echo Cancellation (AEC)
   ├── Transient Removal
   ├── Voice Activity Detection & Smart Noise Gate
-  ├── Deep Noise Suppression
+  ├── Deep Noise Suppression (DeepFilterNet)
+  ├── Recurrent Noise Suppression (RNNoise)
+  ├── Multi-Slot Impulse Response (IR) Convolution
   ├── VST3 Plugin Host Rack
   ├── De-Esser / Equalization
   ├── Automatic Gain Control (AGC)
@@ -155,6 +172,16 @@ To guarantee glitch-free real-time operation, system implementation must meet th
   * **Power Throttling Opt-Out:** Background efficiency modes and thread execution speed caps are explicitly disabled on Windows 10/11 using `SetProcessInformation` and `SetThreadInformation` (`PROCESS_POWER_THROTTLING_EXECUTION_SPEED` | `PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION`), preventing CPU frequency drops and QoS demotion during minimized background operation (`performance.disable_power_throttling`, default `true`).
   * **Process Priority Class Policy:** The host process executes under `ABOVE_NORMAL_PRIORITY_CLASS` (or `HIGH_PRIORITY_CLASS` if explicitly configured via `performance.process_priority`). The system strictly forbids setting `REALTIME_PRIORITY_CLASS`, as real-time priority preempts essential Windows kernel threads, disk drivers, mouse/keyboard input devices, and system interrupt dispatchers.
   * **CPython GIL Switch Interval:** To minimize lock handover contention between Tier-2 processing threads and auxiliary background workers, the CPython GIL switch interval is tuned to 1.0 ms via `sys.setswitchinterval(0.001)` (`performance.gil_switch_interval_ms`, default 1.0 ms), down from Python's 5.0 ms default.
+
+### 5.1 Strict Platform Policy: Windows 10/11 Focus with Modular Abstraction
+
+* **Primary Platform Focus:** Audix is engineered and tested primarily for 64-bit Windows 10 and Windows 11 environments, utilizing direct Win32 APIs for multimedia timer resolution, MMCSS Pro Audio scheduling, power throttling execution speed opt-out, native `RegisterHotKey` global shortcuts, and WASAPI loopback audio stream capture.
+* **Modular Encapsulation for Cross-Platform Portability:** All platform-specific system calls are strictly isolated behind modular abstraction boundaries:
+  * `core/rt_sched.py`: Win32 MMCSS and timer period scheduling with graceful no-op fallbacks on non-Windows platforms.
+  * `core/device_mgr.py`: WASAPI loopback capture (`PyAudioWASAPILoopbackStream`) with sounddevice fallbacks.
+  * `dsp/native_lib.py`: Cross-platform shared library discovery (`.dll`, `.dylib`, `.so`) and architecture validation.
+  * `utils/paths.py`: OS-specific application directory resolution (`%APPDATA%`, `~/Library`, `$XDG_CONFIG_HOME`).
+  This architecture ensures future POSIX/macOS ports can supply alternative platform backends without modifying core DSP filters or the Tier-2 audio processing loop.
 
 ---
 
@@ -297,7 +324,12 @@ All bus-specific configuration lives strictly and exclusively under the `buses.<
 * `buses.<bus_id>.name`: Human-readable bus identifier (e.g., "Primary Bus", "Discord Route").
 * `buses.<bus_id>.active_preset`: Name of the persisted profile currently active for this bus.
 * `buses.<bus_id>.device`: Hardware bindings `{saved_input_name, saved_output_name}`.
-* `buses.<bus_id>.dsp`: Signal processing pipeline configuration, including `chain` (ordered list of filter IDs), individual filter parameter sections (`highpass`, `noise_gate`, `compressor`, etc.), and VAD settings (`vad_gate_enabled`, `vad_threshold`).
+* `buses.<bus_id>.dsp`: Signal processing pipeline configuration, including:
+  * `chain`: Ordered list of filter IDs executed sequentially within Tier-2.
+  * **Canonical Nested Filter Enablers:** All filter bypass states are governed by `dsp.<filter_id>.enabled` (e.g. `dsp.highpass.enabled`, `dsp.rnnoise.enabled`, `dsp.deepfilter.enabled`, `dsp.webrtc_aec.enabled`, `dsp.ir_convolution.enabled`). Flat legacy flags have been fully removed.
+  * **Multi-Slot IR Convolution Schema:** `dsp.ir_convolution.slots` manages an array of slot configurations (`[{"file": str, "mix": float, "gain_db": float, "enabled": bool}]`) in conjunction with master `mix` and `gain_db` parameters.
+  * **AEC Loopback Reference Device:** `dsp.webrtc_aec.reference_device` specifies the physical or virtual render endpoint for WASAPI loopback capture.
+  * VAD settings: `vad_gate_enabled`, `vad_threshold`.
 * `buses.<bus_id>.engine`: Audio transport parameters `{raw_input_gain, input_gain, output_gain, force_mono}`.
 
 **Global Key Boundaries:**
@@ -403,12 +435,16 @@ processing loop:
 (resumed) | Failed (retries exhausted, user notified)`
 
 * **Input Device Recovery (`core/device_monitor.py`):** Runs on a dedicated daemon monitor thread. Failure detection combines PortAudio's public `finished_callback` registration with secondary `stream.active`/`stream.closed` polling and immediate wake-ups triggered by `AudioDeviceManager` hotplug detection. Upon failure, the monitor enters `Lost` followed by `Reconnecting`, retrying the configured hardware endpoint without blocking Tier-1 callbacks or the Tier-2 processing loop. On reconnection, `engine.replace_input_stream()` activates the replacement stream and executes a coordinated accumulator and filter reset per §4.1, recovering engine state cleanly.
+* **Deterministic Reconnection (No Backup Device Claims):** Automatic device hopping or fallback claims to secondary devices have been strictly and completely eliminated from the architecture. If a configured audio interface is unplugged or enters an error state, the system preserves the user's explicit endpoint configuration and attempts clean reconnection exclusively to that endpoint, preventing unintended audio rerouting.
+* **Dynamic Hardware Hotplug Signals:** Hardware device arrivals and removals detected by `core/device_mgr.py` notify registered subscribers conforming to the `DeviceChangeNotifier` protocol. In the presentation layer, the `device_list_updated` signal dynamically repopulates device dropdowns without requiring application restarts.
+* **AEC Reference Loopback Wiring:** For Acoustic Echo Cancellation (`webrtc_aec`), the far-end reference is captured directly from the designated render hardware via a dedicated Windows WASAPI loopback capture stream (`PyAudioWASAPILoopbackStream` / `create_loopback_stream`), avoiding virtual cable latency or routing contention.
 
 ---
 
-## 12. Testing Invariant
+## 12. Testing Invariant & Policy
 
-Automated tests verify only business logic (DSP mathematical filters, gain ramping, thread concurrency, and hardware fault recovery), data integrity (preset and configuration persistence), and pipeline stability; testing presentation layouts, static text, or cosmetic UI state is strictly prohibited.
+* **Scope of Automated Tests:** Automated tests strictly verify backend, DSP, audio routing, mathematical signal filters, gain ramping, thread concurrency invariants, and data integrity.
+* **Prohibition of UI Unit Tests:** Testing presentation widgets, PyQt layouts, static text, or cosmetic UI state with unit tests is strictly prohibited by architectural policy. Presentation behavior is verified through manual testing and end-to-end user workflows, while all underlying controllers, bridges, and protocols are covered by typed contracts.
 
 ---
 

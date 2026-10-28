@@ -22,6 +22,24 @@ class FilterRuntime(Protocol):
         ...
 
 
+@runtime_checkable
+class ResettableRuntime(Protocol):
+    """Runtime protocol for DSP filters with state reset."""
+
+    def reset(self) -> None:
+        """Reset internal filter history and delay lines."""
+        ...
+
+
+@runtime_checkable
+class ReleasableRuntime(Protocol):
+    """Runtime protocol for DSP filters with release teardown."""
+
+    def release(self) -> None:
+        """Release underlying native resources."""
+        ...
+
+
 class FilterState(Enum):
     """Lifecycle states of a DSP filter node."""
 
@@ -638,7 +656,7 @@ class BaseFilter(ABC):
 
     def _handle_active_reset(self, rt: Any) -> None:
         """Reset the active runtime on Tier-2."""
-        if hasattr(rt, "reset"):
+        if isinstance(rt, ResettableRuntime):
             try:
                 rt.reset()
             except Exception:
@@ -668,12 +686,12 @@ class BaseFilter(ABC):
     def _free_runtime(self, rt: Any) -> None:
         """Release native assets off the audio thread."""
         if rt is not None:
-            if hasattr(rt, "close"):
+            if isinstance(rt, FilterRuntime):
                 try:
                     rt.close()
                 except Exception as exc:
                     self._logger.debug("Error calling close() on runtime %r: %s", rt, exc)
-            elif hasattr(rt, "release"):
+            elif isinstance(rt, ReleasableRuntime):
                 try:
                     rt.release()
                 except Exception as exc:

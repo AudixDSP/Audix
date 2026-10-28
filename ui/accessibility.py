@@ -4,7 +4,16 @@ import ctypes
 from ctypes import byref, c_int, c_void_p, wintypes
 from typing import TYPE_CHECKING, Any, Sequence
 from PyQt6.QtCore import QCoreApplication, QEvent, QObject, Qt, pyqtSignal
-from PyQt6.QtWidgets import QComboBox, QDialogButtonBox, QLayout, QMessageBox, QPushButton, QToolButton, QWidget
+from PyQt6.QtWidgets import (
+    QComboBox,
+    QDialog,
+    QDialogButtonBox,
+    QLayout,
+    QMessageBox,
+    QPushButton,
+    QToolButton,
+    QWidget,
+)
 
 from ui.protocols import (
     CardOptionContainer,
@@ -173,7 +182,7 @@ def exec_modal_with_dimmer(dialog: QWidget, parent: QWidget | None = None) -> in
     overlay = ModalDimmerOverlay(top_parent) if top_parent is not None and top_parent != dialog else None
     try:
         dialog.setWindowModality(Qt.WindowModality.ApplicationModal)
-        if hasattr(dialog, "exec"):
+        if isinstance(dialog, QDialog):
             return dialog.exec()
         return 0
     finally:

@@ -8,15 +8,18 @@ Audix is a high-performance, real-time audio processing engine and studio contro
 
 - **Multi-Bus Audio Routing:** Independent audio routes per bus—each bus owns its input device, full DSP chain, level controls, and output destination.
 - **Fixed Canonical Processing:** Operates strictly on 48.0 kHz, 32-bit floating-point, 10 ms audio frames (480 samples per frame).
-- **Studio DSP Pipeline & Per-Bus VST3 Rack:** Extensible filter chain per bus including High-Pass Filter, Transient Removal, Smart Noise Gate, RNNoise AI Noise Suppression, DeepFilterNet, De-Esser, RMS Compressor, Auto Gain Control (AGC), Soft Limiter, Impulse Response (IR) Convolution, and isolated VST3 Plugin Hosting.
-- **Modern PyQt6 Graphical Interface:** Clean Dark and Light themes, collapsible navigation sidebar, accessible parameter cards, and high-DPI scaling support.
-- **Interactive Dual-Mode Parameter Sliders:** Precision sliders with double-click or Enter-key numeric entry, linear volume scaling, and accessible keyboard navigation.
-- **Clocked Background Media Mixer:** Integrated media player with Playlist management, dedicated real-time mixer thread (`bg-audio-mixer`), per-bus lock-free queues, and independent Auto-Ducking envelope followers sidechained per bus.
-- **Native OS Global Hotkeys:** Zero-latency system-level shortcut triggers (RegisterHotKey API) for microphone master mute and volume controls without third-party keyboard hooks.
-- **Runtime Input Device Reconnection:** Dedicated monitor daemon detects disconnects and stream errors, automatically restoring the audio stream and recovering engine state upon device reconnection.
+- **Studio DSP Pipeline & Per-Bus VST3 Rack:** Extensible filter chain per bus including High-Pass Filter, WebRTC AEC (Acoustic Echo Cancellation with WASAPI loopback reference), Transient Removal, Smart Noise Gate, RNNoise AI Noise Suppression, DeepFilterNet, De-Esser, RMS Compressor, Auto Gain Control (AGC), Soft Limiter, Multi-Slot Impulse Response (IR) Convolution, and isolated VST3 Plugin Hosting.
+- **Modern PyQt6 Graphical Interface:** Clean Dark and Light themes generated from tokenized QSS, collapsible navigation sidebar, accessible parameter cards, and high-DPI scaling support.
+- **Precision Parameter Sliders:** Precision controls with click-to-edit or Enter-key numeric entry, linear volume scaling, and keyboard arrow micro-navigation (unwanted double-click reset removed).
+- **Clocked Background Media Mixer:** Integrated media player with Playlist management, dedicated real-time mixer thread (`bg-audio-mixer`), monotonic multi-clock broadcast ring (`BroadcastRing`), per-bus lock-free queues, and independent Auto-Ducking envelope followers sidechained per bus.
+- **Native OS Global Hotkeys:** Zero-latency system-level shortcut triggers (Windows `RegisterHotKey` API) for microphone master mute and volume controls without third-party keyboard hooks.
+- **Dynamic Device Hotplug & Deterministic Reconnection:** Dedicated monitor daemon detects disconnects, stream errors, and hardware hotplug events (`device_list_updated`). Automatically attempts clean reconnection to the configured device without fallback hopping or backup device claims.
+- **AEC Reference Device Loopback Wiring:** WebRTC AEC captures render endpoint audio directly via WASAPI loopback streams for real-time acoustic echo cancellation.
 - **Single Sidetone Monitoring Bus:** Lazy sidetone output stream tapped from a designated source bus (`sidetone.source_bus`), running on an isolated background worker thread.
 - **Delta Configuration & Presets:** Save and switch custom DSP presets per bus seamlessly while storing only user overrides (Delta Overrides) in `config.json`.
 - **Zero-Allocation Callbacks:** Audio callbacks operate lock-free without heap allocations to prevent buffer underruns and crackling.
+- **Strict Platform Policy:** Optimized implementation for Windows 10/11 64-bit (MMCSS Pro Audio scheduling, 1 ms multimedia timer period, power throttling opt-out) encapsulated cleanly behind modular abstractions ready for future cross-platform expansion.
+- **Testing Invariant:** Automated tests strictly verify backend, DSP, audio routing, mathematical filters, thread concurrency, and data integrity; UI unit testing is strictly prohibited by policy.
 
 ---
 
@@ -24,30 +27,44 @@ Audix is a high-performance, real-time audio processing engine and studio contro
 
 ```
 Audix System Topology
-├── main.py                # Application Bootstrap & Lifecycle Assembly
+├── main.py                # Sole Composition Root & Application Bootstrap
 ├── core/                  # Audio Hardware Callbacks & Transport Engine
+│   ├── app_context.py     # Central AppContext Dataclass & Dependency Injection
 │   ├── engine.py          # One AudioEngine per Bus, Processing Loop & Routing
+│   ├── engine_lifecycle.py# Async Lifecycle Serializer & State Machine
 │   ├── buffer.py          # Bounded Lock-Free SPSC Frame Queues
-│   ├── device_mgr.py      # sounddevice Driver Interface
-│   ├── device_monitor.py  # Runtime Input Device Reconnection Monitor
+│   ├── device_mgr.py      # Audio Hardware Driver Interface & WASAPI Loopback
+│   ├── device_monitor.py  # Runtime Device Reconnection & Hotplug Detection
 │   ├── background_audio.py# Real-Time Mixer Thread, Per-Bus Queues & Duckers
+│   ├── broadcast_ring.py  # Zero-Allocation Monotonic Multi-Clock Ring Buffer
 │   ├── media_monitor.py   # Local Media Monitor Stream
-│   └── sidetone.py        # Dedicated Single-Source Sidetone Output Stream
+│   ├── rt_sched.py        # Windows MMCSS, Timer Period, & Power Throttling API
+│   ├── sidetone.py        # Dedicated Single-Source Sidetone Output Stream
+│   └── vst3_manager.py    # VST3 Plugin Discovery, Host Scanning, & Rack Manager
 ├── dsp/                   # Signal Processing Pipeline
 │   ├── base_filter.py     # Base Contracts & Unified Lifecycle for DSP Nodes
 │   ├── pipeline.py        # Sequential Filter Execution & Dynamic Chain Order
-│   └── filters/           # Audio Nodes (RNNoise, DeepFilterNet, VST3, IRC, etc.)
+│   ├── native_lib.py      # Modular C/C++ Shared Library Discovery & Loader
+│   ├── numba_filter.py    # JIT-Compiled Real-Time Signal Filter Foundation
+│   ├── spare_runtime.py   # Multi-Generation Runtime Swapper & Graveyard
+│   └── filters/           # Audio Nodes (RNNoise, DeepFilterNet, VST3, IRC, AEC, etc.)
 ├── ui/                    # Presentation Layer (PyQt6)
 │   ├── main_window.py     # Central Application Window & Header Controls
 │   ├── config_bridge.py   # Qt Signals & Scoped Config Event Bridge
+│   ├── protocols.py       # Explicit Protocols for Theming & Keyboard Navigation
+│   ├── accessibility.py   # Screen-Reader Announcements & Focus Management
 │   ├── hotkey_manager.py  # Native Windows RegisterHotKey Event Filter
 │   ├── tray_manager.py    # System Tray Integration
-│   ├── theme.py           # Dark & Light Theme QSS Engine
+│   ├── theme.py           # Canonical Tokenized Dark & Light Theme QSS Engine
+│   ├── vst3_bridge.py     # Main-Thread Marshaled VST3 Parameter/UI Bridge
 │   └── widgets/           # Filter Cards, Device Panel, Media Player, Bus Switcher
 └── utils/                 # Subsystem Infrastructure
     ├── config.py          # Multi-Bus Delta Config Manager & Persistence Worker
     ├── preset_mgr.py      # Per-Bus Preset Management System
+    ├── paths.py           # Unified Application Directory & Asset Resolution
+    ├── frame_accumulator.py # Ring-Buffer Accumulator for Canonical Framing
     ├── audio_loader.py    # Chunked Streaming & Ring Buffer Audio Loader
+    ├── audio_streams.py   # Defensive Stream Stop & Close Primitives
     ├── resampler.py       # Sample Rate Converter
     └── logger.py          # Non-Blocking Logger
 ```
@@ -66,7 +83,19 @@ Every bus-specific parameter is scoped strictly under `buses.<bus_id>.*`:
 - `buses.<bus_id>.active_preset`: Name of the active DSP profile assigned to this bus.
 - `buses.<bus_id>.device`: Hardware endpoints `{saved_input_name, saved_output_name}`.
 - `buses.<bus_id>.dsp`: Pipeline configuration `{chain, <filter_sections>, vad_gate_enabled, vad_threshold}`.
+  - **Canonical Nested Filter Enablers:** Every filter conforms strictly to `dsp.<filter_name>.enabled` (e.g. `dsp.highpass.enabled`, `dsp.rnnoise.enabled`, `dsp.deepfilter.enabled`, `dsp.webrtc_aec.enabled`, `dsp.ir_convolution.enabled`). Flat legacy flags have been fully eliminated.
+  - **Multi-Slot IR Convolution Schema:** `dsp.ir_convolution` defines a multi-slot array (`slots: [{"file": str, "mix": float, "gain_db": float, "enabled": bool}]`) alongside master `mix` and `gain_db` parameters.
+  - **AEC Loopback Reference Wiring:** `dsp.webrtc_aec.reference_device` binds to a physical render endpoint, capturing far-end echo reference directly through WASAPI loopback streams.
 - `buses.<bus_id>.engine`: Transport parameters `{raw_input_gain, input_gain, output_gain, force_mono}`.
+
+### Dynamic Audio Device Hotplug & Deterministic Reconnection
+Audix implements a strict, deterministic device binding policy:
+- **No Backup Device Fallback Hopping:** If an active microphone or output device disconnects, Audix will **not** silently hop to an arbitrary fallback or backup device.
+- **Explicit Lifecycle State Machine:** The monitor daemon (`core/device_monitor.py`) transitions the stream from `Connected` to `Lost` and actively retries reconnection to the user-configured hardware endpoint (`Reconnecting`).
+- **Dynamic Hotplug Events:** Audio device arrival/removal events automatically trigger hotplug notifications (`device_list_updated`), instantly updating device selection dropdowns across the UI without application restarts.
+
+### AEC Reference Loopback Wiring
+The WebRTC Acoustic Echo Cancellation (AEC) module captures the far-end playback reference directly from Windows WASAPI loopback capture streams (`AudioDeviceManager.create_loopback_stream`). The loopback audio stream is buffered into a dedicated lock-free SPSC queue, aligned via fractional clock-drift compensation, and fed into WebRTC APM, eliminating speaker bleed into the microphone without requiring external virtual audio cables.
 
 ### Global Configuration Parameters
 Global settings remain strictly system-wide:

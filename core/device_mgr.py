@@ -582,7 +582,7 @@ class AudioDeviceManager:
             else:
                 p.terminate()
         except ImportError:
-            # pyaudiowpatch is optional on non-Windows platforms
+            # Boundary: pyaudiowpatch is optional on non-Windows platforms
             pass
         except Exception as exc:
             self._logger.debug("pyaudiowpatch loopback stream creation failed: %s", exc)
