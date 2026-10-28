@@ -10,7 +10,7 @@ from typing import Any, Optional
 
 import numpy as np
 
-from utils.config import bundled_root
+from dsp.native_lib import load_native_library
 from utils.logger import get_logger
 
 _logger = get_logger("dsp.webrtc_apm")
@@ -116,25 +116,7 @@ class WebRTCAPMBinding:
             return cls._instance
 
     def __init__(self) -> None:
-        system = platform.system().lower()
-        if system == "windows":
-            rel_path = Path("bin") / "win_x64" / "webrtc_audio_processing.dll"
-        elif system == "darwin":
-            rel_path = Path("bin") / "mac" / "libwebrtc_audio_processing.dylib"
-        elif system == "linux":
-            arch = platform.machine().lower()
-            if arch in ("aarch64", "arm64", "armv8l") or "arm" in arch:
-                rel_path = Path("bin") / "linux" / "arm64" / "libwebrtc_audio_processing.so"
-            else:
-                rel_path = Path("bin") / "linux" / "x64" / "libwebrtc_audio_processing.so"
-        else:
-            raise RuntimeError(f"Unsupported platform: {system}")
-
-        lib_path = bundled_root() / rel_path
-        if not lib_path.exists():
-            raise FileNotFoundError(f"WebRTC APM library not found at: {lib_path}")
-
-        self._lib = ctypes.CDLL(os.fspath(lib_path))
+        self._lib = load_native_library("webrtc_audio_processing")
 
         # Function signatures
         self.wap_version = self._lib.wap_version

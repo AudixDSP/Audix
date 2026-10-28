@@ -7,9 +7,7 @@ from typing import Any, Optional
 import numpy as np
 from numba import njit
 
-from dsp.base_filter import PreallocatedFrameFilter
-
-_COMPILED_KERNELS: set[tuple[str, int, int]] = set()
+from dsp.numba_filter import NumbaFilter
 
 
 @dataclass(frozen=True)
@@ -58,51 +56,42 @@ def _highpass_frame(matrix, output, z1, z2, b0, b1, b2, a1, a2):
             output[index, channel] = output_sample
 
 
-class HighPassFilter(PreallocatedFrameFilter):
+class HighPassFilter(NumbaFilter):
     filter_key: str = "highpass"
     is_prewarm: bool = False
 
-    def __init__(self, frame_samples: int, channels: int, sample_rate: int, settings: dict) -> None:
-        super().__init__(frame_samples, channels)
-        self.sample_rate = sample_rate
-        self._z1 = np.zeros(channels, dtype=np.float32)
-        self._z2 = np.zeros(channels, dtype=np.float32)
-        self.enabled = bool(settings["enabled"])
-        self._params = _create_highpass_params(
+    def _create_params(self, settings: dict[str, Any]) -> HighPassParams:
+        return _create_highpass_params(
             self.enabled,
             float(settings["cutoff_hz"]),
             float(settings["q"]),
-            sample_rate,
+            self.sample_rate,
         )
-        if self.enabled:
-            self.request_prepare()
 
-    def _apply_parameters(self, params: dict[str, Any]) -> None:
-        cutoff = params.get("cutoff_hz", self._params.cutoff_hz)
-        q = params.get("q", self._params.q)
-        self._params = _create_highpass_params(self.enabled, cutoff, q, self.sample_rate)
+    def _allocate_state(self) -> None:
+        self._z1 = np.zeros(self.channels, dtype=np.float32)
+        self._z2 = np.zeros(self.channels, dtype=np.float32)
 
-    def _build_runtime(self, gen: int) -> Any:
-        """Compile Numba JIT kernel ahead of time on private scratch arrays."""
-        key = ("highpass", self.frame_samples, self.channels)
-        if key not in _COMPILED_KERNELS:
-            scratch_in = np.zeros((self.frame_samples, self.channels), dtype=np.float32)
-            scratch_out = np.zeros((self.frame_samples, self.channels), dtype=np.float32)
-            scratch_z1 = np.zeros(self.channels, dtype=np.float32)
-            scratch_z2 = np.zeros(self.channels, dtype=np.float32)
-            _highpass_frame(
-                scratch_in,
-                scratch_out,
-                scratch_z1,
-                scratch_z2,
-                np.float32(self._params.b0),
-                np.float32(self._params.b1),
-                np.float32(self._params.b2),
-                np.float32(self._params.a1),
-                np.float32(self._params.a2),
-            )
-            _COMPILED_KERNELS.add(key)
-        return True
+    def _reset_state(self) -> None:
+        self._z1.fill(0.0)
+        self._z2.fill(0.0)
+
+    def _compile_kernel(self) -> None:
+        scratch_in = np.zeros((self.frame_samples, self.channels), dtype=np.float32)
+        scratch_out = np.zeros((self.frame_samples, self.channels), dtype=np.float32)
+        scratch_z1 = np.zeros(self.channels, dtype=np.float32)
+        scratch_z2 = np.zeros(self.channels, dtype=np.float32)
+        _highpass_frame(
+            scratch_in,
+            scratch_out,
+            scratch_z1,
+            scratch_z2,
+            np.float32(self._params.b0),
+            np.float32(self._params.b1),
+            np.float32(self._params.b2),
+            np.float32(self._params.a1),
+            np.float32(self._params.a2),
+        )
 
     def _process_active(
         self, rt: Any, frame: np.ndarray, far_end_ref: Optional[np.ndarray] = None
@@ -121,12 +110,3 @@ class HighPassFilter(PreallocatedFrameFilter):
             np.float32(params.a2),
         )
         return self._result(mono), 0.0
-
-    def _handle_active_reset(self, rt: Any) -> None:
-        self._z1.fill(0.0)
-        self._z2.fill(0.0)
-
-    def reset(self) -> None:
-        super().reset()
-        self._z1.fill(0.0)
-        self._z2.fill(0.0)

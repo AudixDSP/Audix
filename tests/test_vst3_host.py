@@ -172,6 +172,7 @@ class TestVST3HostFilterProcessing(unittest.TestCase):
 
         self.filter.warm_up()
         self.filter.reset()
+        self.filter.process(np.zeros(480, dtype=np.float32))
         self.assertTrue(dummy.reset_called)
 
         self.filter.configure("dsp.vst3.enabled", False)

@@ -1,4 +1,4 @@
-"""Stateful feed-forward Automatic Gain Control with slow RMS tracking."""
+"""Speech-optimized automatic gain control with noise floor freeze."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -6,9 +6,8 @@ import math
 from typing import Any, Optional
 import numpy as np
 from numba import njit
-from dsp.base_filter import PreallocatedFrameFilter
 
-_COMPILED_KERNELS: set[tuple[str, int, int]] = set()
+from dsp.numba_filter import NumbaFilter
 
 
 @dataclass(frozen=True)
@@ -35,7 +34,7 @@ def _create_agc_params(enabled: bool, settings: dict, sample_rate: int) -> AGCPa
     max_gain = 10.0 ** (max_gain_db / 20.0)
     attack = math.exp(-1.0 / max(1.0, attack_ms * sample_rate / 1000.0))
     release = math.exp(-1.0 / max(1.0, release_ms * sample_rate / 1000.0))
-    freeze_floor = 1e-8
+    freeze_floor = 10.0 ** (-50.0 / 20.0)
 
     return AGCParams(
         enabled=enabled,
@@ -60,63 +59,46 @@ def _agc_frame(matrix, output, rms_squared, gain, target, max_gain, attack, rele
             sample = matrix[index, channel]
             rms_squared[channel] = 0.999 * rms_squared[channel] + 0.001 * sample * sample
             rms = math.sqrt(max(0.0, rms_squared[channel]))
-            if rms > 1e-6:
-                desired = target / rms
+            if rms > freeze_floor:
+                desired = min(max_gain, target / max(rms, 1e-6))
             else:
-                desired = 1.0
-            if desired > max_gain:
-                desired = max_gain
-            if rms_squared[channel] < freeze_floor and desired > gain[channel]:
                 desired = gain[channel]
             gain_coefficient = attack if desired < gain[channel] else release
             gain[channel] = desired + gain_coefficient * (gain[channel] - desired)
             output[index, channel] = sample * gain[channel]
 
 
-class AutoGainControl(PreallocatedFrameFilter):
+class AutoGainControl(NumbaFilter):
     filter_key: str = "agc"
     is_prewarm: bool = False
 
-    def __init__(self, frame_samples: int, channels: int, sample_rate: int, settings: dict) -> None:
-        super().__init__(frame_samples, channels)
-        self.sample_rate = sample_rate
-        self._rms_squared = np.zeros(channels, dtype=np.float32)
-        self._gain = np.ones(channels, dtype=np.float32)
-        self.enabled = bool(settings["enabled"])
-        self._params = _create_agc_params(self.enabled, settings, sample_rate)
-        if self.enabled:
-            self.request_prepare()
+    def _create_params(self, settings: dict[str, Any]) -> AGCParams:
+        return _create_agc_params(self.enabled, settings, self.sample_rate)
 
-    def _apply_parameters(self, params: dict[str, Any]) -> None:
-        settings_dict = {
-            "target_db": params.get("target_db", self._params.target_db),
-            "max_gain_db": params.get("max_gain_db", self._params.max_gain_db),
-            "attack_ms": params.get("attack_ms", self._params.attack_ms),
-            "release_ms": params.get("release_ms", self._params.release_ms),
-        }
-        self._params = _create_agc_params(self.enabled, settings_dict, self.sample_rate)
+    def _allocate_state(self) -> None:
+        self._rms_squared = np.zeros(self.channels, dtype=np.float32)
+        self._gain = np.ones(self.channels, dtype=np.float32)
 
-    def _build_runtime(self, gen: int) -> Any:
-        """Compile Numba JIT kernel ahead of time on private scratch arrays."""
-        key = ("agc", self.frame_samples, self.channels)
-        if key not in _COMPILED_KERNELS:
-            scratch_in = np.zeros((self.frame_samples, self.channels), dtype=np.float32)
-            scratch_out = np.zeros((self.frame_samples, self.channels), dtype=np.float32)
-            scratch_rms = np.zeros(self.channels, dtype=np.float32)
-            scratch_gain = np.ones(self.channels, dtype=np.float32)
-            _agc_frame(
-                scratch_in,
-                scratch_out,
-                scratch_rms,
-                scratch_gain,
-                np.float32(self._params.target),
-                np.float32(self._params.max_gain),
-                np.float32(self._params.attack),
-                np.float32(self._params.release),
-                np.float32(self._params.freeze_floor),
-            )
-            _COMPILED_KERNELS.add(key)
-        return True
+    def _reset_state(self) -> None:
+        self._rms_squared.fill(0.0)
+        self._gain.fill(1.0)
+
+    def _compile_kernel(self) -> None:
+        scratch_in = np.zeros((self.frame_samples, self.channels), dtype=np.float32)
+        scratch_out = np.zeros((self.frame_samples, self.channels), dtype=np.float32)
+        scratch_rms = np.zeros(self.channels, dtype=np.float32)
+        scratch_gain = np.ones(self.channels, dtype=np.float32)
+        _agc_frame(
+            scratch_in,
+            scratch_out,
+            scratch_rms,
+            scratch_gain,
+            np.float32(self._params.target),
+            np.float32(self._params.max_gain),
+            np.float32(self._params.attack),
+            np.float32(self._params.release),
+            np.float32(self._params.freeze_floor),
+        )
 
     def _process_active(
         self, rt: Any, frame: np.ndarray, far_end_ref: Optional[np.ndarray] = None
@@ -135,12 +117,3 @@ class AutoGainControl(PreallocatedFrameFilter):
             np.float32(params.freeze_floor),
         )
         return self._result(mono), 0.0
-
-    def _handle_active_reset(self, rt: Any) -> None:
-        self._rms_squared.fill(0.0)
-        self._gain.fill(1.0)
-
-    def reset(self) -> None:
-        super().reset()
-        self._rms_squared.fill(0.0)
-        self._gain.fill(1.0)

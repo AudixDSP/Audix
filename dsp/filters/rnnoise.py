@@ -10,7 +10,8 @@ from typing import Any, Optional
 import numpy as np
 
 from dsp.base_filter import BaseFilter, PrepareExecutor, FilterState
-from utils.config import bundled_root
+from dsp.native_lib import load_native_library
+from dsp.spare_runtime import SpareRuntimeManager
 from utils.logger import get_logger
 
 
@@ -80,37 +81,20 @@ class RNNoiseFilter(BaseFilter):
         self._fn_create = None
         self._fn_process = None
         self._fn_destroy = None
-
-        # Spare runtime for zero-allocation RT reset
-        self._spare_rt: Optional[RNNoiseRuntime] = None
-        self._spare_gen: int = 0
-        self._spare_consumed_gen: int = 0
+        self._spare_mgr = SpareRuntimeManager()
 
         if self.enabled:
             self.request_prepare()
+
+    @property
+    def _spare_rt(self) -> Optional[RNNoiseRuntime]:
+        return self._spare_mgr._spare_rt
 
     def _load_library(self) -> None:
         if self._fn_create and self._fn_process:
             return
 
-        system, arch = platform.system().lower(), platform.machine().lower()
-        if system == "windows":
-            relative_path = Path("bin/win_x64/rnnoise.dll")
-        elif system == "darwin":
-            relative_path = Path("bin/mac/librnnoise.dylib")
-        elif system == "linux":
-            if arch in ("aarch64", "arm64", "armv8l") or "arm" in arch:
-                relative_path = Path("bin/linux/arm64/librnnoise.so")
-            else:
-                relative_path = Path("bin/linux/x64/librnnoise.so")
-        else:
-            raise RuntimeError(f"Unsupported OS: {system}")
-
-        library_path = bundled_root() / relative_path
-        if not library_path.exists():
-            raise FileNotFoundError(f"Library not found: {library_path}")
-
-        library = ctypes.CDLL(os.fspath(library_path))
+        library = load_native_library("rnnoise")
         self._fn_create = getattr(library, "rnnoise_create", getattr(library, "_rnnoise_create", None))
         self._fn_process = getattr(library, "rnnoise_process_frame", getattr(library, "_rnnoise_process_frame", None))
         self._fn_destroy = getattr(library, "rnnoise_destroy", getattr(library, "_rnnoise_destroy", None))
@@ -139,40 +123,20 @@ class RNNoiseFilter(BaseFilter):
 
     def warm_up(self) -> None:
         super().warm_up()
-        if self.state != FilterState.RELEASED and self._spare_rt is None:
+        if self.state != FilterState.RELEASED and not self._spare_mgr.has_spare:
             if self._fn_create:
-                try:
-                    spare = self._create_runtime_instance()
-                    self._spare_rt = spare
-                    self._spare_gen += 1
-                    self._spare_consumed_gen = 0
-                except Exception:
-                    pass
+                self._spare_mgr.replenish(self, self._create_runtime_instance, self._logger)
 
     def _replenish_spare(self) -> None:
-        if self.state == FilterState.RELEASED or self._spare_rt is not None:
+        if self.state == FilterState.RELEASED or self._spare_mgr.has_spare:
             return
         if self._fn_create:
-            try:
-                spare = self._create_runtime_instance()
-                self._spare_rt = spare
-                self._spare_gen += 1
-            except Exception:
-                pass
+            self._spare_mgr.replenish(self, self._create_runtime_instance, self._logger)
 
     def _handle_active_reset(self, rt: Any) -> None:
         """Swap to pre-built spare runtime on Tier-2 without RT allocation."""
-        if self._spare_rt is not None and self._spare_gen != self._spare_consumed_gen:
-            spare = self._spare_rt
-            self._spare_consumed_gen = self._spare_gen
-            self._spare_rt = None
-            old_rt = self._rt
-            self._rt = spare
-            self._pending_rt = spare
-            if old_rt is not None:
-                self._graveyard.put_nowait(old_rt)
-            PrepareExecutor.shared().submit_spare_replenish(self)
-        elif rt is not None and hasattr(rt, "pcm_in"):
+        new_rt, swapped = self._spare_mgr.swap_on_reset(self, rt)
+        if not swapped and rt is not None and hasattr(rt, "pcm_in"):
             rt.pcm_in.fill(0.0)
             rt.pcm_out.fill(0.0)
 
@@ -190,6 +154,6 @@ class RNNoiseFilter(BaseFilter):
 
     def release(self) -> None:
         super().release()
-        if self._spare_rt is not None:
-            spare, self._spare_rt = self._spare_rt, None
+        spare = self._spare_mgr.clear()
+        if spare is not None:
             self._free_runtime(spare)

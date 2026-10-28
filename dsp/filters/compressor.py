@@ -6,9 +6,8 @@ import math
 from typing import Any, Optional
 import numpy as np
 from numba import njit
-from dsp.base_filter import PreallocatedFrameFilter
 
-_COMPILED_KERNELS: set[tuple[str, int, int]] = set()
+from dsp.numba_filter import NumbaFilter
 
 
 @dataclass(frozen=True)
@@ -89,56 +88,40 @@ def _compressor_frame(
             output[index, channel] = sample * gain[channel]
 
 
-class Compressor(PreallocatedFrameFilter):
+class Compressor(NumbaFilter):
     filter_key: str = "compressor"
     is_prewarm: bool = False
 
-    def __init__(self, frame_samples: int, channels: int, sample_rate: int, settings: dict) -> None:
-        super().__init__(frame_samples, channels)
-        self.sample_rate = sample_rate
-        self._rms_squared = np.zeros(channels, dtype=np.float32)
-        self._gain = np.ones(channels, dtype=np.float32)
-        self.enabled = bool(settings["enabled"])
-        self._params = _create_compressor_params(self.enabled, settings, sample_rate)
-        if self.enabled:
-            self.request_prepare()
+    def _create_params(self, settings: dict[str, Any]) -> CompressorParams:
+        return _create_compressor_params(self.enabled, settings, self.sample_rate)
 
-    def _apply_parameters(self, params: dict[str, Any]) -> None:
-        settings_dict = {
-            "threshold_db": params.get("threshold_db", self._params.threshold_db),
-            "ratio": params.get("ratio", self._params.ratio),
-            "knee_width_db": params.get("knee_width_db", self._params.knee_width_db),
-            "makeup_gain_db": params.get("makeup_gain_db", self._params.makeup_gain_db),
-            "attack_ms": params.get("attack_ms", self._params.attack_ms),
-            "release_ms": params.get("release_ms", self._params.release_ms),
-            "rms_window_ms": params.get("rms_window_ms", self._params.rms_window_ms),
-        }
-        self._params = _create_compressor_params(self.enabled, settings_dict, self.sample_rate)
+    def _allocate_state(self) -> None:
+        self._rms_squared = np.zeros(self.channels, dtype=np.float32)
+        self._gain = np.ones(self.channels, dtype=np.float32)
 
-    def _build_runtime(self, gen: int) -> Any:
-        """Compile Numba JIT kernel ahead of time on private scratch arrays."""
-        key = ("compressor", self.frame_samples, self.channels)
-        if key not in _COMPILED_KERNELS:
-            scratch_in = np.zeros((self.frame_samples, self.channels), dtype=np.float32)
-            scratch_out = np.zeros((self.frame_samples, self.channels), dtype=np.float32)
-            scratch_rms = np.zeros(self.channels, dtype=np.float32)
-            scratch_gain = np.ones(self.channels, dtype=np.float32)
-            _compressor_frame(
-                scratch_in,
-                scratch_out,
-                scratch_rms,
-                scratch_gain,
-                np.float32(self._params.threshold_db),
-                np.float32(self._params.attack),
-                np.float32(self._params.release),
-                np.float32(self._params.compression_slope),
-                np.float32(self._params.knee_half),
-                np.float32(self._params.makeup_gain),
-                np.float32(self._params.rms_response),
-                np.float32(self._params.knee_width_db),
-            )
-            _COMPILED_KERNELS.add(key)
-        return True
+    def _reset_state(self) -> None:
+        self._rms_squared.fill(0.0)
+        self._gain.fill(1.0)
+
+    def _compile_kernel(self) -> None:
+        scratch_in = np.zeros((self.frame_samples, self.channels), dtype=np.float32)
+        scratch_out = np.zeros((self.frame_samples, self.channels), dtype=np.float32)
+        scratch_rms = np.zeros(self.channels, dtype=np.float32)
+        scratch_gain = np.ones(self.channels, dtype=np.float32)
+        _compressor_frame(
+            scratch_in,
+            scratch_out,
+            scratch_rms,
+            scratch_gain,
+            np.float32(self._params.threshold_db),
+            np.float32(self._params.attack),
+            np.float32(self._params.release),
+            np.float32(self._params.compression_slope),
+            np.float32(self._params.knee_half),
+            np.float32(self._params.makeup_gain),
+            np.float32(self._params.rms_response),
+            np.float32(self._params.knee_width_db),
+        )
 
     def _process_active(
         self, rt: Any, frame: np.ndarray, far_end_ref: Optional[np.ndarray] = None
@@ -160,12 +143,3 @@ class Compressor(PreallocatedFrameFilter):
             np.float32(params.knee_width_db),
         )
         return self._result(mono), 0.0
-
-    def _handle_active_reset(self, rt: Any) -> None:
-        self._rms_squared.fill(0.0)
-        self._gain.fill(1.0)
-
-    def reset(self) -> None:
-        super().reset()
-        self._rms_squared.fill(0.0)
-        self._gain.fill(1.0)

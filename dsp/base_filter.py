@@ -6,11 +6,20 @@ from enum import Enum
 import queue
 import threading
 import time
-from typing import Any, Optional
+from typing import Any, Optional, Protocol, runtime_checkable
 
 import numpy as np
 
 from utils.logger import get_logger
+
+
+@runtime_checkable
+class FilterRuntime(Protocol):
+    """Runtime protocol for DSP filters with explicit teardown."""
+
+    def close(self) -> None:
+        """Release underlying native or internal resources."""
+        ...
 
 
 class FilterState(Enum):
@@ -259,10 +268,16 @@ class BaseFilter(ABC):
 
     # --- Control context methods ---
 
-    def request_prepare(self) -> None:
-        """Coalescing, non-blocking request for background preparation."""
+    def request_prepare(self, force: bool = False) -> None:
+        """Coalescing, non-blocking request for background preparation.
+
+        Enforces strict single-prepare semantics: if the filter is already READY,
+        redundant calls are dropped unless force=True.
+        """
         with self._state_lock:
             if self._lifecycle_state == FilterState.RELEASED:
+                return
+            if not force and self._lifecycle_state == FilterState.READY:
                 return
             self._cfg_gen += 1
             gen = self._cfg_gen

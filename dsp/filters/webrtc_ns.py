@@ -6,6 +6,7 @@ from typing import Any, Optional
 import numpy as np
 
 from dsp.base_filter import BaseFilter, FilterState, PrepareExecutor
+from dsp.spare_runtime import SpareRuntimeManager
 from dsp.filters.webrtc_apm import (
     WapNoiseSuppressionLevel,
     WapStreamConfig,
@@ -52,9 +53,7 @@ class WebRTCNoiseSuppressionFilter(BaseFilter):
         self._level = _LEVEL_MAP[str(lvl).lower() if isinstance(lvl, str) else lvl]
         self._analyze_linear_aec = bool(settings["analyze_linear_aec"])
 
-        self._spare_rt: Optional[WebRTCAPMRuntime] = None
-        self._spare_gen: int = 0
-        self._spare_consumed_gen: int = 0
+        self._spare_mgr = SpareRuntimeManager()
 
         if self.enabled:
             self.request_prepare()
@@ -93,38 +92,18 @@ class WebRTCNoiseSuppressionFilter(BaseFilter):
             raise RuntimeError("WebRTC APM native library not available.")
 
         rt = self._create_runtime_instance(binding)
-        try:
-            spare = self._create_runtime_instance(binding)
-            self._spare_rt = spare
-            self._spare_gen += 1
-            self._spare_consumed_gen = 0
-        except Exception:
-            pass
+        self._spare_mgr.replenish(self, lambda: self._create_runtime_instance(binding), self._logger)
         return rt
 
     def _replenish_spare(self) -> None:
         binding = get_webrtc_binding()
-        if self._spare_rt is None and binding is not None:
-            try:
-                spare = self._create_runtime_instance(binding)
-                self._spare_rt = spare
-                self._spare_gen += 1
-            except Exception:
-                pass
+        if binding is not None:
+            self._spare_mgr.replenish(self, lambda: self._create_runtime_instance(binding), self._logger)
 
     def _handle_active_reset(self, rt: Any) -> None:
         """Swap to pre-built spare runtime on Tier-2 without RT allocation."""
-        if self._spare_rt is not None and self._spare_gen != self._spare_consumed_gen:
-            spare = self._spare_rt
-            self._spare_consumed_gen = self._spare_gen
-            self._spare_rt = None
-            old_rt = self._rt
-            self._rt = spare
-            self._pending_rt = spare
-            if old_rt is not None:
-                self._graveyard.put_nowait(old_rt)
-            PrepareExecutor.shared().submit_spare_replenish(self)
-        elif rt is not None and hasattr(rt, "in_buf"):
+        new_rt, swapped = self._spare_mgr.swap_on_reset(self, rt)
+        if not swapped and rt is not None and hasattr(rt, "in_buf"):
             rt.in_buf.fill(0.0)
             rt.out_buf.fill(0.0)
 
@@ -144,7 +123,7 @@ class WebRTCNoiseSuppressionFilter(BaseFilter):
                 needs_reprepare = True
 
         if needs_reprepare:
-            self.request_prepare()
+            self.request_prepare(force=True)
 
     def _process_active(
         self,
@@ -161,6 +140,6 @@ class WebRTCNoiseSuppressionFilter(BaseFilter):
 
     def release(self) -> None:
         super().release()
-        if self._spare_rt is not None:
-            spare, self._spare_rt = self._spare_rt, None
+        spare = self._spare_mgr.clear()
+        if spare is not None:
             self._free_runtime(spare)

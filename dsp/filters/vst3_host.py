@@ -20,6 +20,14 @@ class VST3PluginInstance:
     plugin: Any = None
     reported_latency: int = 0
 
+    def close(self) -> None:
+        """Release underlying plugin instance."""
+        if self.plugin is not None and hasattr(self.plugin, "release"):
+            try:
+                self.plugin.release()
+            except Exception:
+                pass
+
 
 class VST3HostFilter(PreallocatedFrameFilter):
     """Hosts an ordered chain of VST3 audio plugins on canonical frames.
@@ -182,11 +190,6 @@ class VST3HostFilter(PreallocatedFrameFilter):
         self._plugin_input.fill(0.0)
         self._blend_scratch.fill(0.0)
         self._output.fill(0.0)
-
-    def reset(self) -> None:
-        """Idempotently clear internal filter delay lines and plugin states (§7.3)."""
-        super().reset()
-        self._handle_active_reset(self._plugins)
 
     def release(self) -> None:
         """Release allocated resources during pipeline teardown (§7.3)."""

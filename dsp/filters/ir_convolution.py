@@ -55,6 +55,14 @@ class _IRAsset:
     error: str | None = None
     requested_file: str = ""
 
+    def close(self) -> None:
+        """Release underlying convolution asset."""
+        if self.conv is not None and hasattr(self.conv, "close"):
+            try:
+                self.conv.close()
+            except Exception:
+                pass
+
 
 @dataclass(frozen=True)
 class IRSlotRuntime:
@@ -68,6 +76,10 @@ class IRSlotRuntime:
     gain_db: float = 0.0
     linear_gain: float = 1.0
     asset: _IRAsset = field(default_factory=_IRAsset)
+
+    def close(self) -> None:
+        """Release slot runtime resources."""
+        self.asset.close()
 
 
 def validate_ir_file(
@@ -655,11 +667,6 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
         self._blend_scratch.fill(0.0)
         self._conv_output.fill(0.0)
         self._output.fill(0.0)
-
-    def reset(self) -> None:
-        """Idempotently clear internal convolution delay lines and buffers (§7.3)."""
-        super().reset()
-        self._handle_active_reset(self._rt)
 
     def release(self) -> None:
         """Release allocated resources during pipeline teardown (§7.3)."""

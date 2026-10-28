@@ -50,7 +50,7 @@ class TestWebRTCBinding(unittest.TestCase):
     def test_binding_missing_library_fallback(self) -> None:
         """When DLL path does not exist, get_instance safely returns None."""
         with patch.object(WebRTCAPMBinding, "_instance", None):
-            with patch("dsp.filters.webrtc_apm.bundled_root", return_value=Path("non_existent_dir_12345")):
+            with patch("dsp.native_lib.bundled_root", return_value=Path("non_existent_dir_12345")):
                 binding = WebRTCAPMBinding.get_instance()
                 self.assertIsNone(binding)
 

@@ -188,6 +188,7 @@ class TestIRConvolutionFilter(unittest.TestCase):
         flt.warm_up()
         flt.process(np.ones(480, dtype=np.float32))
         flt.reset()
+        flt.process(np.zeros(480, dtype=np.float32))
         self.assertTrue(np.all(flt._dry_buffer == 0.0))
         self.assertTrue(np.all(flt._conv_output == 0.0))
         self.assertTrue(np.all(flt._blend_scratch == 0.0))
@@ -751,6 +752,7 @@ class TestIRConvolutionFilter(unittest.TestCase):
         flt.reset()
         flt.reset()
         flt.reset()
+        flt.process(np.zeros(480, dtype=np.float32))
 
         self.assertTrue(np.all(flt._dry_buffer == 0.0))
         self.assertTrue(np.all(flt._conv_output == 0.0))

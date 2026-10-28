@@ -6,9 +6,8 @@ import math
 from typing import Any, Optional
 import numpy as np
 from numba import njit
-from dsp.base_filter import PreallocatedFrameFilter
 
-_COMPILED_KERNELS: set[tuple[str, int, int]] = set()
+from dsp.numba_filter import NumbaFilter
 
 
 @dataclass(frozen=True)
@@ -53,45 +52,35 @@ def _limiter_frame(matrix, output, gain, threshold, release):
             output[index, channel] = sample * gain[channel]
 
 
-class SoftLimiter(PreallocatedFrameFilter):
+class SoftLimiter(NumbaFilter):
     filter_key: str = "limiter"
     is_prewarm: bool = False
 
-    def __init__(self, frame_samples: int, channels: int, sample_rate: int, settings: dict) -> None:
-        super().__init__(frame_samples, channels)
-        self.sample_rate = sample_rate
-        self._gain = np.ones(channels, dtype=np.float32)
-        self.enabled = bool(settings["enabled"])
-        self._params = _create_limiter_params(
+    def _create_params(self, settings: dict[str, Any]) -> LimiterParams:
+        return _create_limiter_params(
             self.enabled,
             float(settings["threshold"]),
             float(settings["release_ms"]),
-            sample_rate,
+            self.sample_rate,
         )
-        if self.enabled:
-            self.request_prepare()
 
-    def _apply_parameters(self, params: dict[str, Any]) -> None:
-        threshold = params.get("threshold", self._params.threshold)
-        release_ms = params.get("release_ms", self._params.release_ms)
-        self._params = _create_limiter_params(self.enabled, threshold, release_ms, self.sample_rate)
+    def _allocate_state(self) -> None:
+        self._gain = np.ones(self.channels, dtype=np.float32)
 
-    def _build_runtime(self, gen: int) -> Any:
-        """Compile Numba JIT kernel ahead of time on private scratch arrays."""
-        key = ("limiter", self.frame_samples, self.channels)
-        if key not in _COMPILED_KERNELS:
-            scratch_in = np.zeros((self.frame_samples, self.channels), dtype=np.float32)
-            scratch_out = np.zeros((self.frame_samples, self.channels), dtype=np.float32)
-            scratch_gain = np.ones(self.channels, dtype=np.float32)
-            _limiter_frame(
-                scratch_in,
-                scratch_out,
-                scratch_gain,
-                np.float32(self._params.threshold),
-                np.float32(self._params.release),
-            )
-            _COMPILED_KERNELS.add(key)
-        return True
+    def _reset_state(self) -> None:
+        self._gain.fill(1.0)
+
+    def _compile_kernel(self) -> None:
+        scratch_in = np.zeros((self.frame_samples, self.channels), dtype=np.float32)
+        scratch_out = np.zeros((self.frame_samples, self.channels), dtype=np.float32)
+        scratch_gain = np.ones(self.channels, dtype=np.float32)
+        _limiter_frame(
+            scratch_in,
+            scratch_out,
+            scratch_gain,
+            np.float32(self._params.threshold),
+            np.float32(self._params.release),
+        )
 
     def _process_active(
         self, rt: Any, frame: np.ndarray, far_end_ref: Optional[np.ndarray] = None
@@ -106,10 +95,3 @@ class SoftLimiter(PreallocatedFrameFilter):
             np.float32(params.release),
         )
         return self._result(mono), 0.0
-
-    def _handle_active_reset(self, rt: Any) -> None:
-        self._gain.fill(1.0)
-
-    def reset(self) -> None:
-        super().reset()
-        self._gain.fill(1.0)
