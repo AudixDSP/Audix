@@ -26,62 +26,12 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from core.background_audio import BackgroundAudioController
+from core.app_context import AppContext
 from core.device_mgr import AudioDeviceManager
-from core.device_monitor import InputDeviceMonitor
-from core.engine import AudioEngine
-from core.sidetone import SidetoneMonitor
 from core.vst3_manager import VST3Manager
 from ui.accessibility import AccessibilityManager, announce
 from ui.config_bridge import ConfigBridge
 from ui.engine_controller import EngineController
-
-class _EngineRegistryProxy:
-    """Thread-safe dictionary-like compatibility proxy for EngineLifecycle registries."""
-
-    def __init__(self, controller: EngineController, registry_type: str) -> None:
-        self._controller = controller
-        self._type = registry_type
-
-    def __getitem__(self, bus_id: str) -> Any:
-        val = self.get(bus_id)
-        if val is None:
-            raise KeyError(bus_id)
-        return val
-
-    def get(self, bus_id: str, default: Any = None) -> Any:
-        if self._type == "engine":
-            val = self._controller.get_engine(bus_id)
-        elif self._type == "monitor":
-            val = self._controller.get_monitor(bus_id)
-        elif self._type == "in_stream":
-            val = self._controller.get_in_stream(bus_id)
-        elif self._type == "out_stream":
-            val = self._controller.get_out_stream(bus_id)
-        else:
-            val = None
-        return val if val is not None else default
-
-    def __contains__(self, bus_id: object) -> bool:
-        if not isinstance(bus_id, str):
-            return False
-        return self._controller.is_bus_running(bus_id)
-
-    def keys(self) -> list[str]:
-        return self._controller.running_bus_ids()
-
-    def values(self) -> list[Any]:
-        return [self[k] for k in self.keys()]
-
-    def items(self) -> list[tuple[str, Any]]:
-        return [(k, self[k]) for k in self.keys()]
-
-    def __len__(self) -> int:
-        return len(self._controller.running_bus_ids())
-
-    def pop(self, bus_id: str, default: Any = None) -> Any:
-        val = self.get(bus_id)
-        return val if val is not None else default
 
 from ui.hotkey_manager import HotkeyManager
 from ui.theme import THEME_AUTO, apply_theme, get_icon
@@ -101,35 +51,20 @@ class AudixMainWindow(QMainWindow):
 
     def __init__(
         self,
-        config: ConfigManager,
-        device_manager: AudioDeviceManager | None = None,
+        app_context: AppContext,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
-        self._config = config
-        self._dm = device_manager or AudioDeviceManager.get_instance(config)
-        self._bridge = ConfigBridge(config)
-        self._sidetone_monitor = SidetoneMonitor(self._dm, self._config)
+        self._context = app_context
+        self._config = app_context.config
+        self._dm = app_context.device_manager
+        self._bg_audio = app_context.background_audio
+        self._sidetone_monitor = app_context.sidetone_monitor
+        self._bridge = ConfigBridge(self._config)
 
         # Background audio hotplug subscription
         self._dm.subscribe_device_changes(self._on_devices_changed)
         self._dm.start_monitoring(interval_s=1.0)
-
-        # Background Audio & Playlist Controller (persists across engine restarts)
-        self._bg_audio = BackgroundAudioController(
-            target_rate=48000,
-            channels=2,
-            config=self._config,
-            device_manager=self._dm,
-        )
-        initial_bg_vol = float(self._bridge.get("background_audio", "volume"))
-        self._bg_audio.set_volume(initial_bg_vol)
-        initial_mon_vol = float(self._bridge.get("background_audio", "monitor_volume"))
-        self._bg_audio.set_monitor_volume(initial_mon_vol)
-        if self._bridge.get("background_audio", "monitor_enabled"):
-            self._bg_audio.set_monitor_enabled(
-                True, self._bridge.get("background_audio", "monitor_device_index")
-            )
 
         # Lifecycle & state flags
         self._is_quitting = False
@@ -150,15 +85,10 @@ class AudixMainWindow(QMainWindow):
         self._engine_controller.started.connect(self._on_engine_started)
         self._engine_controller.failed.connect(self._on_engine_failed)
         self._engine_controller.stopped.connect(self._on_engine_stopped)
-
-        # Backwards-compatible accessors for engine/monitor/stream maps
-        self._bus_engines = _EngineRegistryProxy(self._engine_controller, "engine")
-        self._bus_monitors = _EngineRegistryProxy(self._engine_controller, "monitor")
-        self._bus_in_streams = _EngineRegistryProxy(self._engine_controller, "in_stream")
-        self._bus_out_streams = _EngineRegistryProxy(self._engine_controller, "out_stream")
         self._settings_dialog: SettingsDialog | None = None
 
-        self.setWindowTitle("Audix \u2014 Real-Time Audio DSP")
+        app_name = self._config.get("application", "name") or "Audix"
+        self.setWindowTitle(f"{app_name} \u2014 Real-Time Audio DSP")
         self.setMinimumSize(QSize(860, 560))
         self.resize(1280, 800)
 
@@ -184,7 +114,8 @@ class AudixMainWindow(QMainWindow):
         header_lay.setSpacing(14)
 
         # 1. Left: AUDIX Logo
-        app_title = QLabel("AUDIX")
+        app_name = self._config.get("application", "name") or "Audix"
+        app_title = QLabel(app_name.upper())
         app_title.setObjectName("AppTitle")
         header_lay.addWidget(app_title)
 
@@ -291,7 +222,7 @@ class AudixMainWindow(QMainWindow):
         root.addLayout(content, stretch=1)
 
         # ── System Tray & Global Hotkeys ──────────────────────────────
-        self._tray_manager = TrayManager(self)
+        self._tray_manager = TrayManager(self, app_name=app_name)
         self._tray_manager.toggle_window_requested.connect(self.toggle_window_visibility)
         self._tray_manager.toggle_mute_requested.connect(self.toggle_mic_mute)
         self._tray_manager.open_settings_requested.connect(self.open_settings)
@@ -415,7 +346,7 @@ class AudixMainWindow(QMainWindow):
     def _on_device_changed(self, _dev_idx: int) -> None:
         """Automatically hot-swap audio stream when input/output device selection changes while active bus engine is running."""
         active_bus = self._bridge.get_active_bus()
-        if active_bus in self._bus_engines:
+        if self._engine_controller.is_bus_running(active_bus):
             in_idx = self._rack.selected_input()
             out_idx = self._rack.selected_output()
             if in_idx is not None and out_idx is not None:
@@ -428,14 +359,15 @@ class AudixMainWindow(QMainWindow):
         current_muted = bool(self._bridge.get("engine", "mic_muted"))
         new_muted = not current_muted
         self._bridge.set("engine.mic_muted", new_muted)
+        app_name = self._config.get("application", "name") or "Audix"
         if new_muted:
             announce("Microphone Turned Off", self)
             if self._bridge.get("ui", "notifications", "mic_mute_toggle"):
-                self._tray_manager.show_message("Audix", "Microphone Muted")
+                self._tray_manager.show_message(app_name, "Microphone Muted")
         else:
             announce("Microphone Turned On", self)
             if self._bridge.get("ui", "notifications", "mic_mute_toggle"):
-                self._tray_manager.show_message("Audix", "Microphone Unmuted")
+                self._tray_manager.show_message(app_name, "Microphone Unmuted")
 
     # ── Settings ──────────────────────────────────────────────────────
 
@@ -480,7 +412,7 @@ class AudixMainWindow(QMainWindow):
     def _on_config_changed(self, path: str, value: Any) -> None:
         if path == "":
             existing = set(self._config.get_buses().keys())
-            for bus_id in list(self._bus_engines.keys()):
+            for bus_id in list(self._engine_controller.running_bus_ids()):
                 if bus_id not in existing:
                     self._stop_engine(bus_id=bus_id)
             for bus_id in list(self._vst3_managers.keys()):
@@ -637,9 +569,10 @@ class AudixMainWindow(QMainWindow):
             if not self._has_shown_tray_hint:
                 self._has_shown_tray_hint = True
                 if self._bridge.get("ui", "notifications", "tray_minimize"):
+                    app_name = self._config.get("application", "name") or "Audix"
                     self._tray_manager.show_message(
-                        "Audix",
-                        "Audix is running in the background. Click the tray icon to open.",
+                        app_name,
+                        f"{app_name} is running in the background. Click the tray icon to open.",
                     )
         else:
             self._is_quitting = True
@@ -675,12 +608,10 @@ class AudixMainWindow(QMainWindow):
         shutdown_timeout_s = max(0.5, shutdown_timeout_ms / 1000.0)
         self._stop_all_engines(wait=True, timeout=shutdown_timeout_s)
         self._engine_controller.close(wait=True, timeout=shutdown_timeout_s)
-        self._sidetone_monitor.close()
-        self._bg_audio.close()
         for mgr in list(self._vst3_managers.values()):
             mgr.close()
         self._vst3_managers.clear()
         if self._tray_manager:
             self._tray_manager.close()
-        self._config.close()
+        self._context.close()
 

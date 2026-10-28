@@ -41,7 +41,7 @@ class WebRTCAECCard(BaseFilterCard):
             enable_config_key="webrtc_aec.enabled",
         )
 
-        self._dm = AudioDeviceManager(getattr(bridge, "_config", None))
+        self._dm = AudioDeviceManager.get_instance(getattr(bridge, "_config", None))
 
         # Warning banner if WebRTC APM native library is unavailable
         binding = get_webrtc_binding()

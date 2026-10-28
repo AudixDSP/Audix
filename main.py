@@ -1,11 +1,14 @@
-"""Application bootstrap: assemble the device manager and launch the GUI."""
+"""Application bootstrap: composition root and GUI launcher."""
 import os
 import sys
 
 # Force Qt to eagerly initialize its Windows accessibility/UIA bridge on startup
 os.environ["QT_ACCESSIBILITY"] = "1"
 
+from core.app_context import AppContext
+from core.background_audio import BackgroundAudioController
 from core.device_mgr import AudioDeviceManager
+from core.sidetone import SidetoneMonitor
 from utils.config import ConfigManager
 
 
@@ -24,6 +27,30 @@ def main() -> None:
         PrepareExecutor.configure(int(workers))
 
     device_manager = AudioDeviceManager.get_instance(config)
+    sidetone_monitor = SidetoneMonitor(device_manager, config)
+
+    target_rate = config.get("audio", "target_rate") or 48000
+    background_audio = BackgroundAudioController(
+        target_rate=target_rate,
+        channels=2,
+        config=config,
+        device_manager=device_manager,
+    )
+    initial_bg_vol = float(config.get("background_audio", "volume") or 1.0)
+    background_audio.set_volume(initial_bg_vol)
+    initial_mon_vol = float(config.get("background_audio", "monitor_volume") or 1.0)
+    background_audio.set_monitor_volume(initial_mon_vol)
+    if config.get("background_audio", "monitor_enabled"):
+        background_audio.set_monitor_enabled(
+            True, config.get("background_audio", "monitor_device_index")
+        )
+
+    app_context = AppContext(
+        config=config,
+        device_manager=device_manager,
+        background_audio=background_audio,
+        sidetone_monitor=sidetone_monitor,
+    )
 
     # --- GUI mode ----------------------------------------------------------
     from PyQt6.QtCore import Qt
@@ -39,13 +66,14 @@ def main() -> None:
         )
 
     app = QApplication(sys.argv)
-    app.setApplicationName("Audix")
-    app.setApplicationDisplayName("Audix — Real-Time Audio DSP")
+    app_name = config.get("application", "name") or "Audix"
+    app.setApplicationName(app_name)
+    app.setApplicationDisplayName(f"{app_name} \u2014 Real-Time Audio DSP")
     app.setFont(QFont("Segoe UI", 10))
     app.setQuitOnLastWindowClosed(False)
-    app.aboutToQuit.connect(config.close)
+    app.aboutToQuit.connect(app_context.close)
 
-    window = AudixMainWindow(config, device_manager)
+    window = AudixMainWindow(app_context)
 
     try:
         start_minimized = bool(config.get("ui", "start_minimized_to_tray"))

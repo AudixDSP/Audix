@@ -14,6 +14,7 @@ class TestEngineStreamManagement(unittest.TestCase):
     def setUp(self):
         self.config = ConfigManager.load()
         self.config.factory_reset()
+        self.device_mgr = AudioDeviceManager.get_instance(self.config)
         self.stream_config = {
             "input_rate": 48000.0,
             "output_rate": 48000.0,
@@ -22,7 +23,7 @@ class TestEngineStreamManagement(unittest.TestCase):
             "in_channels": 1,
             "out_channels": 2,
         }
-        self.engine = AudioEngine(self.stream_config, self.config)
+        self.engine = AudioEngine(self.stream_config, self.config, device_manager=self.device_mgr)
 
     def tearDown(self):
         self.engine.stop()
@@ -54,8 +55,8 @@ class TestEngineStreamManagement(unittest.TestCase):
     def test_stop_unsubscribes_from_config_listeners(self):
         initial_listeners = len(self.config._listeners)
         engine2 = AudioEngine(self.stream_config, self.config)
-        # AudioEngine (+1) and its owned fallback BackgroundAudioController (+1) subscribe
-        self.assertEqual(len(self.config._listeners), initial_listeners + 2)
+        # AudioEngine (+1) subscribes (no owned fallback BackgroundAudioController created)
+        self.assertEqual(len(self.config._listeners), initial_listeners + 1)
         engine2.stop()
         self.assertEqual(len(self.config._listeners), initial_listeners)
 
@@ -136,6 +137,7 @@ class TestAudioEngineMultiBus(unittest.TestCase):
     def setUp(self):
         self.config = ConfigManager.load()
         self.config.factory_reset()
+        self.device_mgr = AudioDeviceManager.get_instance(self.config)
         self.stream_config = {
             "input_rate": 48000.0,
             "output_rate": 48000.0,
@@ -144,7 +146,7 @@ class TestAudioEngineMultiBus(unittest.TestCase):
             "in_channels": 1,
             "out_channels": 2,
         }
-        self.engine = AudioEngine(self.stream_config, self.config)
+        self.engine = AudioEngine(self.stream_config, self.config, device_manager=self.device_mgr)
 
     def tearDown(self):
         self.engine.stop()
@@ -268,6 +270,7 @@ class TestLoopbackReferenceLifecycle(unittest.TestCase):
     def setUp(self):
         self.config = ConfigManager.load()
         self.config.factory_reset()
+        self.device_mgr = AudioDeviceManager.get_instance(self.config)
         self.stream_config = {
             "input_rate": 48000.0,
             "output_rate": 48000.0,
@@ -276,6 +279,14 @@ class TestLoopbackReferenceLifecycle(unittest.TestCase):
             "in_channels": 1,
             "out_channels": 2,
         }
+
+    def _create_engine(self, bus_id: str | None = None) -> AudioEngine:
+        return AudioEngine(
+            self.stream_config,
+            self.config,
+            bus_id=bus_id,
+            device_manager=self.device_mgr,
+        )
 
     def tearDown(self):
         self.config.factory_reset()
@@ -300,7 +311,7 @@ class TestLoopbackReferenceLifecycle(unittest.TestCase):
     def test_default_config_never_calls_create_loopback_stream(self, mock_create):
         """1. A fresh engine with the default config (no AEC) never calls create_loopback_stream."""
         mock_create.return_value = self._make_mock_stream()
-        engine = AudioEngine(self.stream_config, self.config)
+        engine = self._create_engine()
         try:
             mock_create.assert_not_called()
             self.assertIsNone(engine.loopback_stream)
@@ -313,7 +324,7 @@ class TestLoopbackReferenceLifecycle(unittest.TestCase):
         mock_stream = self._make_mock_stream()
         mock_create.return_value = mock_stream
 
-        engine = AudioEngine(self.stream_config, self.config, bus_id="bus_1")
+        engine = self._create_engine(bus_id="bus_1")
         try:
             mock_create.assert_not_called()
             self.assertIsNone(engine.loopback_stream)
@@ -361,8 +372,8 @@ class TestLoopbackReferenceLifecycle(unittest.TestCase):
         mock_create.return_value = mock_stream
 
         bus_2_id = self.config.add_bus("Aux Bus")
-        engine_1 = AudioEngine(self.stream_config, self.config, bus_id="bus_1")
-        engine_2 = AudioEngine(self.stream_config, self.config, bus_id=bus_2_id)
+        engine_1 = self._create_engine(bus_id="bus_1")
+        engine_2 = self._create_engine(bus_id=bus_2_id)
         try:
             mock_create.assert_not_called()
             self.assertIsNone(engine_1.loopback_stream)
@@ -382,7 +393,7 @@ class TestLoopbackReferenceLifecycle(unittest.TestCase):
 
     def test_input_callback_produces_output_with_aec_off(self):
         """4. Feed frames through engine.input_callback with AEC off and ensure output is produced (no regression)."""
-        engine = AudioEngine(self.stream_config, self.config, bus_id="bus_1")
+        engine = self._create_engine(bus_id="bus_1")
         try:
             input_block = np.ones((480, engine.input_channels), dtype=np.float32) * 0.5
             engine.input_callback(input_block, 480, None, 0)
@@ -400,7 +411,7 @@ class TestLoopbackReferenceLifecycle(unittest.TestCase):
 
         self.config.set("buses.bus_1.dsp.chain", ["webrtc_aec"])
         self.config.set("buses.bus_1.dsp.webrtc_aec.enabled", True)
-        engine = AudioEngine(self.stream_config, self.config, bus_id="bus_1")
+        engine = self._create_engine(bus_id="bus_1")
         try:
             self.assertTrue(self._wait_until(lambda: engine._loopback_ref is not None))
             ref = engine._loopback_ref
@@ -448,7 +459,7 @@ class TestLoopbackReferenceLifecycle(unittest.TestCase):
 
         mock_create.side_effect = failing_create
 
-        engine = AudioEngine(self.stream_config, self.config, bus_id="bus_1")
+        engine = self._create_engine(bus_id="bus_1")
         try:
             self.config.set("buses.bus_1.dsp.chain", ["webrtc_aec"])
             t0 = time.perf_counter()
@@ -479,7 +490,7 @@ class TestLoopbackReferenceLifecycle(unittest.TestCase):
 
         mock_create.side_effect = failing_create
 
-        engine = AudioEngine(self.stream_config, self.config, bus_id="bus_1")
+        engine = self._create_engine(bus_id="bus_1")
         try:
             self.config.set("buses.bus_1.dsp.chain", ["webrtc_aec"])
             self.config.set("buses.bus_1.dsp.webrtc_aec.enabled", True)
@@ -510,7 +521,7 @@ class TestLoopbackReferenceLifecycle(unittest.TestCase):
 
         mock_create.side_effect = failing_create
 
-        engine = AudioEngine(self.stream_config, self.config, bus_id="bus_1")
+        engine = self._create_engine(bus_id="bus_1")
         try:
             self.config.set("buses.bus_1.dsp.chain", ["webrtc_aec"])
             self.config.set("buses.bus_1.dsp.webrtc_aec.enabled", True)
@@ -531,7 +542,7 @@ class TestLoopbackReferenceLifecycle(unittest.TestCase):
         mock_stream = self._make_mock_stream()
         mock_create.return_value = mock_stream
 
-        engine = AudioEngine(self.stream_config, self.config, bus_id="bus_1")
+        engine = self._create_engine(bus_id="bus_1")
         try:
             self.config.set("buses.bus_1.dsp.chain", ["webrtc_aec"])
             self.config.set("buses.bus_1.dsp.webrtc_aec.enabled", True)
@@ -560,7 +571,7 @@ class TestLoopbackReferenceLifecycle(unittest.TestCase):
 
         mock_create.side_effect = slow_create
 
-        engine = AudioEngine(self.stream_config, self.config, bus_id="bus_1")
+        engine = self._create_engine(bus_id="bus_1")
         self.config.set("buses.bus_1.dsp.chain", ["webrtc_aec"])
         self.config.set("buses.bus_1.dsp.webrtc_aec.enabled", True)
 
@@ -583,7 +594,7 @@ class TestLoopbackReferenceLifecycle(unittest.TestCase):
         self.config.set("buses.bus_1.dsp.chain", ["webrtc_aec"])
         self.config.set("buses.bus_1.dsp.webrtc_aec.enabled", True)
 
-        engine = AudioEngine(self.stream_config, self.config, bus_id="bus_1")
+        engine = self._create_engine(bus_id="bus_1")
         try:
             self.assertTrue(self._wait_until(lambda: engine.loopback_stream is not None))
             mock_create.assert_called_once()
@@ -603,7 +614,7 @@ class TestLoopbackReferenceLifecycle(unittest.TestCase):
         self.config.set("buses.bus_1.dsp.chain", ["webrtc_aec"])
         self.config.set("buses.bus_1.dsp.webrtc_aec.enabled", True)
 
-        engine = AudioEngine(self.stream_config, self.config, bus_id="bus_1")
+        engine = self._create_engine(bus_id="bus_1")
         try:
             self.assertTrue(self._wait_until(lambda: engine.loopback_stream is stream_1))
             self.assertEqual(mock_create.call_count, 1)

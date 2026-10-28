@@ -19,7 +19,8 @@ class TestInputGain(unittest.TestCase):
             "in_channels": 1,
             "out_channels": 1,
         }
-        self.engine = AudioEngine(self.stream_config, self.config)
+        self.mock_bg = MagicMock()
+        self.engine = AudioEngine(self.stream_config, self.config, background_audio=self.mock_bg)
 
     def tearDown(self):
         self.engine.stop()
@@ -51,7 +52,7 @@ class TestInputGain(unittest.TestCase):
             # Add background audio sample (0.5)
             output += 0.5
 
-        self.engine._background_audio.mix_into = MagicMock(side_effect=mock_mix_into)
+        self.mock_bg.mix_into = MagicMock(side_effect=mock_mix_into)
 
         chunk = np.ones((480, 1), dtype=np.float32)
         self.engine._process_mono(chunk, 480)
@@ -69,7 +70,8 @@ class TestInputGain(unittest.TestCase):
             "in_channels": 2,
             "out_channels": 2,
         }
-        engine_multi = AudioEngine(stream_config, self.config)
+        mock_bg_multi = MagicMock()
+        engine_multi = AudioEngine(stream_config, self.config, background_audio=mock_bg_multi)
         try:
             engine_multi.input_gain = 3.0
             engine_multi.last_input_gain = 3.0
@@ -82,7 +84,7 @@ class TestInputGain(unittest.TestCase):
             def mock_mix_into(output, mono, *args, **kwargs):
                 mix_into_called_with.append(output.copy())
 
-            engine_multi._background_audio.mix_into = MagicMock(side_effect=mock_mix_into)
+            mock_bg_multi.mix_into = MagicMock(side_effect=mock_mix_into)
 
             chunk = np.ones((480, 2), dtype=np.float32)
             engine_multi._process_multi(chunk, 480)
@@ -202,7 +204,7 @@ class TestInputGain(unittest.TestCase):
         def mock_mix_into(output, mono, *args, **kwargs):
             output += 0.4
 
-        self.engine._background_audio.mix_into = MagicMock(side_effect=mock_mix_into)
+        self.mock_bg.mix_into = MagicMock(side_effect=mock_mix_into)
 
         chunk = np.ones((480, 1), dtype=np.float32)
         self.engine._process_mono(chunk, 480)

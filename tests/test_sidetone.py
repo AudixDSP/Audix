@@ -298,7 +298,8 @@ class TestSidetoneEngineIntegration(unittest.TestCase):
         fake_monitor.is_enabled = True
         fake_monitor.push_frame = MagicMock()
 
-        engine = AudioEngine(self.stream_config, self.config, sidetone_monitor=fake_monitor, bus_id="bus_1")
+        fake_bg = MagicMock()
+        engine = AudioEngine(self.stream_config, self.config, background_audio=fake_bg, sidetone_monitor=fake_monitor, bus_id="bus_1")
         try:
             self.config.set("sidetone.source_bus", "bus_1")
             engine.input_gain = 2.0
@@ -309,7 +310,7 @@ class TestSidetoneEngineIntegration(unittest.TestCase):
             def mock_mix(output, mono, *args, **kwargs):
                 output += 0.5
 
-            engine._background_audio.mix_into = MagicMock(side_effect=mock_mix)
+            fake_bg.mix_into = MagicMock(side_effect=mock_mix)
 
             chunk = np.ones((480, 1), dtype=np.float32)
             engine._process_mono(chunk, 480)

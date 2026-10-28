@@ -60,8 +60,9 @@ class TrayManager(QObject):
     open_settings_requested = pyqtSignal()
     quit_requested = pyqtSignal()
 
-    def __init__(self, parent: QObject | None = None) -> None:
+    def __init__(self, parent: QObject | None = None, app_name: str = "Audix") -> None:
         super().__init__(parent)
+        self._app_name = app_name
         self._is_muted = False
         self._is_window_visible = True
         self._is_closed = False
@@ -73,7 +74,7 @@ class TrayManager(QObject):
 
         self._tray_icon = QSystemTrayIcon(self)
         self._tray_icon.setIcon(create_tray_icon(is_muted=False))
-        self._tray_icon.setToolTip("Audix — Real-Time Audio DSP")
+        self._tray_icon.setToolTip(f"{self._app_name} \u2014 Real-Time Audio DSP")
 
         self._menu = QMenu()
         self._setup_menu()
@@ -84,7 +85,7 @@ class TrayManager(QObject):
     def _setup_menu(self) -> None:
         self._menu.clear()
 
-        title_action = self._menu.addAction("Audix DSP")
+        title_action = self._menu.addAction(f"{self._app_name} DSP")
         title_action.setEnabled(False)
         self._menu.addSeparator()
 
@@ -104,7 +105,7 @@ class TrayManager(QObject):
 
         self._menu.addSeparator()
 
-        self._quit_action = self._menu.addAction("Quit Audix")
+        self._quit_action = self._menu.addAction(f"Quit {self._app_name}")
         self._quit_action.setIcon(qta.icon("fa5s.power-off", color="#e94560"))
         self._quit_action.triggered.connect(self.quit_requested.emit)
 
@@ -150,7 +151,7 @@ class TrayManager(QObject):
         try:
             if not sip.isdeleted(self._tray_icon):
                 self._tray_icon.setIcon(create_tray_icon(is_muted=is_muted))
-                self._tray_icon.setToolTip("Audix — Mic Muted" if is_muted else "Audix — Real-Time Audio DSP")
+                self._tray_icon.setToolTip(f"{self._app_name} — Mic Muted" if is_muted else f"{self._app_name} — Real-Time Audio DSP")
         except RuntimeError:
             pass
 

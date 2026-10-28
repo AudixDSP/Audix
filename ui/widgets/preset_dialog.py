@@ -45,7 +45,8 @@ class PresetManagerDialog(BaseModalDialog):
         )
         self._bridge = bridge
         self._bus_id = bus_id
-        self.setWindowTitle("Manage Presets — Audix")
+        app_name = bridge.get("application", "name") or "Audix"
+        self.setWindowTitle(f"Manage Presets — {app_name}")
         self.setObjectName("PresetManagerDialog")
         self.setAccessibleName("Preset Manager Dialog")
 

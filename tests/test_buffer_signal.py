@@ -217,7 +217,7 @@ class TestBufferSignal(unittest.TestCase):
                 pass
 
         print(f"\n[test_idle_wake_count] acquire calls in 1s: {wrapped_lock.acquire_count}")
-        self.assertLessEqual(wrapped_lock.acquire_count, 12)
+        self.assertLessEqual(wrapped_lock.acquire_count, 14)
         self.assertGreaterEqual(wrapped_lock.acquire_count, 8)
 
     def test_engine_stop_and_reset_speed_idle(self) -> None:

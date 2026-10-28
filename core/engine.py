@@ -261,28 +261,12 @@ class AudioEngine:
         self._frames_since_commit = 0
         self._final_pending = False
 
-        self._device_manager = device_manager or AudioDeviceManager.get_instance(config)
+        self._device_manager = device_manager
         self._sidetone_monitor = sidetone_monitor
-        self._owns_background_audio = (background_audio is None)
-        if background_audio is not None:
-            self._background_audio = background_audio
+        self._background_audio = background_audio
+        if self._background_audio is not None:
             self._background_audio.attach_monitor(config=config, device_manager=self._device_manager)
-        else:
-            self._background_audio = BackgroundAudioController(
-                self._target_rate,
-                max(1, self.channels),
-                config=config,
-                device_manager=self._device_manager,
-            )
-            self._background_audio.set_volume(float(config.get("background_audio", "volume")))
-            if config.get("background_audio", "monitor_enabled"):
-                self._background_audio.set_monitor_enabled(
-                    True, config.get("background_audio", "monitor_device_index")
-                )
-            self._background_audio.set_monitor_volume(
-                float(config.get("background_audio", "monitor_volume"))
-            )
-        self._background_audio.register_bus(self._bus_id)
+            self._background_audio.register_bus(self._bus_id)
         converter = config.get("audio", "resampler_converter")
         self._input_resampler = StreamingResampler(self.channels or 1, converter)
         self._output_resampler = StreamingResampler(self.channels or 1, converter)
@@ -642,7 +626,8 @@ class AudioEngine:
                         # etc.) on the Tier-2 thread that owns them, per §4.1.
                         for pipeline in self._pipelines:
                             pipeline.reset()
-                        self._background_audio.reset_ducking(self._bus_id)
+                        if self._background_audio is not None:
+                            self._background_audio.reset_ducking(self._bus_id)
                     except Exception as exc:
                         self._logger.exception(f"Error resetting engine state: {exc}")
                     finally:
@@ -820,6 +805,8 @@ class AudioEngine:
         target_device = device_index
         if target_device is None:
             target_device = self._resolve_target_loopback_device()
+        if self._device_manager is None:
+            return None
         stream = self._device_manager.create_loopback_stream(
             device_index=target_device,
             callback=ref.on_audio,
@@ -931,7 +918,8 @@ class AudioEngine:
 
             self._frames_since_commit += 1
             self._apply_input_gain(processed, mono=mono)
-            self._background_audio.mix_into(processed, mono=mono, mic_frame=processed, bus_id=self._bus_id)
+            if self._background_audio is not None:
+                self._background_audio.mix_into(processed, mono=mono, mic_frame=processed, bus_id=self._bus_id)
             if (
                 self._sidetone_monitor is not None
                 and self._sidetone_monitor.is_enabled
@@ -1031,7 +1019,8 @@ class AudioEngine:
         self._config.unsubscribe(self._apply_config_change)
         self.worker.join(timeout=2.0)
         self._stop_loopback_stream()
-        self._background_audio.unregister_bus(self._bus_id)
+        if self._background_audio is not None:
+            self._background_audio.unregister_bus(self._bus_id)
         if self._input_stream is not None:
             stop_and_close(self._input_stream, name="engine input stream")
             self._input_stream = None
@@ -1041,11 +1030,9 @@ class AudioEngine:
                 flt = pipeline.filters_by_id.get("vst3")
                 if flt is not None:
                     self._vst3_manager.unregister_filter(flt)
-        if self._owns_background_audio:
-            self._background_audio.close()
 
     @property
-    def background_audio(self) -> BackgroundAudioController:
+    def background_audio(self) -> BackgroundAudioController | None:
         return self._background_audio
 
     @property
