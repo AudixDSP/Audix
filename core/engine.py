@@ -305,6 +305,7 @@ class AudioEngine:
         self._zero_ref_frame = np.zeros((self._frame_samples,), dtype=np.float32)
         self._loopback_ref: _LoopbackReference | None = None
         self._loopback_device_index: int | None = config.get("device", "loopback_device_index")
+        self._active_loopback_device: str | int | None = None
         self._loopback_failed = False
         self._loopback_opening = False
         self._loopback_token = 0
@@ -413,7 +414,7 @@ class AudioEngine:
                 if "chain" in dsp_dict and isinstance(dsp_dict["chain"], list):
                     self._apply_chain(dsp_dict["chain"])
                 for pipeline in self._pipelines:
-                    pipeline.configure(f"buses.{self._bus_id}.dsp", dsp_dict)
+                    pipeline.apply_dsp_snapshot(dsp_dict)
 
             self._sync_loopback()
             self.reset_state()
@@ -430,11 +431,12 @@ class AudioEngine:
                 if isinstance(value, dict) and "chain" in value and isinstance(value["chain"], list):
                     self._apply_chain(value["chain"])
                 for pipeline in self._pipelines:
-                    pipeline.configure(path, value)
+                    pipeline.apply_dsp_snapshot(value)
                 self._sync_loopback()
             elif sub.startswith("dsp."):
+                rel = sub[len("dsp."):]
                 for pipeline in self._pipelines:
-                    pipeline.configure(path, value)
+                    pipeline.apply_dsp_path(rel, value)
                 self._sync_loopback()
             elif sub == "engine":
                 if isinstance(value, dict):
@@ -737,12 +739,19 @@ class AudioEngine:
         ref = self._loopback_ref
         return ref.stream if ref is not None else None
 
+    def _resolve_target_loopback_device(self) -> str | int | None:
+        """Resolve the target device for far-end AEC reference capture."""
+        for p in self._pipelines:
+            dev = p.loopback_reference_device
+            if dev:
+                return dev
+        if self._loopback_device_index is not None:
+            return self._loopback_device_index
+        if hasattr(self, "output_device") and self.output_device is not None:
+            return self.output_device
+        return None
+
     def _sync_loopback(self, force_restart: bool = False) -> None:
-        if force_restart:
-            self._loopback_failed = False
-            self._loopback_token += 1
-            if self._loopback_ref is not None:
-                self._stop_loopback_stream()
         should_run = any(p.needs_far_end_reference for p in self._pipelines)
         if not should_run:
             self._loopback_failed = False        # allow a fresh attempt the next time AEC is needed
@@ -750,14 +759,23 @@ class AudioEngine:
             if self._loopback_ref is not None:
                 self._stop_loopback_stream()
             return
+
+        target_device = self._resolve_target_loopback_device()
+
+        if force_restart or (self._loopback_ref is not None and self._active_loopback_device != target_device):
+            self._loopback_failed = False
+            self._loopback_token += 1
+            if self._loopback_ref is not None:
+                self._stop_loopback_stream()
+
         if self._loopback_ref is not None or self._loopback_opening or self._loopback_failed or self._stopped:
             return
-        self._request_loopback_open()
+        self._request_loopback_open(target_device)
 
-    def _request_loopback_open(self) -> None:
+    def _request_loopback_open(self, device_index=None) -> None:
         self._loopback_opening = True
+        self._active_loopback_device = device_index
         token = self._loopback_token
-        device_index = self._loopback_device_index
         t = threading.Thread(
             target=self._loopback_open_worker,
             args=(token, device_index),
@@ -776,8 +794,8 @@ class AudioEngine:
             capacity=capacity,
         )
         target_device = device_index
-        if target_device is None and hasattr(self, "output_device") and self.output_device is not None:
-            target_device = self.output_device
+        if target_device is None:
+            target_device = self._resolve_target_loopback_device()
         stream = self._device_manager.create_loopback_stream(
             device_index=target_device,
             callback=ref.on_audio,
@@ -803,6 +821,7 @@ class AudioEngine:
             with self._loopback_lock:
                 if token == self._loopback_token and not self._stopped and self._loopback_ref is None:
                     self._loopback_ref = ref
+                    self._active_loopback_device = device_index
                     ref = None
         except Exception as exc:
             self._logger.warning("Could not start WASAPI loopback reference stream: %s", exc)
@@ -822,6 +841,7 @@ class AudioEngine:
     def _stop_loopback_stream(self) -> None:
         with self._loopback_lock:
             ref, self._loopback_ref = self._loopback_ref, None
+            self._active_loopback_device = None
         if ref is not None and ref.stream is not None:
             try:
                 ref.stream.stop()
@@ -880,10 +900,7 @@ class AudioEngine:
             np.nan_to_num(self._mono_frame, copy=False, nan=0.0, posinf=0.0, neginf=0.0)
             self._apply_raw_input_gain(self._mono_frame, mono=True)
             ref_frame = self._fetch_reference_frame()
-            try:
-                processed, _ = self._pipelines[0].process(self._mono_frame, far_end_ref=ref_frame)
-            except TypeError:
-                processed, _ = self._pipelines[0].process(self._mono_frame)
+            processed, _ = self._pipelines[0].process(self._mono_frame, far_end_ref=ref_frame)
             self._frames_since_commit += 1
             self._apply_input_gain(processed, mono=True)
             self._background_audio.mix_into(processed, mono=True, mic_frame=processed, bus_id=self._bus_id)
@@ -953,14 +970,9 @@ class AudioEngine:
             probability_sum, probability_count = 0.0, 0
             for channel in range(self.channels):
                 np.copyto(self._multi_channel_scratch, self._multi_frame[:, channel])
-                try:
-                    processed[:, channel], probability = self._pipelines[channel].process(
-                        self._multi_channel_scratch, far_end_ref=ref_frame, apply_vad_gate=False
-                    )
-                except TypeError:
-                    processed[:, channel], probability = self._pipelines[channel].process(
-                        self._multi_channel_scratch, apply_vad_gate=False
-                    )
+                processed[:, channel], probability = self._pipelines[channel].process(
+                    self._multi_channel_scratch, far_end_ref=ref_frame, apply_vad_gate=False
+                )
                 if probability is not None:
                     probability_sum += probability
                     probability_count += 1

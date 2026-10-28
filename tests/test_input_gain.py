@@ -152,7 +152,7 @@ class TestInputGain(unittest.TestCase):
 
         pipeline_input_frames = []
 
-        def mock_process(frame, apply_vad_gate=True):
+        def mock_process(frame, far_end_ref=None, apply_vad_gate=True):
             pipeline_input_frames.append(frame.copy())
             return frame.copy(), None
 

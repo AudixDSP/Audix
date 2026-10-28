@@ -22,16 +22,13 @@ class StreamingResampler:
         # inexpensive compared to an audio glitch.
         if self._resampler is None:
             self._resampler = samplerate.Resampler(self.converter, channels=self.channels)
+        processed = self._resampler.process(samples, ratio, end_of_input=False)
         if out is not None:
-            try:
-                return self._resampler.process(samples, ratio, end_of_input=False, out=out)
-            except TypeError:
-                processed = self._resampler.process(samples, ratio, end_of_input=False)
-                valid_rows = min(processed.shape[0], out.shape[0])
-                if valid_rows:
-                    np.copyto(out[:valid_rows], processed[:valid_rows])
-                return out[:valid_rows]
-        return self._resampler.process(samples, ratio, end_of_input=False)
+            valid_rows = min(processed.shape[0], out.shape[0])
+            if valid_rows:
+                np.copyto(out[:valid_rows], processed[:valid_rows])
+            return out[:valid_rows]
+        return processed
 
     def reset(self) -> None:
         if hasattr(self._resampler, "reset"):

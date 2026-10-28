@@ -327,6 +327,7 @@ class TestSidetoneEngineIntegration(unittest.TestCase):
             self.assertAlmostEqual(monitor.volume, 0.6)
 
             mock_queue = MagicMock()
+            mock_queue.size = 1
             mock_queue.empty.return_value = False
             sample_frame = np.ones((480, 2), dtype=np.float32)
             mock_queue.reserve_read.return_value = (sample_frame, 480)

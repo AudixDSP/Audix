@@ -566,6 +566,54 @@ class TestLoopbackReferenceLifecycle(unittest.TestCase):
         mock_stream.stop.assert_called()
         mock_stream.close.assert_called()
 
+    @patch.object(AudioDeviceManager, "create_loopback_stream")
+    def test_aec_configured_reference_device_drives_loopback_stream(self, mock_create):
+        """AEC reference device setting directly drives create_loopback_stream target device."""
+        mock_stream = self._make_mock_stream()
+        mock_create.return_value = mock_stream
+
+        self.config.set("buses.bus_1.dsp.webrtc_aec.reference_device", "Speakers (Realtek Audio)")
+        self.config.set("buses.bus_1.dsp.chain", ["webrtc_aec"])
+        self.config.set("buses.bus_1.dsp.webrtc_aec.enabled", True)
+
+        engine = AudioEngine(self.stream_config, self.config, bus_id="bus_1")
+        try:
+            self.assertTrue(self._wait_until(lambda: engine.loopback_stream is not None))
+            mock_create.assert_called_once()
+            _, kwargs = mock_create.call_args
+            self.assertEqual(kwargs.get("device_index"), "Speakers (Realtek Audio)")
+        finally:
+            engine.stop()
+
+    @patch.object(AudioDeviceManager, "create_loopback_stream")
+    def test_aec_reference_device_change_restarts_loopback_stream(self, mock_create):
+        """Changing webrtc_aec.reference_device dynamically restarts loopback stream with the new device."""
+        stream_1 = self._make_mock_stream()
+        stream_2 = self._make_mock_stream()
+        mock_create.side_effect = [stream_1, stream_2]
+
+        self.config.set("buses.bus_1.dsp.webrtc_aec.reference_device", "Speakers (Realtek Audio)")
+        self.config.set("buses.bus_1.dsp.chain", ["webrtc_aec"])
+        self.config.set("buses.bus_1.dsp.webrtc_aec.enabled", True)
+
+        engine = AudioEngine(self.stream_config, self.config, bus_id="bus_1")
+        try:
+            self.assertTrue(self._wait_until(lambda: engine.loopback_stream is stream_1))
+            self.assertEqual(mock_create.call_count, 1)
+
+            # Change reference device
+            self.config.set("buses.bus_1.dsp.webrtc_aec.reference_device", "Headphones (Realtek Audio)")
+            self.assertTrue(self._wait_until(lambda: engine.loopback_stream is stream_2))
+            self.assertEqual(mock_create.call_count, 2)
+            stream_1.stop.assert_called_once()
+            stream_1.close.assert_called_once()
+
+            # Verify the second call received the new device
+            _, kwargs2 = mock_create.call_args_list[1]
+            self.assertEqual(kwargs2.get("device_index"), "Headphones (Realtek Audio)")
+        finally:
+            engine.stop()
+
 
 class TestEngineChainTransitionAtomicity(unittest.TestCase):
     """Verify frame-boundary commit, retiring crossfade, and inter-channel atomicity."""

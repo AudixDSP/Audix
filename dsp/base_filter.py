@@ -468,56 +468,9 @@ class BaseFilter(ABC):
 
     # --- Declarative Template Configuration ---
 
-    def configure(self, path: str, value: Any) -> None:
-        """Declarative parameter parsing and enabled-edge handling.
-        
-        Subclasses set `filter_key` and override `_apply_parameters`.
-        """
-        if not self.filter_key:
-            return
-
-        key = self.filter_key
-        sub_dict: dict[str, Any] = {}
-        new_enabled = self.enabled
-        enabled_specified = False
-
-        if path == "":
-            if isinstance(value, dict) and "dsp" in value:
-                dsp = value["dsp"]
-                if not isinstance(dsp, dict):
-                    return
-                # Check dsp.<key> dictionary
-                if key in dsp and isinstance(dsp[key], dict):
-                    cfg = dsp[key]
-                    if "enabled" in cfg:
-                        new_enabled = bool(cfg["enabled"])
-                        enabled_specified = True
-                    sub_dict.update(cfg)
-            else:
-                return
-
-        elif path == f"dsp.{key}":
-            if isinstance(value, dict):
-                if "enabled" in value:
-                    new_enabled = bool(value["enabled"])
-                    enabled_specified = True
-                sub_dict.update(value)
-            else:
-                return
-
-        elif path == f"dsp.{key}.enabled":
-            new_enabled = bool(value)
-            enabled_specified = True
-
-        elif path.startswith(f"dsp.{key}."):
-            param_name = path[len(f"dsp.{key}."):]
-            sub_dict[param_name] = value
-
-        else:
-            return
-
-        # Handle enabled transition edge
-        if enabled_specified and new_enabled != self.enabled:
+    def _set_enabled(self, new_enabled: bool) -> None:
+        """Handle enabled state transition, requesting reset and prepare when activating."""
+        if new_enabled != self.enabled:
             if new_enabled:
                 self.request_reset()
             self.enabled = new_enabled
@@ -527,9 +480,45 @@ class BaseFilter(ABC):
                 elif self._lifecycle_state not in (FilterState.PREPARING, FilterState.RELEASED):
                     self.request_prepare()
 
-        # Apply specific parameter updates
-        if sub_dict:
-            self._apply_parameters(sub_dict)
+    def apply_settings(self, section: dict[str, Any]) -> None:
+        """Apply a complete settings dictionary section for this filter."""
+        if not isinstance(section, dict):
+            return
+        if "enabled" in section:
+            self._set_enabled(bool(section["enabled"]))
+        params = {k: v for k, v in section.items() if k != "enabled"}
+        if params:
+            self._apply_parameters(params)
+
+    def apply_setting(self, name: str, value: Any) -> None:
+        """Apply a single named parameter update."""
+        if name == "enabled":
+            self._set_enabled(bool(value))
+        else:
+            self._apply_parameters({name: value})
+
+    def configure(self, path: str, value: Any) -> None:
+        """Declarative parameter parsing and enabled-edge handling.
+
+        Delegates to apply_settings and apply_setting based on filter_key matching.
+        """
+        if not self.filter_key:
+            return
+
+        key = self.filter_key
+        if path == "":
+            if isinstance(value, dict) and "dsp" in value:
+                dsp = value["dsp"]
+                if isinstance(dsp, dict) and key in dsp and isinstance(dsp[key], dict):
+                    self.apply_settings(dsp[key])
+        elif path == f"dsp.{key}":
+            if isinstance(value, dict):
+                self.apply_settings(value)
+        elif path == f"dsp.{key}.enabled":
+            self.apply_setting("enabled", value)
+        elif path.startswith(f"dsp.{key}."):
+            param_name = path[len(f"dsp.{key}."):]
+            self.apply_setting(param_name, value)
 
     def _apply_parameters(self, params: dict[str, Any]) -> None:
         """Subclasses override to apply parameter mutations."""

@@ -35,13 +35,17 @@ class DSPPipeline:
 
     def __init__(
         self,
-        filters: list[BaseFilter] | dict[str, BaseFilter],
+        filters: dict[str, BaseFilter] | list[BaseFilter],
+        active_chain_ids: list[str] | None = None,
         enabled: bool = True,
         vad_gate_enabled: bool = False,
         vad_threshold: float = 0.3,
         dsp_prefix: str = "dsp",
-        active_chain_ids: list[str] | None = None,
     ) -> None:
+        if isinstance(active_chain_ids, bool):
+            enabled = active_chain_ids
+            active_chain_ids = None
+
         self._dsp_prefix = dsp_prefix
         self.enabled = enabled
         self.vad_gate_enabled = vad_gate_enabled
@@ -52,7 +56,7 @@ class DSPPipeline:
         else:
             self._filters_by_id = {}
             for i, f in enumerate(filters):
-                fid = getattr(f, "filter_id", None) or f"{f.__class__.__name__.lower()}_{i}"
+                fid = f.filter_key if f.filter_key else f"{f.__class__.__name__.lower()}_{i}"
                 self._filters_by_id[fid] = f
 
         if active_chain_ids is not None:
@@ -81,7 +85,7 @@ class DSPPipeline:
     def filters(self, new_filters: list[BaseFilter]) -> None:
         self._filters_by_id = {}
         for i, f in enumerate(new_filters):
-            fid = getattr(f, "filter_id", None) or f"{f.__class__.__name__.lower()}_{i}"
+            fid = f.filter_key if f.filter_key else f"{f.__class__.__name__.lower()}_{i}"
             self._filters_by_id[fid] = f
         self._active_chain = tuple(new_filters)
         self._target_chain = self._active_chain
@@ -105,7 +109,7 @@ class DSPPipeline:
     def needs_far_end_reference(self) -> bool:
         """True if any filter in the target execution chain requires far-end AEC reference frames."""
         return any(
-            getattr(f, "filter_key", None) == "webrtc_aec" and bool(getattr(f, "enabled", False))
+            f.filter_key == "webrtc_aec" and f.enabled
             for f in self._target_chain
         )
 
@@ -113,10 +117,10 @@ class DSPPipeline:
     def loopback_reference_device(self) -> str | None:
         """Device name explicitly selected for far-end AEC loopback reference, or None for system default."""
         for f in self._target_chain:
-            if getattr(f, "filter_key", None) == "webrtc_aec" and bool(getattr(f, "enabled", False)):
+            if f.filter_key == "webrtc_aec" and f.enabled:
                 dev = getattr(f, "reference_device", "")
                 if dev:
-                    return dev
+                    return str(dev)
         return None
 
     def commit_chain(self, chain: tuple[BaseFilter, ...]) -> None:
@@ -246,11 +250,11 @@ class DSPPipeline:
 
         pipeline = cls(
             filters_by_id,
+            active_chain_ids=initial_chain,
             enabled=True,
             vad_gate_enabled=vad_gate_enabled,
             vad_threshold=vad_threshold,
             dsp_prefix=dsp_prefix,
-            active_chain_ids=initial_chain,
         )
         pipeline.prepare()
         return pipeline
@@ -258,51 +262,81 @@ class DSPPipeline:
     def prepare(self) -> None:
         """Prepare filters in the active chain that are enabled or explicitly marked for is_prewarm."""
         for audio_filter in self._active_chain:
-            should_prepare = getattr(audio_filter, "enabled", False) or getattr(audio_filter, "is_prewarm", False)
-            if should_prepare and hasattr(audio_filter, "request_prepare"):
-                if getattr(audio_filter, "state", None) == FilterState.UNPREPARED:
-                    audio_filter.request_prepare()
+            if (audio_filter.enabled or audio_filter.is_prewarm) and audio_filter.state == FilterState.UNPREPARED:
+                audio_filter.request_prepare()
         for audio_filter in self._filters_by_id.values():
-            if getattr(audio_filter, "is_prewarm", False) and hasattr(audio_filter, "request_prepare"):
-                if getattr(audio_filter, "state", None) == FilterState.UNPREPARED:
-                    audio_filter.request_prepare()
+            if audio_filter.is_prewarm and audio_filter.state == FilterState.UNPREPARED:
+                audio_filter.request_prepare()
 
     def warm_up(self, wait: bool = False) -> None:
         """Trigger preparation across pipeline filters."""
         for audio_filter in self._filters_by_id.values():
-            if hasattr(audio_filter, "warm_up"):
-                audio_filter.warm_up()
-            elif hasattr(audio_filter, "request_prepare"):
-                audio_filter.request_prepare()
-                if wait and hasattr(audio_filter, "wait_until_ready"):
-                    audio_filter.wait_until_ready()
+            audio_filter.warm_up()
+            if wait:
+                audio_filter.wait_until_ready()
+
+    def apply_dsp_snapshot(self, snapshot: dict[str, Any]) -> None:
+        """Apply a complete DSP configuration dictionary snapshot."""
+        if not isinstance(snapshot, dict):
+            return
+        if "vad_gate_enabled" in snapshot:
+            self.vad_gate_enabled = bool(snapshot["vad_gate_enabled"])
+        if "vad_threshold" in snapshot:
+            self.vad_threshold = float(snapshot["vad_threshold"])
+        for fid, flt in self._filters_by_id.items():
+            key = flt.filter_key or fid
+            if key in snapshot and isinstance(snapshot[key], dict):
+                flt.apply_settings(snapshot[key])
+
+    def apply_dsp_path(self, rel_path: str, value: Any) -> None:
+        """Apply a configuration change for a path relative to the DSP prefix."""
+        if rel_path == "vad_gate_enabled":
+            self.vad_gate_enabled = bool(value)
+            return
+        if rel_path == "vad_threshold":
+            self.vad_threshold = float(value)
+            return
+        if "." in rel_path:
+            target_key, param_name = rel_path.split(".", 1)
+        else:
+            target_key, param_name = rel_path, None
+
+        flt = self._filters_by_id.get(target_key)
+        if flt is None:
+            for f in self._filters_by_id.values():
+                if f.filter_key == target_key:
+                    flt = f
+                    break
+
+        if flt is not None:
+            if param_name is None and isinstance(value, dict):
+                flt.apply_settings(value)
+            elif param_name is not None:
+                flt.apply_setting(param_name, value)
 
     def configure(self, path: str, value: Any) -> None:
         """Configure pipeline and child filters strictly matching this pipeline's dsp_prefix."""
         if path == self._dsp_prefix and isinstance(value, dict):
-            if "vad_gate_enabled" in value:
-                self.vad_gate_enabled = bool(value["vad_gate_enabled"])
-            if "vad_threshold" in value:
-                self.vad_threshold = float(value["vad_threshold"])
-            for audio_filter in self._filters_by_id.values():
-                audio_filter.configure("", {"dsp": value})
+            self.apply_dsp_snapshot(value)
         elif path.startswith(f"{self._dsp_prefix}."):
             rel = path[len(self._dsp_prefix) + 1:]
-            if rel == "vad_gate_enabled":
-                self.vad_gate_enabled = bool(value)
-            elif rel == "vad_threshold":
-                self.vad_threshold = float(value)
-            for audio_filter in self._filters_by_id.values():
-                audio_filter.configure("dsp." + rel, value)
+            self.apply_dsp_path(rel, value)
+        elif path == "" and isinstance(value, dict) and "dsp" in value:
+            self.apply_dsp_snapshot(value["dsp"])
 
-    def process(self, frame: np.ndarray, far_end_ref=None, apply_vad_gate: bool = True) -> tuple[np.ndarray, float | None]:
+    def process(
+        self,
+        frame: np.ndarray,
+        far_end_ref: np.ndarray | None = None,
+        apply_vad_gate: bool = True,
+    ) -> tuple[np.ndarray, float | None]:
         result = frame
         vad_sum, vad_count = 0.0, 0
         for audio_filter in self._active_chain:
             result, filter_probability = audio_filter.process(result, far_end_ref)
             if (
-                getattr(audio_filter, "reports_vad", False)
-                and getattr(audio_filter, "is_active", audio_filter.enabled)
+                audio_filter.reports_vad
+                and audio_filter.is_active
                 and filter_probability is not None
             ):
                 vad_sum += filter_probability

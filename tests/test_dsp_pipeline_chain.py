@@ -407,6 +407,30 @@ class TestDSPPipelineConfiguredChain(unittest.TestCase):
             [pipeline.filters_by_id[fid] for fid in CANONICAL_ORDER],
         )
 
+    def test_apply_dsp_snapshot_and_path(self) -> None:
+        """Verify apply_dsp_snapshot and apply_dsp_path route cleanly to pipeline and child filters."""
+        pipeline = DSPPipeline.create_standard(1, 48000, 480, self.config, dsp_prefix="buses.bus_1.dsp")
+        hp = pipeline.filters_by_id["highpass"]
+
+        # Apply snapshot
+        pipeline.apply_dsp_snapshot({
+            "vad_gate_enabled": True,
+            "vad_threshold": 0.85,
+            "highpass": {"enabled": True, "cutoff_hz": 120.0},
+        })
+        self.assertTrue(pipeline.vad_gate_enabled)
+        self.assertEqual(pipeline.vad_threshold, 0.85)
+        self.assertTrue(hp.enabled)
+        self.assertEqual(hp._params.cutoff_hz, 120.0)
+
+        # Apply path
+        pipeline.apply_dsp_path("vad_threshold", 0.45)
+        self.assertEqual(pipeline.vad_threshold, 0.45)
+        pipeline.apply_dsp_path("highpass.cutoff_hz", 200.0)
+        self.assertEqual(hp._params.cutoff_hz, 200.0)
+        pipeline.apply_dsp_path("highpass.enabled", False)
+        self.assertFalse(hp.enabled)
+
 
 if __name__ == "__main__":
     unittest.main()

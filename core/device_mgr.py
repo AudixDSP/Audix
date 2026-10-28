@@ -381,11 +381,14 @@ class AudioDeviceManager:
             if target_lb is None:
                 target_name = None
                 if device_index is not None:
-                    try:
-                        dev_info = sd.query_devices(device_index)
-                        target_name = dev_info.get("name", "").strip().lower()
-                    except Exception:
-                        pass
+                    if isinstance(device_index, str):
+                        target_name = device_index.strip().lower()
+                    else:
+                        try:
+                            dev_info = sd.query_devices(device_index)
+                            target_name = dev_info.get("name", "").strip().lower()
+                        except Exception:
+                            pass
 
                 if not target_name:
                     out_idx = self.default_output_device_index()
@@ -399,7 +402,7 @@ class AudioDeviceManager:
                 if target_name:
                     for lb in loopback_devices:
                         lb_name = lb.get("name", "").strip().lower()
-                        if target_name in lb_name or lb_name.startswith(target_name):
+                        if target_name in lb_name or lb_name.startswith(target_name) or lb_name in target_name:
                             target_lb = lb
                             break
 
@@ -453,6 +456,19 @@ class AudioDeviceManager:
             device_index = self.default_loopback_device_index()
         if device_index is None:
             return None
+
+        if isinstance(device_index, str):
+            target_str = device_index.strip().lower()
+            found_idx = None
+            try:
+                for idx, dev in enumerate(sd.query_devices()):
+                    if target_str in dev.get("name", "").lower():
+                        found_idx = idx
+                        break
+            except Exception:
+                pass
+            if found_idx is not None:
+                device_index = found_idx
 
         try:
             dev_info = sd.query_devices(device_index)

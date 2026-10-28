@@ -378,15 +378,12 @@ class MediaMonitor:
         if self._queue is not None:
             _BACKLOG_HIGH = 4
             _BACKLOG_TARGET = 2
-            try:
-                if self._queue.size > _BACKLOG_HIGH:
-                    while self._queue.size > _BACKLOG_TARGET:
-                        try:
-                            self._queue.get_nowait()
-                        except queue.Empty:
-                            break
-            except TypeError:
-                pass
+            if self._queue.size > _BACKLOG_HIGH:
+                while self._queue.size > _BACKLOG_TARGET:
+                    try:
+                        self._queue.get_nowait()
+                    except queue.Empty:
+                        break
 
         has_queued_audio = self._queue is not None and not self._queue.empty()
 
