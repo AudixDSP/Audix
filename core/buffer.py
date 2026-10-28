@@ -31,8 +31,10 @@ class BoundedFrameQueue:
         if signal_consumer:
             self._wake = threading.Lock()
             self._wake.acquire()
+            self._event = None
         else:
             self._wake = None
+            self._event = threading.Event()
 
     def _signal(self) -> None:
         if self._wake is not None and self._wake.locked():
@@ -44,6 +46,8 @@ class BoundedFrameQueue:
     def wake(self) -> None:
         """Interrupt a waiting consumer without committing data."""
         self._signal()
+        if self._event is not None:
+            self._event.set()
 
     def reserve_write(self) -> np.ndarray:
         next_write = (self._write_index + 1) % self._slot_count
@@ -65,6 +69,8 @@ class BoundedFrameQueue:
         self._write_index = next_write
         if self._signal_consumer:
             self._signal()
+        elif self._event is not None:
+            self._event.set()
         return True
 
     def reserve_read(self) -> tuple[np.ndarray, int]:
@@ -77,6 +83,8 @@ class BoundedFrameQueue:
         if self._write_index == self._read_index:
             raise queue.Empty
         self._read_index = (self._read_index + 1) % self._slot_count
+        if self._event is not None and self._write_index == self._read_index:
+            self._event.clear()
 
     def get_nowait(self) -> tuple[np.ndarray, int]:
         slot, valid_rows = self.reserve_read()
@@ -90,23 +98,18 @@ class BoundedFrameQueue:
         if self._wake is not None:
             self._wake.acquire(timeout=timeout)
             return not self.empty()
-        deadline = time.monotonic() + timeout
-        while self.empty():
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                break
-            time.sleep(min(remaining, 0.001))
+        if self._event is not None:
+            self._event.wait(timeout=timeout)
         return not self.empty()
 
     def get(self, timeout: float) -> tuple[np.ndarray, int]:
         if not self._signal_consumer:
             if self._write_index == self._read_index:
-                deadline = time.monotonic() + timeout
-                while self._write_index == self._read_index:
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
+                if self._event is not None:
+                    if not self._event.wait(timeout=timeout):
                         raise queue.Empty
-                    time.sleep(min(remaining, 0.001))
+                elif self._write_index == self._read_index:
+                    raise queue.Empty
             return self.get_nowait()
 
         deadline = time.monotonic() + timeout
@@ -120,6 +123,8 @@ class BoundedFrameQueue:
 
     def clear(self) -> None:
         self._read_index = self._write_index
+        if self._event is not None:
+            self._event.clear()
 
     def empty(self) -> bool:
         return self._write_index == self._read_index
@@ -128,3 +133,67 @@ class BoundedFrameQueue:
     def size(self) -> int:
         """Return the number of slots currently available to be read."""
         return (self._write_index - self._read_index) % self._slot_count
+
+
+class OutputQueueDrainer:
+    """Manages real-time safe draining of a BoundedFrameQueue into an output buffer with backlog management."""
+
+    def __init__(self, backlog_high: int = 4, backlog_target: int = 2) -> None:
+        self.backlog_high = backlog_high
+        self.backlog_target = backlog_target
+        self.pending_output: np.ndarray | None = None
+        self.pending_length: int = 0
+        self.pending_offset: int = 0
+
+    def reset(self) -> None:
+        """Reset internal pending buffer references without allocations."""
+        self.pending_output = None
+        self.pending_length = 0
+        self.pending_offset = 0
+
+    def drain(
+        self,
+        queue_obj: BoundedFrameQueue | None,
+        outdata: np.ndarray,
+        frames: int,
+        volume: float = 1.0,
+    ) -> None:
+        """Drain queue audio into outdata in-place, applying volume and trimming excessive backlog."""
+        outdata.fill(0.0)
+        if queue_obj is None:
+            return
+
+        q_size = queue_obj.size if isinstance(queue_obj.size, int) else 0
+        if q_size > self.backlog_high:
+            while (queue_obj.size if isinstance(queue_obj.size, int) else 0) > self.backlog_target:
+                try:
+                    queue_obj.get_nowait()
+                except queue.Empty:
+                    break
+
+        offset = 0
+        while offset < frames:
+            if self.pending_output is None or self.pending_offset >= self.pending_length:
+                if queue_obj.empty():
+                    break
+                try:
+                    self.pending_output, self.pending_length = queue_obj.reserve_read()
+                    queue_obj.commit_read()
+                    self.pending_offset = 0
+                except queue.Empty:
+                    break
+
+            available = self.pending_length - self.pending_offset
+            count = min(frames - offset, available)
+            if volume != 1.0:
+                outdata[offset:offset + count] = (
+                    self.pending_output[self.pending_offset:self.pending_offset + count] * volume
+                )
+            else:
+                outdata[offset:offset + count] = (
+                    self.pending_output[self.pending_offset:self.pending_offset + count]
+                )
+            self.pending_offset += count
+            offset += count
+
+        np.clip(outdata, -1.0, 1.0, out=outdata)

@@ -14,6 +14,8 @@ from core.device_mgr import AudioDeviceManager
 from core.sidetone import SidetoneMonitor
 from dsp.base_filter import PrepareExecutor
 from dsp.pipeline import DSPPipeline
+from utils.frame_accumulator import FrameAccumulator
+from utils.gain_ramp import GainRamp
 from utils.logger import get_logger
 from utils.resampler import StreamingResampler
 
@@ -66,15 +68,32 @@ class _LoopbackReference:
     def _init_buffers(self) -> None:
         self.queue = BoundedFrameQueue(self.capacity, (self.block, self.channels))
         max_resampled_ref = int(np.ceil(self.block * max(self.target_rate / max(self.rate, 1.0), 1.0)))
-        self._accum_capacity = self.frame_samples + max_resampled_ref + 32
-        self._accum = np.zeros((self._accum_capacity,), dtype=np.float32)
-        self._accum_head = 0
-        self._accum_length = 0
+        self._accum_capacity = max(
+            self.frame_samples * (self.capacity + 2),
+            (self.capacity + 2) * max_resampled_ref + 128,
+        )
+        self._accum = FrameAccumulator(self._accum_capacity, channels=1)
         max_ref_sz = max(self.block, self.frame_samples, 2048)
         self._mono_convert = np.zeros((max_ref_sz,), dtype=np.float32)
         self._resampler_input = np.zeros((max_ref_sz, 1), dtype=np.float32)
         resampler_output_cap = int(np.ceil(max_ref_sz * max(self.target_rate / max(self.rate, 1.0), 1.0))) + 32
         self._resampler_output = np.zeros((resampler_output_cap, 1), dtype=np.float32)
+
+    @property
+    def _accum_head(self) -> int:
+        return self._accum.head
+
+    @_accum_head.setter
+    def _accum_head(self, val: int) -> None:
+        self._accum._head = val
+
+    @property
+    def _accum_length(self) -> int:
+        return self._accum.length
+
+    @_accum_length.setter
+    def _accum_length(self, val: int) -> None:
+        self._accum._length = val
 
     def on_audio(self, indata, frames, time, status) -> None:
         """Lock-free, zero-allocation Tier-1 callback for speaker loopback frames."""
@@ -93,8 +112,7 @@ class _LoopbackReference:
         Called only from the Tier-2 thread.
         """
         self.queue.clear()
-        self._accum_head = 0
-        self._accum_length = 0
+        self._accum.reset()
         self.resampler.reset()
 
     def fetch_frame(self) -> np.ndarray | None:
@@ -139,22 +157,19 @@ class _LoopbackReference:
             else:
                 samples = ref_mono
 
-            length = samples.shape[0]
-            write_idx = (self._accum_head + self._accum_length) % self._accum_capacity
-            first_write = min(length, self._accum_capacity - write_idx)
-            np.copyto(self._accum[write_idx:write_idx + first_write], samples[:first_write])
-            if first_write < length:
-                np.copyto(self._accum[:length - first_write], samples[first_write:])
-            self._accum_length += length
+            # Discard oldest reference frames if accumulator would overflow
+            while self._accum.length + samples.shape[0] > self._accum_capacity:
+                if not self._accum.pop_frame(self.frame, self.frame_samples):
+                    self._accum.reset()
+                    break
 
-        if self._accum_length >= self.frame_samples:
-            read_idx = self._accum_head
-            first_copy = min(self.frame_samples, self._accum_capacity - read_idx)
-            np.copyto(self.frame[:first_copy], self._accum[read_idx:read_idx + first_copy])
-            if first_copy < self.frame_samples:
-                np.copyto(self.frame[first_copy:], self._accum[:self.frame_samples - first_copy])
-            self._accum_head = (self._accum_head + self.frame_samples) % self._accum_capacity
-            self._accum_length -= self.frame_samples
+            self._accum.push(samples)
+
+        # Keep backlog bounded to maintain fresh time-alignment
+        while self._accum.length > 2 * self.frame_samples:
+            self._accum.pop_frame(self.frame, self.frame_samples)
+
+        if self._accum.pop_frame(self.frame, self.frame_samples):
             np.nan_to_num(self.frame, copy=False, nan=0.0, posinf=0.0, neginf=0.0)
             return self.frame
 
@@ -214,23 +229,24 @@ class AudioEngine:
         self._bus_id = str(bus_id) if bus_id is not None else str(config.get_active_bus())
         self._sidetone_source_bus: str = str(config.get("sidetone", "source_bus"))
 
-        self.raw_input_gain = self.last_raw_input_gain = float(
+        self.raw_input_gain = float(
             config.get("buses", self._bus_id, "engine", "raw_input_gain")
         )
-        self.input_gain = self.last_input_gain = float(
+        self.input_gain = float(
             config.get("buses", self._bus_id, "engine", "input_gain")
         )
-        self.output_gain = self.last_output_gain = float(
+        self.output_gain = float(
             config.get("buses", self._bus_id, "engine", "output_gain")
         )
         self.mic_muted = bool(config.get("engine", "mic_muted"))
         self.force_mono = bool(config.get("buses", self._bus_id, "engine", "force_mono"))
 
-        # Pre-allocated ramp scratch space for canonical Tier-2 frames.
-        self._frame_ramp_positions = np.arange(self._frame_samples, dtype=np.float32)
-        self._raw_input_gain_ramp = np.empty((self._frame_samples,), dtype=np.float32)
-        self._input_gain_ramp = np.empty((self._frame_samples,), dtype=np.float32)
-        self._output_gain_ramp = np.empty((self._frame_samples,), dtype=np.float32)
+        # Pre-allocated GainRamp helpers for canonical Tier-2 frames.
+        self._raw_input_gain_ramp = GainRamp(self._frame_samples, initial_gain=self.raw_input_gain)
+        self._input_gain_ramp = GainRamp(
+            self._frame_samples, initial_gain=0.0 if self.mic_muted else self.input_gain
+        )
+        self._output_gain_ramp = GainRamp(self._frame_samples, initial_gain=self.output_gain)
 
         workers = config.get("performance", "prepare_workers")
         PrepareExecutor.configure(workers)
@@ -279,9 +295,7 @@ class AudioEngine:
         # must be scaled by the input->48k ratio.
         max_resampled_input = int(np.ceil(self.input_block * max(self._input_to_48k, 1.0)))
         self._mono_accum_capacity = self._frame_samples + max_resampled_input + 16
-        self._mono_accum = np.empty((self._mono_accum_capacity,), dtype=np.float32)
-        self._mono_accum_head = 0
-        self._mono_accum_length = 0
+        self._mono_accum = FrameAccumulator(self._mono_accum_capacity, channels=1)
         self._mono_frame = np.empty((self._frame_samples,), dtype=np.float32)
         self._mono_convert = np.empty((self.input_block,), dtype=np.float32)
         max_block = max(self.input_block, self._frame_samples)
@@ -291,9 +305,7 @@ class AudioEngine:
         self._mono_output_resampler_output = np.empty((self._max_resampler_capacity, 1), dtype=np.float32)
         self._multi_resampler_output = np.empty((self._max_resampler_capacity, self.channels), dtype=np.float32)
         self._multi_accum_capacity = self._frame_samples + max_resampled_input + 16
-        self._multi_accum = np.empty((self._multi_accum_capacity, self.channels), dtype=np.float32)
-        self._multi_accum_head = 0
-        self._multi_accum_length = 0
+        self._multi_accum = FrameAccumulator(self._multi_accum_capacity, channels=self.channels)
         self._multi_frame = np.empty((self._frame_samples, self.channels), dtype=np.float32)
         self._multi_processed = np.empty((self._frame_samples, self.channels), dtype=np.float32)
         self._multi_channel_scratch = np.empty((self._frame_samples,), dtype=np.float32)
@@ -615,10 +627,8 @@ class AudioEngine:
                 # invariant).
                 if self._reset_requested.is_set():
                     try:
-                        self._mono_accum_head = 0
-                        self._mono_accum_length = 0
-                        self._multi_accum_head = 0
-                        self._multi_accum_length = 0
+                        self._mono_accum.reset()
+                        self._multi_accum.reset()
                         self._input_resampler.reset()
                         self._output_resampler.reset()
                         self._mono_input_resampler.reset()
@@ -645,10 +655,7 @@ class AudioEngine:
                 mono = self.force_mono or self.input_channels == 1 or self.output_channels == 1
                 try:
                     t0 = time.perf_counter()
-                    if mono:
-                        self._process_mono(chunk, chunk_rows)
-                    else:
-                        self._process_multi(chunk, chunk_rows)
+                    self._process_frame_stream(chunk, chunk_rows, mono=mono)
                     elapsed_ms = (time.perf_counter() - t0) * 1000.0
                     if elapsed_ms > self._max_process_ms:
                         self._max_process_ms = elapsed_ms
@@ -675,56 +682,71 @@ class AudioEngine:
             reserved[:count, :] = 0.0
             self.output_queue.commit_write(count)
 
-    def _apply_raw_input_gain(self, frame: np.ndarray, mono: bool) -> None:
-        gain = self.raw_input_gain
-        if self.last_raw_input_gain != gain:
-            if self._frame_samples > 1:
-                ramp = self._raw_input_gain_ramp
-                np.multiply(self._frame_ramp_positions, (gain - self.last_raw_input_gain) / (self._frame_samples - 1), out=ramp)
-                np.add(ramp, self.last_raw_input_gain, out=ramp)
-                if mono:
-                    frame *= ramp
-                else:
-                    frame *= ramp[:, np.newaxis]
-            else:
-                frame *= gain
-            self.last_raw_input_gain = gain
-        elif gain != 1.0:
-            frame *= gain
+    @property
+    def last_raw_input_gain(self) -> float:
+        return self._raw_input_gain_ramp.current_gain
 
-    def _apply_input_gain(self, processed: np.ndarray, mono: bool) -> None:
+    @last_raw_input_gain.setter
+    def last_raw_input_gain(self, val: float) -> None:
+        self._raw_input_gain_ramp.current_gain = float(val)
+
+    @property
+    def last_input_gain(self) -> float:
+        return self._input_gain_ramp.current_gain
+
+    @last_input_gain.setter
+    def last_input_gain(self, val: float) -> None:
+        self._input_gain_ramp.current_gain = float(val)
+
+    @property
+    def last_output_gain(self) -> float:
+        return self._output_gain_ramp.current_gain
+
+    @last_output_gain.setter
+    def last_output_gain(self, val: float) -> None:
+        self._output_gain_ramp.current_gain = float(val)
+
+    @property
+    def _mono_accum_head(self) -> int:
+        return self._mono_accum.head
+
+    @_mono_accum_head.setter
+    def _mono_accum_head(self, val: int) -> None:
+        self._mono_accum._head = val
+
+    @property
+    def _mono_accum_length(self) -> int:
+        return self._mono_accum.length
+
+    @_mono_accum_length.setter
+    def _mono_accum_length(self, val: int) -> None:
+        self._mono_accum._length = val
+
+    @property
+    def _multi_accum_head(self) -> int:
+        return self._multi_accum.head
+
+    @_multi_accum_head.setter
+    def _multi_accum_head(self, val: int) -> None:
+        self._multi_accum._head = val
+
+    @property
+    def _multi_accum_length(self) -> int:
+        return self._multi_accum.length
+
+    @_multi_accum_length.setter
+    def _multi_accum_length(self, val: int) -> None:
+        self._multi_accum._length = val
+
+    def _apply_raw_input_gain(self, frame: np.ndarray, mono: bool = True) -> None:
+        self._raw_input_gain_ramp.apply(frame, self.raw_input_gain)
+
+    def _apply_input_gain(self, processed: np.ndarray, mono: bool = True) -> None:
         gain = 0.0 if self.mic_muted else self.input_gain
-        if self.last_input_gain != gain:
-            if self._frame_samples > 1:
-                ramp = self._input_gain_ramp
-                np.multiply(self._frame_ramp_positions, (gain - self.last_input_gain) / (self._frame_samples - 1), out=ramp)
-                np.add(ramp, self.last_input_gain, out=ramp)
-                if mono:
-                    processed *= ramp
-                else:
-                    processed *= ramp[:, np.newaxis]
-            else:
-                processed *= gain
-            self.last_input_gain = gain
-        elif gain != 1.0:
-            processed *= gain
+        self._input_gain_ramp.apply(processed, gain)
 
-    def _apply_output_gain(self, frame: np.ndarray, mono: bool) -> None:
-        gain = self.output_gain
-        if self.last_output_gain != gain:
-            if self._frame_samples > 1:
-                ramp = self._output_gain_ramp
-                np.multiply(self._frame_ramp_positions, (gain - self.last_output_gain) / (self._frame_samples - 1), out=ramp)
-                np.add(ramp, self.last_output_gain, out=ramp)
-                if mono:
-                    frame *= ramp
-                else:
-                    frame *= ramp[:, np.newaxis]
-            else:
-                frame *= gain
-            self.last_output_gain = gain
-        elif gain != 1.0:
-            frame *= gain
+    def _apply_output_gain(self, frame: np.ndarray, mono: bool = True) -> None:
+        self._output_gain_ramp.apply(frame, self.output_gain)
 
     @property
     def vad_gate_enabled(self) -> bool:
@@ -859,155 +881,123 @@ class AudioEngine:
         frame = ref.fetch_frame()
         return frame if frame is not None else self._zero_ref_frame
 
-    def _process_mono(self, chunk: np.ndarray, chunk_rows: int) -> None:
-        t0 = time.perf_counter()
-        if self.input_channels == 1:
-            mono = chunk[:chunk_rows, 0]
+    def _process_frame_stream(self, chunk: np.ndarray, chunk_rows: int, mono: bool) -> None:
+        if mono:
+            if self.input_channels == 1:
+                mono_in = chunk[:chunk_rows, 0]
+            else:
+                self._mono_convert[:chunk_rows] = chunk[:chunk_rows, 0]
+                for channel in range(1, self.input_channels):
+                    np.add(self._mono_convert[:chunk_rows], chunk[:chunk_rows, channel], out=self._mono_convert[:chunk_rows])
+                self._mono_convert[:chunk_rows] /= float(self.input_channels)
+                mono_in = self._mono_convert[:chunk_rows]
+
+            if self.input_rate != self._target_rate:
+                self._mono_resampler_input[:chunk_rows, 0] = mono_in
+                resampled = self._mono_input_resampler.process(
+                    self._mono_resampler_input[:chunk_rows, :],
+                    self._input_to_48k,
+                    out=self._mono_resampler_output,
+                )
+                samples = self._mono_resampler_output[:resampled.shape[0], 0]
+            else:
+                samples = mono_in
+            self._mono_accum.push(samples)
+            accum = self._mono_accum
+            frame = self._mono_frame
         else:
-            self._mono_convert[:chunk_rows] = chunk[:chunk_rows, 0]
-            for channel in range(1, self.input_channels):
-                np.add(self._mono_convert[:chunk_rows], chunk[:chunk_rows, channel], out=self._mono_convert[:chunk_rows])
-            self._mono_convert[:chunk_rows] /= float(self.input_channels)
-            mono = self._mono_convert[:chunk_rows]
+            incoming = chunk[:chunk_rows, :self.channels]
+            if self.input_rate != self._target_rate:
+                resampled = self._input_resampler.process(
+                    incoming, self._input_to_48k, out=self._multi_resampler_output
+                )
+                samples = self._multi_resampler_output[:resampled.shape[0], :]
+            else:
+                samples = incoming
+            self._multi_accum.push(samples)
+            accum = self._multi_accum
+            frame = self._multi_frame
 
-        if self.input_rate != self._target_rate:
-            self._mono_resampler_input[:chunk_rows, 0] = mono
-            resampled = self._mono_input_resampler.process(
-                self._mono_resampler_input[:chunk_rows, :],
-                self._input_to_48k,
-                out=self._mono_resampler_output,
-            )
-            resampled_rows = resampled.shape[0]
-            samples = self._mono_resampler_output[:resampled_rows, 0]
-        else:
-            samples = mono
-
-        length = samples.shape[0]
-        write_index = (self._mono_accum_head + self._mono_accum_length) % self._mono_accum_capacity
-        first_write = min(length, self._mono_accum_capacity - write_index)
-        np.copyto(self._mono_accum[write_index:write_index + first_write], samples[:first_write])
-        if first_write < length:
-            np.copyto(self._mono_accum[:length - first_write], samples[first_write:])
-        self._mono_accum_length += length
-
-        while self._mono_accum_length >= self._frame_samples:
-            read_index = self._mono_accum_head
-            first_copy = min(self._frame_samples, self._mono_accum_capacity - read_index)
-            np.copyto(self._mono_frame[:first_copy], self._mono_accum[read_index:read_index + first_copy])
-            if first_copy < self._frame_samples:
-                np.copyto(self._mono_frame[first_copy:], self._mono_accum[:self._frame_samples - first_copy])
-
-            np.nan_to_num(self._mono_frame, copy=False, nan=0.0, posinf=0.0, neginf=0.0)
-            self._apply_raw_input_gain(self._mono_frame, mono=True)
+        while accum.pop_frame(frame, self._frame_samples):
+            np.nan_to_num(frame, copy=False, nan=0.0, posinf=0.0, neginf=0.0)
+            self._apply_raw_input_gain(frame, mono=mono)
             ref_frame = self._fetch_reference_frame()
-            processed, _ = self._pipelines[0].process(self._mono_frame, far_end_ref=ref_frame)
+
+            if mono:
+                processed, _ = self._pipelines[0].process(frame, far_end_ref=ref_frame)
+            else:
+                processed = self._multi_processed
+                probability_sum, probability_count = 0.0, 0
+                for channel in range(self.channels):
+                    np.copyto(self._multi_channel_scratch, frame[:, channel])
+                    processed[:, channel], probability = self._pipelines[channel].process(
+                        self._multi_channel_scratch, far_end_ref=ref_frame, apply_vad_gate=False
+                    )
+                    if probability is not None:
+                        probability_sum += probability
+                        probability_count += 1
+                if self.vad_gate_enabled and probability_count:
+                    average_probability = probability_sum / probability_count
+                    if average_probability < self.vad_threshold:
+                        processed.fill(0.0)
+
             self._frames_since_commit += 1
-            self._apply_input_gain(processed, mono=True)
-            self._background_audio.mix_into(processed, mono=True, mic_frame=processed, bus_id=self._bus_id)
+            self._apply_input_gain(processed, mono=mono)
+            self._background_audio.mix_into(processed, mono=mono, mic_frame=processed, bus_id=self._bus_id)
             if (
                 self._sidetone_monitor is not None
                 and self._sidetone_monitor.is_enabled
                 and self._bus_id == self._sidetone_source_bus
             ):
-                self._sidetone_monitor.push_frame(processed, mono=True)
-            self._apply_output_gain(processed, mono=True)
-            if self.output_rate != self._target_rate:
-                self._mono_resampler_output[:self._frame_samples, 0] = processed
-                resampled = self._mono_output_resampler.process(
-                    self._mono_resampler_output[:self._frame_samples, :],
-                    self._48k_to_output,
-                    out=self._mono_output_resampler_output,
-                )
-                resampled_rows = resampled.shape[0]
-                native = self._mono_output_resampler_output[:resampled_rows, 0]
+                self._sidetone_monitor.push_frame(processed, mono=mono)
+            self._apply_output_gain(processed, mono=mono)
+
+            if mono:
+                if self.output_rate != self._target_rate:
+                    self._mono_resampler_output[:self._frame_samples, 0] = processed
+                    resampled = self._mono_output_resampler.process(
+                        self._mono_resampler_output[:self._frame_samples, :],
+                        self._48k_to_output,
+                        out=self._mono_output_resampler_output,
+                    )
+                    native = self._mono_output_resampler_output[:resampled.shape[0], 0]
+                else:
+                    native = processed
             else:
-                native = processed
+                if self.output_rate != self._target_rate:
+                    resampled = self._output_resampler.process(
+                        processed, self._48k_to_output, out=self._multi_resampler_output
+                    )
+                    native = self._multi_resampler_output[:resampled.shape[0], :]
+                else:
+                    native = processed
+
             reserved = self.output_queue.reserve_write()
             if reserved.shape[0] >= native.shape[0]:
-                reserved[: native.shape[0], 0] = native
-                if self.output_channels > 1:
-                    reserved[: native.shape[0], 1:] = reserved[: native.shape[0], :1]
-                self.output_queue.commit_write(native.shape[0])
+                out_rows = native.shape[0]
+                if mono:
+                    reserved[:out_rows, 0] = native
+                    if self.output_channels > 1:
+                        reserved[:out_rows, 1:] = reserved[:out_rows, :1]
+                else:
+                    reserved[:out_rows, :self.channels] = native
+                    if self.output_channels > self.channels:
+                        reserved[:out_rows, self.channels:] = reserved[:out_rows, :1]
+                self.output_queue.commit_write(out_rows)
             else:
                 # Output queue backpressure: drop the rendered output frame
                 self._dropped_frames += 1
-            self._mono_accum_head = (self._mono_accum_head + self._frame_samples) % self._mono_accum_capacity
-            self._mono_accum_length -= self._frame_samples
 
+    def _process_mono(self, chunk: np.ndarray, chunk_rows: int) -> None:
+        t0 = time.perf_counter()
+        self._process_frame_stream(chunk, chunk_rows, mono=True)
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
         if elapsed_ms > self._max_process_ms:
             self._max_process_ms = elapsed_ms
 
     def _process_multi(self, chunk: np.ndarray, chunk_rows: int) -> None:
         t0 = time.perf_counter()
-        incoming = chunk[:chunk_rows, :self.channels]
-        if self.input_rate != self._target_rate:
-            resampled = self._input_resampler.process(incoming, self._input_to_48k, out=self._multi_resampler_output)
-            resampled_rows = resampled.shape[0]
-            samples = self._multi_resampler_output[:resampled_rows, :]
-        else:
-            samples = incoming
-
-        length = samples.shape[0]
-        write_index = (self._multi_accum_head + self._multi_accum_length) % self._multi_accum_capacity
-        first_write = min(length, self._multi_accum_capacity - write_index)
-        np.copyto(self._multi_accum[write_index:write_index + first_write, :], samples[:first_write, :])
-        if first_write < length:
-            np.copyto(self._multi_accum[:length - first_write], samples[first_write:])
-        self._multi_accum_length += length
-
-        while self._multi_accum_length >= self._frame_samples:
-            read_index = self._multi_accum_head
-            first_copy = min(self._frame_samples, self._multi_accum_capacity - read_index)
-            np.copyto(self._multi_frame[:first_copy, :], self._multi_accum[read_index:read_index + first_copy, :])
-            if first_copy < self._frame_samples:
-                np.copyto(self._multi_frame[first_copy:], self._multi_accum[:self._frame_samples - first_copy, :])
-
-            np.nan_to_num(self._multi_frame, copy=False, nan=0.0, posinf=0.0, neginf=0.0)
-            self._apply_raw_input_gain(self._multi_frame, mono=False)
-            ref_frame = self._fetch_reference_frame()
-            processed = self._multi_processed
-            probability_sum, probability_count = 0.0, 0
-            for channel in range(self.channels):
-                np.copyto(self._multi_channel_scratch, self._multi_frame[:, channel])
-                processed[:, channel], probability = self._pipelines[channel].process(
-                    self._multi_channel_scratch, far_end_ref=ref_frame, apply_vad_gate=False
-                )
-                if probability is not None:
-                    probability_sum += probability
-                    probability_count += 1
-            self._frames_since_commit += 1
-            if self.vad_gate_enabled and probability_count:
-                average_probability = probability_sum / probability_count
-                if average_probability < self.vad_threshold:
-                    processed.fill(0.0)
-            self._apply_input_gain(processed, mono=False)
-            self._background_audio.mix_into(processed, mono=False, mic_frame=processed, bus_id=self._bus_id)
-            if (
-                self._sidetone_monitor is not None
-                and self._sidetone_monitor.is_enabled
-                and self._bus_id == self._sidetone_source_bus
-            ):
-                self._sidetone_monitor.push_frame(processed, mono=False)
-            self._apply_output_gain(processed, mono=False)
-            if self.output_rate != self._target_rate:
-                resampled = self._output_resampler.process(processed, self._48k_to_output, out=self._multi_resampler_output)
-                resampled_rows = resampled.shape[0]
-                native = self._multi_resampler_output[:resampled_rows, :]
-            else:
-                native = processed
-            reserved = self.output_queue.reserve_write()
-            if reserved.shape[0] >= native.shape[0]:
-                reserved[: native.shape[0], :self.channels] = native
-                if self.output_channels > self.channels:
-                    reserved[: native.shape[0], self.channels:] = reserved[: native.shape[0], :1]
-                self.output_queue.commit_write(native.shape[0])
-            else:
-                # Output queue backpressure: drop the rendered output frame
-                self._dropped_frames += 1
-            self._multi_accum_head = (self._multi_accum_head + self._frame_samples) % self._multi_accum_capacity
-            self._multi_accum_length -= self._frame_samples
-
+        self._process_frame_stream(chunk, chunk_rows, mono=False)
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
         if elapsed_ms > self._max_process_ms:
             self._max_process_ms = elapsed_ms

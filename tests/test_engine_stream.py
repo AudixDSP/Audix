@@ -415,6 +415,13 @@ class TestLoopbackReferenceLifecycle(unittest.TestCase):
             self.assertIsNotNone(fetched)
             np.testing.assert_allclose(fetched, 0.3, atol=1e-4)
 
+            # Multiple chunks in queue should not overflow accumulator
+            for _ in range(6):
+                ref.on_audio(ref_input, 480, None, 0)
+            fetched_burst = ref.fetch_frame()
+            self.assertIsNotNone(fetched_burst)
+            self.assertEqual(fetched_burst.shape, (480,))
+
             # Push another chunk and verify reset clears state
             ref.on_audio(ref_input, 480, None, 0)
             ref.reset()

@@ -13,7 +13,7 @@ try:
 except ImportError as exc:
     raise RuntimeError("sounddevice module missing. Please install requirements.txt.") from exc
 
-from core.buffer import BoundedFrameQueue
+from core.buffer import BoundedFrameQueue, OutputQueueDrainer
 from utils.logger import get_logger
 from utils.resampler import StreamingResampler
 
@@ -78,10 +78,8 @@ class MediaMonitor:
         self._resampler_input: np.ndarray | None = None
         self._resampler_output: np.ndarray | None = None
 
-        # Output callback scratch
-        self._pending_output: np.ndarray | None = None
-        self._pending_length: int = 0
-        self._pending_offset: int = 0
+        # Output callback drainer
+        self._drainer = OutputQueueDrainer()
 
         # Command mailbox for worker thread
         self._lock = threading.Lock()
@@ -90,6 +88,30 @@ class MediaMonitor:
         self._closing = False
         self._worker = threading.Thread(target=self._worker_loop, name="media-monitor-worker", daemon=True)
         self._worker.start()
+
+    @property
+    def _pending_output(self) -> np.ndarray | None:
+        return self._drainer.pending_output
+
+    @_pending_output.setter
+    def _pending_output(self, val: np.ndarray | None) -> None:
+        self._drainer.pending_output = val
+
+    @property
+    def _pending_length(self) -> int:
+        return self._drainer.pending_length
+
+    @_pending_length.setter
+    def _pending_length(self, val: int) -> None:
+        self._drainer.pending_length = val
+
+    @property
+    def _pending_offset(self) -> int:
+        return self._drainer.pending_offset
+
+    @_pending_offset.setter
+    def _pending_offset(self, val: int) -> None:
+        self._drainer.pending_offset = val
 
     # ------------------------------------------------------------------
     # UI-Thread Public API (Non-blocking)
@@ -371,45 +393,7 @@ class MediaMonitor:
     # ------------------------------------------------------------------
 
     def _output_callback(self, outdata: np.ndarray, frames: int, time_info, status) -> None:
-        outdata.fill(0.0)
         if not self._enabled:
+            outdata.fill(0.0)
             return
-
-        if self._queue is not None:
-            _BACKLOG_HIGH = 4
-            _BACKLOG_TARGET = 2
-            if self._queue.size > _BACKLOG_HIGH:
-                while self._queue.size > _BACKLOG_TARGET:
-                    try:
-                        self._queue.get_nowait()
-                    except queue.Empty:
-                        break
-
-        has_queued_audio = self._queue is not None and not self._queue.empty()
-
-        offset = 0
-        if self._queue is not None:
-            while offset < frames:
-                if self._pending_output is None or self._pending_offset >= self._pending_length:
-                    if self._queue.empty():
-                        break
-                    try:
-                        self._pending_output, self._pending_length = self._queue.reserve_read()
-                        self._queue.commit_read()
-                        self._pending_offset = 0
-                    except queue.Empty:
-                        break
-                available = self._pending_length - self._pending_offset
-                count = min(frames - offset, available)
-                if self._volume != 1.0:
-                    outdata[offset:offset + count] = (
-                        self._pending_output[self._pending_offset:self._pending_offset + count] * self._volume
-                    )
-                else:
-                    outdata[offset:offset + count] = (
-                        self._pending_output[self._pending_offset:self._pending_offset + count]
-                    )
-                self._pending_offset += count
-                offset += count
-
-        np.clip(outdata, -1.0, 1.0, out=outdata)
+        self._drainer.drain(self._queue, outdata, frames, volume=self._volume)

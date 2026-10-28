@@ -12,7 +12,7 @@ try:
 except ImportError as exc:
     raise RuntimeError("sounddevice module missing. Please install requirements.txt.") from exc
 
-from core.buffer import BoundedFrameQueue
+from core.buffer import BoundedFrameQueue, OutputQueueDrainer
 from utils.logger import get_logger
 from utils.resampler import StreamingResampler
 
@@ -64,10 +64,8 @@ class SidetoneMonitor:
         self._mono_resampler_input: np.ndarray | None = None
         self._mono_resampler_output: np.ndarray | None = None
 
-        # Output callback scratch
-        self._pending_output: np.ndarray | None = None
-        self._pending_length: int = 0
-        self._pending_offset: int = 0
+        # Output callback drainer
+        self._drainer = OutputQueueDrainer()
 
         # Command mailbox for worker thread
         self._lock = threading.Lock()
@@ -81,6 +79,30 @@ class SidetoneMonitor:
             self._config.subscribe(self._on_config_changed)
             if bool(self._config.get("sidetone", "enabled")):
                 self.enable(self._config.get("sidetone", "device_index"))
+
+    @property
+    def _pending_output(self) -> np.ndarray | None:
+        return self._drainer.pending_output
+
+    @_pending_output.setter
+    def _pending_output(self, val: np.ndarray | None) -> None:
+        self._drainer.pending_output = val
+
+    @property
+    def _pending_length(self) -> int:
+        return self._drainer.pending_length
+
+    @_pending_length.setter
+    def _pending_length(self, val: int) -> None:
+        self._drainer.pending_length = val
+
+    @property
+    def _pending_offset(self) -> int:
+        return self._drainer.pending_offset
+
+    @_pending_offset.setter
+    def _pending_offset(self, val: int) -> None:
+        self._drainer.pending_offset = val
 
     def _on_config_changed(self, path: str, value: Any) -> None:
         if path == "sidetone.enabled":
@@ -350,40 +372,4 @@ class SidetoneMonitor:
     # Tier-1 Audio Callback Context (Non-blocking)
     # ------------------------------------------------------------------
     def _output_callback(self, outdata: np.ndarray, frames: int, time, status) -> None:
-        outdata.fill(0.0)
-        if self._queue is None:
-            return
-
-        _BACKLOG_HIGH = 4
-        _BACKLOG_TARGET = 2
-        q_size = self._queue.size if isinstance(self._queue.size, int) else 0
-        if q_size > _BACKLOG_HIGH:
-            while (self._queue.size if isinstance(self._queue.size, int) else 0) > _BACKLOG_TARGET:
-                try:
-                    self._queue.get_nowait()
-                except queue.Empty:
-                    break
-
-        offset = 0
-        while offset < frames:
-            if self._pending_output is None or self._pending_offset >= self._pending_length:
-                if self._queue.empty():
-                    break
-                try:
-                    self._pending_output, self._pending_length = self._queue.reserve_read()
-                    self._queue.commit_read()
-                    self._pending_offset = 0
-                except queue.Empty:
-                    break
-            available = self._pending_length - self._pending_offset
-            count = min(frames - offset, available)
-            if self._volume != 1.0:
-                outdata[offset:offset + count] = (
-                    self._pending_output[self._pending_offset:self._pending_offset + count] * self._volume
-                )
-            else:
-                outdata[offset:offset + count] = self._pending_output[self._pending_offset:self._pending_offset + count]
-            self._pending_offset += count
-            offset += count
-
-        np.clip(outdata, -1.0, 1.0, out=outdata)
+        self._drainer.drain(self._queue, outdata, frames, volume=self._volume)
