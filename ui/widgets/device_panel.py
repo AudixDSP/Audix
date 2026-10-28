@@ -87,10 +87,10 @@ class AudioDevicesCard(BaseSettingsCard):
         self._in_combo.currentIndexChanged.connect(self._on_input_device_changed)
         in_col.addWidget(self._in_combo)
 
-        raw_min = float(bridge.get("engine", "raw_input_gain_min", default=0.0))
-        raw_max = float(bridge.get("engine", "raw_input_gain_max", default=2.0))
-        raw_step = float(bridge.get("engine", "raw_input_gain_step", default=0.01))
-        initial_raw = float(bridge.get(f"buses.{self._bus_id}.engine", "raw_input_gain", default=1.0))
+        raw_min = float(bridge.get("engine", "raw_input_gain_min"))
+        raw_max = float(bridge.get("engine", "raw_input_gain_max"))
+        raw_step = float(bridge.get("engine", "raw_input_gain_step"))
+        initial_raw = float(bridge.get(f"buses.{self._bus_id}.engine", "raw_input_gain"))
         self._raw_gain = ParamSlider(
             "Input Vol",
             raw_min,
@@ -119,10 +119,10 @@ class AudioDevicesCard(BaseSettingsCard):
         self._out_combo.currentIndexChanged.connect(self._on_output_device_changed)
         out_col.addWidget(self._out_combo)
 
-        out_min = float(bridge.get("engine", "output_gain_min", default=0.0))
-        out_max = float(bridge.get("engine", "output_gain_max", default=2.0))
-        out_step = float(bridge.get("engine", "output_gain_step", default=0.01))
-        initial_out = float(bridge.get(f"buses.{self._bus_id}.engine", "output_gain", default=1.0))
+        out_min = float(bridge.get("engine", "output_gain_min"))
+        out_max = float(bridge.get("engine", "output_gain_max"))
+        out_step = float(bridge.get("engine", "output_gain_step"))
+        initial_out = float(bridge.get(f"buses.{self._bus_id}.engine", "output_gain"))
         self._out_gain = ParamSlider(
             "Output Vol",
             out_min,
@@ -158,7 +158,7 @@ class AudioDevicesCard(BaseSettingsCard):
 
         saved_in_name = None
         if self._bus_id:
-            saved_in_name = self._bridge.get(f"buses.{self._bus_id}.device", "saved_input_name", default=None)
+            saved_in_name = self._bridge.get(f"buses.{self._bus_id}.device", "saved_input_name")
 
         in_selected_idx = -1
         if saved_in_name:
@@ -188,7 +188,7 @@ class AudioDevicesCard(BaseSettingsCard):
 
         saved_out_name = None
         if self._bus_id:
-            saved_out_name = self._bridge.get(f"buses.{self._bus_id}.device", "saved_output_name", default=None)
+            saved_out_name = self._bridge.get(f"buses.{self._bus_id}.device", "saved_output_name")
 
         out_selected_idx = -1
         if saved_out_name:
@@ -216,9 +216,9 @@ class AudioDevicesCard(BaseSettingsCard):
         self._bus_id = bus_id
         self._populate()
         if self._bus_id:
-            raw_val = float(self._bridge.get(f"buses.{self._bus_id}.engine", "raw_input_gain", default=1.0))
+            raw_val = float(self._bridge.get(f"buses.{self._bus_id}.engine", "raw_input_gain"))
             self._raw_gain.set_value(raw_val)
-            out_val = float(self._bridge.get(f"buses.{self._bus_id}.engine", "output_gain", default=1.0))
+            out_val = float(self._bridge.get(f"buses.{self._bus_id}.engine", "output_gain"))
             self._out_gain.set_value(out_val)
 
     def refresh_devices(self) -> None:
@@ -382,7 +382,7 @@ class ControlsAndPresetsCard(BaseSettingsCard):
         mono_row.addLayout(mono_col)
         mono_row.addStretch()
 
-        mono_val = bool(bridge.get(f"buses.{self._bus_id}.engine", "force_mono", default=False)) if self._bus_id else False
+        mono_val = bool(bridge.get(f"buses.{self._bus_id}.engine", "force_mono")) if self._bus_id else False
         self._mono_toggle = ToggleSwitch(checked=mono_val)
         self._mono_toggle.setAccessibleName("Force Mono")
         self._mono_toggle.toggled_signal.connect(self._on_mono_toggled)
@@ -424,9 +424,9 @@ class ControlsAndPresetsCard(BaseSettingsCard):
         card_lay.addLayout(st_dev_col)
 
         # ── 5. Sidetone Volume Slider ─────────────────────────────────
-        st_min = float(bridge.get("sidetone", "volume_min", default=0.0))
-        st_max = float(bridge.get("sidetone", "volume_max", default=2.0))
-        st_step = float(bridge.get("sidetone", "volume_step", default=0.01))
+        st_min = float(bridge.get("sidetone", "volume_min"))
+        st_max = float(bridge.get("sidetone", "volume_max"))
+        st_step = float(bridge.get("sidetone", "volume_step"))
         self._sidetone_volume = ParamSlider(
             "Sidetone Vol",
             st_min,
@@ -466,7 +466,7 @@ class ControlsAndPresetsCard(BaseSettingsCard):
         for idx, name in outputs.items():
             self._sidetone_combo.addItem(name, idx)
 
-        saved_name = self._bridge.get("sidetone", "saved_device_name", default=None)
+        saved_name = self._bridge.get("sidetone", "saved_device_name")
         selected_idx = -1
         if saved_name:
             for i in range(self._sidetone_combo.count()):
@@ -527,8 +527,8 @@ class ControlsAndPresetsCard(BaseSettingsCard):
         self._preset_combo.blockSignals(False)
 
     def _is_sidetone_active_for_bus(self) -> bool:
-        enabled = bool(self._bridge.get("sidetone", "enabled", default=False))
-        source_bus = self._bridge.get("sidetone", "source_bus", default="bus_1")
+        enabled = bool(self._bridge.get("sidetone", "enabled"))
+        source_bus = self._bridge.get("sidetone", "source_bus")
         return enabled and (source_bus == self._bus_id)
 
     def _update_sidetone_toggle(self) -> None:
@@ -550,7 +550,7 @@ class ControlsAndPresetsCard(BaseSettingsCard):
         self._bus_id = bus_id
         self._populate_presets()
         if self._bus_id:
-            mono_val = bool(self._bridge.get(f"buses.{self._bus_id}.engine", "force_mono", default=False))
+            mono_val = bool(self._bridge.get(f"buses.{self._bus_id}.engine", "force_mono"))
             self._mono_toggle.set_checked_no_signal(mono_val)
         self._update_sidetone_toggle()
 

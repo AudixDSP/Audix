@@ -79,7 +79,18 @@ class ConfigManager:
     ) -> None:
         self._logger = get_logger(__name__)
         self._defaults = copy.deepcopy(defaults)
-        self._settings = copy.deepcopy(initial_settings if initial_settings is not None else defaults)
+        if initial_settings is not None:
+            base = copy.deepcopy(defaults)
+            if "buses" in initial_settings:
+                del base["buses"]
+                template = defaults.get("buses", {}).get("bus_1", {})
+                base["buses"] = {
+                    bus_id: _merge(template, bus_data) if isinstance(bus_data, dict) else bus_data
+                    for bus_id, bus_data in initial_settings["buses"].items()
+                }
+            self._settings = _merge(base, initial_settings)
+        else:
+            self._settings = copy.deepcopy(defaults)
         self.path = path
         self._preset_mgr = preset_mgr or PresetManager(path.parent / "presets")
         self._listeners: list[Callable[[str, Any], None]] = []
@@ -303,7 +314,7 @@ class ConfigManager:
                 if not isinstance(max_delay, int) or isinstance(max_delay, bool) or not (debounce <= max_delay <= 30000):
                     raise ValueError("performance.persist_max_delay_ms must be an integer between persist_debounce_ms and 30000.")
 
-    def get(self, *path: str, default: Any = None) -> Any:
+    def get(self, *path: str) -> Any:
         with self._lock:
             keys: list[str] = []
             for part in path:
@@ -318,29 +329,26 @@ class ConfigManager:
                     value = value[key]
                 return copy.deepcopy(value) if isinstance(value, (dict, list)) else value
             except (KeyError, TypeError, IndexError):
-                # Fallback to single-source-of-truth defaults from config-default.json
-                def_val: Any = self._defaults
-                try:
-                    for key in keys:
-                        def_val = def_val[key]
-                    return copy.deepcopy(def_val) if isinstance(def_val, (dict, list)) else def_val
-                except (KeyError, TypeError, IndexError):
-                    pass
+                full_path = ".".join(keys)
+                raise KeyError(f"Configuration key '{full_path}' not found.")
 
-                # When the path is buses.<id>.<rest>, fall back to the same <rest> under defaults['buses']['bus_1']
-                if len(keys) >= 3 and keys[0] == "buses":
-                    try:
-                        template_val: Any = self._defaults["buses"]["bus_1"]
-                        for key in keys[2:]:
-                            template_val = template_val[key]
-                        return copy.deepcopy(template_val) if isinstance(template_val, (dict, list)) else template_val
-                    except (KeyError, TypeError, IndexError):
-                        pass
+    def get_default(self, *path: str) -> Any:
+        with self._lock:
+            keys: list[str] = []
+            for part in path:
+                if isinstance(part, str) and "." in part:
+                    keys.extend(part.split("."))
+                else:
+                    keys.append(str(part))
 
-                if default is not None:
-                    return default
-                self._logger.warning("Configuration key '%s' not found in settings or defaults.", ".".join(keys))
-                return None
+            value: Any = self._defaults
+            try:
+                for key in keys:
+                    value = value[key]
+                return copy.deepcopy(value) if isinstance(value, (dict, list)) else value
+            except (KeyError, TypeError, IndexError):
+                full_path = ".".join(keys)
+                raise KeyError(f"Default configuration key '{full_path}' not found in config-default.json.")
 
     def subscribe(self, listener: Callable[[str, Any], None]) -> None:
         self._listeners.append(listener)
@@ -600,9 +608,9 @@ class ConfigManager:
             if clone_from and clone_from in buses:
                 source = buses[clone_from]
                 if "dsp" in source:
-                    bus_cfg["dsp"] = copy.deepcopy(source["dsp"])
+                    bus_cfg["dsp"] = _merge(copy.deepcopy(template["dsp"]), source["dsp"])
                 if "engine" in source:
-                    bus_cfg["engine"] = copy.deepcopy(source["engine"])
+                    bus_cfg["engine"] = _merge(copy.deepcopy(template["engine"]), source["engine"])
                 if "active_preset" in source:
                     bus_cfg["active_preset"] = copy.deepcopy(source["active_preset"])
 

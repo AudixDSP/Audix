@@ -206,7 +206,8 @@ class TestConfigManagerPresetIntegration(unittest.TestCase):
         self.assertTrue(self.config.get("buses.bus_1.dsp.rnnoise_enabled"))
         self.assertEqual(self.config.get("buses.bus_1.engine.input_gain"), 1.8)
         self.assertEqual(self.config.get("buses.bus_1.engine.raw_input_gain"), 0.9)
-        self.assertIsNone(self.config.get("buses.bus_1.engine.unexpected_engine_key"))
+        with self.assertRaises(KeyError):
+            self.config.get("buses.bus_1.engine.unexpected_engine_key")
 
         self.assertFalse(self.config.get("sidetone.enabled"))
         self.assertEqual(self.config.get("sidetone.volume"), 0.3)

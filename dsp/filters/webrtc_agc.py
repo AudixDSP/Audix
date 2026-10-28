@@ -36,16 +36,14 @@ class WebRTCAGCFilter(BaseFilter):
     ) -> None:
         super().__init__(frame_samples=frame_samples, channels=channels)
         self.sample_rate = sample_rate
-        settings = settings or {}
-
-        self.enabled = bool(settings.get("enabled", False))
-        self._fixed_gain_db = float(settings.get("fixed_gain_db", 0.0))
-        self._adaptive_digital = bool(settings.get("adaptive_digital", True))
-        self._headroom_db = float(settings.get("headroom_db", 5.0))
-        self._max_gain_db = float(settings.get("max_gain_db", 30.0))
-        self._initial_gain_db = float(settings.get("initial_gain_db", 15.0))
-        self._max_gain_change_db_per_sec = float(settings.get("max_gain_change_db_per_sec", 6.0))
-        self._max_output_noise_dbfs = float(settings.get("max_output_noise_dbfs", -50.0))
+        self.enabled = bool(settings["enabled"])
+        self._fixed_gain_db = float(settings["fixed_gain_db"])
+        self._adaptive_digital = bool(settings["adaptive_digital"])
+        self._headroom_db = float(settings["headroom_db"])
+        self._max_gain_db = float(settings["max_gain_db"])
+        self._initial_gain_db = float(settings["initial_gain_db"])
+        self._max_gain_change_db_per_sec = float(settings["max_gain_change_db_per_sec"])
+        self._max_output_noise_dbfs = float(settings["max_output_noise_dbfs"])
 
         self._spare_rt: Optional[WebRTCAPMRuntime] = None
         self._spare_gen: int = 0

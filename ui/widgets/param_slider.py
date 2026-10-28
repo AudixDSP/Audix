@@ -146,11 +146,6 @@ class AccessibleSlider(QSlider):
         return None
 
     def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802
-        parent = self.parentWidget()
-        if isinstance(parent, ParamSlider):
-            parent.reset_to_default()
-            event.accept()
-            return
         super().mouseDoubleClickEvent(event)
 
     def wheelEvent(self, event) -> None:  # noqa: N802
@@ -167,7 +162,7 @@ class ParamSlider(QWidget):
         Human-readable parameter name shown on the left.
     min_val, max_val : float
         The inclusive bounds of the parameter range.
-    default : float
+    initial : float
         Initial slider position.
     step : float
         Smallest increment the user can select.
@@ -194,7 +189,7 @@ class ParamSlider(QWidget):
         label: str,
         min_val: float,
         max_val: float,
-        default: float,
+        initial: float = 0.0,
         step: float = 0.1,
         suffix: str = "",
         decimals: int = 1,
@@ -210,7 +205,6 @@ class ParamSlider(QWidget):
         self._step = float(step)
         self._suffix = suffix
         self._decimals = decimals
-        self._default = float(default)
         self._display_as_percent = display_as_percent
         self._display_decimals = max(0, decimals - 2) if display_as_percent else decimals
         self._updating = False  # guard against re-entrant emission
@@ -239,7 +233,7 @@ class ParamSlider(QWidget):
         effective_step = single_step if single_step is not None else step
         self.set_single_step(effective_step)
 
-        self._slider.setValue(int(round(default * self._scale)))
+        self._slider.setValue(int(round(initial * self._scale)))
         self._slider.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         layout.addWidget(self._slider)
 
@@ -267,7 +261,7 @@ class ParamSlider(QWidget):
 
         layout.addLayout(val_row)
 
-        self._update_readout(default)
+        self._update_readout(initial)
         self._slider.valueChanged.connect(self._on_slider_changed)
         self._value_box.editingFinished.connect(self._on_text_edited)
 
@@ -338,15 +332,6 @@ class ParamSlider(QWidget):
             self._slider.setValue(int_val)
 
     # -- public API ---------------------------------------------------------
-
-    def reset_to_default(self) -> None:
-        """Reset parameter slider to its default value and notify listeners."""
-        clamped = max(self._min, min(self._max, self._default))
-        self._updating = False
-        int_val = int(round(clamped * self._scale))
-        self._slider.setValue(int_val)
-        self._update_readout(clamped)
-        self.value_changed.emit(clamped)
 
     def step_up(self) -> None:
         """Step the slider up by singleStep."""

@@ -242,30 +242,41 @@ class BackgroundAudioController:
         self._shuffle_order: list[int] = []
         self._config = config
         if config is not None:
-            tb = config.get("background_audio", "target_buses", default=["bus_1"])
-            self._target_buses: list[str] = list(tb) if isinstance(tb, list) else ["bus_1"]
-            self._volume = float(config.get("background_audio", "volume", default=1.0))
+            tb = config.get("background_audio", "target_buses")
+            self._target_buses: list[str] = list(tb)
+            self._volume = float(config.get("background_audio", "volume"))
             self._last_volume = self._volume
+            ducking_cfg = config.get("background_audio", "ducking")
+            ducker_enabled = bool(ducking_cfg["enabled"])
+            ducker_threshold_db = float(ducking_cfg["threshold_db"])
+            ducker_attenuation_db = float(ducking_cfg["attenuation_db"])
+            ducker_attack_ms = float(ducking_cfg["attack_ms"])
+            ducker_hold_ms = float(ducking_cfg["hold_ms"])
+            ducker_release_ms = float(ducking_cfg["release_ms"])
         else:
             self._target_buses: list[str] = ["bus_1"]
+            self._volume = 1.0
+            self._last_volume = 1.0
+            ducker_enabled = False
+            ducker_threshold_db = -35.0
+            ducker_attenuation_db = 12.0
+            ducker_attack_ms = 25.0
+            ducker_hold_ms = 400.0
+            ducker_release_ms = 500.0
 
         # Per-bus voices dictionary (replaced copy-on-write from control threads)
         self._bus_voices: dict[str, _BusVoice] = {}
 
-        # Auto-Ducking template processor holding current settings for new voices
-        ducking_cfg = {}
-        if config is not None:
-            ducking_cfg = config.get("background_audio", "ducking", default={}) or {}
         self._target_frame_samples = int(self._target_rate * 0.010)
         self._ducker = AutoDucker(
             sample_rate=self._target_rate,
             frame_samples=self._target_frame_samples,
-            enabled=bool(ducking_cfg.get("enabled", False)),
-            threshold_db=float(ducking_cfg.get("threshold_db", -35.0)),
-            attenuation_db=float(ducking_cfg.get("attenuation_db", 12.0)),
-            attack_ms=float(ducking_cfg.get("attack_ms", 25.0)),
-            hold_ms=float(ducking_cfg.get("hold_ms", 400.0)),
-            release_ms=float(ducking_cfg.get("release_ms", 500.0)),
+            enabled=ducker_enabled,
+            threshold_db=ducker_threshold_db,
+            attenuation_db=ducker_attenuation_db,
+            attack_ms=ducker_attack_ms,
+            hold_ms=ducker_hold_ms,
+            release_ms=ducker_release_ms,
         )
 
         # Pre-allocated scratch and gain ramp buffers for zero-allocation rendering
@@ -1212,7 +1223,7 @@ class BackgroundAudioController:
             if bool(value):
                 dev_idx = None
                 if self._config is not None:
-                    dev_idx = self._config.get("background_audio", "monitor_device_index", default=None)
+                    dev_idx = self._config.get("background_audio", "monitor_device_index")
                 self.set_monitor_enabled(True, dev_idx)
             else:
                 self.set_monitor_enabled(False)

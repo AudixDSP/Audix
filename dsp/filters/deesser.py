@@ -110,7 +110,7 @@ class DeEsser(PreallocatedFrameFilter):
         self._z2 = np.zeros(channels, dtype=np.float32)
         self._band_power = np.zeros(channels, dtype=np.float32)
         self._gain = np.ones(channels, dtype=np.float32)
-        self.enabled = bool(settings.get("enabled", False))
+        self.enabled = bool(settings["enabled"])
         self._params = _create_deesser_params(self.enabled, settings, sample_rate)
         if self.enabled:
             self.request_prepare()

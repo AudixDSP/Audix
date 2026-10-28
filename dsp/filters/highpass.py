@@ -67,11 +67,11 @@ class HighPassFilter(PreallocatedFrameFilter):
         self.sample_rate = sample_rate
         self._z1 = np.zeros(channels, dtype=np.float32)
         self._z2 = np.zeros(channels, dtype=np.float32)
-        self.enabled = bool(settings.get("enabled", False))
+        self.enabled = bool(settings["enabled"])
         self._params = _create_highpass_params(
             self.enabled,
-            settings.get("cutoff_hz", 80.0),
-            settings.get("q", 0.707),
+            float(settings["cutoff_hz"]),
+            float(settings["q"]),
             sample_rate,
         )
         if self.enabled:

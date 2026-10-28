@@ -71,7 +71,7 @@ class VST3PluginCard(BaseFilterCard):
             "Blend",
             0.0,
             1.0,
-            default=item.dry_wet,
+            initial=item.dry_wet,
             step=0.01,
             suffix="%",
             decimals=2,
@@ -158,7 +158,7 @@ class VST3PluginCard(BaseFilterCard):
                     label=p_name,
                     min_val=min_v,
                     max_val=max_v,
-                    default=init_v,
+                    initial=init_v,
                     step=step_v,
                     suffix=f" {units}" if units else "",
                     decimals=decimals,
@@ -262,11 +262,12 @@ class VST3HostCard(BaseFilterCard):
         slider_row.setContentsMargins(0, 0, 0, 0)
         slider_row.setSpacing(8)
 
+        initial_dw = float(self._get("vst3.dry_wet"))
         self._dry_wet_slider = ParamSlider(
             "Blend",
             0.0,
             1.0,
-            default=1.0,
+            initial=initial_dw,
             step=0.01,
             suffix="%",
             decimals=2,
@@ -310,7 +311,7 @@ class VST3HostCard(BaseFilterCard):
         self._refresh_status()
 
     def _refresh_status(self) -> None:
-        master_enabled = bool(self._get("vst3.enabled", default=False))
+        master_enabled = bool(self._get("vst3.enabled"))
         if self._vst3_manager:
             master_enabled = self._vst3_manager.master_enabled
             items = self._vst3_manager.items
@@ -321,7 +322,7 @@ class VST3HostCard(BaseFilterCard):
             active = 0
 
         self._toggle.set_checked_no_signal(master_enabled)
-        initial_dw = float(self._get("vst3.dry_wet", default=1.0) or 1.0)
+        initial_dw = float(self._get("vst3.dry_wet"))
         self._dry_wet_slider.set_value(initial_dw)
 
         muted_col = get_theme_color("text_muted")

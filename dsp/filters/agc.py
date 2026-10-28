@@ -18,7 +18,6 @@ class AGCParams:
     max_gain_db: float
     attack_ms: float
     release_ms: float
-    noise_gate_floor_db: float
     target: float
     max_gain: float
     attack: float
@@ -31,13 +30,12 @@ def _create_agc_params(enabled: bool, settings: dict, sample_rate: int) -> AGCPa
     max_gain_db = float(settings["max_gain_db"])
     attack_ms = float(settings["attack_ms"])
     release_ms = float(settings["release_ms"])
-    noise_gate_floor_db = float(settings.get("noise_gate_floor_db", -80.0))
 
     target = 10.0 ** (target_db / 20.0)
     max_gain = 10.0 ** (max_gain_db / 20.0)
     attack = math.exp(-1.0 / max(1.0, attack_ms * sample_rate / 1000.0))
     release = math.exp(-1.0 / max(1.0, release_ms * sample_rate / 1000.0))
-    freeze_floor = (10.0 ** (noise_gate_floor_db / 20.0)) ** 2
+    freeze_floor = 1e-8
 
     return AGCParams(
         enabled=enabled,
@@ -45,7 +43,6 @@ def _create_agc_params(enabled: bool, settings: dict, sample_rate: int) -> AGCPa
         max_gain_db=max_gain_db,
         attack_ms=attack_ms,
         release_ms=release_ms,
-        noise_gate_floor_db=noise_gate_floor_db,
         target=target,
         max_gain=max_gain,
         attack=attack,
@@ -85,16 +82,10 @@ class AutoGainControl(PreallocatedFrameFilter):
         self.sample_rate = sample_rate
         self._rms_squared = np.zeros(channels, dtype=np.float32)
         self._gain = np.ones(channels, dtype=np.float32)
-        self.enabled = bool(settings.get("enabled", False))
+        self.enabled = bool(settings["enabled"])
         self._params = _create_agc_params(self.enabled, settings, sample_rate)
         if self.enabled:
             self.request_prepare()
-
-    def configure(self, path: str, value: Any) -> None:
-        if path == "dsp.noise_gate.floor_db":
-            self._apply_parameters({"noise_gate_floor_db": value})
-            return
-        super().configure(path, value)
 
     def _apply_parameters(self, params: dict[str, Any]) -> None:
         settings_dict = {
@@ -102,7 +93,6 @@ class AutoGainControl(PreallocatedFrameFilter):
             "max_gain_db": params.get("max_gain_db", self._params.max_gain_db),
             "attack_ms": params.get("attack_ms", self._params.attack_ms),
             "release_ms": params.get("release_ms", self._params.release_ms),
-            "noise_gate_floor_db": params.get("noise_gate_floor_db", self._params.noise_gate_floor_db),
         }
         self._params = _create_agc_params(self.enabled, settings_dict, self.sample_rate)
 

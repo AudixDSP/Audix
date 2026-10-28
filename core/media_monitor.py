@@ -50,12 +50,12 @@ class MediaMonitor:
         self._target_rate = target_rate
         self._channels = max(1, channels)
 
-        frame_ms = 10
         if config is not None:
-            try:
-                frame_ms = config.get("audio", "frame_ms", default=10)
-            except Exception:
-                pass
+            frame_ms = config.get("audio", "frame_ms")
+            vol = float(config.get("background_audio", "monitor_volume"))
+        else:
+            frame_ms = 10
+            vol = 1.0
         self._frame_samples = self._target_rate * frame_ms // 1000
 
         # Public state
@@ -63,12 +63,6 @@ class MediaMonitor:
         self._active_device_index: int | None = None
         self._active_device_name: str | None = None
 
-        vol = 1.0
-        if config is not None:
-            try:
-                vol = float(config.get("background_audio", "monitor_volume", default=1.0))
-            except Exception:
-                pass
         self._volume: float = max(0.0, min(2.0, vol))
 
         # Stream & processing components
@@ -189,20 +183,9 @@ class MediaMonitor:
 
         device_index = target_device_index
         if device_index is None and self._config is not None:
-            try:
-                device_index = self._config.get("background_audio", "monitor_device_index")
-            except Exception:
-                pass
-        if device_index is None and self._config is not None:
-            try:
-                device_index = self._config.get("sidetone", "device_index")
-            except Exception:
-                pass
+            device_index = self._config.get("background_audio", "monitor_device_index")
         if device_index is None and self._device_manager is not None:
-            try:
-                device_index = self._device_manager.default_output_device_index()
-            except Exception:
-                pass
+            device_index = self._device_manager.default_output_device_index()
         if device_index is None:
             try:
                 default_dev = sd.default.device
@@ -240,41 +223,25 @@ class MediaMonitor:
 
             channels = min(2, out_channels)
             rate = float(device_info["default_samplerate"])
-            frame_ms = 10
             if self._config is not None:
-                try:
-                    frame_ms = self._config.get("audio", "frame_ms", default=10)
-                except Exception:
-                    pass
+                frame_ms = self._config.get("audio", "frame_ms")
+                dtype = self._config.get("audio", "stream_dtype")
+                latency = self._config.get("audio", "stream_latency")
+                capacity = self._config.get("audio", "queue_capacity")
+                converter = self._config.get("audio", "resampler_converter")
+            else:
+                frame_ms = 10
+                dtype = "float32"
+                latency = "low"
+                capacity = 64
+                converter = "sinc_fastest"
             blocksize = int(round(rate * frame_ms / 1000))
-            dtype = "float32"
-            latency = "low"
-            if self._config is not None:
-                try:
-                    dtype = self._config.get("audio", "stream_dtype", default="float32")
-                    latency = self._config.get("audio", "stream_latency", default="low")
-                except Exception:
-                    pass
 
             self._stream_rate = rate
             self._stream_channels = channels
             self._stream_block = blocksize
             self._48k_to_output = rate / self._target_rate
-
-            capacity = 64
-            if self._config is not None:
-                try:
-                    capacity = self._config.get("audio", "queue_capacity", default=64)
-                except Exception:
-                    pass
             self._queue = BoundedFrameQueue(capacity, (blocksize, channels))
-
-            converter = "sinc_fastest"
-            if self._config is not None:
-                try:
-                    converter = self._config.get("audio", "resampler_converter", default="sinc_fastest")
-                except Exception:
-                    pass
             self._resampler = StreamingResampler(channels, converter)
 
             max_cap = int(np.ceil(max(blocksize, self._frame_samples) * max(self._48k_to_output, 1.0))) + 16

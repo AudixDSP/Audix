@@ -211,7 +211,7 @@ class TestDSPFilterStateLifecycle(unittest.TestCase):
 
     def test_vst3_host_reset_on_toggle(self) -> None:
         from dsp.filters.vst3_host import VST3HostFilter
-        host = VST3HostFilter(480, 1, 48000, {"enabled": False})
+        host = VST3HostFilter(480, 1, 48000, {"enabled": False, "dry_wet": 1.0})
         self.assertFalse(host._reset_pending)
         host.configure("dsp.vst3.enabled", True)
         self.assertTrue(host._reset_pending)

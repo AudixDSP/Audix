@@ -61,11 +61,11 @@ class SoftLimiter(PreallocatedFrameFilter):
         super().__init__(frame_samples, channels)
         self.sample_rate = sample_rate
         self._gain = np.ones(channels, dtype=np.float32)
-        self.enabled = bool(settings.get("enabled", False))
+        self.enabled = bool(settings["enabled"])
         self._params = _create_limiter_params(
             self.enabled,
-            settings.get("threshold", 0.9),
-            settings.get("release_ms", 20.0),
+            float(settings["threshold"]),
+            float(settings["release_ms"]),
             sample_rate,
         )
         if self.enabled:

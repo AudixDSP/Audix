@@ -303,7 +303,7 @@ class AudioDeviceManager:
 
     def default_loopback_device_index(self) -> int | None:
         """Find the default speaker loopback device index for AEC reference."""
-        cfg_idx = self._config.get("device", "loopback_device_index", default=None)
+        cfg_idx = self._config.get("device", "loopback_device_index")
         if cfg_idx is not None and int(cfg_idx) >= 0:
             return int(cfg_idx)
 
@@ -464,9 +464,9 @@ class AudioDeviceManager:
 
         channels = max(1, min(2, dev_info.get("max_input_channels", 0) or 2))
         rate = float(dev_info.get("default_samplerate", 48000.0))
-        frame_ms = self._config.get("audio", "frame_ms", default=10)
+        frame_ms = self._config.get("audio", "frame_ms")
         blocksize = int(round(rate * frame_ms / 1000))
-        dtype = self._config.get("audio", "stream_dtype", default="float32")
+        dtype = self._config.get("audio", "stream_dtype")
 
         extra_settings = None
         try:

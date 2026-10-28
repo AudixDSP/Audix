@@ -40,10 +40,10 @@ class WebRTCTransientCard(BaseFilterCard):
             self._toggle.setEnabled(False)
             self._toggle.setToolTip("WebRTC APM library not available")
 
-        self._add_slider("Sensitivity", "sensitivity", 0.1, 1.0, 0.8, 0.05, "", 2)
-        self._add_slider("Max Attenuation", "max_attenuation_db", 0.0, 30.0, 18.0, 1.0, " dB", 0)
-        self._add_slider("Attack", "attack_ms", 0.1, 10.0, 1.0, 0.1, " ms", 1)
-        self._add_slider("Release", "release_ms", 10.0, 100.0, 40.0, 1.0, " ms", 0)
+        self._add_slider("Sensitivity", "sensitivity", 0.1, 1.0, 0.05, "", 2)
+        self._add_slider("Max Attenuation", "max_attenuation_db", 0.0, 30.0, 1.0, " dB", 0)
+        self._add_slider("Attack", "attack_ms", 0.1, 10.0, 0.1, " ms", 1)
+        self._add_slider("Release", "release_ms", 10.0, 100.0, 1.0, " ms", 0)
 
         self.sync_tab_order()
         self.load_initial_state()

@@ -58,7 +58,7 @@ class TestWebRTCAECFilter(unittest.TestCase):
     """Test WebRTCAECFilter lifecycle, loopback processing, and zero-allocation contract."""
 
     def setUp(self) -> None:
-        self.settings = {"enabled": True, "enforce_high_pass": True, "stream_delay_ms": 10}
+        self.settings = {"enabled": True, "enforce_high_pass": True, "stream_delay_ms": 10, "reference_device": ""}
         self.filter = WebRTCAECFilter(480, 1, 48000, self.settings)
 
     def tearDown(self) -> None:

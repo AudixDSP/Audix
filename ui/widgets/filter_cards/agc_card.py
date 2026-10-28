@@ -19,8 +19,8 @@ class AGCCard(BaseFilterCard):
             description="Auto volume leveling",
             parent=parent,
         )
-        self._add_slider("Target Level", "target_db", -40.0, 0.0, -12.0, 0.5, " dB", 1)
-        self._add_slider("Max Gain", "max_gain_db", 0.0, 30.0, 12.0, 0.5, " dB", 1)
-        self._add_slider("Attack", "attack_ms", 1.0, 100.0, 10.0, 0.5, " ms", 1)
-        self._add_slider("Release", "release_ms", 10.0, 2000.0, 200.0, 1.0, " ms", 0)
+        self._add_slider("Target Level", "target_db", -40.0, 0.0, 0.5, " dB", 1)
+        self._add_slider("Max Gain", "max_gain_db", 0.0, 30.0, 0.5, " dB", 1)
+        self._add_slider("Attack", "attack_ms", 1.0, 100.0, 0.5, " ms", 1)
+        self._add_slider("Release", "release_ms", 10.0, 2000.0, 1.0, " ms", 0)
         self.load_initial_state()

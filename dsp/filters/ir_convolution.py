@@ -256,12 +256,10 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
         self.filter_key = "ir_convolution"
         self._logger = get_logger(__name__)
 
-        cfg = settings or {}
-        enabled = bool(cfg.get("enabled", False))
-        mix_val = cfg.get("mix", 0.25)
-        mix = float(np.clip(float(mix_val), 0.0, 1.0))
-        ir_file = str(cfg.get("ir_file", "") or "")
-        gain_db = float(np.clip(float(cfg.get("gain_db", 0.0)), -12.0, 12.0))
+        enabled = bool(settings["enabled"])
+        mix = float(np.clip(float(settings["mix"]), 0.0, 1.0))
+        ir_file = str(settings["ir_file"])
+        gain_db = float(np.clip(float(settings["gain_db"]), -12.0, 12.0))
         linear_gain = float(10.0 ** (gain_db / 20.0))
 
         self._params = IRParams(
@@ -284,8 +282,8 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
         self._blend_scratch = np.empty((frame_samples, channels), dtype=np.float32)
         self._conv_output = np.empty((frame_samples, channels), dtype=np.float32)
 
-        if "slots" in cfg and isinstance(cfg["slots"], list):
-            self._apply_slots_config(cfg["slots"])
+        if "slots" in settings and isinstance(settings["slots"], list) and settings["slots"]:
+            self._apply_slots_config(settings["slots"])
         elif ir_file:
             self.request_prepare()
 
@@ -830,7 +828,7 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
                 self._publish(new_params, current_asset, needs_reset=False)
 
     def _apply_config_dict(self, cfg: dict) -> None:
-        if "slots" in cfg and isinstance(cfg["slots"], list):
+        if "slots" in cfg and isinstance(cfg["slots"], list) and cfg["slots"]:
             self._apply_slots_config(cfg["slots"])
 
         current_params = self._params

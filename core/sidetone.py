@@ -46,7 +46,7 @@ class SidetoneMonitor:
         self._enabled = False
         self._active_device_index: int | None = None
         self._active_device_name: str | None = None
-        self._volume: float = float(config.get("sidetone", "volume", default=1.0))
+        self._volume: float = float(config.get("sidetone", "volume"))
 
         # Stream & processing components
         self._stream: sd.OutputStream | None = None

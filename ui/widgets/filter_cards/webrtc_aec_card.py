@@ -93,7 +93,6 @@ class WebRTCAECCard(BaseFilterCard):
             "stream_delay_ms",
             min_val=0.0,
             max_val=200.0,
-            default=0.0,
             step=1.0,
             suffix=" ms",
             decimals=0,

@@ -295,7 +295,7 @@ class AudixMainWindow(QMainWindow):
         self._tray_manager.show()
 
         # Update initial mute state in tray
-        initial_muted = bool(self._bridge.get("engine", "mic_muted", default=False))
+        initial_muted = bool(self._bridge.get("engine", "mic_muted"))
         self._tray_manager.update_mute_state(initial_muted)
 
         # Global hotkey manager
@@ -421,7 +421,7 @@ class AudixMainWindow(QMainWindow):
  
     def toggle_mic_mute(self) -> None:
         """Toggle global engine.mic_muted master mute affecting all buses without mutating gain settings."""
-        current_muted = bool(self._bridge.get("engine", "mic_muted", default=False))
+        current_muted = bool(self._bridge.get("engine", "mic_muted"))
         new_muted = not current_muted
         self._bridge.set("engine.mic_muted", new_muted)
         if new_muted:
@@ -486,7 +486,7 @@ class AudixMainWindow(QMainWindow):
                         mgr.close()
             active = self._bridge.get_active_bus()
             self._refresh_engine_status_ui(active)
-            muted = bool(self._bridge.get("engine", "mic_muted", default=False))
+            muted = bool(self._bridge.get("engine", "mic_muted"))
             self._tray_manager.update_mute_state(muted)
         elif path == "ui.theme":
             self._theme_mode = str(value)
@@ -649,7 +649,7 @@ class AudixMainWindow(QMainWindow):
         """Perform orderly shutdown of background workers, audio threads, and config."""
         if self._hotkey_manager:
             self._hotkey_manager.close()
-        shutdown_timeout_ms = self._config.get("persistence", "shutdown_timeout_ms", default=2000)
+        shutdown_timeout_ms = self._config.get("persistence", "shutdown_timeout_ms")
         shutdown_timeout_s = max(0.5, shutdown_timeout_ms / 1000.0)
         self._stop_all_engines(wait=True, timeout=shutdown_timeout_s)
         self._engine_controller.close(wait=True, timeout=shutdown_timeout_s)

@@ -88,7 +88,7 @@ class SmartNoiseGate(PreallocatedFrameFilter):
         self._gain = np.zeros(channels, dtype=np.float32)
         self._hold = np.zeros(channels, dtype=np.int32)
         self._rms_squared = np.zeros(channels, dtype=np.float32)
-        self.enabled = bool(settings.get("enabled", False))
+        self.enabled = bool(settings["enabled"])
         self._params = _create_noise_gate_params(self.enabled, settings, sample_rate)
         self._gain.fill(self._params.floor_gain)
         if self.enabled:

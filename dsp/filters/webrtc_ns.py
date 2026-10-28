@@ -47,12 +47,10 @@ class WebRTCNoiseSuppressionFilter(BaseFilter):
     ) -> None:
         super().__init__(frame_samples=frame_samples, channels=channels)
         self.sample_rate = sample_rate
-        settings = settings or {}
-
-        self.enabled = bool(settings.get("enabled", False))
-        lvl = settings.get("level", "high")
-        self._level = _LEVEL_MAP.get(str(lvl).lower() if isinstance(lvl, str) else lvl, WapNoiseSuppressionLevel.High)
-        self._analyze_linear_aec = bool(settings.get("analyze_linear_aec", False))
+        self.enabled = bool(settings["enabled"])
+        lvl = settings["level"]
+        self._level = _LEVEL_MAP[str(lvl).lower() if isinstance(lvl, str) else lvl]
+        self._analyze_linear_aec = bool(settings["analyze_linear_aec"])
 
         self._spare_rt: Optional[WebRTCAPMRuntime] = None
         self._spare_gen: int = 0

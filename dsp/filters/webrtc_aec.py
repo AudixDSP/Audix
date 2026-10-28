@@ -36,12 +36,10 @@ class WebRTCAECFilter(BaseFilter):
     ) -> None:
         super().__init__(frame_samples=frame_samples, channels=channels)
         self.sample_rate = sample_rate
-        settings = settings or {}
-
-        self.enabled = bool(settings.get("enabled", False))
-        self._enforce_high_pass = bool(settings.get("enforce_high_pass", True))
-        self._stream_delay_ms = int(settings.get("stream_delay_ms", 0))
-        self._reference_device = str(settings.get("reference_device", "") or "")
+        self.enabled = bool(settings["enabled"])
+        self._enforce_high_pass = bool(settings["enforce_high_pass"])
+        self._stream_delay_ms = int(settings["stream_delay_ms"])
+        self._reference_device = str(settings["reference_device"])
 
         self._spare_rt: Optional[WebRTCAPMRuntime] = None
         self._spare_gen: int = 0

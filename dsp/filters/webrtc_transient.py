@@ -116,13 +116,11 @@ class WebRTCTransientFilter(BaseFilter):
     ) -> None:
         super().__init__(frame_samples=frame_samples, channels=channels)
         self.sample_rate = sample_rate
-        settings = settings or {}
-
-        self.enabled = bool(settings.get("enabled", False))
-        self._sensitivity = float(settings.get("sensitivity", 0.8))
-        self._max_attenuation_db = float(settings.get("max_attenuation_db", 18.0))
-        self._attack_ms = float(settings.get("attack_ms", 1.0))
-        self._release_ms = float(settings.get("release_ms", 40.0))
+        self.enabled = bool(settings["enabled"])
+        self._sensitivity = float(settings["sensitivity"])
+        self._max_attenuation_db = float(settings["max_attenuation_db"])
+        self._attack_ms = float(settings["attack_ms"])
+        self._release_ms = float(settings["release_ms"])
 
         if self.enabled:
             self.request_prepare()

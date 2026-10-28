@@ -670,9 +670,9 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
         """Compute full config path under this card's dsp_prefix."""
         return f"{self._dsp_prefix}.{rel}" if rel else self._dsp_prefix
 
-    def _get(self, rel: str, default: Any = None) -> Any:
+    def _get(self, rel: str) -> Any:
         """Fetch config value relative to this card's dsp_prefix."""
-        return self._bridge.get(self._path(rel), default=default)
+        return self._bridge.get(self._path(rel))
 
     def _set(self, rel: str, value: Any) -> None:
         """Set config value relative to this card's dsp_prefix."""
@@ -690,7 +690,6 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
         param_name: str,
         min_val: float,
         max_val: float,
-        default: float = 0.0,
         step: float = 0.1,
         suffix: str = "",
         decimals: int = 1,
@@ -699,8 +698,7 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
     ) -> ParamSlider:
         """Create a ``ParamSlider``, add it to the card body, and wire it to
         ``ConfigManager`` via the bridge. Initial values are fetched dynamically from the backend bridge."""
-        backend_val = self._bridge.get(f"{self._config_prefix}.{param_name}")
-        initial_val = float(backend_val if backend_val is not None else default)
+        initial_val = float(self._bridge.get(f"{self._config_prefix}.{param_name}"))
 
         slider = ParamSlider(
             label,

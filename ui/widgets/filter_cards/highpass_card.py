@@ -19,6 +19,6 @@ class HighPassCard(BaseFilterCard):
             description="Cut low rumble & DC offset",
             parent=parent,
         )
-        self._add_slider("Cutoff Freq", "cutoff_hz", 20.0, 500.0, 80.0, 1.0, " Hz", 0)
-        self._add_slider("Q Factor", "q", 0.1, 10.0, 0.707, 0.01, "", 3)
+        self._add_slider("Cutoff Freq", "cutoff_hz", 20.0, 500.0, 1.0, " Hz", 0)
+        self._add_slider("Q Factor", "q", 0.1, 10.0, 0.01, "", 3)
         self.load_initial_state()

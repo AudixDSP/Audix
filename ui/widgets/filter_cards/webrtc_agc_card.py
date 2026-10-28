@@ -55,12 +55,12 @@ class WebRTCAGCCard(BaseFilterCard):
         self._body_layout.addLayout(adaptive_row)
 
         # ── Sliders ──
-        self._add_slider("Fixed Gain", "fixed_gain_db", 0.0, 30.0, 0.0, 0.5, " dB", 1)
-        self._add_slider("Headroom", "headroom_db", 0.0, 12.0, 5.0, 0.5, " dB", 1)
-        self._add_slider("Max Gain", "max_gain_db", 0.0, 50.0, 30.0, 1.0, " dB", 0)
-        self._add_slider("Initial Gain", "initial_gain_db", 0.0, 30.0, 15.0, 1.0, " dB", 0)
-        self._add_slider("Max Gain Change Rate", "max_gain_change_db_per_sec", 1.0, 30.0, 6.0, 0.5, " dB/s", 1)
-        self._add_slider("Max Output Noise", "max_output_noise_dbfs", -80.0, -30.0, -50.0, 1.0, " dBFS", 0)
+        self._add_slider("Fixed Gain", "fixed_gain_db", 0.0, 30.0, 0.5, " dB", 1)
+        self._add_slider("Headroom", "headroom_db", 0.0, 12.0, 0.5, " dB", 1)
+        self._add_slider("Max Gain", "max_gain_db", 0.0, 50.0, 1.0, " dB", 0)
+        self._add_slider("Initial Gain", "initial_gain_db", 0.0, 30.0, 1.0, " dB", 0)
+        self._add_slider("Max Gain Change Rate", "max_gain_change_db_per_sec", 1.0, 30.0, 0.5, " dB/s", 1)
+        self._add_slider("Max Output Noise", "max_output_noise_dbfs", -80.0, -30.0, 1.0, " dBFS", 0)
 
         self.sync_tab_order()
 
@@ -77,7 +77,7 @@ class WebRTCAGCCard(BaseFilterCard):
 
     def _refresh_extra(self) -> None:
         val = self._get("webrtc_agc.adaptive_digital")
-        self._adaptive_toggle.set_checked_no_signal(bool(val) if val is not None else True)
+        self._adaptive_toggle.set_checked_no_signal(bool(val))
 
     def load_initial_state(self) -> None:
         super().load_initial_state()

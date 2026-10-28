@@ -17,6 +17,7 @@ from dsp.filters.ir_convolution import (
     resolve_ir_path,
 )
 from dsp.pipeline import DSPPipeline
+from tests.helpers import get_default_config_data
 from utils.config import ConfigManager
 
 
@@ -65,9 +66,13 @@ class TestIRConvolutionFilter(unittest.TestCase):
             cls._temp_user.cleanup()
 
     def setUp(self):
+        default_ir_settings = get_default_config_data()["buses"]["bus_1"]["dsp"]["ir_convolution"]
         orig_init = IRConvolutionFilter.__init__
-        def auto_wait_init(slf, *args, **kwargs):
-            orig_init(slf, *args, **kwargs)
+        def auto_wait_init(slf, frame_samples, channels, sample_rate=48000, settings=None, *args, **kwargs):
+            merged_settings = dict(default_ir_settings)
+            if settings is not None:
+                merged_settings.update(settings)
+            orig_init(slf, frame_samples, channels, sample_rate, merged_settings, *args, **kwargs)
             slf.wait_until_ready(timeout=2.0)
         self._init_patch = patch.object(IRConvolutionFilter, "__init__", auto_wait_init)
         self._init_patch.start()

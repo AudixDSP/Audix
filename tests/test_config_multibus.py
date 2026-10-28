@@ -28,17 +28,12 @@ class TestConfigManagerMultiBusFeatures(unittest.TestCase):
         self.config.close()
         shutil.rmtree(self.temp_dir, ignore_errors=True)
 
-    def test_template_fallback_for_unconfigured_bus(self) -> None:
-        """buses.bus_9.dsp.highpass.cutoff_hz falls back to defaults['buses']['bus_1'] without warning."""
+    def test_unconfigured_bus_raises_key_error(self) -> None:
+        """buses.bus_9.dsp.highpass.cutoff_hz raises KeyError because bus_9 does not exist."""
         self.assertNotIn("bus_9", self.config.get_buses())
-        val = self.config.get("buses.bus_9.dsp.highpass.cutoff_hz")
-        expected = self.defaults["buses"]["bus_1"]["dsp"]["highpass"]["cutoff_hz"]
-        self.assertEqual(val, expected)
-        self.assertEqual(val, 80.0)
-
-        # Non-existent key under template should still return default or None
-        self.assertIsNone(self.config.get("buses.bus_9.dsp.nonexistent_filter.param"))
-        self.assertEqual(self.config.get("buses.bus_9.dsp.nonexistent_filter.param", default=42), 42)
+        with self.assertRaises(KeyError) as ctx:
+            self.config.get("buses.bus_9.dsp.highpass.cutoff_hz")
+        self.assertIn("buses.bus_9.dsp.highpass.cutoff_hz", str(ctx.exception))
 
     def test_editing_bus_2_never_changes_bus_1(self) -> None:
         """Modifying bus_2 settings leaves bus_1 completely unchanged."""
@@ -128,10 +123,13 @@ class TestConfigManagerMultiBusFeatures(unittest.TestCase):
             self.assertTrue(bus_1["engine"]["force_mono"])
             self.assertEqual(bus_1["active_preset"], "Gaming")
 
-            # Verify legacy keys are NOT present at top level in settings
-            self.assertIsNone(loaded_config.get("dsp"))
-            self.assertIsNone(loaded_config.get("device.saved_input_name"))
-            self.assertIsNone(loaded_config.get("device.saved_output_name"))
+            # Verify legacy keys are NOT present at top level in settings (must raise KeyError)
+            with self.assertRaises(KeyError):
+                loaded_config.get("dsp")
+            with self.assertRaises(KeyError):
+                loaded_config.get("device.saved_input_name")
+            with self.assertRaises(KeyError):
+                loaded_config.get("device.saved_output_name")
 
             # Trigger a write to ensure disk snapshot is updated
             loaded_config.set("buses.bus_1.name", "Migrated Bus 1")

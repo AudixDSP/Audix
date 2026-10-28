@@ -213,7 +213,7 @@ class AudioEngine:
         self._output_underruns = 0
 
         self._bus_id = str(bus_id) if bus_id is not None else str(config.get_active_bus())
-        self._sidetone_source_bus: str = str(config.get("sidetone", "source_bus", default="bus_1"))
+        self._sidetone_source_bus: str = str(config.get("sidetone", "source_bus"))
 
         self.raw_input_gain = self.last_raw_input_gain = float(
             config.get("buses", self._bus_id, "engine", "raw_input_gain")
@@ -233,9 +233,8 @@ class AudioEngine:
         self._input_gain_ramp = np.empty((self._frame_samples,), dtype=np.float32)
         self._output_gain_ramp = np.empty((self._frame_samples,), dtype=np.float32)
 
-        workers = config.get("performance", "prepare_workers") if config else None
-        if workers is not None:
-            PrepareExecutor.configure(workers)
+        workers = config.get("performance", "prepare_workers")
+        PrepareExecutor.configure(workers)
 
         self._pipelines = self._build_pipelines()
         self._chain_lock = threading.Lock()
@@ -258,13 +257,13 @@ class AudioEngine:
                 config=config,
                 device_manager=self._device_manager,
             )
-            self._background_audio.set_volume(config.get("background_audio", "volume", default=1.0))
-            if config.get("background_audio", "monitor_enabled", default=False):
+            self._background_audio.set_volume(float(config.get("background_audio", "volume")))
+            if config.get("background_audio", "monitor_enabled"):
                 self._background_audio.set_monitor_enabled(
-                    True, config.get("background_audio", "monitor_device_index", default=None)
+                    True, config.get("background_audio", "monitor_device_index")
                 )
             self._background_audio.set_monitor_volume(
-                config.get("background_audio", "monitor_volume", default=1.0)
+                float(config.get("background_audio", "monitor_volume"))
             )
         self._background_audio.register_bus(self._bus_id)
         converter = config.get("audio", "resampler_converter")
@@ -306,9 +305,7 @@ class AudioEngine:
         # Speaker Loopback Reference Stream (WASAPI loopback for WebRTC AEC)
         self._zero_ref_frame = np.zeros((self._frame_samples,), dtype=np.float32)
         self._loopback_ref: _LoopbackReference | None = None
-        self._loopback_device_index: int | None = (
-            config.get("device", "loopback_device_index", default=None) if config else None
-        )
+        self._loopback_device_index: int | None = config.get("device", "loopback_device_index")
         self._loopback_failed = False
         self._loopback_opening = False
         self._loopback_token = 0
@@ -763,15 +760,15 @@ class AudioEngine:
 
     @property
     def raw_input_gain_step(self) -> float:
-        return self._config.get("engine", "raw_input_gain_step", default=0.01)
+        return float(self._config.get("engine", "raw_input_gain_step"))
 
     @property
     def output_gain_step(self) -> float:
-        return self._config.get("engine", "output_gain_step", default=0.01)
+        return float(self._config.get("engine", "output_gain_step"))
 
     @property
     def input_gain_step(self) -> float:
-        return self._config.get("engine", "input_gain_step", default=0.01)
+        return float(self._config.get("engine", "input_gain_step"))
 
     @property
     def loopback_stream(self):
@@ -808,8 +805,8 @@ class AudioEngine:
         t.start()
 
     def _build_loopback_reference(self, device_index=None) -> _LoopbackReference | None:
-        capacity = self._config.get("audio", "queue_capacity", default=8)
-        converter = self._config.get("audio", "resampler_converter", default="sinc_fastest") or "sinc_fastest"
+        capacity = int(self._config.get("audio", "queue_capacity"))
+        converter = str(self._config.get("audio", "resampler_converter"))
         ref = _LoopbackReference(
             target_rate=self._target_rate,
             frame_samples=self._frame_samples,
@@ -1076,22 +1073,22 @@ class AudioEngine:
             self.reset_state()
 
     def adjust_raw_input_gain(self, delta: float) -> None:
-        min_val = self._config.get("engine", "raw_input_gain_min", default=0.0)
-        max_val = self._config.get("engine", "raw_input_gain_max", default=2.0)
+        min_val = float(self._config.get("engine", "raw_input_gain_min"))
+        max_val = float(self._config.get("engine", "raw_input_gain_max"))
         self.raw_input_gain = min(max_val, max(min_val, self.raw_input_gain + delta))
         self._config.set(f"buses.{self._bus_id}.engine.raw_input_gain", self.raw_input_gain)
 
     def adjust_input_gain(self, delta: float) -> None:
         self.input_gain = min(
-            self._config.get("engine", "input_gain_max", default=2.0),
-            max(self._config.get("engine", "input_gain_min", default=0.0), self.input_gain + delta),
+            float(self._config.get("engine", "input_gain_max")),
+            max(float(self._config.get("engine", "input_gain_min")), self.input_gain + delta),
         )
         self._config.set(f"buses.{self._bus_id}.engine.input_gain", self.input_gain)
 
     def adjust_output_gain(self, delta: float) -> None:
         self.output_gain = min(
-            self._config.get("engine", "output_gain_max", default=2.0),
-            max(self._config.get("engine", "output_gain_min", default=0.0), self.output_gain + delta),
+            float(self._config.get("engine", "output_gain_max")),
+            max(float(self._config.get("engine", "output_gain_min")), self.output_gain + delta),
         )
         self._config.set(f"buses.{self._bus_id}.engine.output_gain", self.output_gain)
 

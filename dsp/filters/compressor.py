@@ -98,7 +98,7 @@ class Compressor(PreallocatedFrameFilter):
         self.sample_rate = sample_rate
         self._rms_squared = np.zeros(channels, dtype=np.float32)
         self._gain = np.ones(channels, dtype=np.float32)
-        self.enabled = bool(settings.get("enabled", False))
+        self.enabled = bool(settings["enabled"])
         self._params = _create_compressor_params(self.enabled, settings, sample_rate)
         if self.enabled:
             self.request_prepare()

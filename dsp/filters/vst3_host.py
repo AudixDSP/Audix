@@ -47,9 +47,8 @@ class VST3HostFilter(PreallocatedFrameFilter):
         self._logger = get_logger(__name__)
 
         # Configuration scalars
-        cfg = settings or {}
-        self.enabled = bool(cfg.get("enabled", False))
-        self.dry_wet = float(np.clip(cfg.get("dry_wet", 1.0), 0.0, 1.0))
+        self.enabled = bool(settings["enabled"])
+        self.dry_wet = float(np.clip(float(settings["dry_wet"]), 0.0, 1.0))
         self.channel: int = 0
 
         # Pre-allocated arrays for zero-allocation Tier-2 execution

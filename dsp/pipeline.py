@@ -190,7 +190,7 @@ class DSPPipeline:
             return config.get(dsp_prefix, name)
 
         if rnnoise is None:
-            rnnoise_enabled = bool(config.get(dsp_prefix, "rnnoise_enabled", default=False)) if config else False
+            rnnoise_enabled = bool(config.get(dsp_prefix, "rnnoise_enabled"))
             rnnoise = RNNoiseFilter(frame_samples, rnnoise_enabled)
 
         if ir_filter is None:
@@ -205,10 +205,10 @@ class DSPPipeline:
             df_cfg = settings("deepfilter")
             deepfilter = DeepFilterNet(
                 frame_samples,
-                enabled=bool(config.get(dsp_prefix, "deepfilter_enabled", default=False)) if config else False,
-                model_name=str(df_cfg.get("model_name", "DeepFilterNet3-LL")),
-                atten_lim_db=float(df_cfg.get("atten_lim_db", 100.0)),
-                post_filter_beta=float(df_cfg.get("post_filter_beta", 0.0)),
+                enabled=bool(config.get(dsp_prefix, "deepfilter_enabled")),
+                model_name=str(df_cfg["model_name"]),
+                atten_lim_db=float(df_cfg["atten_lim_db"]),
+                post_filter_beta=float(df_cfg["post_filter_beta"]),
             )
 
         if webrtc_aec_filter is None:
@@ -248,13 +248,14 @@ class DSPPipeline:
             "limiter": SoftLimiter(frame_samples, channels, sample_rate, settings("limiter")),
         }
 
-        initial_chain = config.get(dsp_prefix, "chain") if config else None
-        if not isinstance(initial_chain, list):
+        raw_chain = config.get(dsp_prefix, "chain")
+        if not isinstance(raw_chain, list):
             initial_chain = list(CANONICAL_ORDER)
-        initial_chain = sanitize_chain(initial_chain)
+        else:
+            initial_chain = sanitize_chain(raw_chain)
 
-        vad_gate_enabled = bool(config.get(dsp_prefix, "vad_gate_enabled", default=False)) if config else False
-        vad_threshold = float(config.get(dsp_prefix, "vad_threshold", default=0.3)) if config else 0.3
+        vad_gate_enabled = bool(config.get(dsp_prefix, "vad_gate_enabled"))
+        vad_threshold = float(config.get(dsp_prefix, "vad_threshold"))
 
         pipeline = cls(
             filters_by_id,

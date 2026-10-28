@@ -24,11 +24,10 @@ class LimiterCard(BaseFilterCard):
             "threshold",
             0.01,
             1.0,
-            0.95,
             step=0.01,
             suffix="%",
             decimals=2,
             display_as_percent=True,
         )
-        self._add_slider("Release", "release_ms", 5.0, 500.0, 50.0, step=1.0, suffix=" ms", decimals=0)
+        self._add_slider("Release", "release_ms", 5.0, 500.0, step=1.0, suffix=" ms", decimals=0)
         self.load_initial_state()

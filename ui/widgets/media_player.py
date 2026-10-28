@@ -594,9 +594,9 @@ class MediaPlayerPanel(QWidget, FocusContainerMixin):
         mix_header.addStretch()
         mix_col.addLayout(mix_header)
 
-        vol_min = float(self._bridge.get("background_audio", "volume_min", default=0.0))
-        vol_max = float(self._bridge.get("background_audio", "volume_max", default=2.0))
-        vol_step = float(self._bridge.get("background_audio", "volume_step", default=0.01))
+        vol_min = float(self._bridge.get("background_audio", "volume_min"))
+        vol_max = float(self._bridge.get("background_audio", "volume_max"))
+        vol_step = float(self._bridge.get("background_audio", "volume_step"))
         self._vol_slider = ParamSlider(
             "Mix Vol",
             vol_min,
@@ -633,9 +633,9 @@ class MediaPlayerPanel(QWidget, FocusContainerMixin):
         mon_col.addLayout(mon_header)
 
         mon_vol = float(self._bridge.get("background_audio", "monitor_volume"))
-        mon_min = float(self._bridge.get("background_audio", "monitor_volume_min", default=0.0))
-        mon_max = float(self._bridge.get("background_audio", "monitor_volume_max", default=2.0))
-        mon_step = float(self._bridge.get("background_audio", "monitor_volume_step", default=0.01))
+        mon_min = float(self._bridge.get("background_audio", "monitor_volume_min"))
+        mon_max = float(self._bridge.get("background_audio", "monitor_volume_max"))
+        mon_step = float(self._bridge.get("background_audio", "monitor_volume_step"))
         self._monitor_vol_slider = ParamSlider(
             "Monitor Vol",
             mon_min,

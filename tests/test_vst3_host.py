@@ -62,13 +62,13 @@ class TestVST3HostFilterProcessing(unittest.TestCase):
         self.frame_samples = 480
         self.channels = 1
         self.sample_rate = 48000
-        self.filter = VST3HostFilter(self.frame_samples, self.channels, self.sample_rate, {"enabled": True})
+        self.filter = VST3HostFilter(self.frame_samples, self.channels, self.sample_rate, {"enabled": True, "dry_wet": 1.0})
 
     def test_bit_exact_passthrough_when_empty_or_disabled(self) -> None:
         frame = np.linspace(-0.5, 0.5, self.frame_samples, dtype=np.float32)
 
-        # 1. Default disabled filter (no settings passed -> enabled=False)
-        default_filter = VST3HostFilter(self.frame_samples, self.channels, self.sample_rate)
+        # 1. Default disabled filter (enabled=False)
+        default_filter = VST3HostFilter(self.frame_samples, self.channels, self.sample_rate, {"enabled": False, "dry_wet": 1.0})
         self.assertFalse(default_filter.enabled)
         out, vad = default_filter.process(frame)
         np.testing.assert_array_equal(out, frame)
@@ -140,7 +140,7 @@ class TestVST3HostFilterProcessing(unittest.TestCase):
         np.testing.assert_allclose(out, 1.0, atol=1e-6)
 
     def test_stereo_multichannel_processing(self) -> None:
-        stereo_filter = VST3HostFilter(self.frame_samples, 2, self.sample_rate, {"enabled": True})
+        stereo_filter = VST3HostFilter(self.frame_samples, 2, self.sample_rate, {"enabled": True, "dry_wet": 1.0})
         frame = np.ones((self.frame_samples, 2), dtype=np.float32)
         frame[:, 0] = 0.2
         frame[:, 1] = 0.4
@@ -372,18 +372,18 @@ class TestVST3Manager(unittest.TestCase):
             self.manager._sync_filters_locked()
 
         self.manager.set_plugin_enabled("persist-1", False)
-        saved = self.config.get("buses", self.manager.bus_id, "dsp", "vst3", default={}).get("plugins", [])
+        saved = self.config.get("buses", self.manager.bus_id, "dsp", "vst3", "plugins")
         self.assertEqual(len(saved), 1)
         self.assertEqual(saved[0]["path"], "persist.vst3")
         self.assertFalse(saved[0]["enabled"])
         self.assertAlmostEqual(saved[0]["dry_wet"], 0.75)
 
         self.manager.set_plugin_dry_wet("persist-1", 0.4)
-        saved = self.config.get("buses", self.manager.bus_id, "dsp", "vst3", default={}).get("plugins", [])
+        saved = self.config.get("buses", self.manager.bus_id, "dsp", "vst3", "plugins")
         self.assertAlmostEqual(saved[0]["dry_wet"], 0.4)
 
         self.manager.remove_plugin("persist-1")
-        saved = self.config.get("buses", self.manager.bus_id, "dsp", "vst3", default={}).get("plugins", [])
+        saved = self.config.get("buses", self.manager.bus_id, "dsp", "vst3", "plugins")
         self.assertEqual(len(saved), 0)
 
     def test_manager_restores_saved_plugins_from_config(self) -> None:
@@ -455,7 +455,7 @@ class TestPipelineIntegration(unittest.TestCase):
         mock_rnnoise.reports_vad = False
 
         dummy = DummyPlugin(multiplier=1.0)
-        custom_vst = VST3HostFilter(480, 1, 48000, {"enabled": True})
+        custom_vst = VST3HostFilter(480, 1, 48000, {"enabled": True, "dry_wet": 1.0})
         inst = VST3PluginInstance("1", "dummy.vst3", "Dummy", enabled=True, dry_wet=1.0, plugin=dummy)
         custom_vst.set_plugins([inst])
 
