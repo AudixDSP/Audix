@@ -9,9 +9,11 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 import numpy as np
 
-from dsp.filters.vst3_host import VST3HostFilter, VST3PluginInstance
+from dsp.filters.vst3_host import VST3HostFilter, VST3PluginInstance, release_plugin
 from dsp.pipeline import DSPPipeline
 from core.vst3_manager import (
+    CloneRequest,
+    LoadRequest,
     VST3Item,
     VST3Manager,
     delete_user_vst3,
@@ -938,10 +940,11 @@ class TestMultiChannelVST3Hosting(unittest.TestCase):
         flt1.process(frame)
         self.assertIs(flt1.plugins[0].plugin, new_clone)
 
-        # Old clone must be in the filter's graveyard
+        # Old clone must be in the filter's graveyard (either directly or via runtime snapshot)
         self.assertFalse(flt1._graveyard.empty())
         retired = flt1._graveyard.get_nowait()
-        self.assertIs(retired, old_clone)
+        retired_plug = retired.plugins[0].plugin if hasattr(retired, "plugins") else retired
+        self.assertIs(retired_plug, old_clone)
 
     def test_unregister_filter_channel_1_drops_clone(self) -> None:
         flt0 = self.manager.create_filter(channel=0, frame_samples=480, sample_rate=48000)
@@ -983,6 +986,124 @@ class TestMultiChannelVST3Hosting(unittest.TestCase):
         self.assertEqual(len(flt0.plugins), 0)
         self.assertEqual(len(flt1.plugins), 0)
         self.assertEqual(len(self.manager.items), 0)
+
+
+class TestTask10VST3Stabilization(unittest.TestCase):
+    """Test suite verifying Task 10 requirements: frozen task dataclasses, BaseFilter crossfading,
+    re-entrancy prevention, canonical buffer settings, and centralized plugin release."""
+
+    def test_load_and_clone_request_dataclasses(self) -> None:
+        load_req = LoadRequest(path="effect.vst3", enabled=True, dry_wet=0.8, save_after=False)
+        self.assertEqual(load_req.path, "effect.vst3")
+        self.assertTrue(load_req.enabled)
+        self.assertEqual(load_req.dry_wet, 0.8)
+        self.assertFalse(load_req.save_after)
+        self.assertEqual(load_req[0], "effect.vst3")
+        self.assertTrue(load_req[2])
+        self.assertEqual(load_req[3], 0.8)
+
+        clone_req = CloneRequest(item_id="item-abc", channel=2)
+        self.assertEqual(clone_req.item_id, "item-abc")
+        self.assertEqual(clone_req.channel, 2)
+        self.assertEqual(clone_req[0], "__clone__")
+        self.assertEqual(clone_req[1], "item-abc")
+        self.assertEqual(clone_req[2], 2)
+
+    def test_vst3_host_crossfades_on_active_bypass_transition(self) -> None:
+        frame_samples = 480
+        flt = VST3HostFilter(frame_samples, 1, 48000, {"enabled": True, "dry_wet": 1.0})
+        dummy = DummyPlugin(multiplier=2.0)
+        inst = VST3PluginInstance("1", "dummy.vst3", "Dummy", enabled=True, dry_wet=1.0, plugin=dummy)
+        flt.set_plugins([inst])
+
+        # Step 1: Active steady state
+        frame = np.ones(frame_samples, dtype=np.float32)
+        out1, _ = flt.process(frame)
+        np.testing.assert_allclose(out1, 2.0, atol=1e-5)
+
+        # Step 2: Toggle to disabled -> Transition frame crossfades from wet (2.0) to dry (1.0)
+        flt.configure("dsp.vst3.enabled", False)
+        out_transition, _ = flt.process(frame)
+        self.assertAlmostEqual(out_transition[0], 2.0, delta=0.05)
+        self.assertAlmostEqual(out_transition[-1], 1.0, delta=0.05)
+
+        # Step 3: Steady-state bypass -> Bit-exact identity
+        out_bypass, _ = flt.process(frame)
+        np.testing.assert_array_equal(out_bypass, frame)
+
+        # Step 4: Toggle back to enabled -> Transition frame crossfades from dry (1.0) to wet (2.0)
+        flt.configure("dsp.vst3.enabled", True)
+        out_fade_in, _ = flt.process(frame)
+        self.assertAlmostEqual(out_fade_in[0], 1.0, delta=0.05)
+        self.assertAlmostEqual(out_fade_in[-1], 2.0, delta=0.05)
+
+        # Step 5: Active steady state
+        out_active, _ = flt.process(frame)
+        np.testing.assert_allclose(out_active, 2.0, atol=1e-5)
+
+    def test_canonical_audio_settings_from_config(self) -> None:
+        mock_cfg = MagicMock()
+        mock_cfg.get.side_effect = lambda *path: {
+            ("audio", "target_rate"): 48000,
+            ("audio", "frame_ms"): 10.0,
+            ("buses", "bus_1", "dsp", "vst3"): {"enabled": False, "dry_wet": 1.0, "plugins": []},
+        }.get(path, None)
+
+        mgr = VST3Manager(mock_cfg, bus_id="bus_1")
+        self.assertEqual(mgr._sample_rate, 48000)
+        self.assertEqual(mgr._frame_samples, 480)
+
+        flt = mgr.create_filter()
+        self.assertEqual(flt.frame_samples, 480)
+        self.assertEqual(flt.sample_rate, 48000)
+        mgr.close()
+
+    def test_release_plugin_centralization(self) -> None:
+        released = []
+
+        class PluginWithRelease:
+            def release(self):
+                released.append("release")
+
+        class PluginWithClose:
+            def close(self):
+                released.append("close")
+
+        class BrokenPlugin:
+            def release(self):
+                raise RuntimeError("Hardware crash on unload")
+
+        p1 = PluginWithRelease()
+        p2 = PluginWithClose()
+        p3 = BrokenPlugin()
+
+        # Should invoke methods and not raise on exception
+        release_plugin(p1)
+        release_plugin(p2)
+        release_plugin(p3)
+        release_plugin(None)
+
+        self.assertIn("release", released)
+        self.assertIn("close", released)
+
+    def test_restore_from_config_reentrancy_prevention(self) -> None:
+        config = ConfigManager.load()
+        mgr = VST3Manager(config, bus_id="bus_1")
+        initial_enabled = mgr.master_enabled
+        initial_dw = mgr.master_dry_wet
+
+        mgr._saving_to_config = True
+        # When _saving_to_config is True, restore_from_config should return immediately without mutating
+        mgr.restore_from_config({"enabled": not initial_enabled, "dry_wet": 0.123})
+        self.assertEqual(mgr.master_enabled, initial_enabled)
+        self.assertAlmostEqual(mgr.master_dry_wet, initial_dw)
+
+        mgr._saving_to_config = False
+        mgr.restore_from_config({"enabled": not initial_enabled, "dry_wet": 0.123})
+        self.assertEqual(mgr.master_enabled, not initial_enabled)
+        self.assertAlmostEqual(mgr.master_dry_wet, 0.123)
+        mgr.close()
+        config.close()
 
 
 if __name__ == "__main__":

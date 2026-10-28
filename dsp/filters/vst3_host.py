@@ -9,6 +9,43 @@ from dsp.base_filter import PreallocatedFrameFilter, FilterState
 from utils.logger import get_logger
 
 
+def release_plugin(plugin: Any) -> None:
+    """Safely release an external native audio plugin instance (Pedalboard / VST3)."""
+    if plugin is None:
+        return
+    for method_name in ("release", "close"):
+        fn = getattr(plugin, method_name, None)
+        if callable(fn):
+            try:
+                fn()
+            except Exception as exc:
+                logger = get_logger("dsp.vst3_host")
+                logger.debug("Exception while releasing plugin %r: %s", plugin, exc)
+            break
+
+
+def blend_dry_wet(
+    dry: np.ndarray,
+    wet: np.ndarray,
+    dry_wet: float,
+    out: np.ndarray,
+    scratch: np.ndarray,
+) -> np.ndarray:
+    """In-place dry/wet blend: out = dry * (1 - dry_wet) + wet * dry_wet.
+
+    Performs zero heap allocations.
+    """
+    if dry_wet <= 0.0:
+        np.copyto(out, dry)
+    elif dry_wet >= 1.0:
+        np.copyto(out, wet)
+    else:
+        np.multiply(wet, dry_wet, out=scratch)
+        np.multiply(dry, 1.0 - dry_wet, out=out)
+        np.add(out, scratch, out=out)
+    return out
+
+
 @dataclass(frozen=True)
 class VST3PluginInstance:
     """Immutable metadata and native reference for an active VST3 plugin slot."""
@@ -22,11 +59,35 @@ class VST3PluginInstance:
 
     def close(self) -> None:
         """Release underlying plugin instance."""
-        if self.plugin is not None and hasattr(self.plugin, "release"):
-            try:
-                self.plugin.release()
-            except Exception:
-                pass
+        if self.plugin is not None:
+            release_plugin(self.plugin)
+
+
+@dataclass(frozen=True)
+class VST3HostRuntimeSnapshot:
+    """Immutable snapshot of the active VST3 plugin chain."""
+    plugins: tuple[VST3PluginInstance, ...] = ()
+
+    def __len__(self) -> int:
+        return len(self.plugins)
+
+    def __iter__(self):
+        return iter(self.plugins)
+
+    def __getitem__(self, index: int) -> VST3PluginInstance:
+        return self.plugins[index]
+
+    def reset(self) -> None:
+        for p in self.plugins:
+            if p.plugin is not None and hasattr(p.plugin, "reset"):
+                try:
+                    p.plugin.reset()
+                except Exception:
+                    pass
+
+    def close(self) -> None:
+        for p in self.plugins:
+            p.close()
 
 
 class VST3HostFilter(PreallocatedFrameFilter):
@@ -36,6 +97,7 @@ class VST3HostFilter(PreallocatedFrameFilter):
     - All temporary and processing buffers are pre-allocated at construction.
     - Parameter and plugin chain updates occur via lock-free atomic reference
       swaps (Copy-On-Write) prepared outside the audio thread.
+    - Standard 1-frame crossfade when toggling active/bypass states.
     - When bypassed or empty, performs bit-exact identity pass-through.
     """
 
@@ -55,66 +117,79 @@ class VST3HostFilter(PreallocatedFrameFilter):
         self._logger = get_logger(__name__)
 
         # Configuration scalars
-        self.enabled = bool(settings["enabled"])
-        self.dry_wet = float(np.clip(float(settings["dry_wet"]), 0.0, 1.0))
+        settings = settings or {}
+        self.enabled = bool(settings.get("enabled", False))
+        self.dry_wet = float(np.clip(float(settings.get("dry_wet", 1.0)), 0.0, 1.0))
         self.channel: int = 0
 
         # Pre-allocated arrays for zero-allocation Tier-2 execution
-        # _output is (frame_samples, channels) allocated in super().__init__
         self._dry_buffer = np.empty((frame_samples, channels), dtype=np.float32)
         self._plugin_input = np.empty((channels, frame_samples), dtype=np.float32)
         self._blend_scratch = np.empty((frame_samples, channels), dtype=np.float32)
 
-        # Atomic reference to immutable sequence of VST3PluginInstance (COW)
+        # Atomic runtime snapshot
         self._pending_plugins: tuple[VST3PluginInstance, ...] = ()
-        self._plugins: tuple[VST3PluginInstance, ...] = ()
-        self._rt = self._plugins
+        self._rt: VST3HostRuntimeSnapshot | None = None
+        self._pending_rt: VST3HostRuntimeSnapshot | None = None
         self._lifecycle_state = FilterState.READY
+
+    def _build_runtime(self, gen: int) -> Any:
+        """Construct a new runtime snapshot for the given generation."""
+        return VST3HostRuntimeSnapshot(self._pending_plugins)
 
     @property
     def plugins(self) -> tuple[VST3PluginInstance, ...]:
-        return self._pending_plugins if self._pending_plugins else self._plugins
+        if self._pending_plugins:
+            return self._pending_plugins
+        if isinstance(self._pending_rt, VST3HostRuntimeSnapshot):
+            return self._pending_rt.plugins
+        if isinstance(self._rt, VST3HostRuntimeSnapshot):
+            return self._rt.plugins
+        return ()
 
     def set_plugins(self, plugins: Sequence[VST3PluginInstance]) -> None:
         """Atomically swap the active plugin chain from control context."""
         new_plugins = tuple(plugins)
         self._pending_plugins = new_plugins
-        self._pending_rt = new_plugins
+        snapshot = VST3HostRuntimeSnapshot(new_plugins)
+        self._pending_rt = snapshot
         self.request_reset()
 
-    def process(
-        self, frame: np.ndarray, far_end_ref: np.ndarray | None = None
-    ) -> tuple[np.ndarray, float]:
-        # Non-blocking runtime swap (make-before-break)
-        pending = self._pending_plugins
-        if pending is not self._plugins:
-            old_plugins = self._plugins
-            self._plugins = pending
-            self._rt = pending
-            # Keep removed plugins alive until audio thread has swapped past them
-            if old_plugins:
-                for item in old_plugins:
-                    if item.plugin is not None and not any(p.plugin is item.plugin for p in pending):
-                        self._graveyard.put_nowait(item.plugin)
+    def _apply_parameters(self, params: dict[str, Any]) -> None:
+        """Apply parameter mutations from declarative configuration protocol."""
+        if "dry_wet" in params:
+            self.dry_wet = float(np.clip(float(params["dry_wet"]), 0.0, 1.0))
 
-        if self._reset_gen != self._reset_seen:
-            self._reset_seen = self._reset_gen
-            self._handle_active_reset(self._plugins)
-
+    def _process_bypass(self, frame: np.ndarray) -> tuple[np.ndarray, float]:
+        """Bit-exact identity pass-through when disabled or inactive."""
         matrix, mono = self._matrix(frame)
-        active_chain = self._plugins
+        np.copyto(self._output, matrix)
+        return self._result(mono, sanitize=False), 0.0
 
-        # Bit-exact identity pass-through when disabled or no plugins loaded (§7.4)
-        if not self.enabled or not active_chain:
+    def _process_active(
+        self,
+        rt: Any,
+        frame: np.ndarray,
+        far_end_ref: np.ndarray | None = None,
+    ) -> tuple[np.ndarray, float]:
+        """Execute active plugin chain processing on Tier-2 without heap allocations."""
+        matrix, mono = self._matrix(frame)
+        plugins: Sequence[VST3PluginInstance] = ()
+        if isinstance(rt, VST3HostRuntimeSnapshot):
+            plugins = rt.plugins
+        elif isinstance(rt, (tuple, list)):
+            plugins = rt
+
+        if not plugins:
             np.copyto(self._output, matrix)
             return self._result(mono, sanitize=False), 0.0
 
-        # Save dry input for master and per-plugin dry/wet blending
+        # Save dry input for master dry/wet blending
         np.copyto(self._dry_buffer, matrix)
         np.copyto(self._output, matrix)
 
         any_processed = False
-        for item in active_chain:
+        for item in plugins:
             if not item.enabled or item.plugin is None:
                 continue
 
@@ -130,31 +205,27 @@ class VST3HostFilter(PreallocatedFrameFilter):
                 )
 
                 if proc is not None:
-                    # Adapt output channel count if plugin matches input channels
                     if proc.shape == self._plugin_input.shape:
-                        if item.dry_wet < 1.0:
-                            # In-place per-plugin dry/wet blending
-                            # _blend_scratch = processed * wet
-                            np.multiply(proc.T, item.dry_wet, out=self._blend_scratch)
-                            # _output = current_dry * (1 - wet)
-                            np.multiply(self._output, 1.0 - item.dry_wet, out=self._output)
-                            # _output = _output + _blend_scratch
-                            np.add(self._output, self._blend_scratch, out=self._output)
-                        else:
-                            np.copyto(self._output, proc.T)
+                        blend_dry_wet(
+                            dry=self._output,
+                            wet=proc.T,
+                            dry_wet=item.dry_wet,
+                            out=self._output,
+                            scratch=self._blend_scratch,
+                        )
                         any_processed = True
                     elif proc.ndim == 2:
                         # Channel mismatch adapter (e.g. plugin emitted stereo for mono pipeline)
                         if self.channels == 1 and proc.shape[0] >= 1:
                             sub = proc[0:1, :].T
-                            if item.dry_wet < 1.0:
-                                np.multiply(sub, item.dry_wet, out=self._blend_scratch)
-                                np.multiply(self._output, 1.0 - item.dry_wet, out=self._output)
-                                np.add(self._output, self._blend_scratch, out=self._output)
-                            else:
-                                np.copyto(self._output, sub)
+                            blend_dry_wet(
+                                dry=self._output,
+                                wet=sub,
+                                dry_wet=item.dry_wet,
+                                out=self._output,
+                                scratch=self._blend_scratch,
+                            )
                             any_processed = True
-
             except Exception as exc:
                 self._last_error = f"VST3 plugin '{item.name}' process error: {exc}"
                 self._logger.warning("VST3 plugin '%s' process failed: %s", item.name, exc)
@@ -164,28 +235,31 @@ class VST3HostFilter(PreallocatedFrameFilter):
             return self._result(mono, sanitize=False), 0.0
 
         # Master Dry/Wet blend
-        if self.dry_wet <= 0.0:
-            np.copyto(self._output, self._dry_buffer)
-            return self._result(mono, sanitize=False), 0.0
-        elif self.dry_wet < 1.0:
-            # _output = _output * master_wet + _dry_buffer * (1 - master_wet)
-            np.multiply(self._output, self.dry_wet, out=self._output)
-            np.multiply(self._dry_buffer, 1.0 - self.dry_wet, out=self._blend_scratch)
-            np.add(self._output, self._blend_scratch, out=self._output)
+        blend_dry_wet(
+            dry=self._dry_buffer,
+            wet=self._output,
+            dry_wet=self.dry_wet,
+            out=self._output,
+            scratch=self._blend_scratch,
+        )
 
         return self._result(mono, sanitize=True), 0.0
 
     def _handle_active_reset(self, rt: Any) -> None:
         """Idempotently clear internal filter delay lines and plugin states on Tier-2 (§7.3)."""
-        chain = self._plugins if self._plugins else self._pending_plugins
-        if isinstance(rt, tuple) and rt:
-            chain = rt
-        for item in chain:
-            if item.plugin is not None and hasattr(item.plugin, "reset"):
+        if rt is not None:
+            if hasattr(rt, "reset"):
                 try:
-                    item.plugin.reset()
+                    rt.reset()
                 except Exception:
                     pass
+            elif isinstance(rt, (tuple, list)):
+                for item in rt:
+                    if getattr(item, "plugin", None) is not None and hasattr(item.plugin, "reset"):
+                        try:
+                            item.plugin.reset()
+                        except Exception:
+                            pass
         self._dry_buffer.fill(0.0)
         self._plugin_input.fill(0.0)
         self._blend_scratch.fill(0.0)
@@ -193,53 +267,53 @@ class VST3HostFilter(PreallocatedFrameFilter):
 
     def release(self) -> None:
         """Release allocated resources during pipeline teardown (§7.3)."""
-        super().release()
-        plugins_to_release = list(self._plugins)
+        plugins_to_release: list[Any] = []
+        for snapshot in (self._rt, self._pending_rt):
+            if snapshot is not None:
+                chain = snapshot.plugins if isinstance(snapshot, VST3HostRuntimeSnapshot) else (
+                    snapshot if isinstance(snapshot, (tuple, list)) else []
+                )
+                for item in chain:
+                    plug = getattr(item, "plugin", item)
+                    if plug is not None and plug not in plugins_to_release:
+                        plugins_to_release.append(plug)
+
         for item in self._pending_plugins:
-            if item not in plugins_to_release:
-                plugins_to_release.append(item)
-        for item in plugins_to_release:
-            if item.plugin is not None and hasattr(item.plugin, "release"):
-                try:
-                    item.plugin.release()
-                except Exception:
-                    pass
-        self._plugins = ()
+            plug = getattr(item, "plugin", item)
+            if plug is not None and plug not in plugins_to_release:
+                plugins_to_release.append(plug)
+
+        super().release()
         self._pending_plugins = ()
+
+        for plug in plugins_to_release:
+            release_plugin(plug)
 
     def _free_runtime(self, rt: Any) -> None:
         """Release native pedalboard plugin instances drained from graveyard."""
-        if rt is not None and hasattr(rt, "release"):
-            try:
-                rt.release()
-            except Exception:
-                pass
+        if rt is None:
+            return
+
+        active_plugin_ids = set()
+        if self._lifecycle_state != FilterState.RELEASED:
+            for active_rt in (self._rt, self._pending_rt):
+                if active_rt is not None and active_rt is not rt:
+                    chain = active_rt.plugins if isinstance(active_rt, VST3HostRuntimeSnapshot) else (
+                        active_rt if isinstance(active_rt, (tuple, list)) else []
+                    )
+                    for item in chain:
+                        plug = getattr(item, "plugin", None)
+                        if plug is not None:
+                            active_plugin_ids.add(id(plug))
+
+        dead_items = rt.plugins if isinstance(rt, VST3HostRuntimeSnapshot) else (
+            rt if isinstance(rt, (tuple, list)) else [rt]
+        )
+        for item in dead_items:
+            plug = getattr(item, "plugin", item)
+            if plug is not None and id(plug) not in active_plugin_ids:
+                release_plugin(plug)
 
     @property
     def last_error(self) -> str | None:
         return self._last_error
-
-    def configure(self, path: str, value) -> None:
-        """Apply a non-real-time parameter mutation in O(1) lock-free time (§7.3)."""
-        old_enabled = self.enabled
-        if path == "":
-            if isinstance(value, dict) and "dsp" in value and "vst3" in value["dsp"]:
-                vst_cfg = value["dsp"]["vst3"]
-                if "enabled" in vst_cfg:
-                    self.enabled = bool(vst_cfg["enabled"])
-                if "dry_wet" in vst_cfg:
-                    self.dry_wet = float(np.clip(vst_cfg["dry_wet"], 0.0, 1.0))
-        elif path == "dsp.vst3.enabled":
-            self.enabled = bool(value)
-        elif path == "dsp.vst3.dry_wet":
-            self.dry_wet = float(np.clip(value, 0.0, 1.0))
-        elif path == "dsp.vst3":
-            if isinstance(value, dict):
-                if "enabled" in value:
-                    self.enabled = bool(value["enabled"])
-                if "dry_wet" in value:
-                    self.dry_wet = float(np.clip(value["dry_wet"], 0.0, 1.0))
-
-        if self.enabled != old_enabled:
-            if self.enabled:
-                self.request_reset()

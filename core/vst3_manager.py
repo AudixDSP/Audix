@@ -15,7 +15,7 @@ from typing import Any, Callable
 
 import numpy as np
 
-from dsp.filters.vst3_host import VST3HostFilter, VST3PluginInstance
+from dsp.filters.vst3_host import VST3HostFilter, VST3PluginInstance, release_plugin
 from utils.logger import get_logger
 
 _pedalboard = None
@@ -32,6 +32,42 @@ def _get_pedalboard():
         except Exception:
             _pedalboard = None
     return _pedalboard
+
+
+@dataclass(frozen=True)
+class LoadRequest:
+    """Explicit typed task for loading a VST3 plugin on background worker."""
+    path: str
+    callback: Callable[[bool, str, VST3Item | None], None] | None = None
+    enabled: bool = True
+    dry_wet: float = 1.0
+    save_after: bool = True
+    parameter_values: dict[str, Any] | None = None
+
+    def __getitem__(self, index: int) -> Any:
+        return (self.path, self.callback, self.enabled, self.dry_wet, self.save_after, self.parameter_values)[index]
+
+    def __iter__(self):
+        return iter((self.path, self.callback, self.enabled, self.dry_wet, self.save_after, self.parameter_values))
+
+    def __len__(self) -> int:
+        return 6
+
+
+@dataclass(frozen=True)
+class CloneRequest:
+    """Explicit typed task for cloning an existing plugin for an additional audio channel."""
+    item_id: str
+    channel: int
+
+    def __getitem__(self, index: int) -> Any:
+        return ("__clone__", self.item_id, self.channel)[index]
+
+    def __iter__(self):
+        return iter(("__clone__", self.item_id, self.channel))
+
+    def __len__(self) -> int:
+        return 3
 
 
 @dataclass
@@ -281,14 +317,28 @@ class VST3Manager:
         self._logger = get_logger(__name__)
         self._config = config
         self._bus_id = str(bus_id)
+        self._saving_to_config: bool = False
+
+        self._sample_rate: int = 48000
+        self._frame_samples: int = 480
+        if config:
+            try:
+                self._sample_rate = int(config.get("audio", "target_rate"))
+                frame_ms = float(config.get("audio", "frame_ms"))
+                self._frame_samples = int(self._sample_rate * frame_ms / 1000.0)
+            except Exception:
+                pass
 
         self._master_enabled: bool = False
         self._master_dry_wet: float = 1.0
         if config:
-            dsp_vst3 = config.get("buses", self._bus_id, "dsp", "vst3")
-            if isinstance(dsp_vst3, dict):
-                self._master_enabled = bool(dsp_vst3.get("enabled", False))
-                self._master_dry_wet = float(dsp_vst3.get("dry_wet", 1.0))
+            try:
+                dsp_vst3 = config.get("buses", self._bus_id, "dsp", "vst3")
+                if isinstance(dsp_vst3, dict):
+                    self._master_enabled = bool(dsp_vst3.get("enabled", False))
+                    self._master_dry_wet = float(dsp_vst3.get("dry_wet", 1.0))
+            except Exception:
+                pass
 
         self._items: list[VST3Item] = []
         self._attached_filters: list[VST3HostFilter] = []
@@ -307,23 +357,13 @@ class VST3Manager:
         self._change_listeners: list[Callable[[], None]] = []
 
         # Background worker for lazy disk/DLL loading outside audio thread (§10)
-        self._load_queue: queue.Queue[tuple[Any, ...]] = queue.Queue()
+        self._load_queue: queue.Queue[LoadRequest | CloneRequest | tuple[Any, ...]] = queue.Queue()
         self._worker_thread = threading.Thread(target=self._load_worker, name=f"vst3-loader-{self._bus_id}", daemon=True)
         self._worker_thread.start()
 
         # Restore saved rack plugins from config (§10)
         if config:
-            dsp_vst3 = config.get("buses", self._bus_id, "dsp", "vst3")
-            if isinstance(dsp_vst3, dict):
-                saved_plugins = dsp_vst3.get("plugins", [])
-                if isinstance(saved_plugins, list):
-                    for p_entry in saved_plugins:
-                        if isinstance(p_entry, dict) and "path" in p_entry:
-                            p_path = p_entry["path"]
-                            p_enabled = bool(p_entry.get("enabled", True))
-                            p_dw = float(p_entry.get("dry_wet", 1.0))
-                            p_params = p_entry.get("parameters") if isinstance(p_entry.get("parameters"), dict) else None
-                            self._load_queue.put((str(p_path), None, p_enabled, p_dw, False, p_params))
+            self.restore_from_config()
 
         if config:
             try:
@@ -378,7 +418,11 @@ class VST3Manager:
                         "parameters": params_map,
                     }
                 )
-        self._config.set(f"buses.{self._bus_id}.dsp.vst3.plugins", data)
+        self._saving_to_config = True
+        try:
+            self._config.set(f"buses.{self._bus_id}.dsp.vst3.plugins", data)
+        finally:
+            self._saving_to_config = False
 
     @property
     def master_enabled(self) -> bool:
@@ -414,21 +458,26 @@ class VST3Manager:
                 pass
 
     def create_filter(
-        self, channel: int = 0, frame_samples: int = 480, sample_rate: int = 48000
+        self,
+        channel: int = 0,
+        frame_samples: int | None = None,
+        sample_rate: int | None = None,
     ) -> VST3HostFilter:
         """Create a VST3HostFilter registered to this manager."""
+        actual_frame_samples = self._frame_samples if frame_samples is None else int(frame_samples)
+        actual_sample_rate = self._sample_rate if sample_rate is None else int(sample_rate)
         settings = {
             "enabled": self._master_enabled,
             "dry_wet": self._master_dry_wet,
         }
-        flt = VST3HostFilter(frame_samples, 1, sample_rate, settings)
+        flt = VST3HostFilter(actual_frame_samples, 1, actual_sample_rate, settings)
         flt.channel = channel
         with self._lock:
             self._attached_filters.append(flt)
             if channel > 0:
                 self._required_channels.add(channel)
                 for it in self._items:
-                    self._load_queue.put(("__clone__", it.item_id, channel))
+                    self._load_queue.put(CloneRequest(item_id=it.item_id, channel=channel))
             self._sync_filters_locked()
         return flt
 
@@ -446,8 +495,8 @@ class VST3Manager:
     def _sync_filters_locked(self) -> None:
         """Create an immutable snapshot of active plugins per filter and swap (COW)."""
         for flt in self._attached_filters:
-            flt.enabled = self._master_enabled
-            flt.dry_wet = self._master_dry_wet
+            flt.apply_setting("enabled", self._master_enabled)
+            flt.apply_setting("dry_wet", self._master_dry_wet)
             snapshot = []
             for it in self._items:
                 plugin = it.plugin_for(flt.channel)
@@ -471,7 +520,11 @@ class VST3Manager:
             self._master_enabled = bool(enabled)
             self._sync_filters_locked()
         if self._config:
-            self._config.set(f"buses.{self._bus_id}.dsp.vst3.enabled", self._master_enabled)
+            self._saving_to_config = True
+            try:
+                self._config.set(f"buses.{self._bus_id}.dsp.vst3.enabled", self._master_enabled)
+            finally:
+                self._saving_to_config = False
         self._notify_changes()
 
     def set_master_dry_wet(self, dry_wet: float) -> None:
@@ -480,7 +533,11 @@ class VST3Manager:
             self._master_dry_wet = clamped
             self._sync_filters_locked()
         if self._config:
-            self._config.set(f"buses.{self._bus_id}.dsp.vst3.dry_wet", self._master_dry_wet)
+            self._saving_to_config = True
+            try:
+                self._config.set(f"buses.{self._bus_id}.dsp.vst3.dry_wet", self._master_dry_wet)
+            finally:
+                self._saving_to_config = False
         self._notify_changes()
 
     def set_plugin_enabled(self, item_id: str, enabled: bool) -> None:
@@ -542,17 +599,9 @@ class VST3Manager:
                 break
         with self._lock:
             for it in self._items:
-                if it.plugin is not None and hasattr(it.plugin, "release"):
-                    try:
-                        it.plugin.release()
-                    except Exception:
-                        pass
+                release_plugin(it.plugin)
                 for ch_plug in it.channel_plugins.values():
-                    if ch_plug is not None and hasattr(ch_plug, "release"):
-                        try:
-                            ch_plug.release()
-                        except Exception:
-                            pass
+                    release_plugin(ch_plug)
             self._items.clear()
             self._sync_filters_locked()
 
@@ -567,14 +616,116 @@ class VST3Manager:
                         if isinstance(p_entry.get("parameters"), dict)
                         else None
                     )
-                    self._load_queue.put((str(p_path), None, p_enabled, p_dw, False, p_params))
+                    self._load_queue.put(
+                        LoadRequest(
+                            path=str(p_path),
+                            callback=None,
+                            enabled=p_enabled,
+                            dry_wet=p_dw,
+                            save_after=False,
+                            parameter_values=p_params,
+                        )
+                    )
 
         self._notify_changes()
 
+    def restore_from_config(self, source: dict[str, Any] | None = None) -> None:
+        """Restore rack state from configuration source or attached ConfigManager with re-entrancy prevention."""
+        if self._saving_to_config:
+            return
+
+        vst3_dict = None
+        if source is not None:
+            if "buses" in source and isinstance(source["buses"], dict) and self._bus_id in source["buses"]:
+                try:
+                    vst3_dict = source["buses"][self._bus_id]["dsp"]["vst3"]
+                except (KeyError, TypeError):
+                    vst3_dict = None
+            elif "dsp" in source and isinstance(source["dsp"], dict):
+                vst3_dict = source["dsp"].get("vst3")
+            elif "vst3" in source and isinstance(source["vst3"], dict):
+                vst3_dict = source["vst3"]
+            elif isinstance(source, dict):
+                vst3_dict = source
+        elif self._config:
+            try:
+                cfg = self._config.get("buses", self._bus_id, "dsp", "vst3")
+                if isinstance(cfg, dict):
+                    vst3_dict = cfg
+            except Exception:
+                vst3_dict = None
+
+        if not isinstance(vst3_dict, dict):
+            return
+
+        master_changed = False
+        with self._lock:
+            if "enabled" in vst3_dict:
+                new_enabled = bool(vst3_dict["enabled"])
+                if new_enabled != self._master_enabled:
+                    self._master_enabled = new_enabled
+                    master_changed = True
+
+            if "dry_wet" in vst3_dict:
+                try:
+                    new_dw = float(max(0.0, min(1.0, float(vst3_dict["dry_wet"]))))
+                    if new_dw != self._master_dry_wet:
+                        self._master_dry_wet = new_dw
+                        master_changed = True
+                except (TypeError, ValueError):
+                    pass
+
+            if master_changed:
+                self._sync_filters_locked()
+
+        plugins = vst3_dict.get("plugins")
+        if isinstance(plugins, list):
+            target_sig = [
+                (str(item.get("path", "")), bool(item.get("enabled", True)), float(item.get("dry_wet", 1.0)))
+                for item in plugins
+                if isinstance(item, dict) and "path" in item
+            ]
+            with self._lock:
+                current_sig = [
+                    (str(it.path), bool(it.enabled), float(it.dry_wet))
+                    for it in self._items
+                ]
+            with self._load_queue.mutex:
+                for task in self._load_queue.queue:
+                    if isinstance(task, CloneRequest) or (isinstance(task, tuple) and len(task) > 0 and task[0] == "__clone__"):
+                        continue
+                    if isinstance(task, LoadRequest):
+                        current_sig.append((str(task.path), bool(task.enabled), float(task.dry_wet)))
+                    elif len(task) >= 4:
+                        current_sig.append((str(task[0]), bool(task[2]), float(task[3])))
+                    elif len(task) >= 1:
+                        current_sig.append((str(task[0]), True, 1.0))
+
+            differ = False
+            if len(target_sig) != len(current_sig):
+                differ = True
+            else:
+                for (tp, te, tdw), (cp, ce, cdw) in zip(target_sig, current_sig):
+                    if tp != cp or te != ce or abs(tdw - cdw) > 1e-4:
+                        differ = True
+                        break
+
+            if differ:
+                self._replace_rack(plugins)
+            elif master_changed:
+                self._notify_changes()
+        elif master_changed:
+            self._notify_changes()
+
     def _on_config_changed(self, path: str, value: Any) -> None:
+        if self._saving_to_config:
+            return
+
         p = f"buses.{self._bus_id}.dsp"
 
         if path == p + ".vst3.plugins":
+            if isinstance(value, list):
+                self.restore_from_config({"plugins": value})
             return
 
         if path == p + ".vst3.enabled":
@@ -620,65 +771,8 @@ class VST3Manager:
                 except (KeyError, TypeError):
                     vst3_dict = None
 
-        if not isinstance(vst3_dict, dict):
-            return
-
-        master_changed = False
-        with self._lock:
-            if "enabled" in vst3_dict:
-                new_enabled = bool(vst3_dict["enabled"])
-                if new_enabled != self._master_enabled:
-                    self._master_enabled = new_enabled
-                    master_changed = True
-
-            if "dry_wet" in vst3_dict:
-                try:
-                    new_dw = float(max(0.0, min(1.0, float(vst3_dict["dry_wet"]))))
-                    if new_dw != self._master_dry_wet:
-                        self._master_dry_wet = new_dw
-                        master_changed = True
-                except (TypeError, ValueError):
-                    pass
-
-            if master_changed:
-                self._sync_filters_locked()
-
-        plugins = vst3_dict.get("plugins")
-        if isinstance(plugins, list):
-            target_sig = [
-                (str(item.get("path", "")), bool(item.get("enabled", True)), float(item.get("dry_wet", 1.0)))
-                for item in plugins
-                if isinstance(item, dict) and "path" in item
-            ]
-            with self._lock:
-                current_sig = [
-                    (str(it.path), bool(it.enabled), float(it.dry_wet))
-                    for it in self._items
-                ]
-            with self._load_queue.mutex:
-                for task in self._load_queue.queue:
-                    if isinstance(task, tuple) and len(task) > 0 and task[0] == "__clone__":
-                        continue
-                    if len(task) >= 4:
-                        current_sig.append((str(task[0]), bool(task[2]), float(task[3])))
-                    elif len(task) >= 1:
-                        current_sig.append((str(task[0]), True, 1.0))
-
-            differ = False
-            if len(target_sig) != len(current_sig):
-                differ = True
-            else:
-                for (tp, te, tdw), (cp, ce, cdw) in zip(target_sig, current_sig):
-                    if tp != cp or te != ce or abs(tdw - cdw) > 1e-4:
-                        differ = True
-                        break
-
-            if differ:
-                self._replace_rack(plugins)
-            elif master_changed:
-                self._notify_changes()
-        elif master_changed:
-            self._notify_changes()
+        if isinstance(vst3_dict, dict):
+            self.restore_from_config(vst3_dict)
 
     def close(self) -> None:
         """Close any open plugin editor and release all loaded plugins in this rack."""
@@ -690,17 +784,9 @@ class VST3Manager:
         self.close_plugin_editor()
         with self._lock:
             for it in self._items:
-                if it.plugin is not None and hasattr(it.plugin, "release"):
-                    try:
-                        it.plugin.release()
-                    except Exception:
-                        pass
+                release_plugin(it.plugin)
                 for ch_plug in it.channel_plugins.values():
-                    if ch_plug is not None and hasattr(ch_plug, "release"):
-                        try:
-                            ch_plug.release()
-                        except Exception:
-                            pass
+                    release_plugin(ch_plug)
             self._items.clear()
             self._sync_filters_locked()
 
@@ -722,7 +808,15 @@ class VST3Manager:
                 except Exception:
                     pass
         else:
-            self._load_queue.put((str(path), on_complete, enabled, dry_wet, True))
+            self._load_queue.put(
+                LoadRequest(
+                    path=str(path),
+                    callback=on_complete,
+                    enabled=enabled,
+                    dry_wet=dry_wet,
+                    save_after=True,
+                )
+            )
 
     def wait_for_loads(self, timeout: float = 2.0) -> bool:
         """Wait for enqueued background plugin loads to complete."""
@@ -785,19 +879,11 @@ class VST3Manager:
 
         with self._lock:
             if channel not in self._required_channels:
-                if hasattr(clone, "release"):
-                    try:
-                        clone.release()
-                    except Exception:
-                        pass
+                release_plugin(clone)
                 return
             item = next((it for it in self._items if it.item_id == item_id), None)
             if item is None:
-                if hasattr(clone, "release"):
-                    try:
-                        clone.release()
-                    except Exception:
-                        pass
+                release_plugin(clone)
                 return
             item.channel_plugins[channel] = clone
             self._sync_filters_locked()
@@ -809,6 +895,18 @@ class VST3Manager:
         while True:
             try:
                 task = self._load_queue.get()
+                if isinstance(task, CloneRequest):
+                    item_id = task.item_id
+                    channel = task.channel
+                    if self._main_thread_runner is not None:
+                        self._main_thread_runner(
+                            lambda i=item_id, c=channel: self._clone_item_for_channel(i, c)
+                        )
+                    else:
+                        self._clone_item_for_channel(item_id, channel)
+                    self._load_queue.task_done()
+                    continue
+
                 if isinstance(task, tuple) and len(task) > 0 and task[0] == "__clone__":
                     _, item_id, channel = task
                     if self._main_thread_runner is not None:
@@ -820,7 +918,14 @@ class VST3Manager:
                     self._load_queue.task_done()
                     continue
 
-                if len(task) == 2:
+                if isinstance(task, LoadRequest):
+                    path_str = task.path
+                    callback = task.callback
+                    enabled = task.enabled
+                    dry_wet = task.dry_wet
+                    save_after = task.save_after
+                    params = task.parameter_values
+                elif len(task) == 2:
                     path_str, callback = task
                     enabled, dry_wet, save_after, params = True, 1.0, True, None
                 elif len(task) == 5:
@@ -867,9 +972,9 @@ class VST3Manager:
 
         name = getattr(plugin_inst, "name", None) or Path(resolved_path).stem
         try:
-            prime_buf = np.zeros((2, 480), dtype=np.float32)
+            prime_buf = np.zeros((2, self._frame_samples), dtype=np.float32)
             for _ in range(2):
-                plugin_inst.process(prime_buf, 48000, reset=False)
+                plugin_inst.process(prime_buf, float(self._sample_rate), reset=False)
             if hasattr(plugin_inst, "reset"):
                 plugin_inst.reset()
         except Exception as e:
@@ -926,7 +1031,7 @@ class VST3Manager:
             with self._lock:
                 self._items.append(item)
                 for ch in self._required_channels:
-                    self._load_queue.put(("__clone__", item.item_id, ch))
+                    self._load_queue.put(CloneRequest(item_id=item.item_id, channel=ch))
                 self._sync_filters_locked()
 
             if save_to_config:
@@ -968,7 +1073,7 @@ class VST3Manager:
                 return
             target_channels = set(item.channel_plugins.keys()) | set(self._required_channels)
             for ch in target_channels:
-                self._load_queue.put(("__clone__", item.item_id, ch))
+                self._load_queue.put(CloneRequest(item_id=item.item_id, channel=ch))
 
     # ── Native Plugin GUI Management (Requirement 3) ───────────────────
 
