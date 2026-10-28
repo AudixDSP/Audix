@@ -32,6 +32,10 @@ class IRConvolutionCard(BaseFilterCard):
     ) -> None:
         self._updating_controls = False
 
+        slot_defaults = bridge.get(dsp_prefix, "ir_convolution", "slot_defaults") or {}
+        default_mix = float(slot_defaults.get("mix", 0.25))
+        default_gain = float(slot_defaults.get("gain_db", 0.0))
+
         if slot_data is not None:
             self.slot_id: str = str(slot_data.get("id", ""))
             self.ir_file: str = str(slot_data.get("file", "") or "")
@@ -39,20 +43,20 @@ class IRConvolutionCard(BaseFilterCard):
             default_name = Path(self.ir_file).stem if self.ir_file else "IR Filter"
             self.slot_name: str = str(slot_data.get("name", "") or default_name)
             enabled = bool(slot_data.get("enabled", True))
-            initial_mix = float(slot_data.get("mix", bridge.get(dsp_prefix, "ir_convolution", "mix")))
-            initial_gain = float(slot_data.get("gain_db", bridge.get(dsp_prefix, "ir_convolution", "gain_db")))
+            initial_mix = float(slot_data.get("mix", default_mix))
+            initial_gain = float(slot_data.get("gain_db", default_gain))
             card_title = f"[IR] {self.slot_name}"
             description = file_name if file_name else "Impulse response simulation"
         else:
             self.slot_id = ""
-            self.ir_file = str(bridge.get(dsp_prefix, "ir_convolution", "ir_file") or "")
-            file_name = Path(self.ir_file).name if self.ir_file else ""
-            self.slot_name = Path(self.ir_file).stem if self.ir_file else "Convolution"
+            self.ir_file = ""
+            file_name = ""
+            self.slot_name = "Convolution"
             enabled = bool(bridge.get(dsp_prefix, "ir_convolution", "enabled"))
-            initial_mix = float(bridge.get(dsp_prefix, "ir_convolution", "mix"))
-            initial_gain = float(bridge.get(dsp_prefix, "ir_convolution", "gain_db"))
-            card_title = f"[IR] {self.slot_name}" if self.slot_name else "IR Convolution"
-            description = file_name if file_name else "Impulse response acoustic simulation"
+            initial_mix = default_mix
+            initial_gain = default_gain
+            card_title = "IR Convolution"
+            description = "Impulse response acoustic simulation"
 
         super().__init__(
             bridge,
@@ -116,14 +120,6 @@ class IRConvolutionCard(BaseFilterCard):
         if idx is not None:
             slots[idx][key] = value
             self._bridge.set(f"{self._dsp_prefix}.ir_convolution.slots", slots)
-            if idx == 0:
-                # Keep legacy/single keys in sync with primary slot
-                if key == "mix":
-                    self._bridge.set(f"{self._dsp_prefix}.ir_convolution.mix", value)
-                elif key == "gain_db":
-                    self._bridge.set(f"{self._dsp_prefix}.ir_convolution.gain_db", value)
-                elif key == "enabled":
-                    self._bridge.set(f"{self._dsp_prefix}.ir_convolution.enabled", value)
 
     def _on_ir_toggle(self, enabled: bool) -> None:
         self._header.setChecked(enabled)

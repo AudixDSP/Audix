@@ -6,11 +6,11 @@ import os
 from pathlib import Path
 import threading
 import time
-from typing import Any
+from typing import Any, Optional
 import numpy as np
 import pedalboard
 
-from dsp.base_filter import PreallocatedFrameFilter, FilterState
+from dsp.base_filter import PreallocatedFrameFilter, FilterState, FilterRuntime
 from utils.logger import get_logger
 from utils.paths import bundled_root, user_ir_dir
 
@@ -63,6 +63,14 @@ class _IRAsset:
             except Exception:
                 pass
 
+    def reset(self) -> None:
+        """Reset internal convolution delay lines."""
+        if self.conv is not None and hasattr(self.conv, "reset"):
+            try:
+                self.conv.reset()
+            except Exception:
+                pass
+
 
 @dataclass(frozen=True)
 class IRSlotRuntime:
@@ -80,6 +88,28 @@ class IRSlotRuntime:
     def close(self) -> None:
         """Release slot runtime resources."""
         self.asset.close()
+
+    def reset(self) -> None:
+        """Reset slot convolution runtime state."""
+        self.asset.reset()
+
+
+@dataclass(frozen=True)
+class IRRuntimeSnapshot:
+    """Immutable multi-slot runtime snapshot representing the prepared DSP convolution chain."""
+
+    slots: tuple[IRSlotRuntime, ...] = ()
+    error: str | None = None
+
+    def close(self) -> None:
+        """Release all slot runtimes in this snapshot."""
+        for s in self.slots:
+            s.close()
+
+    def reset(self) -> None:
+        """Reset all slot runtimes in this snapshot."""
+        for s in self.slots:
+            s.reset()
 
 
 def validate_ir_file(
@@ -251,6 +281,7 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
 
     filter_key: str = "ir_convolution"
     is_prewarm: bool = False
+    reports_vad: bool = False
 
     def __init__(
         self,
@@ -264,129 +295,264 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
         self.filter_key = "ir_convolution"
         self._logger = get_logger(__name__)
 
-        enabled = bool(settings["enabled"])
-        mix = float(np.clip(float(settings["mix"]), 0.0, 1.0))
-        ir_file = str(settings["ir_file"])
-        gain_db = float(np.clip(float(settings["gain_db"]), -12.0, 12.0))
-        linear_gain = float(10.0 ** (gain_db / 20.0))
+        self._config_lock = threading.RLock()
+        self._slot_defaults: dict[str, float] = {"mix": 0.25, "gain_db": 0.0}
+        self._slots_config: list[dict[str, Any]] = []
+        self._asset_cache: dict[str, _IRAsset] = {}
+        self._last_logged_warns: set[str] = set()
 
-        self._params = IRParams(
-            enabled=enabled,
-            mix=mix,
-            ir_file=ir_file,
-            gain_db=gain_db,
-            linear_gain=linear_gain,
-        )
-        self._asset = _IRAsset(requested_file=ir_file)
-        self._slots: tuple[IRSlotRuntime, ...] = ()
-        self._pending_slots: tuple[IRSlotRuntime, ...] = ()
         self._rt_error: str | None = None
         self._last_log_time: float = 0.0
+        self._fallback_asset = _IRAsset()
 
-        # Pre-allocated arrays for zero-allocation Tier-2 execution (§1.1, §7.4)
-        # self._output is shape (frame_samples, channels) allocated in super().__init__
+        # Pre-allocated scratch arrays for zero-allocation Tier-2 execution (§1.1, §7.4)
         self._dry_buffer = np.empty((frame_samples, channels), dtype=np.float32)
         self._plugin_input = np.empty((channels, frame_samples), dtype=np.float32)
         self._blend_scratch = np.empty((frame_samples, channels), dtype=np.float32)
         self._conv_output = np.empty((frame_samples, channels), dtype=np.float32)
 
-        if "slots" in settings and isinstance(settings["slots"], list) and settings["slots"]:
-            self._apply_slots_config(settings["slots"])
-        elif ir_file:
-            self.request_prepare()
+        if settings is not None:
+            self.apply_settings(settings)
 
-    @property
-    def _asset(self) -> _IRAsset:
-        rt = self._rt or self._pending_rt
-        if isinstance(rt, _IRAsset) and rt.conv is not None:
-            return rt
-        return self.__dict__.get("_asset_val", _IRAsset())
+        # Synchronize reset seen so initial state does not trigger unexpected reset
+        self._reset_seen = self._reset_gen
 
-    @_asset.setter
-    def _asset(self, val: _IRAsset) -> None:
-        self.__dict__["_asset_val"] = val
-        self._rt = val
-        self._pending_rt = val
-
-    @property
-    def enabled(self) -> bool:
-        """Return True if the filter is enabled."""
-        return self._params.enabled
-
-    @enabled.setter
-    def enabled(self, value: bool) -> None:
-        self.configure("dsp.ir_convolution.enabled", value)
+    # --- Properties (Non-blocking Observability) ---
 
     @property
     def mix(self) -> float:
-        """Return the Dry/Wet mix blend factor in range [0.0, 1.0]."""
-        return self._params.mix
+        """Return Dry/Wet mix blend factor in range [0.0, 1.0]."""
+        with self._config_lock:
+            if self._slots_config:
+                return float(self._slots_config[0].get("mix", self._slot_defaults.get("mix", 0.25)))
+            return float(self._slot_defaults.get("mix", 0.25))
+
+    @mix.setter
+    def mix(self, value: float) -> None:
+        self.apply_setting("mix", value)
 
     @property
     def gain_db(self) -> float:
-        """Return the output gain adjustment in dB in range [-12.0, 12.0]."""
-        return self._params.gain_db
+        """Return output gain adjustment in dB in range [-12.0, 12.0]."""
+        with self._config_lock:
+            if self._slots_config:
+                return float(self._slots_config[0].get("gain_db", self._slot_defaults.get("gain_db", 0.0)))
+            return float(self._slot_defaults.get("gain_db", 0.0))
+
+    @gain_db.setter
+    def gain_db(self, value: float) -> None:
+        self.apply_setting("gain_db", value)
+
+    @property
+    def ir_file(self) -> str:
+        """Return configured impulse response file reference."""
+        with self._config_lock:
+            if self._slots_config:
+                return str(self._slots_config[0].get("file", self._slots_config[0].get("ir_file", "")) or "")
+            return ""
+
+    @ir_file.setter
+    def ir_file(self, value: str) -> None:
+        self.apply_setting("ir_file", value)
 
     @property
     def slots(self) -> tuple[IRSlotRuntime, ...]:
         """Return the immutable sequence of runtime IR slots."""
-        return self._pending_slots if self._pending_slots else self._slots
-
-    @property
-    def ir_file(self) -> str:
-        """Return the configured impulse response file reference."""
-        return self._params.ir_file
+        rt = self._rt or self._pending_rt
+        if isinstance(rt, IRRuntimeSnapshot):
+            return rt.slots
+        return ()
 
     @property
     def loaded_file(self) -> str | None:
-        """Return path of the currently loaded impulse response file."""
-        if self._lifecycle_state == FilterState.PREPARING:
-            self.wait_until_ready(timeout=1.0)
+        """Return path of the currently loaded impulse response file without blocking."""
         rt = self._rt or self._pending_rt
-        if rt is not None and getattr(rt, "loaded_file", None):
-            return rt.loaded_file
-        return self._asset.loaded_file
-
-    @property
-    def _conv(self) -> Any:
-        if self._asset.conv is not None:
-            return self._asset.conv
-        rt = self._rt or self._pending_rt
-        return getattr(rt, "conv", None) if rt is not None else None
-
-    @property
-    def _wet_gain(self) -> float:
-        if self._asset.conv is not None:
-            return self._asset.wet_gain
-        rt = self._rt or self._pending_rt
-        return getattr(rt, "wet_gain", 1.0) if rt is not None else 1.0
-
-    @property
-    def status(self) -> str:
-        """Return the current operational status of the filter node (§7.3)."""
-        if self._lifecycle_state == FilterState.PREPARING:
-            self.wait_until_ready(timeout=1.0)
-
-        if not self._params.enabled:
-            return "disabled"
-        if self.last_error is not None or self._lifecycle_state == FilterState.FAILED:
-            return "error"
-        if not self._params.ir_file:
-            return "no_ir"
-        conv = self._conv
-        if conv is None:
-            return "no_ir"
-        return "ready"
+        if isinstance(rt, IRRuntimeSnapshot) and rt.slots:
+            for s in rt.slots:
+                if s.asset.loaded_file:
+                    return s.asset.loaded_file
+        if self._fallback_asset.loaded_file:
+            return self._fallback_asset.loaded_file
+        return None
 
     @property
     def last_error(self) -> str | None:
-        """Return description of the most recent error, or None if healthy."""
-        if self._lifecycle_state == FilterState.PREPARING:
-            self.wait_until_ready(timeout=1.0)
-        return self._rt_error or self._last_error or self._asset.error
+        """Return description of the most recent error, or None if healthy without blocking."""
+        return self._rt_error or self._last_error
+
+    @property
+    def status(self) -> str:
+        """Return current operational status of the filter node without blocking (§7.3)."""
+        if not self.enabled:
+            return "disabled"
+        if self._rt_error is not None or self._last_error is not None or self._lifecycle_state == FilterState.FAILED:
+            return "error"
+
+        with self._config_lock:
+            has_file = any(bool(s.get("file", s.get("ir_file", ""))) for s in self._slots_config)
+            if not self._slots_config or not has_file:
+                return "no_ir"
+
+        rt = self._rt or self._pending_rt
+        if isinstance(rt, IRRuntimeSnapshot):
+            if rt.error is not None or any(s.asset.error is not None for s in rt.slots):
+                return "error"
+            if any(s.asset.conv is not None for s in rt.slots):
+                return "ready"
+            return "no_ir"
+
+        return "no_ir"
+
+    @property
+    def _asset(self) -> _IRAsset:
+        rt = self._rt or self._pending_rt
+        if isinstance(rt, IRRuntimeSnapshot) and rt.slots:
+            return rt.slots[0].asset
+        if isinstance(rt, _IRAsset):
+            return rt
+        return self._fallback_asset
+
+    @_asset.setter
+    def _asset(self, val: _IRAsset) -> None:
+        self._fallback_asset = val
+        slot = IRSlotRuntime(
+            slot_id="slot_0",
+            name="IR",
+            ir_file=val.requested_file or val.loaded_file or "",
+            enabled=True,
+            mix=self.mix,
+            gain_db=self.gain_db,
+            linear_gain=float(10.0 ** (self.gain_db / 20.0)),
+            asset=val,
+        )
+        snapshot = IRRuntimeSnapshot(slots=(slot,), error=val.error)
+        self._pending_rt = snapshot
+        self._rt = snapshot
+
+    @property
+    def _conv(self) -> Any:
+        return self._asset.conv
+
+    @property
+    def _wet_gain(self) -> float:
+        return self._asset.wet_gain
+
+    # --- Configuration Methods ---
+
+    def apply_settings(self, section: dict[str, Any]) -> None:
+        """Apply a complete settings dictionary section for this filter."""
+        if not isinstance(section, dict):
+            return
+        with self._config_lock:
+            if "enabled" in section:
+                self._set_enabled(bool(section["enabled"]))
+            params = {k: v for k, v in section.items() if k != "enabled"}
+            if params:
+                self._apply_parameters(params)
+
+    def apply_setting(self, name: str, value: Any) -> None:
+        """Apply a single named parameter update."""
+        with self._config_lock:
+            if name == "enabled":
+                self._set_enabled(bool(value))
+            else:
+                self._apply_parameters({name: value})
+
+    def configure(self, path: str, value: Any) -> None:
+        """Apply parameter mutations or snapshot updates off the audio thread."""
+        if path == "":
+            if isinstance(value, dict):
+                if "dsp" in value and "ir_convolution" in value["dsp"]:
+                    self.apply_settings(value["dsp"]["ir_convolution"])
+                elif "ir_convolution" in value:
+                    self.apply_settings(value["ir_convolution"])
+            return
+
+        if path in ("dsp.ir_convolution", "ir_convolution") or path.endswith(".ir_convolution"):
+            if isinstance(value, dict):
+                self.apply_settings(value)
+            return
+
+        prefix = "dsp.ir_convolution."
+        if path.startswith(prefix):
+            self.apply_setting(path[len(prefix):], value)
+            return
+
+        if ".ir_convolution." in path:
+            self.apply_setting(path.split(".ir_convolution.")[-1], value)
+            return
+
+        super().configure(path, value)
+
+    def _apply_parameters(self, params: dict[str, Any]) -> None:
+        """Internal parameter mutation handler (called under _config_lock)."""
+        needs_prep = False
+        needs_reset = False
+
+        if "slot_defaults" in params and isinstance(params["slot_defaults"], dict):
+            if "mix" in params["slot_defaults"]:
+                self._slot_defaults["mix"] = float(np.clip(float(params["slot_defaults"]["mix"]), 0.0, 1.0))
+            if "gain_db" in params["slot_defaults"]:
+                self._slot_defaults["gain_db"] = float(np.clip(float(params["slot_defaults"]["gain_db"]), -12.0, 12.0))
+
+        if "slots" in params and isinstance(params["slots"], list):
+            self._slots_config = [dict(s) for s in params["slots"] if isinstance(s, dict)]
+            has_slots = bool(self._slots_config and any(s.get("file") or s.get("ir_file") for s in self._slots_config))
+            if has_slots or self.is_ready:
+                needs_prep = True
+                needs_reset = True
+
+        if "ir_file" in params:
+            new_file = str(params["ir_file"] or "")
+            if self._slots_config:
+                old_file = str(self._slots_config[0].get("file", self._slots_config[0].get("ir_file", "")) or "")
+                self._slots_config[0]["file"] = new_file
+                if new_file or self.is_ready:
+                    needs_prep = True
+                if old_file != new_file:
+                    needs_reset = True
+            else:
+                if new_file:
+                    self._slots_config = [{
+                        "id": "slot_0",
+                        "name": Path(new_file).stem,
+                        "file": new_file,
+                        "enabled": True,
+                        "mix": self._slot_defaults["mix"],
+                        "gain_db": self._slot_defaults["gain_db"],
+                    }]
+                    needs_prep = True
+                    needs_reset = True
+
+        if "mix" in params:
+            new_mix = float(np.clip(float(params["mix"]), 0.0, 1.0))
+            current_mix = float(self._slots_config[0].get("mix", self._slot_defaults.get("mix", 0.25))) if self._slots_config else float(self._slot_defaults.get("mix", 0.25))
+            was_zero = (current_mix <= 0.0)
+            now_positive = (new_mix > 0.0)
+            if was_zero and now_positive:
+                needs_reset = True
+            if self._slots_config:
+                self._slots_config[0]["mix"] = new_mix
+            self._slot_defaults["mix"] = new_mix
+            if self.is_ready or (self._slots_config and any(s.get("file") for s in self._slots_config)):
+                needs_prep = True
+
+        if "gain_db" in params:
+            new_gain = float(np.clip(float(params["gain_db"]), -12.0, 12.0))
+            if self._slots_config:
+                self._slots_config[0]["gain_db"] = new_gain
+            self._slot_defaults["gain_db"] = new_gain
+            needs_prep = True
+
+        if needs_reset:
+            self.request_reset()
+        if needs_prep:
+            self.request_prepare(force=True)
+
+    # --- Background Prepare (PrepareExecutor) ---
 
     def _measure_wet_gain(self, path: str, mtime: float | None = None) -> float:
-        """Measure the wet-path gain by probing impulse response energy through pedalboard."""
+        """Measure wet-path gain by probing impulse response energy through pedalboard."""
         import soundfile as sf
 
         cache_mtime = mtime if mtime is not None else (os.path.getmtime(path) if os.path.exists(path) else 0.0)
@@ -402,7 +568,6 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
         imp = np.zeros((self.channels, n), dtype=np.float32)
         imp[:, 0] = 1.0
         out = probe.process(np.ascontiguousarray(imp), self.sample_rate, reset=False)
-        # Root-mean-square energy across channels preserves stereo imaging balance
         energy = float(np.sqrt(np.mean(np.sum(out.astype(np.float64) ** 2, axis=1))))
         gain = 1.0 / max(energy, 1e-8)
 
@@ -417,10 +582,10 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
 
         resolved = resolve_ir_path(ir_path_or_name)
         if resolved is None or not resolved.is_file():
-            if self._asset.requested_file == ir_path_or_name and self._asset.error is not None:
-                return self._asset
             err = f"IR file not found or invalid: {ir_path_or_name}"
-            self._logger.warning(err)
+            if ir_path_or_name not in self._last_logged_warns:
+                self._last_logged_warns.add(ir_path_or_name)
+                self._logger.warning(err)
             return _IRAsset(conv=None, wet_gain=1.0, loaded_file=None, mtime=None, error=err, requested_file=ir_path_or_name)
 
         try:
@@ -428,24 +593,19 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
         except OSError:
             mtime = 0.0
 
-        if (
-            self._asset.requested_file == ir_path_or_name
-            and self._asset.loaded_file == os.fspath(resolved)
-            and self._asset.mtime == mtime
-        ):
-            return self._asset
+        cached = self._asset_cache.get(ir_path_or_name)
+        if cached is not None and cached.loaded_file == os.fspath(resolved) and cached.mtime == mtime:
+            return cached
 
         valid, err_msg = validate_ir_file(resolved, MAX_IR_DURATION_SECONDS)
         if not valid:
-            if (
-                self._asset.requested_file == ir_path_or_name
-                and self._asset.mtime == mtime
-                and self._asset.error is not None
-            ):
-                return self._asset
             err = f"IR file validation rejected '{resolved.name}': {err_msg}"
-            self._logger.warning(err)
-            return _IRAsset(conv=None, wet_gain=1.0, loaded_file=os.fspath(resolved), mtime=mtime, error=err, requested_file=ir_path_or_name)
+            if ir_path_or_name not in self._last_logged_warns:
+                self._last_logged_warns.add(ir_path_or_name)
+                self._logger.warning(err)
+            asset = _IRAsset(conv=None, wet_gain=1.0, loaded_file=os.fspath(resolved), mtime=mtime, error=err, requested_file=ir_path_or_name)
+            self._asset_cache[ir_path_or_name] = asset
+            return asset
 
         try:
             conv = pedalboard.Convolution(os.fspath(resolved), sample_rate=self.sample_rate)
@@ -455,7 +615,7 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
                 resolved,
                 wet_gain,
             )
-            return _IRAsset(
+            asset = _IRAsset(
                 conv=conv,
                 wet_gain=wet_gain,
                 loaded_file=os.fspath(resolved),
@@ -463,244 +623,43 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
                 error=None,
                 requested_file=ir_path_or_name,
             )
+            self._asset_cache[ir_path_or_name] = asset
+            return asset
         except Exception as exc:
             err = f"Failed to load IR profile '{resolved.name}': {exc}"
-            self._logger.warning(err)
-            return _IRAsset(conv=None, wet_gain=1.0, loaded_file=os.fspath(resolved), mtime=mtime, error=err, requested_file=ir_path_or_name)
-
-
-    def _build_runtime(self, gen: int) -> _IRAsset:
-        """Build and prime IR asset off the UI/ctor thread on PrepareExecutor."""
-        ir_file = self._params.ir_file
-        if not ir_file:
-            asset = _IRAsset(conv=None, wet_gain=1.0, loaded_file=None, mtime=None, error=None, requested_file="")
-            self._asset = asset
+            if ir_path_or_name not in self._last_logged_warns:
+                self._last_logged_warns.add(ir_path_or_name)
+                self._logger.warning(err)
+            asset = _IRAsset(conv=None, wet_gain=1.0, loaded_file=os.fspath(resolved), mtime=mtime, error=err, requested_file=ir_path_or_name)
+            self._asset_cache[ir_path_or_name] = asset
             return asset
 
-        asset = self._create_asset(ir_file)
-        self._asset = asset
-        if asset.error is not None:
-            raise RuntimeError(asset.error)
-        return asset
+    def _build_runtime(self, gen: int) -> IRRuntimeSnapshot:
+        """Build and prime IR asset snapshot off the audio thread on PrepareExecutor."""
+        with self._config_lock:
+            slots_data = list(self._slots_config)
+            defaults = dict(self._slot_defaults)
 
-    def _free_runtime(self, rt: Any) -> None:
-        if rt is not None and hasattr(rt, "conv") and rt.conv is not None:
-            if hasattr(rt.conv, "reset"):
-                try:
-                    rt.conv.reset()
-                except Exception:
-                    pass
-
-    def _report_rt_error(self, message: str) -> None:
-        """Rate-limited error reporting for audio-thread exceptions (at most once every 5.0 s)."""
-        now = time.monotonic()
-        self._rt_error = message
-        if now - self._last_log_time >= 5.0:
-            self._last_log_time = now
-            self._logger.warning(message)
-
-    def process(
-        self, frame: np.ndarray, far_end_ref: np.ndarray | None = None
-    ) -> tuple[np.ndarray, float]:
-        """Process a 10 ms canonical frame through the impulse response convolution."""
-        # Non-blocking runtime swap (make-before-break)
-        pending = self._pending_rt
-        if pending is not self._rt:
-            old_rt = self._rt
-            self._rt = pending
-            if isinstance(pending, _IRAsset):
-                self._asset = pending
-            if old_rt is not None:
-                self._graveyard.put_nowait(old_rt)
-
-        if self._reset_gen != self._reset_seen:
-            self._reset_seen = self._reset_gen
-            self._handle_active_reset(self._rt)
-
-        params = self._params
-        asset = self._asset
-
-        matrix, mono = self._matrix(frame)
-
-        # Check pending slots swap (make-before-break COW)
-        pending_slots = self._pending_slots
-        if pending_slots is not self._slots:
-            old_slots = self._slots
-            self._slots = pending_slots
-            if old_slots:
-                for s in old_slots:
-                    if s.asset.conv is not None and not any(ns.asset.conv is s.asset.conv for ns in pending_slots):
-                        self._graveyard.put_nowait(s.asset)
-
-        # Multi-slot processing path
-        if self._slots:
-            active_slots = [s for s in self._slots if s.enabled and s.asset.conv is not None]
-            if not active_slots:
-                np.copyto(self._output, matrix)
-                return self._result(mono, sanitize=False), 0.0
-
-            np.copyto(self._output, matrix)
-            for slot in active_slots:
-                np.copyto(self._dry_buffer, self._output)
-                if slot.mix <= 0.0:
-                    if slot.linear_gain != 1.0:
-                        np.multiply(self._output, slot.linear_gain, out=self._output)
-                    continue
-
-                np.copyto(self._plugin_input, self._output.T)
-                try:
-                    proc = slot.asset.conv.process(
-                        self._plugin_input,
-                        self.sample_rate,
-                        reset=False,
-                    )
-                except Exception as exc:
-                    self._report_rt_error(f"Convolution process error: {exc}")
-                    continue
-
-                if proc is None or proc.shape[1] != self.frame_samples:
-                    continue
-
-                if proc.shape == self._plugin_input.shape:
-                    np.copyto(self._conv_output, proc.T)
-                elif self.channels == 1 and proc.ndim == 2:
-                    np.copyto(self._conv_output[:, 0], proc[0, :])
-                else:
-                    continue
-
-                if slot.mix >= 1.0:
-                    np.multiply(self._conv_output, slot.asset.wet_gain, out=self._output)
-                else:
-                    wet_coeff = slot.mix * slot.asset.wet_gain
-                    np.multiply(self._conv_output, wet_coeff, out=self._blend_scratch)
-                    np.multiply(self._dry_buffer, 1.0 - slot.mix, out=self._output)
-                    np.add(self._output, self._blend_scratch, out=self._output)
-
-                if slot.linear_gain != 1.0:
-                    np.multiply(self._output, slot.linear_gain, out=self._output)
-
-            self._rt_error = None
-            return self._result(mono, sanitize=True), 0.0
-
-        # Bit-exact identity pass-through when disabled or no IR loaded (§7.4)
-        if not params.enabled or asset.conv is None:
-            np.copyto(self._output, matrix)
-            return self._result(mono, sanitize=False), 0.0
-
-        # Save dry input buffer for dry/wet blending
-        np.copyto(self._dry_buffer, matrix)
-
-        # 0% Mix (100% dry) optimization: bit-exact pass-through without convolution compute
-        if params.mix <= 0.0:
-            np.copyto(self._output, self._dry_buffer)
-            if params.linear_gain != 1.0:
-                np.multiply(self._output, params.linear_gain, out=self._output)
-            return self._result(mono, sanitize=False), 0.0
-
-        # Transpose input to pedalboard's expected (channels, samples) contiguous layout
-        np.copyto(self._plugin_input, matrix.T)
-
-        try:
-            # Continuous streaming: reset=False maintains convolution history across frames
-            proc = asset.conv.process(
-                self._plugin_input,
-                self.sample_rate,
-                reset=False,
-            )
-        except Exception as exc:
-            self._report_rt_error(f"Convolution process error: {exc}")
-            np.copyto(self._output, self._dry_buffer)
-            return self._result(mono, sanitize=False), 0.0
-
-        if proc is None or proc.shape[1] != self.frame_samples:
-            self._report_rt_error(
-                f"Unexpected convolution output shape: {proc.shape if proc is not None else None}"
-            )
-            np.copyto(self._output, self._dry_buffer)
-            return self._result(mono, sanitize=False), 0.0
-
-        if proc.shape == self._plugin_input.shape:
-            np.copyto(self._conv_output, proc.T)
-        elif self.channels == 1 and proc.ndim == 2:
-            # Downmix / channel mismatch adapter (e.g. stereo IR on mono pipeline)
-            np.copyto(self._conv_output[:, 0], proc[0, :])
-        else:
-            self._report_rt_error(f"Incompatible channel layout from convolution: {proc.shape}")
-            np.copyto(self._output, self._dry_buffer)
-            return self._result(mono, sanitize=False), 0.0
-
-        # Apply Mix parameter (Dry/Wet) with calibrated wet gain compensation
-        if params.mix >= 1.0:
-            np.multiply(self._conv_output, asset.wet_gain, out=self._output)
-        else:
-            # Fold wet gain into mix coefficient: wet * (mix * wet_gain)
-            wet_coeff = params.mix * asset.wet_gain
-            np.multiply(self._conv_output, wet_coeff, out=self._blend_scratch)
-            # _output = dry * (1 - mix)
-            np.multiply(self._dry_buffer, 1.0 - params.mix, out=self._output)
-            # _output = _output + _blend_scratch
-            np.add(self._output, self._blend_scratch, out=self._output)
-
-        if params.linear_gain != 1.0:
-            np.multiply(self._output, params.linear_gain, out=self._output)
-
-        self._rt_error = None
-        return self._result(mono, sanitize=True), 0.0
-
-    def _handle_active_reset(self, rt: Any) -> None:
-        """Idempotently clear internal convolution delay lines and buffers on Tier-2."""
-        self._rt_error = None
-        asset = rt if isinstance(rt, _IRAsset) else self._asset
-        if asset is not None and asset.conv is not None and hasattr(asset.conv, "reset"):
-            try:
-                asset.conv.reset()
-            except Exception:
-                pass
-        for s in self._slots:
-            if s.asset is not None and s.asset.conv is not None and hasattr(s.asset.conv, "reset"):
-                try:
-                    s.asset.conv.reset()
-                except Exception:
-                    pass
-        self._dry_buffer.fill(0.0)
-        self._plugin_input.fill(0.0)
-        self._blend_scratch.fill(0.0)
-        self._conv_output.fill(0.0)
-        self._output.fill(0.0)
-
-    def release(self) -> None:
-        """Release allocated resources during pipeline teardown (§7.3)."""
-        super().release()
-        self._handle_active_reset(None)
-        self._asset = _IRAsset()
-        self._params = IRParams()
-        self._slots = ()
-        self._pending_slots = ()
-
-    def _apply_slots_config(self, slots_data: list[dict[str, Any]]) -> None:
-        """Parse slot configurations, build assets off audio thread, and atomically swap slots."""
         new_slots: list[IRSlotRuntime] = []
-        existing_assets = {s.slot_id: s.asset for s in self._slots}
+        first_error: str | None = None
 
-        for s_dict in slots_data:
-            if not isinstance(s_dict, dict):
-                continue
-            slot_id = str(s_dict.get("id", ""))
+        for idx, s_dict in enumerate(slots_data):
+            slot_id = str(s_dict.get("id", f"slot_{idx}"))
             name = str(s_dict.get("name", ""))
             ir_file = str(s_dict.get("file", s_dict.get("ir_file", "")) or "")
             enabled = bool(s_dict.get("enabled", True))
-            mix = float(np.clip(float(s_dict.get("mix", 0.5)), 0.0, 1.0))
-            gain_db = float(np.clip(float(s_dict.get("gain_db", 0.0)), -12.0, 12.0))
+            mix = float(np.clip(float(s_dict.get("mix", defaults.get("mix", 0.25))), 0.0, 1.0))
+            gain_db = float(np.clip(float(s_dict.get("gain_db", defaults.get("gain_db", 0.0))), -12.0, 12.0))
             linear_gain = float(10.0 ** (gain_db / 20.0))
 
-            asset = existing_assets.get(slot_id)
-            if asset is None or asset.requested_file != ir_file or asset.conv is None:
-                asset = self._create_asset(ir_file) if ir_file else _IRAsset()
+            asset = self._create_asset(ir_file) if ir_file else _IRAsset()
+            if asset.error is not None and first_error is None:
+                first_error = asset.error
 
             new_slots.append(
                 IRSlotRuntime(
                     slot_id=slot_id,
-                    name=name,
+                    name=name or (Path(ir_file).stem if ir_file else "IR Filter"),
                     ir_file=ir_file,
                     enabled=enabled,
                     mix=mix,
@@ -710,173 +669,106 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
                 )
             )
 
-        new_tuple = tuple(new_slots)
-        self._pending_slots = new_tuple
-        if not self._slots:
-            self._slots = new_tuple
-        self.request_reset()
+        if first_error is not None:
+            raise RuntimeError(first_error)
 
-    def configure(self, path: str, value: Any) -> None:
-        """Apply parameter mutations or snapshot updates off the audio thread (§7.3).
+        return IRRuntimeSnapshot(slots=tuple(new_slots), error=None)
 
-        Thread-safety contract:
-        - Parameter references are published via atomic reference swaps.
-        - The real-time audio thread consumes updates lock-free in O(1) time without blocking.
-        - Heavy operations (IR file reading, audio validation, probe calibration) execute
-          synchronously off the audio thread before publishing the new asset reference.
-        """
-        current_params = self._params
-        current_asset = self._asset
+    # --- Real-Time Audio Context (Tier-2) ---
 
-        if path == "":
-            if isinstance(value, dict) and "dsp" in value and "ir_convolution" in value["dsp"]:
-                ir_cfg = value["dsp"]["ir_convolution"]
-                if isinstance(ir_cfg, dict):
-                    self._apply_config_dict(ir_cfg)
-            return
+    def _process_bypass(self, frame: np.ndarray) -> tuple[np.ndarray, float]:
+        """Bit-exact pass-through in bypass state (§7.4)."""
+        matrix, mono = self._matrix(frame)
+        np.copyto(self._output, matrix)
+        return self._result(mono, sanitize=False), 0.0
 
-        if path == "dsp.ir_convolution":
-            if isinstance(value, dict):
-                self._apply_config_dict(value)
-            return
+    def _process_active(
+        self, rt: Any, frame: np.ndarray, far_end_ref: np.ndarray | None = None
+    ) -> tuple[np.ndarray, float]:
+        """Process active frame when runtime snapshot is present and filter is enabled."""
+        matrix, mono = self._matrix(frame)
+        if not isinstance(rt, IRRuntimeSnapshot) or not rt.slots:
+            np.copyto(self._output, matrix)
+            return self._result(mono, sanitize=False), 0.0
 
-        if path in ("dsp.ir_convolution.slots",) or path.endswith(".ir_convolution.slots"):
-            if isinstance(value, list):
-                self._apply_slots_config(value)
-            return
+        active_slots = [s for s in rt.slots if s.enabled and s.asset.conv is not None]
+        if not active_slots:
+            np.copyto(self._output, matrix)
+            return self._result(mono, sanitize=False), 0.0
 
-        if path in ("dsp.ir_convolution.gain_db",) or path.endswith(".ir_convolution.gain_db"):
-            gain_val = float(np.clip(float(value), -12.0, 12.0))
-            new_params = IRParams(
-                enabled=current_params.enabled,
-                mix=current_params.mix,
-                ir_file=current_params.ir_file,
-                gain_db=gain_val,
-                linear_gain=float(10.0 ** (gain_val / 20.0)),
-            )
-            self._publish(new_params, current_asset, needs_reset=False)
-            return
+        had_error = False
+        np.copyto(self._output, matrix)
+        for slot in active_slots:
+            np.copyto(self._dry_buffer, self._output)
+            if slot.mix <= 0.0:
+                if slot.linear_gain != 1.0:
+                    np.multiply(self._output, slot.linear_gain, out=self._output)
+                continue
 
-        if path == "dsp.ir_convolution.enabled":
-            new_enabled = bool(value)
-            new_asset = current_asset
-            if new_enabled and current_asset.conv is None and current_asset.error is None and current_params.ir_file:
-                new_asset = self._create_asset(current_params.ir_file)
-
-            needs_reset = (new_enabled != current_params.enabled)
-            new_params = IRParams(
-                enabled=new_enabled,
-                mix=current_params.mix,
-                ir_file=current_params.ir_file,
-                gain_db=current_params.gain_db,
-                linear_gain=current_params.linear_gain,
-            )
-            self._publish(new_params, new_asset, needs_reset=needs_reset)
-            if new_enabled and current_params.ir_file and not self.is_ready:
-                self.request_prepare()
-
-        elif path == "dsp.ir_convolution.mix":
-            mix_val = float(value)
-            clamped_mix = float(np.clip(mix_val, 0.0, 1.0))
-            was_bypassed = (current_params.mix <= 0.0)
-            now_active = (clamped_mix > 0.0)
-            needs_reset = (was_bypassed and now_active)
-            new_params = IRParams(
-                enabled=current_params.enabled,
-                mix=clamped_mix,
-                ir_file=current_params.ir_file,
-                gain_db=current_params.gain_db,
-                linear_gain=current_params.linear_gain,
-            )
-            self._publish(new_params, current_asset, needs_reset=needs_reset)
-
-        elif path == "dsp.ir_convolution.ir_file":
-            new_file = str(value or "")
-            needs_load = (new_file != current_params.ir_file) or (current_asset.conv is None and current_asset.error is None)
-            if not needs_load and new_file:
-                resolved = resolve_ir_path(new_file)
-                if resolved and resolved.is_file():
-                    try:
-                        if current_asset.mtime != os.path.getmtime(resolved):
-                            needs_load = True
-                    except OSError:
-                        pass
-
-            if needs_load:
-                new_asset = self._create_asset(new_file)
-                new_params = IRParams(
-                    enabled=current_params.enabled,
-                    mix=current_params.mix,
-                    ir_file=new_file,
-                    gain_db=current_params.gain_db,
-                    linear_gain=current_params.linear_gain,
+            np.copyto(self._plugin_input, self._output.T)
+            try:
+                proc = slot.asset.conv.process(
+                    self._plugin_input,
+                    self.sample_rate,
+                    reset=False,
                 )
-                self._publish(new_params, new_asset, needs_reset=True)
-                if new_file:
-                    self.request_prepare()
+            except Exception as exc:
+                had_error = True
+                self._report_rt_error(f"Convolution process error: {exc}")
+                continue
+
+            if proc is None or proc.shape[1] != self.frame_samples:
+                continue
+
+            if proc.shape == self._plugin_input.shape:
+                np.copyto(self._conv_output, proc.T)
+            elif self.channels == 1 and proc.ndim == 2:
+                np.copyto(self._conv_output[:, 0], proc[0, :])
             else:
-                new_params = IRParams(
-                    enabled=current_params.enabled,
-                    mix=current_params.mix,
-                    ir_file=new_file,
-                    gain_db=current_params.gain_db,
-                    linear_gain=current_params.linear_gain,
-                )
-                self._publish(new_params, current_asset, needs_reset=False)
+                continue
 
-    def _apply_config_dict(self, cfg: dict) -> None:
-        if "slots" in cfg and isinstance(cfg["slots"], list) and cfg["slots"]:
-            self._apply_slots_config(cfg["slots"])
+            if slot.mix >= 1.0:
+                np.multiply(self._conv_output, slot.asset.wet_gain, out=self._output)
+            else:
+                wet_coeff = slot.mix * slot.asset.wet_gain
+                np.multiply(self._conv_output, wet_coeff, out=self._blend_scratch)
+                np.multiply(self._dry_buffer, 1.0 - slot.mix, out=self._output)
+                np.add(self._output, self._blend_scratch, out=self._output)
 
-        current_params = self._params
-        current_asset = self._asset
+            if slot.linear_gain != 1.0:
+                np.multiply(self._output, slot.linear_gain, out=self._output)
 
-        new_mix = current_params.mix
-        if "mix" in cfg:
-            new_mix = float(np.clip(float(cfg["mix"]), 0.0, 1.0))
-
-        new_gain = current_params.gain_db
-        if "gain_db" in cfg:
-            new_gain = float(np.clip(float(cfg["gain_db"]), -12.0, 12.0))
-        linear_gain = float(10.0 ** (new_gain / 20.0))
-
-        new_enabled = bool(cfg.get("enabled", current_params.enabled))
-        new_file = str(cfg.get("ir_file", current_params.ir_file) or "")
-
-        file_changed = (new_file != current_params.ir_file)
-        if not file_changed and new_file:
-            resolved = resolve_ir_path(new_file)
-            if resolved and resolved.is_file():
-                try:
-                    if current_asset.mtime != os.path.getmtime(resolved):
-                        file_changed = True
-                except OSError:
-                    pass
-
-        new_asset = current_asset
-        if file_changed or (new_enabled and current_asset.conv is None and current_asset.error is None and new_file):
-            new_asset = self._create_asset(new_file)
-
-        was_bypassed = (current_params.mix <= 0.0)
-        now_active = (new_mix > 0.0)
-        needs_reset = (new_enabled != current_params.enabled) or file_changed or (was_bypassed and now_active)
-        new_params = IRParams(
-            enabled=new_enabled,
-            mix=new_mix,
-            ir_file=new_file,
-            gain_db=new_gain,
-            linear_gain=linear_gain,
-        )
-        self._publish(new_params, new_asset, needs_reset=needs_reset)
-        if file_changed or (new_enabled and not self.is_ready):
-            if new_file:
-                self.request_prepare()
-
-    def _publish(self, new_params: IRParams, new_asset: _IRAsset, needs_reset: bool) -> None:
-        if new_asset is not self._asset:
-            self._asset = new_asset
+        if not had_error:
             self._rt_error = None
-        self._params = new_params
-        if needs_reset:
-            self.request_reset()
+        return self._result(mono, sanitize=True), 0.0
 
+    def _handle_active_reset(self, rt: Any) -> None:
+        """Idempotently clear internal convolution delay lines and buffers on Tier-2."""
+        self._rt_error = None
+        if rt is not None and hasattr(rt, "reset"):
+            try:
+                rt.reset()
+            except Exception:
+                pass
+        self._dry_buffer.fill(0.0)
+        self._plugin_input.fill(0.0)
+        self._blend_scratch.fill(0.0)
+        self._conv_output.fill(0.0)
+        self._output.fill(0.0)
+
+    def _report_rt_error(self, message: str) -> None:
+        """Rate-limited error reporting for audio-thread exceptions (at most once every 5.0 s)."""
+        now = time.monotonic()
+        self._rt_error = message
+        if now - self._last_log_time >= 5.0:
+            self._last_log_time = now
+            self._logger.warning(message)
+
+    def release(self) -> None:
+        """Release allocated resources during pipeline teardown (§7.3)."""
+        super().release()
+        self._handle_active_reset(None)
+        with self._config_lock:
+            self._slots_config = []
+            self._slot_defaults = {"mix": 0.25, "gain_db": 0.0}
+            self._asset_cache.clear()

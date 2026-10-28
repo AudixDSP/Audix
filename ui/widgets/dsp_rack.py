@@ -245,35 +245,18 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
         return []
 
     def _get_ir_slots(self) -> list[dict[str, Any]]:
-        """Fetch current IR slots from config, falling back to legacy single IR configuration if present."""
-        from pathlib import Path
+        """Fetch current IR slots from config."""
         slots_val = self._bridge.get(self._dsp_prefix, "ir_convolution", "slots")
-        if isinstance(slots_val, list) and slots_val:
+        if isinstance(slots_val, list):
             return [dict(s) for s in slots_val if isinstance(s, dict)]
-        ir_file = str(self._bridge.get(self._dsp_prefix, "ir_convolution", "ir_file") or "")
-        if ir_file:
-            return [{
-                "id": "ir_default",
-                "name": Path(ir_file).stem,
-                "file": ir_file,
-                "enabled": bool(self._bridge.get(self._dsp_prefix, "ir_convolution", "enabled")),
-                "mix": float(self._bridge.get(self._dsp_prefix, "ir_convolution", "mix")),
-                "gain_db": float(self._bridge.get(self._dsp_prefix, "ir_convolution", "gain_db")),
-            }]
         return []
 
     def _save_ir_slots(self, slots: list[dict[str, Any]]) -> None:
-        """Persist IR slots list to config, keeping primary slot synced with legacy fields."""
+        """Persist IR slots list to config."""
         self._bridge.set(f"{self._dsp_prefix}.ir_convolution.slots", slots)
         if slots:
-            def_mix = self._bridge.get(self._dsp_prefix, "ir_convolution", "mix")
-            def_gain = self._bridge.get(self._dsp_prefix, "ir_convolution", "gain_db")
-            self._bridge.set(f"{self._dsp_prefix}.ir_convolution.ir_file", slots[0].get("file", ""))
-            self._bridge.set(f"{self._dsp_prefix}.ir_convolution.mix", slots[0].get("mix", def_mix))
-            self._bridge.set(f"{self._dsp_prefix}.ir_convolution.gain_db", slots[0].get("gain_db", def_gain))
             self._bridge.set(f"{self._dsp_prefix}.ir_convolution.enabled", any(s.get("enabled", True) for s in slots))
         else:
-            self._bridge.set(f"{self._dsp_prefix}.ir_convolution.ir_file", "")
             self._bridge.set(f"{self._dsp_prefix}.ir_convolution.enabled", False)
 
     def _get_chain_items(self) -> list[tuple[str, str, Any]]:
@@ -512,8 +495,9 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
 
         slot_id = uuid.uuid4().hex[:8]
         slot_name = p.stem
-        def_mix = float(self._bridge.get(self._dsp_prefix, "ir_convolution", "mix"))
-        def_gain = float(self._bridge.get(self._dsp_prefix, "ir_convolution", "gain_db"))
+        slot_defaults = self._bridge.get(self._dsp_prefix, "ir_convolution", "slot_defaults") or {}
+        def_mix = float(slot_defaults.get("mix", 0.25))
+        def_gain = float(slot_defaults.get("gain_db", 0.0))
         new_slot = {
             "id": slot_id,
             "name": slot_name,
