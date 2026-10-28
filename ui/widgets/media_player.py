@@ -372,6 +372,8 @@ class MediaPlayerPanel(QWidget, FocusContainerMixin):
         super().__init__(parent)
         self._bridge = bridge
         self._controller = controller
+        self._bus_checkboxes: dict[str, QCheckBox] = {}
+        self._bus_checkboxes_layout: QLayout | None = None
 
         self._setup_ui()
 
@@ -760,7 +762,7 @@ class MediaPlayerPanel(QWidget, FocusContainerMixin):
 
     def _refresh_bus_routing_checkboxes(self) -> None:
         """Dynamically populate target bus checkboxes based on registered buses."""
-        if not hasattr(self, "_bus_checkboxes_layout"):
+        if self._bus_checkboxes_layout is None:
             return
         while self._bus_checkboxes_layout.count() > 0:
             item = self._bus_checkboxes_layout.takeAt(0)
@@ -812,7 +814,7 @@ class MediaPlayerPanel(QWidget, FocusContainerMixin):
             self._vol_slider.slider_widget,
             self._monitor_toggle,
             self._monitor_vol_slider.slider_widget,
-            list(self._bus_checkboxes.values()) if hasattr(self, "_bus_checkboxes") else [],
+            list(self._bus_checkboxes.values()),
             self._duck_toggle,
             self._duck_threshold_slider.slider_widget,
             self._duck_attenuation_slider.slider_widget,

@@ -45,6 +45,9 @@ class PresetManagerDialog(BaseModalDialog):
         )
         self._bridge = bridge
         self._bus_id = bus_id
+        self._save_btn: QPushButton | None = None
+        self._new_btn: QPushButton | None = None
+        self._rename_btn: QPushButton | None = None
         app_name = bridge.get("application", "name") or "Audix"
         self.setWindowTitle(f"Manage Presets — {app_name}")
         self.setObjectName("PresetManagerDialog")
@@ -263,10 +266,10 @@ class PresetManagerDialog(BaseModalDialog):
     def update_theme(self, theme_mode: str | None = None) -> None:
         """Update icons and items on theme switch."""
         super().update_theme(theme_mode)
-        if hasattr(self, "_save_btn"):
+        if self._save_btn is not None:
             self._save_btn.setIcon(get_icon("fa5s.save", theme_mode=theme_mode))
-        if hasattr(self, "_new_btn"):
+        if self._new_btn is not None:
             self._new_btn.setIcon(get_icon("fa5s.plus", theme_mode=theme_mode))
-        if hasattr(self, "_rename_btn"):
+        if self._rename_btn is not None:
             self._rename_btn.setIcon(get_icon("fa5s.edit", theme_mode=theme_mode))
         self._populate_list()

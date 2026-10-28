@@ -13,6 +13,8 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from ui.protocols import KeyboardNavigable, find_typed_ancestor
+
 
 class ValueBox(QStackedWidget):
     """Dual-mode parameter value box: displays as a styled readout label, and transforms
@@ -116,6 +118,29 @@ class AccessibleSlider(QSlider):
     """Custom slider that reserves Up / Down arrow keys for navigating between options,
     while Left / Right arrow keys adjust the parameter value, and Enter activates direct numeric entry."""
 
+    def __init__(
+        self,
+        orientation: Qt.Orientation = Qt.Orientation.Horizontal,
+        parent: QWidget | None = None,
+        nav_container: KeyboardNavigable | None = None,
+    ) -> None:
+        super().__init__(orientation, parent)
+        self._nav_container = nav_container
+
+    def set_nav_container(self, container: KeyboardNavigable | None) -> None:
+        """Explicitly set the keyboard navigation container to avoid parent hierarchy crawling."""
+        self._nav_container = container
+
+    @property
+    def nav_container(self) -> KeyboardNavigable | None:
+        """Resolve the navigation container via explicit reference or typed ancestor lookup."""
+        if self._nav_container is not None:
+            return self._nav_container
+        parent = self.parentWidget()
+        if isinstance(parent, ParamSlider) and parent._nav_container is not None:
+            return parent._nav_container
+        return find_typed_ancestor(self, KeyboardNavigable)
+
     def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802
         if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             parent = self.parentWidget()
@@ -124,29 +149,21 @@ class AccessibleSlider(QSlider):
                 event.accept()
                 return
         elif event.key() == Qt.Key.Key_Down:
-            card = self._find_card()
-            if card and hasattr(card, "navigate_option_down"):
+            card = self.nav_container
+            if isinstance(card, KeyboardNavigable):
                 if card.navigate_option_down(self):
                     event.accept()
                     return
         elif event.key() == Qt.Key.Key_Up:
-            card = self._find_card()
-            if card and hasattr(card, "navigate_option_up"):
+            card = self.nav_container
+            if isinstance(card, KeyboardNavigable):
                 if card.navigate_option_up(self):
                     event.accept()
                     return
         super().keyPressEvent(event)
 
-    def _find_card(self) -> QWidget | None:
-        w = self.parentWidget()
-        while w is not None:
-            if hasattr(w, "navigate_option_down"):
-                return w
-            w = w.parentWidget()
-        return None
-
     def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802
-        super().mouseDoubleClickEvent(event)
+        event.ignore()
 
     def wheelEvent(self, event) -> None:  # noqa: N802
         event.ignore()
@@ -177,9 +194,14 @@ class ParamSlider(QWidget):
     display_as_percent : bool
         If True, displays value scaled 0 to 100 in the UI (for true percentage parameters like volume),
         while maintaining underlying normalized value range (e.g. 0.0 to 1.0).
+    nav_container : KeyboardNavigable | None
+        Explicit container for Up/Down arrow micro-navigation.
     """
 
     value_changed = pyqtSignal(float)
+
+    def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802
+        event.ignore()
 
     def wheelEvent(self, event) -> None:  # noqa: N802
         event.ignore()
@@ -196,6 +218,7 @@ class ParamSlider(QWidget):
         parent: QWidget | None = None,
         single_step: float | None = None,
         display_as_percent: bool = False,
+        nav_container: KeyboardNavigable | None = None,
     ) -> None:
         super().__init__(parent)
         super().setAccessibleName("")
@@ -208,6 +231,7 @@ class ParamSlider(QWidget):
         self._display_as_percent = display_as_percent
         self._display_decimals = max(0, decimals - 2) if display_as_percent else decimals
         self._updating = False  # guard against re-entrant emission
+        self._nav_container = nav_container
 
         self._scale = 10 ** decimals  # float → int mapping factor
 
@@ -225,7 +249,7 @@ class ParamSlider(QWidget):
         self._label.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         layout.addWidget(self._label)
 
-        self._slider = AccessibleSlider(Qt.Orientation.Horizontal)
+        self._slider = AccessibleSlider(Qt.Orientation.Horizontal, nav_container=nav_container)
         self._slider.setMinimum(int(round(self._min * self._scale)))
         self._slider.setMaximum(int(round(self._max * self._scale)))
         self._slider.setAccessibleName(label)
@@ -375,3 +399,8 @@ class ParamSlider(QWidget):
     def value(self) -> float:
         """Return the current slider position as a float."""
         return self._slider.value() / self._scale
+
+    def set_nav_container(self, container: KeyboardNavigable | None) -> None:
+        """Set the arrow-key micro-navigation container directly."""
+        self._nav_container = container
+        self._slider.set_nav_container(container)

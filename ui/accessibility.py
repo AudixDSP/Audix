@@ -6,6 +6,16 @@ from typing import TYPE_CHECKING, Any, Sequence
 from PyQt6.QtCore import QCoreApplication, QEvent, QObject, Qt, pyqtSignal
 from PyQt6.QtWidgets import QComboBox, QDialogButtonBox, QLayout, QMessageBox, QPushButton, QToolButton, QWidget
 
+from ui.protocols import (
+    CardOptionContainer,
+    CompositeSlider,
+    FilterCardProtocol,
+    FocusableCollector,
+    KeyboardNavigable,
+    TabWidgetProvider,
+    find_typed_ancestor,
+)
+
 if TYPE_CHECKING:
     from ui.config_bridge import ConfigBridge
 
@@ -81,13 +91,14 @@ class ComboBoxNavigationFilter(QObject):
     - Space, Enter, and popup navigation/selection are handled natively by Qt.
     """
 
-    def __init__(self, combo: QComboBox) -> None:
+    def __init__(self, combo: QComboBox, container: KeyboardNavigable | None = None) -> None:
         super().__init__(combo)
         self._combo = combo
+        self._container = container
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
         try:
-            combo = getattr(self, "_combo", None)
+            combo = self._combo
             if combo is None or watched != combo:
                 return False
 
@@ -99,15 +110,15 @@ class ComboBoxNavigationFilter(QObject):
             elif event.type() == QEvent.Type.KeyPress:
                 if not combo.view().isVisible():
                     if event.key() == Qt.Key.Key_Down:
-                        card = self._find_card(combo)
-                        if card and hasattr(card, "navigate_option_down"):
+                        card = self._container or find_typed_ancestor(combo, KeyboardNavigable)
+                        if isinstance(card, KeyboardNavigable):
                             if card.navigate_option_down(combo):
                                 return True
                         combo.focusNextChild()
                         return True
                     elif event.key() == Qt.Key.Key_Up:
-                        card = self._find_card(combo)
-                        if card and hasattr(card, "navigate_option_up"):
+                        card = self._container or find_typed_ancestor(combo, KeyboardNavigable)
+                        if isinstance(card, KeyboardNavigable):
                             if card.navigate_option_up(combo):
                                 return True
                         combo.focusPreviousChild()
@@ -118,18 +129,16 @@ class ComboBoxNavigationFilter(QObject):
             return False
 
     @staticmethod
-    def _find_card(widget: QWidget) -> QWidget | None:
-        w = widget.parentWidget()
-        while w is not None:
-            if hasattr(w, "navigate_option_down"):
-                return w
-            w = w.parentWidget()
-        return None
+    def _find_card(widget: QWidget) -> KeyboardNavigable | None:
+        return find_typed_ancestor(widget, KeyboardNavigable)
 
 
-def install_combo_navigation_filter(combo: QComboBox) -> ComboBoxNavigationFilter:
+def install_combo_navigation_filter(
+    combo: QComboBox,
+    container: KeyboardNavigable | None = None,
+) -> ComboBoxNavigationFilter:
     """Block accidental arrow-key changes and wheel scroll on any standard QComboBox."""
-    filt = ComboBoxNavigationFilter(combo)
+    filt = ComboBoxNavigationFilter(combo, container=container)
     combo.installEventFilter(filt)
     return filt
 
@@ -262,16 +271,15 @@ class DynamicFocusManager:
             for sub in item:
                 res.extend(DynamicFocusManager.extract_tab_widgets(sub, include_hidden=include_hidden))
             return res
-        if hasattr(item, "get_all_tab_widgets") and callable(item.get_all_tab_widgets):
+        if isinstance(item, TabWidgetProvider):
             return item.get_all_tab_widgets()
-        if hasattr(item, "collect_focusables") and callable(item.collect_focusables):
+        if isinstance(item, FocusableCollector):
             return item.collect_focusables(include_hidden=include_hidden)
+        if isinstance(item, CompositeSlider):
+            target = item.slider_widget
+            if (include_hidden or not target.isHidden()) and target.isEnabled():
+                return [target]
         if isinstance(item, QWidget):
-            # Composite control exposing inner slider_widget (e.g. ParamSlider)
-            if hasattr(item, "slider_widget") and isinstance(getattr(item, "slider_widget"), QWidget):
-                target = item.slider_widget
-                if (include_hidden or not target.isHidden()) and target.isEnabled():
-                    return [target]
             if (include_hidden or not item.isHidden()) and item.isEnabled():
                 if (item.focusPolicy() & (Qt.FocusPolicy.TabFocus | Qt.FocusPolicy.StrongFocus)) != 0:
                     return [item]
@@ -338,7 +346,8 @@ class DynamicFocusManager:
             idx = cards.index(current_card)
             if idx - 1 >= 0:
                 prev_card = cards[idx - 1]
-                if to_last_option and getattr(prev_card, "is_expanded", False) and hasattr(prev_card, "focus_last_option"):
+                is_expanded = prev_card.is_expanded if isinstance(prev_card, FilterCardProtocol) else False
+                if to_last_option and isinstance(prev_card, CardOptionContainer) and is_expanded:
                     if prev_card.focus_last_option():
                         return True
                 target = getattr(prev_card, header_attr, prev_card)
@@ -380,14 +389,11 @@ class FocusContainerMixin(DynamicFocusChainMixin):
 
     def exclude_from_arrow_nav(self, widget: QWidget) -> None:
         """Mark a widget (e.g. an action button) to be skipped during arrow navigation, retaining Tab access."""
-        if not hasattr(self, "_arrow_nav_excluded"):
-            self._arrow_nav_excluded = set()
         self._arrow_nav_excluded.add(widget)
 
     def include_in_arrow_nav(self, widget: QWidget) -> None:
         """Re-include a widget in arrow navigation if previously excluded."""
-        if hasattr(self, "_arrow_nav_excluded"):
-            self._arrow_nav_excluded.discard(widget)
+        self._arrow_nav_excluded.discard(widget)
 
     def collect_focusables(
         self,
@@ -398,8 +404,8 @@ class FocusContainerMixin(DynamicFocusChainMixin):
         """Collect all interactive widgets inside the container in visual layout order."""
         layout = root_layout
         if layout is None:
-            layout = getattr(self, "_focus_root_layout", None)
-        if layout is None and hasattr(self, "layout") and callable(getattr(self, "layout")):
+            layout = self._focus_root_layout
+        if layout is None and isinstance(self, QWidget):
             layout = self.layout()
         if layout is None:
             return []
@@ -416,7 +422,7 @@ class FocusContainerMixin(DynamicFocusChainMixin):
                     if not include_hidden and (w.isHidden() or not w.isEnabled()):
                         continue
                     # ParamSlider or similar composite controls expose inner slider_widget
-                    if hasattr(w, "slider_widget") and isinstance(getattr(w, "slider_widget"), QWidget):
+                    if isinstance(w, CompositeSlider):
                         target = w.slider_widget
                         if (include_hidden or (not target.isHidden() and target.isEnabled())) and target not in focusables:
                             focusables.append(target)
@@ -447,7 +453,7 @@ class FocusContainerMixin(DynamicFocusChainMixin):
     def get_focusable_options(self) -> list[QWidget]:
         """Return ordered list of form controls for arrow navigation, excluding tab-only actions."""
         focusables = self.collect_focusables()
-        excluded = getattr(self, "_arrow_nav_excluded", set())
+        excluded = self._arrow_nav_excluded
         return [w for w in focusables if w not in excluded]
 
     def navigate_option_down(self, current_widget: QWidget) -> bool:

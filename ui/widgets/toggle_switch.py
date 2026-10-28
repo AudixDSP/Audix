@@ -13,11 +13,16 @@ from PyQt6.QtCore import (
 from PyQt6.QtGui import QBrush, QColor, QKeyEvent, QPainter, QPen
 from PyQt6.QtWidgets import QAbstractButton, QSizePolicy
 
+from ui.protocols import KeyboardNavigable, find_typed_ancestor
+
 
 class ToggleSwitch(QAbstractButton):
     """A pill-shaped animated toggle (≥ 52 × 28 px, accessible with keyboard and screen readers)."""
 
     toggled_signal = pyqtSignal(bool)
+
+    show_focus_indicator: bool = False
+    focus_indicator_color: QColor = QColor("#58a6ff")
 
     _TRACK_W = 52
     _TRACK_H = 28
@@ -28,10 +33,11 @@ class ToggleSwitch(QAbstractButton):
     _COLOR_OFF = QColor("#484f58")
     _COLOR_HANDLE = QColor("#ffffff")
 
-    def __init__(self, parent=None, *, checked: bool = False) -> None:
+    def __init__(self, parent=None, *, checked: bool = False, nav_container: KeyboardNavigable | None = None) -> None:
         super().__init__(parent)
         self.setCheckable(True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self._nav_container = nav_container
 
         self._pos: float = 1.0 if checked else 0.0
 
@@ -103,26 +109,29 @@ class ToggleSwitch(QAbstractButton):
             event.accept()
             return
         elif event.key() == Qt.Key.Key_Down:
-            container = self._find_container()
-            if container and hasattr(container, "navigate_option_down"):
+            container = self.nav_container
+            if isinstance(container, KeyboardNavigable):
                 if container.navigate_option_down(self):
                     event.accept()
                     return
         elif event.key() == Qt.Key.Key_Up:
-            container = self._find_container()
-            if container and hasattr(container, "navigate_option_up"):
+            container = self.nav_container
+            if isinstance(container, KeyboardNavigable):
                 if container.navigate_option_up(self):
                     event.accept()
                     return
         super().keyPressEvent(event)
 
-    def _find_container(self):
-        w = self.parentWidget()
-        while w is not None:
-            if hasattr(w, "navigate_option_down"):
-                return w
-            w = w.parentWidget()
-        return None
+    def set_nav_container(self, container: KeyboardNavigable | None) -> None:
+        """Explicitly set the keyboard navigation container."""
+        self._nav_container = container
+
+    @property
+    def nav_container(self) -> KeyboardNavigable | None:
+        """Resolve the navigation container via explicit reference or typed ancestor lookup."""
+        if self._nav_container is not None:
+            return self._nav_container
+        return find_typed_ancestor(self, KeyboardNavigable)
 
     # -- painting -----------------------------------------------------------
 
@@ -142,8 +151,8 @@ class ToggleSwitch(QAbstractButton):
                           self._TRACK_H / 2, self._TRACK_H / 2)
 
         # High-contrast focus outline when keyboard-focused (if enabled)
-        if self.hasFocus() and getattr(ToggleSwitch, "show_focus_indicator", False):
-            focus_col = getattr(ToggleSwitch, "focus_indicator_color", QColor("#58a6ff"))
+        if self.hasFocus() and ToggleSwitch.show_focus_indicator:
+            focus_col = ToggleSwitch.focus_indicator_color
             p.setPen(QPen(focus_col, 2))
             p.setBrush(Qt.BrushStyle.NoBrush)
             p.drawRoundedRect(

@@ -38,6 +38,7 @@ from dsp.registry import (
 )
 from ui.accessibility import DynamicFocusChainMixin, DynamicFocusManager, announce
 from ui.config_bridge import ConfigBridge
+from ui.protocols import DeviceRefreshable, Themable
 from ui.theme import get_icon, get_theme_color
 from ui.widgets.base_filter_card import BaseFilterCard
 from ui.widgets.device_panel import DeviceSettingsPanel
@@ -213,6 +214,13 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
 
     def _on_vst3_manager_changed(self) -> None:
         """Handle background VST3Manager mutations by scheduling UI layout sync on Qt thread."""
+        mgr = self._resolve_vst3_manager()
+        if mgr is not None and mgr.items:
+            chain = self._get_chain()
+            if "vst3" not in chain:
+                new_chain = chain + ["vst3"]
+                self._bridge.set(f"{self._dsp_prefix}.chain", new_chain)
+                self._bridge.set(f"{self._dsp_prefix}.vst3.enabled", True)
         QTimer.singleShot(0, self._sync_chain_layout)
 
     def _create_card(self, filter_id: str) -> BaseFilterCard | None:
@@ -230,7 +238,7 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
         else:
             card = cls(self._bridge, dsp_prefix=self._dsp_prefix)
 
-        if self._theme_mode is not None and hasattr(card, "update_theme"):
+        if self._theme_mode is not None and isinstance(card, Themable):
             card.update_theme(self._theme_mode)
 
         return card
@@ -263,23 +271,12 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
         """Return list of (card_id, card_type, data) representing the full active chain.
 
         Expands 'vst3' into individual cards for each loaded plugin, and 'ir_convolution'
-        into individual cards for each active IR filter slot.
+        into individual cards for each active IR filter slot. Pure read-only getter.
         """
         chain = self._get_chain()
         mgr = self._resolve_vst3_manager()
         vst_items = mgr.items if mgr is not None else []
-
-        # Auto-ensure 'vst3' slot is in the pipeline chain when plugins are present
-        if vst_items and "vst3" not in chain:
-            chain = chain + ["vst3"]
-            self._bridge.set(f"{self._dsp_prefix}.chain", chain)
-            self._bridge.set(f"{self._dsp_prefix}.vst3.enabled", True)
-
         ir_slots = self._get_ir_slots()
-        if ir_slots and "ir_convolution" not in chain:
-            chain = chain + ["ir_convolution"]
-            self._bridge.set(f"{self._dsp_prefix}.chain", chain)
-            self._bridge.set(f"{self._dsp_prefix}.ir_convolution.enabled", True)
 
         chain_items: list[tuple[str, str, Any]] = []
         for fid in chain:
@@ -387,18 +384,18 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
                     if card is None:
                         continue
 
-                if self._theme_mode is not None and hasattr(card, "update_theme"):
+                if self._theme_mode is not None and isinstance(card, Themable):
                     card.update_theme(self._theme_mode)
 
                 # Standard reordering, removal, and expansion signals
                 card.move_up_requested.connect(lambda target_id=cid: self._move_card(target_id, -1))
                 card.move_down_requested.connect(lambda target_id=cid: self._move_card(target_id, 1))
                 card.remove_requested.connect(lambda target_id=cid: self._remove_card(target_id))
-                if hasattr(card, "expansion_changed"):
-                    card.expansion_changed.connect(lambda _: self.sync_focus_chain())
+                card.expansion_changed.connect(lambda _: self.sync_focus_chain())
+                card.set_rack(self)
                 self._cards_by_id[cid] = card
             else:
-                if ctype == "vst3" and hasattr(card, "update_from_item"):
+                if ctype == "vst3" and isinstance(card, VST3PluginCard):
                     card.update_from_item(cdata)
 
             card.set_chain_position(idx, total)
@@ -767,6 +764,15 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
             vst3_manager.subscribe_changes(self._on_vst3_manager_changed)
         self._sync_chain_layout()
 
+    def get_ordered_cards(self) -> list[BaseFilterCard]:
+        """Return ordered list of visible filter cards in the current chain."""
+        chain_items = self._get_chain_items()
+        return [
+            self._cards_by_id[cid]
+            for cid, _, _ in chain_items
+            if cid in self._cards_by_id and not self._cards_by_id[cid].isHidden()
+        ]
+
     @property
     def cards(self) -> list[BaseFilterCard]:
         return list(self._cards_by_id.values())
@@ -812,5 +818,5 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
             get_icon("fa5s.stream", color=get_theme_color("text_muted", theme_mode=theme_mode), theme_mode=theme_mode).pixmap(32, 32)
         )
         for card in self._cards_by_id.values():
-            if hasattr(card, "update_theme"):
+            if isinstance(card, Themable):
                 card.update_theme(theme_mode)

@@ -34,6 +34,7 @@ from ui.config_bridge import ConfigBridge
 from ui.engine_controller import EngineController
 
 from ui.hotkey_manager import HotkeyManager
+from ui.protocols import SlideNavigable, Themable
 from ui.theme import THEME_AUTO, apply_theme, get_icon
 from ui.tray_manager import TrayManager
 from ui.widgets.animated_stack import AnimatedStackedWidget
@@ -264,7 +265,7 @@ class AudixMainWindow(QMainWindow):
 
     def _on_navigation_page_changed(self, page_index: int) -> None:
         """Switch stacked central content view with smooth cross-fade animation."""
-        if hasattr(self._stack, "slide_to_index"):
+        if isinstance(self._stack, SlideNavigable):
             self._stack.slide_to_index(page_index)
         else:
             self._stack.setCurrentIndex(page_index)
@@ -273,7 +274,7 @@ class AudixMainWindow(QMainWindow):
         """Handle routing bus tab selection."""
         self._rack.switch_bus(bus_id)
         self._refresh_engine_status_ui(bus_id)
-        if hasattr(self._stack, "slide_to_index"):
+        if isinstance(self._stack, SlideNavigable):
             self._stack.slide_to_index(0)
         else:
             self._stack.setCurrentIndex(0)
@@ -288,8 +289,7 @@ class AudixMainWindow(QMainWindow):
     def _on_bus_deleted(self, bus_id: str) -> None:
         """Handle deleted bus by stopping its engine synchronously before config deletion."""
         self._stop_engine_sync(bus_id=bus_id)
-        if hasattr(self, "_bus_tab_bar"):
-            self._bus_tab_bar.set_bus_running(bus_id, False)
+        self._bus_tab_bar.set_bus_running(bus_id, False)
         mgr = self._vst3_managers.pop(bus_id, None)
         if mgr is not None:
             mgr.close()
@@ -378,7 +378,7 @@ class AudixMainWindow(QMainWindow):
             self.activateWindow()
             self.raise_()
         self._sidebar.select_page(2)
-        if hasattr(self._stack, "slide_to_index"):
+        if isinstance(self._stack, SlideNavigable):
             self._stack.slide_to_index(2)
         else:
             self._stack.setCurrentIndex(2)
@@ -392,22 +392,19 @@ class AudixMainWindow(QMainWindow):
 
     def update_theme(self, theme_mode: str | None = None) -> None:
         """Propagate theme update across all navigation, cards, and child widgets."""
-        if hasattr(self, "_restart_btn"):
+        if self._restart_btn is not None:
             self._restart_btn.setIcon(get_icon("fa5s.redo-alt", color="#58a6ff", theme_mode=theme_mode))
-        if hasattr(self, "_sidebar") and hasattr(self._sidebar, "update_theme"):
-            self._sidebar.update_theme(theme_mode)
-        if hasattr(self, "_rack") and hasattr(self._rack, "update_theme"):
-            self._rack.update_theme(theme_mode)
-        if hasattr(self, "_media_player") and hasattr(self._media_player, "update_theme"):
-            self._media_player.update_theme(theme_mode)
-        if hasattr(self, "_settings_panel") and hasattr(self._settings_panel, "update_theme"):
-            self._settings_panel.update_theme(theme_mode)
-        if hasattr(self, "_tray_manager") and hasattr(self._tray_manager, "update_theme"):
-            self._tray_manager.update_theme(theme_mode)
-        if hasattr(self, "_bus_tab_bar") and hasattr(self._bus_tab_bar, "update_theme"):
-            self._bus_tab_bar.update_theme(theme_mode)
-        if getattr(self, "_settings_dialog", None) is not None and hasattr(self._settings_dialog, "update_theme"):
-            self._settings_dialog.update_theme(theme_mode)
+        for component in (
+            self._sidebar,
+            self._rack,
+            self._media_player,
+            self._settings_panel,
+            self._tray_manager,
+            self._bus_tab_bar,
+            self._settings_dialog,
+        ):
+            if isinstance(component, Themable):
+                component.update_theme(theme_mode)
 
     def _on_config_changed(self, path: str, value: Any) -> None:
         if path == "":
@@ -495,8 +492,7 @@ class AudixMainWindow(QMainWindow):
     def _stop_engine_sync(self, bus_id: str, timeout: float = 3.0) -> bool:
         """Synchronously stop the specified bus engine, blocking caller until completed or timed out."""
         result = self._engine_controller.stop(bus_id, wait=True, timeout=timeout)
-        if hasattr(self, "_bus_tab_bar"):
-            self._bus_tab_bar.set_bus_running(bus_id, False)
+        self._bus_tab_bar.set_bus_running(bus_id, False)
         active_bus = self._bridge.get_active_bus()
         if bus_id == active_bus:
             self._refresh_engine_status_ui(active_bus)
@@ -508,8 +504,7 @@ class AudixMainWindow(QMainWindow):
 
     def _on_engine_started(self, bus_id: str) -> None:
         """Qt signal handler invoked when EngineLifecycle starts a bus engine successfully."""
-        if hasattr(self, "_bus_tab_bar"):
-            self._bus_tab_bar.set_bus_running(bus_id, True)
+        self._bus_tab_bar.set_bus_running(bus_id, True)
 
         active_bus = self._bridge.get_active_bus()
         if bus_id == active_bus:
@@ -517,8 +512,7 @@ class AudixMainWindow(QMainWindow):
 
     def _on_engine_failed(self, bus_id: str, error_message: str) -> None:
         """Qt signal handler invoked when EngineLifecycle fails to start a bus engine."""
-        if hasattr(self, "_bus_tab_bar"):
-            self._bus_tab_bar.set_bus_running(bus_id, False)
+        self._bus_tab_bar.set_bus_running(bus_id, False)
 
         active_bus = self._bridge.get_active_bus()
         if bus_id == active_bus:
@@ -535,8 +529,7 @@ class AudixMainWindow(QMainWindow):
 
     def _on_engine_stopped(self, bus_id: str) -> None:
         """Qt signal handler invoked when EngineLifecycle stops a bus engine."""
-        if hasattr(self, "_bus_tab_bar"):
-            self._bus_tab_bar.set_bus_running(bus_id, False)
+        self._bus_tab_bar.set_bus_running(bus_id, False)
 
         active_bus = self._bridge.get_active_bus()
         if bus_id == active_bus:
@@ -585,15 +578,16 @@ class AudixMainWindow(QMainWindow):
     def _on_devices_changed(self) -> None:
         """Triggered from background device monitor thread when devices are plugged or unplugged."""
         from PyQt6.QtCore import QTimer
+        QTimer.singleShot(0, self._bridge.device_list_updated.emit)
         QTimer.singleShot(0, self._refresh_ui_device_lists)
 
     def _refresh_ui_device_lists(self) -> None:
         """Refresh device selector dropdowns across active UI views dynamically on hotplug."""
         if self._is_quitting:
             return
-        if hasattr(self, "_dsp_rack") and self._dsp_rack is not None:
-            self._dsp_rack.refresh_devices()
-        if hasattr(self, "_settings_panel") and self._settings_panel is not None:
+        if self._rack is not None:
+            self._rack.refresh_devices()
+        if self._settings_panel is not None:
             self._settings_panel.refresh_devices()
         if self._settings_dialog is not None and self._settings_dialog.isVisible():
             self._settings_dialog.refresh_devices()

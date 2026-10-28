@@ -43,6 +43,7 @@ import qtawesome as qta
 
 from ui.accessibility import DynamicFocusManager, FocusContainerMixin, announce
 from ui.config_bridge import ConfigBridge
+from ui.protocols import DSPRackProtocol, find_typed_ancestor
 from ui.theme import get_icon, get_theme_color
 from ui.widgets.param_slider import ParamSlider
 from ui.widgets.toggle_switch import ToggleSwitch
@@ -98,8 +99,9 @@ class RotatingChevron(QWidget):
 class CardHeaderWidget(QAbstractButton):
     """Clickable and keyboard-accessible accordion header button."""
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(self, parent: QWidget | None = None, card: BaseFilterCard | None = None) -> None:
         super().__init__(parent)
+        self._card = card
         self.setObjectName("CardHeader")
         self.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
@@ -113,56 +115,50 @@ class CardHeaderWidget(QAbstractButton):
         self.style().drawPrimitive(QStyle.PrimitiveElement.PE_Widget, opt, p, self)
 
     def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802
-        card = self.parentWidget()
+        card = self._card or (self.parentWidget() if isinstance(self.parentWidget(), BaseFilterCard) else None)
+        if card is None:
+            super().keyPressEvent(event)
+            return
+
         if event.modifiers() & Qt.KeyboardModifier.AltModifier:
             if event.key() == Qt.Key.Key_Up:
-                if hasattr(card, "request_move_up"):
-                    card.request_move_up()
+                card.request_move_up()
                 event.accept()
                 return
             elif event.key() == Qt.Key.Key_Down:
-                if hasattr(card, "request_move_down"):
-                    card.request_move_down()
+                card.request_move_down()
                 event.accept()
                 return
         elif event.key() == Qt.Key.Key_Delete:
-            if hasattr(card, "request_remove"):
-                card.request_remove()
+            card.request_remove()
             event.accept()
             return
 
         if event.key() == Qt.Key.Key_Right:
-            if hasattr(card, "set_expanded"):
-                card.set_expanded(True)
+            card.set_expanded(True)
             event.accept()
             return
         elif event.key() == Qt.Key.Key_Left:
-            if hasattr(card, "set_expanded"):
-                card.set_expanded(False)
+            card.set_expanded(False)
             event.accept()
             return
         elif event.key() == Qt.Key.Key_Space:
-            if hasattr(card, "toggle_filter"):
-                card.toggle_filter()
+            card.toggle_filter()
             event.accept()
             return
         elif event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
-            if hasattr(card, "toggle_expanded"):
-                card.toggle_expanded()
+            card.toggle_expanded()
             event.accept()
             return
         elif event.key() == Qt.Key.Key_Down:
-            if getattr(card, "is_expanded", False) and hasattr(card, "focus_first_option"):
-                if card.focus_first_option():
-                    event.accept()
-                    return
-            if hasattr(card, "focus_next_card"):
-                card.focus_next_card()
+            if card.is_expanded and card.focus_first_option():
+                event.accept()
+                return
+            card.focus_next_card()
             event.accept()
             return
         elif event.key() == Qt.Key.Key_Up:
-            if hasattr(card, "focus_prev_card"):
-                card.focus_prev_card(to_last_option=True)
+            card.focus_prev_card(to_last_option=True)
             event.accept()
             return
         elif event.key() == Qt.Key.Key_Home:
@@ -217,6 +213,7 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
         self._anim_group: QParallelAnimationGroup | None = None
         self._chain_index: int = -1
         self._chain_total: int = 0
+        self._rack: DSPRackProtocol | None = None
 
         self.setObjectName("FilterCard")
         self.setFrameShape(QFrame.Shape.StyledPanel)
@@ -229,7 +226,7 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
         self._main_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
 
         # ── 1. Clickable Header Row ───────────────────────────────────
-        self._header = CardHeaderWidget(self)
+        self._header = CardHeaderWidget(self, card=self)
         header_layout = QHBoxLayout(self._header)
         header_layout.setContentsMargins(8, 6, 8, 6)
         header_layout.setSpacing(10)
@@ -405,15 +402,17 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
     def update_theme(self, theme_mode: str | None = None) -> None:
         """Refresh icons for the active theme."""
         color = get_theme_color("text_secondary", theme_mode=theme_mode)
-        if hasattr(self, "_up_btn"):
+        if self._up_btn is not None:
             self._up_btn.setIcon(get_icon("fa5s.arrow-up", color=color, theme_mode=theme_mode))
-        if hasattr(self, "_down_btn"):
+        if self._down_btn is not None:
             self._down_btn.setIcon(get_icon("fa5s.arrow-down", color=color, theme_mode=theme_mode))
-        if hasattr(self, "_remove_btn"):
+        if self._remove_btn is not None:
             self._remove_btn.setIcon(qta.icon("fa5s.trash-alt", color="#e94560"))
 
     def sync_tab_order(self) -> None:
         """Automatically chain Tab navigation order across all focusable body controls."""
+        for slider in self._sliders.values():
+            slider.set_nav_container(self)
         super().sync_tab_order(root_layout=self._body_layout, initial_previous=self._toggle)
 
     def get_all_tab_widgets(self) -> list[QWidget]:
@@ -486,30 +485,21 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
         self._toggle._animate(new_state)
         self._on_toggle(new_state)
 
-    def _find_dsp_core(self) -> QWidget | None:
-        w = self.parentWidget()
-        while w is not None:
-            if hasattr(w, "_cards_by_id") and hasattr(w, "_get_chain"):
-                return w
-            w = w.parentWidget()
-        return None
+    @property
+    def chain_index(self) -> int:
+        """Visual order index in the active chain."""
+        return self._chain_index
+
+    def set_rack(self, rack: Any) -> None:
+        """Set explicit reference to the parent DSP rack container."""
+        self._rack = rack
 
     def _get_rack_cards(self) -> list[BaseFilterCard]:
-        rack = self._find_dsp_core()
+        if self._rack is not None and isinstance(self._rack, DSPRackProtocol):
+            return self._rack.get_ordered_cards()
+        rack = find_typed_ancestor(self, DSPRackProtocol)
         if rack is not None:
-            if hasattr(rack, "_get_chain_items"):
-                chain_items = rack._get_chain_items()
-                return [
-                    rack._cards_by_id[cid]
-                    for cid, _, _ in chain_items
-                    if cid in rack._cards_by_id and not rack._cards_by_id[cid].isHidden()
-                ]
-            chain = rack._get_chain()
-            return [
-                rack._cards_by_id[fid]
-                for fid in chain
-                if fid in rack._cards_by_id and not rack._cards_by_id[fid].isHidden()
-            ]
+            return rack.get_ordered_cards()
         parent = self.parentWidget()
         if not parent or parent.layout() is None:
             return []
@@ -519,7 +509,7 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
             w = item.widget() if item else None
             if isinstance(w, BaseFilterCard) and not w.isHidden():
                 cards.append(w)
-        cards.sort(key=lambda c: getattr(c, "_chain_index", 0))
+        cards.sort(key=lambda c: c.chain_index)
         return cards
 
     def focus_next_card(self) -> None:

@@ -28,11 +28,17 @@ class ConfigBridge(QObject):
     config_changed = pyqtSignal(str, object)
     preset_list_changed = pyqtSignal()
     bus_list_changed = pyqtSignal()
+    device_list_updated = pyqtSignal()
 
     def __init__(self, config: ConfigManager, parent: QObject | None = None) -> None:
         super().__init__(parent)
         self._config = config
         config.subscribe(self._on_config_change)
+
+    @property
+    def config(self) -> ConfigManager:
+        """Return the underlying ConfigManager instance."""
+        return self._config
 
     # -- listener (may fire from ANY thread) --------------------------------
 

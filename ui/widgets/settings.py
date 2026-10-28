@@ -37,6 +37,7 @@ from PyQt6.QtWidgets import (
 from core.device_mgr import AudioDeviceManager
 from ui.accessibility import announce, block_wheel_scroll, install_combo_navigation_filter
 from ui.config_bridge import ConfigBridge
+from ui.protocols import DeviceRefreshable, Themable
 from ui.theme import THEME_AUTO, THEME_DARK, THEME_LIGHT, apply_theme, get_icon, get_theme_color
 
 
@@ -54,6 +55,14 @@ class SettingsPanel(QWidget):
         self._dm = device_manager
         self._is_loading = False
         self._pending_changes: dict[str, Any] = {}
+        self._save_btn: QPushButton | None = None
+        self._discard_btn: QPushButton | None = None
+        self._reset_btn: QPushButton | None = None
+        self._open_config_btn: QPushButton | None = None
+        self._open_presets_btn: QPushButton | None = None
+        self._hint_info_ic: QLabel | None = None
+        self._header_icon_lbl: QLabel | None = None
+        self._tabs: QTabWidget | None = None
 
         self.setObjectName("SettingsPanel")
         self.setAccessibleName("Settings")
@@ -539,9 +548,9 @@ class SettingsPanel(QWidget):
     def _update_dirty_ui(self) -> None:
         """Enable or disable Save and Discard buttons based on staged changes."""
         has_changes = bool(self._pending_changes)
-        if hasattr(self, "_save_btn"):
+        if self._save_btn is not None:
             self._save_btn.setEnabled(has_changes)
-        if hasattr(self, "_discard_btn"):
+        if self._discard_btn is not None:
             self._discard_btn.setEnabled(has_changes)
 
     def _on_save_clicked(self) -> None:
@@ -561,7 +570,7 @@ class SettingsPanel(QWidget):
             top_level = self.window()
             if top_level is not None:
                 apply_theme(top_level, new_theme)
-                if hasattr(top_level, "update_theme"):
+                if isinstance(top_level, Themable):
                     top_level.update_theme(new_theme)
             self.update_theme(new_theme)
 
@@ -706,14 +715,13 @@ class SettingsPanel(QWidget):
 
     def refresh_devices(self) -> None:
         """Propagate device refresh to inner panel."""
-        if hasattr(self, "_panel"):
-            self._panel.refresh_devices()
+        self._load_from_config()
 
     def update_theme(self, theme_mode: str | None = None) -> None:
         """Update icons and child elements on theme switch."""
-        if hasattr(self, "_header_icon_lbl"):
+        if self._header_icon_lbl is not None:
             self._header_icon_lbl.setPixmap(get_icon("fa5s.cog", color="#58a6ff", theme_mode=theme_mode).pixmap(QSize(22, 22)))
-        if hasattr(self, "_tabs"):
+        if self._tabs is not None:
             tab_icons = [
                 "fa5s.wave-square",
                 "fa5s.palette",
@@ -724,15 +732,15 @@ class SettingsPanel(QWidget):
             for idx, icon_name in enumerate(tab_icons):
                 if idx < self._tabs.count():
                     self._tabs.setTabIcon(idx, get_icon(icon_name, theme_mode=theme_mode))
-        if hasattr(self, "_reset_btn"):
+        if self._reset_btn is not None:
             self._reset_btn.setIcon(get_icon("fa5s.undo-alt", theme_mode=theme_mode))
-        if hasattr(self, "_discard_btn"):
+        if self._discard_btn is not None:
             self._discard_btn.setIcon(get_icon("fa5s.times", theme_mode=theme_mode))
-        if hasattr(self, "_open_config_btn"):
+        if self._open_config_btn is not None:
             self._open_config_btn.setIcon(get_icon("fa5s.folder-open", theme_mode=theme_mode))
-        if hasattr(self, "_open_presets_btn"):
+        if self._open_presets_btn is not None:
             self._open_presets_btn.setIcon(get_icon("fa5s.sliders-h", theme_mode=theme_mode))
-        if hasattr(self, "_hint_info_ic"):
+        if self._hint_info_ic is not None:
             muted_col = get_theme_color("text_muted", theme_mode=theme_mode)
             self._hint_info_ic.setPixmap(get_icon("fa5s.info-circle", color=muted_col, theme_mode=theme_mode).pixmap(QSize(14, 14)))
 
@@ -765,10 +773,8 @@ class SettingsDialog(QDialog):
 
     def refresh_devices(self) -> None:
         """Propagate device refresh to inner panel."""
-        if hasattr(self, "_panel"):
-            self._panel.refresh_devices()
+        self._panel.refresh_devices()
 
     def update_theme(self, theme_mode: str | None = None) -> None:
         """Propagate theme update to inner panel."""
-        if hasattr(self, "_panel"):
-            self._panel.update_theme(theme_mode)
+        self._panel.update_theme(theme_mode)

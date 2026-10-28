@@ -54,7 +54,7 @@ class NavItemDelegate(QStyledItemDelegate):
         rect = option.rect.toRectF()
         is_selected = bool(option.state & QStyle.StateFlag.State_Selected)
         is_hover = bool(option.state & QStyle.StateFlag.State_MouseOver)
-        is_active = (self._sidebar is not None and index.row() == getattr(self._sidebar, "_active_row", 0))
+        is_active = (self._sidebar is not None and index.row() == self._sidebar._active_row)
 
         # Dynamically resolve background colors based on current active theme
         from ui.theme import _CURRENT_THEME, THEME_DARK
@@ -87,8 +87,8 @@ class NavItemDelegate(QStyledItemDelegate):
 
         # Draw high-contrast focus outline when keyboard-focused (if enabled)
         has_focus = bool(option.state & QStyle.StateFlag.State_HasFocus)
-        if has_focus and getattr(NavItemDelegate, "show_focus_indicator", False):
-            focus_col = getattr(NavItemDelegate, "focus_indicator_color", QColor("#58a6ff"))
+        if has_focus and NavItemDelegate.show_focus_indicator:
+            focus_col = NavItemDelegate.focus_indicator_color
             painter.setPen(QPen(focus_col, 2))
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawRoundedRect(inner_rect, 6.0, 6.0)

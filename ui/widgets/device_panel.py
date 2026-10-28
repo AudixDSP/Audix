@@ -143,6 +143,7 @@ class AudioDevicesCard(BaseSettingsCard):
 
         self._populate()
         self._bridge.config_changed.connect(self._on_config_changed)
+        self._bridge.device_list_updated.connect(self.refresh_devices)
         self.sync_tab_order()
 
     def refresh_devices(self) -> None:
@@ -456,6 +457,7 @@ class ControlsAndPresetsCard(BaseSettingsCard):
         self.refresh_sidetone_devices()
         self._bridge.preset_list_changed.connect(self._populate_presets)
         self._bridge.config_changed.connect(self._on_config_changed)
+        self._bridge.device_list_updated.connect(self.refresh_sidetone_devices)
 
     def refresh_sidetone_devices(self) -> None:
         """Populate available output devices for Sidetone and restore saved/default device."""
