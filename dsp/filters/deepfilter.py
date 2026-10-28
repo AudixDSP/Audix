@@ -121,19 +121,19 @@ class DeepFilterNet(BaseFilter):
     def __init__(
         self,
         frame_samples: int,
-        enabled: bool,
-        model_name: str = "DeepFilterNet3-LL",
-        atten_lim_db: float = 100.0,
-        post_filter_beta: float = 0.0,
+        settings: dict[str, Any],
+        channels: int = 1,
+        sample_rate: int = 48000,
     ) -> None:
         super().__init__(frame_samples=frame_samples, channels=1)
         self._frame_samples = frame_samples
-        self.enabled = enabled
-        self._model_name = model_name
+        self.sample_rate = sample_rate
+        self.enabled = bool(settings["enabled"])
+        self._model_name = str(settings["model_name"])
 
         self._pending_params = DeepFilterParams(
-            atten_lim_db=float(atten_lim_db),
-            post_filter_beta=float(post_filter_beta),
+            atten_lim_db=float(settings["atten_lim_db"]),
+            post_filter_beta=float(settings["post_filter_beta"]),
         )
 
         self._lib: Any = None

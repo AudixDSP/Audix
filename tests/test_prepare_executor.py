@@ -257,7 +257,7 @@ class TestPrepareExecutorWorkerPool(unittest.TestCase):
 
         with patch("dsp.filters.deepfilter.resolve_model_path", return_value="mock.tar.gz"), \
              patch.object(DeepFilterNet, "_load_library", lambda self: setattr(self, "_lib", fake_lib)):
-            df = DeepFilterNet(480, enabled=False, model_name="DeepFilterNet3-LL")
+            df = DeepFilterNet(480, {"enabled": False, "model_name": "DeepFilterNet3-LL", "atten_lim_db": 100.0, "post_filter_beta": 0.0})
             df._lib = fake_lib
 
             # Request prepare
@@ -323,7 +323,7 @@ class TestPrepareExecutorWorkerPool(unittest.TestCase):
             self._fn_process = fake_process
 
         with patch.object(RNNoiseFilter, "_load_library", mock_load):
-            rn = RNNoiseFilter(480, enabled=False)
+            rn = RNNoiseFilter(480, {"enabled": False})
 
             rn.request_prepare()
             self.assertTrue(rn.wait_until_ready(timeout=2.0))

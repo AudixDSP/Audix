@@ -45,7 +45,7 @@ class TestFilterLifecyclePhase0(unittest.TestCase):
 
     def test_1_rnnoise_not_ready_vad_gate_no_mute(self) -> None:
         """1. RNNoise enabled+not ready+vad_gate on -> output bit-equal to input, activity None, no mute."""
-        rnnoise = RNNoiseFilter(480, enabled=False)
+        rnnoise = RNNoiseFilter(480, {"enabled": False})
         # Manually enable without being ready
         rnnoise.enabled = True
         # Ensure it is not ready
@@ -237,7 +237,7 @@ class TestFilterLifecyclePhase0(unittest.TestCase):
 
         with patch("dsp.filters.deepfilter.resolve_model_path", return_value="fake_model.tar.gz"), \
              patch.object(DeepFilterNet, "_load_library", lambda self: None):
-            df = DeepFilterNet(480, enabled=False, model_name="DeepFilterNet3-LL")
+            df = DeepFilterNet(480, {"enabled": False, "model_name": "DeepFilterNet3-LL", "atten_lim_db": 100.0, "post_filter_beta": 0.0})
             df._lib = fake_lib
             # Prime initial state
             if hasattr(df, "warm_up"):
@@ -255,7 +255,7 @@ class TestFilterLifecyclePhase0(unittest.TestCase):
                 idx = 0
                 while not stop_stress.is_set():
                     idx = 1 - idx
-                    df.configure("dsp.deepfilter_enabled", True)
+                    df.configure("dsp.deepfilter.enabled", True)
                     df.configure("dsp.deepfilter.model_name", models[idx])
                     time.sleep(0.005)
 
@@ -403,7 +403,7 @@ class TestFilterLifecyclePhase0(unittest.TestCase):
                 pass
 
         fake_lib = FakeNativeLib()
-        df = DeepFilterNet(480, enabled=True, model_name="DeepFilterNet3-LL")
+        df = DeepFilterNet(480, {"enabled": True, "model_name": "DeepFilterNet3-LL", "atten_lim_db": 100.0, "post_filter_beta": 0.0})
         df._lib = fake_lib
 
         with patch("dsp.filters.deepfilter.resolve_model_path", return_value="fake_model.tar.gz"), \
@@ -465,7 +465,7 @@ class TestPhase4PipelineEngine(unittest.TestCase):
         """Disabled filters with is_prewarm=False remain UNPREPARED; only enabled/is_prewarm filters prepare."""
         config = ConfigManager.load()
         config.factory_reset()
-        rnnoise = RNNoiseFilter(480, enabled=False)
+        rnnoise = RNNoiseFilter(480, {"enabled": False})
         pipeline = DSPPipeline.create_standard(1, 48000, 480, config, rnnoise)
 
         # All disabled filters with is_prewarm=False must remain UNPREPARED at startup

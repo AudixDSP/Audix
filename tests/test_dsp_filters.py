@@ -220,11 +220,11 @@ class TestDSPFilterStateLifecycle(unittest.TestCase):
         self.assertFalse(host._reset_pending)
 
     def test_rnnoise_reset_on_toggle(self) -> None:
-        rnnoise = RNNoiseFilter(480, enabled=False)
+        rnnoise = RNNoiseFilter(480, {"enabled": False})
         rnnoise._is_ready = True
         rnnoise.reset = MagicMock()
 
-        rnnoise.configure("dsp.rnnoise_enabled", True)
+        rnnoise.configure("dsp.rnnoise.enabled", True)
         rnnoise.process(np.zeros((480,), dtype=np.float32))
         rnnoise.reset.assert_called_once()
 

@@ -67,13 +67,15 @@
       },
       "dsp": {
         "chain": [],
-        "deepfilter_enabled": false,
         "deepfilter": {
+          "enabled": false,
           "model_name": "DeepFilterNet3-LL",
           "atten_lim_db": 100.0,
           "post_filter_beta": 0.0
         },
-        "rnnoise_enabled": false,
+        "rnnoise": {
+          "enabled": false
+        },
         "vad_gate_enabled": false,
         "vad_threshold": 0.3,
         "highpass": {"enabled": false, "cutoff_hz": 80.0, "q": 0.707},

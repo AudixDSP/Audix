@@ -27,12 +27,11 @@ class RNNoiseCard(BaseFilterCard):
         super().__init__(
             bridge,
             "RNNoise — AI Denoiser",
-            "",
+            "rnnoise",
             dsp_prefix=dsp_prefix,
             description="AI noise suppression",
             parent=parent,
             initially_expanded=initially_expanded,
-            enable_config_key="rnnoise_enabled",
         )
 
         # ── VAD Voice Gate Sub-Controls inside body ──

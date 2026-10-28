@@ -13,7 +13,6 @@ from core.background_audio import BackgroundAudioController
 from core.device_mgr import AudioDeviceManager
 from core.sidetone import SidetoneMonitor
 from dsp.base_filter import PrepareExecutor
-from dsp.filters import DeepFilterNet, RNNoiseFilter
 from dsp.pipeline import DSPPipeline
 from utils.logger import get_logger
 from utils.resampler import StreamingResampler
@@ -737,20 +736,6 @@ class AudioEngine:
             frame *= gain
 
     @property
-    def deepfilter_enabled(self) -> bool:
-        for audio_filter in self._pipelines[0].filters:
-            if isinstance(audio_filter, DeepFilterNet):
-                return audio_filter.enabled
-        return False
-
-    @property
-    def rnnoise_enabled(self) -> bool:
-        for audio_filter in self._pipelines[0].filters:
-            if isinstance(audio_filter, RNNoiseFilter):
-                return audio_filter.enabled
-        return False
-
-    @property
     def vad_gate_enabled(self) -> bool:
         return self._pipelines[0].vad_gate_enabled
 
@@ -1067,8 +1052,8 @@ class AudioEngine:
         keys = target_path.split(".")
         self._config.set(target_path, not self._config.get(*keys))
         if target_path in (
-            f"buses.{self._bus_id}.dsp.rnnoise_enabled",
-            f"buses.{self._bus_id}.dsp.deepfilter_enabled",
+            f"buses.{self._bus_id}.dsp.rnnoise.enabled",
+            f"buses.{self._bus_id}.dsp.deepfilter.enabled",
         ):
             self.reset_state()
 

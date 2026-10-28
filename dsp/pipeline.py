@@ -190,8 +190,7 @@ class DSPPipeline:
             return config.get(dsp_prefix, name)
 
         if rnnoise is None:
-            rnnoise_enabled = bool(config.get(dsp_prefix, "rnnoise_enabled"))
-            rnnoise = RNNoiseFilter(frame_samples, rnnoise_enabled)
+            rnnoise = RNNoiseFilter(frame_samples, settings("rnnoise"))
 
         if ir_filter is None:
             ir_settings = settings("ir_convolution")
@@ -202,14 +201,7 @@ class DSPPipeline:
             vst3_filter = VST3HostFilter(frame_samples, channels, sample_rate, vst3_settings)
 
         if deepfilter is None:
-            df_cfg = settings("deepfilter")
-            deepfilter = DeepFilterNet(
-                frame_samples,
-                enabled=bool(config.get(dsp_prefix, "deepfilter_enabled")),
-                model_name=str(df_cfg["model_name"]),
-                atten_lim_db=float(df_cfg["atten_lim_db"]),
-                post_filter_beta=float(df_cfg["post_filter_beta"]),
-            )
+            deepfilter = DeepFilterNet(frame_samples, settings("deepfilter"))
 
         if webrtc_aec_filter is None:
             webrtc_aec_filter = WebRTCAECFilter(frame_samples, channels, sample_rate, settings("webrtc_aec"))

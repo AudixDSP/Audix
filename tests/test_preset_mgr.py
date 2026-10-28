@@ -39,7 +39,7 @@ class TestPresetManager(unittest.TestCase):
     def test_load_and_save_preset(self) -> None:
         data = self.mgr.load_preset("Gaming")
         self.assertEqual(data["name"], "Gaming")
-        self.assertFalse(data["dsp"]["rnnoise_enabled"])
+        self.assertFalse(data["dsp"]["rnnoise"]["enabled"])
         self.assertEqual(data["dsp"]["chain"], ["highpass", "webrtc_transient", "noise_gate", "rnnoise", "compressor", "limiter"])
 
         # Modify and save
@@ -102,11 +102,11 @@ class TestConfigManagerPresetIntegration(unittest.TestCase):
 
         self.config.apply_preset("Gaming")
         self.assertEqual(self.config.get_active_preset(), "Gaming")
-        self.assertFalse(self.config.get("buses.bus_1.dsp.rnnoise_enabled"))
+        self.assertFalse(self.config.get("buses.bus_1.dsp.rnnoise.enabled"))
         self.assertEqual(self.config.get("buses.bus_1.dsp.chain"), ["highpass", "webrtc_transient", "noise_gate", "rnnoise", "compressor", "limiter"])
         bus_1_dsp = self.config.get("buses.bus_1.dsp")
-        self.assertIn("deepfilter_enabled", bus_1_dsp)
         self.assertIn("deepfilter", bus_1_dsp)
+        self.assertFalse(self.config.get("buses.bus_1.dsp.deepfilter.enabled"))
         self.assertIn("ir_convolution", bus_1_dsp)
         self.assertIn("vst3", bus_1_dsp)
 
@@ -180,7 +180,7 @@ class TestConfigManagerPresetIntegration(unittest.TestCase):
             "name": "Legacy Preset",
             "description": "Old preset containing sidetone and invalid engine keys",
             "dsp": {
-                "rnnoise_enabled": True,
+                "rnnoise": {"enabled": True},
             },
             "engine": {
                 "input_gain": 1.8,
@@ -203,7 +203,7 @@ class TestConfigManagerPresetIntegration(unittest.TestCase):
 
         self.config.apply_preset("Legacy Preset", bus_id="bus_1")
 
-        self.assertTrue(self.config.get("buses.bus_1.dsp.rnnoise_enabled"))
+        self.assertTrue(self.config.get("buses.bus_1.dsp.rnnoise.enabled"))
         self.assertEqual(self.config.get("buses.bus_1.engine.input_gain"), 1.8)
         self.assertEqual(self.config.get("buses.bus_1.engine.raw_input_gain"), 0.9)
         with self.assertRaises(KeyError):

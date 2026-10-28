@@ -500,12 +500,6 @@ class BaseFilter(ABC):
                 dsp = value["dsp"]
                 if not isinstance(dsp, dict):
                     return
-                # Check legacy flat enabled keys: dsp.<key>_enabled (e.g. rnnoise, deepfilter)
-                flat_key = f"{key}_enabled"
-                if flat_key in dsp:
-                    new_enabled = bool(dsp[flat_key])
-                    enabled_specified = True
-
                 # Check dsp.<key> dictionary
                 if key in dsp and isinstance(dsp[key], dict):
                     cfg = dsp[key]
@@ -525,7 +519,7 @@ class BaseFilter(ABC):
             else:
                 return
 
-        elif path == f"dsp.{key}.enabled" or path == f"dsp.{key}_enabled":
+        elif path == f"dsp.{key}.enabled":
             new_enabled = bool(value)
             enabled_specified = True
 

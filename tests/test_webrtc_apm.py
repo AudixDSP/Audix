@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ctypes
+import gc
 import os
 from pathlib import Path
 import queue
@@ -100,10 +101,12 @@ class TestWebRTCAECFilter(unittest.TestCase):
         for _ in range(10):
             self.filter.process(in_frame, far_end_ref=ref_frame)
 
+        gc.collect()
         tracemalloc.start()
         snapshot_before = tracemalloc.take_snapshot()
         for _ in range(100):
             self.filter.process(in_frame, far_end_ref=ref_frame)
+        gc.collect()
         snapshot_after = tracemalloc.take_snapshot()
         tracemalloc.stop()
 
@@ -168,10 +171,12 @@ class TestWebRTCNoiseSuppressionFilter(unittest.TestCase):
         for _ in range(10):
             self.filter.process(frame)
 
+        gc.collect()
         tracemalloc.start()
         snapshot_before = tracemalloc.take_snapshot()
         for _ in range(100):
             self.filter.process(frame)
+        gc.collect()
         snapshot_after = tracemalloc.take_snapshot()
         tracemalloc.stop()
 
@@ -223,10 +228,12 @@ class TestWebRTCAGCFilter(unittest.TestCase):
         for _ in range(10):
             self.filter.process(frame)
 
+        gc.collect()
         tracemalloc.start()
         snapshot_before = tracemalloc.take_snapshot()
         for _ in range(100):
             self.filter.process(frame)
+        gc.collect()
         snapshot_after = tracemalloc.take_snapshot()
         tracemalloc.stop()
 
@@ -273,10 +280,12 @@ class TestWebRTCTransientFilter(unittest.TestCase):
         for _ in range(10):
             self.filter.process(frame)
 
+        gc.collect()
         tracemalloc.start()
         snapshot_before = tracemalloc.take_snapshot()
         for _ in range(100):
             self.filter.process(frame)
+        gc.collect()
         snapshot_after = tracemalloc.take_snapshot()
         tracemalloc.stop()
 

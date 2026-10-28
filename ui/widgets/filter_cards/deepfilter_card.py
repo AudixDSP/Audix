@@ -33,7 +33,7 @@ class DeepFilterCard(BaseFilterCard):
 
     Controls
     --------
-    * **Enable toggle** — maps to ``dsp.deepfilter_enabled``
+    * **Enable toggle** — maps to ``dsp.deepfilter.enabled``
     * **Model dropdown** — dynamically lists ``assets/models/DeepFilterNet*.tar.gz``
       files; maps to ``dsp.deepfilter.model_name``
     * **Attenuation Limit** slider — maps to ``dsp.deepfilter.atten_lim_db``
@@ -55,7 +55,6 @@ class DeepFilterCard(BaseFilterCard):
             description="Neural noise suppression (DeepFilterNet3)",
             parent=parent,
             initially_expanded=initially_expanded,
-            enable_config_key="deepfilter_enabled",
         )
 
         self._updating_controls = False

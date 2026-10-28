@@ -65,10 +65,17 @@ class RNNoiseFilter(BaseFilter):
     filter_key: str = "rnnoise"
     is_prewarm: bool = False
 
-    def __init__(self, frame_samples: int, enabled: bool) -> None:
+    def __init__(
+        self,
+        frame_samples: int,
+        settings: dict[str, Any],
+        channels: int = 1,
+        sample_rate: int = 48000,
+    ) -> None:
         super().__init__(frame_samples=frame_samples, channels=1)
         self._frame_samples = frame_samples
-        self.enabled = enabled
+        self.sample_rate = sample_rate
+        self.enabled = bool(settings["enabled"])
 
         self._fn_create = None
         self._fn_process = None

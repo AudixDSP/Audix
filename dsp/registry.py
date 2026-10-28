@@ -42,33 +42,33 @@ class FilterSpec:
 # Canonical audio engineering sequence (from rank 0 to N).
 # Inserting a new filter anywhere in this sequence automatically updates canonical
 # ranks and sorting across the entire application via enumerate.
-_RAW_SPECS: tuple[tuple[str, str, str, type], ...] = (
-    ("highpass", "Cleanup & EQ", "highpass.enabled", HighPassFilter),
-    ("webrtc_aec", "Cleanup & EQ", "webrtc_aec.enabled", WebRTCAECFilter),
-    ("transient_removal", "Clicks & Transients", "transient_removal.enabled", TransientRemovalFilter),
-    ("webrtc_transient", "Clicks & Transients", "webrtc_transient.enabled", WebRTCTransientFilter),
-    ("noise_gate", "Noise Suppression", "noise_gate.enabled", NoiseGateFilter),
-    ("webrtc_ns", "Noise Suppression", "webrtc_ns.enabled", WebRTCNSFilter),
-    ("deepfilter", "Noise Suppression", "deepfilter_enabled", DeepFilterNetFilter),
-    ("rnnoise", "Noise Suppression", "rnnoise_enabled", RNNoiseFilter),
-    ("ir_convolution", "Effects & Plugins", "ir_convolution.enabled", IRConvolutionFilter),
-    ("vst3", "Effects & Plugins", "vst3.enabled", VST3HostFilter),
-    ("deesser", "Dynamics & Leveling", "deesser.enabled", DeEsserFilter),
-    ("agc", "Dynamics & Leveling", "agc.enabled", AGCFilter),
-    ("webrtc_agc", "Dynamics & Leveling", "webrtc_agc.enabled", WebRTCAGCFilter),
-    ("compressor", "Dynamics & Leveling", "compressor.enabled", CompressorFilter),
-    ("limiter", "Dynamics & Leveling", "limiter.enabled", LimiterFilter),
+_RAW_SPECS: tuple[tuple[str, str, type], ...] = (
+    ("highpass", "Cleanup & EQ", HighPassFilter),
+    ("webrtc_aec", "Cleanup & EQ", WebRTCAECFilter),
+    ("transient_removal", "Clicks & Transients", TransientRemovalFilter),
+    ("webrtc_transient", "Clicks & Transients", WebRTCTransientFilter),
+    ("noise_gate", "Noise Suppression", NoiseGateFilter),
+    ("webrtc_ns", "Noise Suppression", WebRTCNSFilter),
+    ("deepfilter", "Noise Suppression", DeepFilterNetFilter),
+    ("rnnoise", "Noise Suppression", RNNoiseFilter),
+    ("ir_convolution", "Effects & Plugins", IRConvolutionFilter),
+    ("vst3", "Effects & Plugins", VST3HostFilter),
+    ("deesser", "Dynamics & Leveling", DeEsserFilter),
+    ("agc", "Dynamics & Leveling", AGCFilter),
+    ("webrtc_agc", "Dynamics & Leveling", WebRTCAGCFilter),
+    ("compressor", "Dynamics & Leveling", CompressorFilter),
+    ("limiter", "Dynamics & Leveling", LimiterFilter),
 )
 
 CANONICAL_FILTER_SPECS: tuple[FilterSpec, ...] = tuple(
     FilterSpec(
         filter_id=fid,
         category=cat,
-        enable_key_rel=ek,
+        enable_key_rel=f"{fid}.enabled",
         filter_cls=fcls,
         canonical_rank=idx,
     )
-    for idx, (fid, cat, ek, fcls) in enumerate(_RAW_SPECS)
+    for idx, (fid, cat, fcls) in enumerate(_RAW_SPECS)
 )
 
 FILTER_REGISTRY: dict[str, FilterSpec] = {s.filter_id: s for s in CANONICAL_FILTER_SPECS}

@@ -5,8 +5,93 @@ import math
 from typing import Any, Optional
 
 import numpy as np
+from numba import njit
 
 from dsp.base_filter import BaseFilter, FilterState
+
+
+@njit(fastmath=True, cache=True, nogil=True)
+def _webrtc_transient_core(
+    matrix: np.ndarray,
+    output: np.ndarray,
+    rows: int,
+    channels: int,
+    alpha_env: float,
+    alpha_att: float,
+    alpha_rel: float,
+    min_g: float,
+    threshold_ratio: float,
+    env: float,
+    gain: float,
+) -> tuple[float, float]:
+    for i in range(rows):
+        val = matrix[i, 0]
+        abs_val = abs(val)
+
+        # Update slow background baseline envelope
+        env = alpha_env * env + (1.0 - alpha_env) * abs_val
+        baseline = max(env, 1e-5)
+
+        # Check for transient spike relative to baseline
+        ratio = abs_val / baseline
+        if ratio > threshold_ratio:
+            # Target gain attenuates spike proportionally
+            excess = ratio / threshold_ratio
+            target_gain = max(min_g, 1.0 / excess)
+        else:
+            target_gain = 1.0
+
+        # Smooth gain with attack/release dynamics
+        if target_gain < gain:
+            gain = alpha_att * gain + (1.0 - alpha_att) * target_gain
+        else:
+            gain = alpha_rel * gain + (1.0 - alpha_rel) * target_gain
+
+        for ch in range(channels):
+            output[i, ch] = matrix[i, ch] * gain
+
+    return env, gain
+
+
+@njit(fastmath=True, cache=True, nogil=True)
+def _webrtc_transient_core_1d(
+    matrix: np.ndarray,
+    output: np.ndarray,
+    rows: int,
+    alpha_env: float,
+    alpha_att: float,
+    alpha_rel: float,
+    min_g: float,
+    threshold_ratio: float,
+    env: float,
+    gain: float,
+) -> tuple[float, float]:
+    for i in range(rows):
+        val = matrix[i]
+        abs_val = abs(val)
+
+        # Update slow background baseline envelope
+        env = alpha_env * env + (1.0 - alpha_env) * abs_val
+        baseline = max(env, 1e-5)
+
+        # Check for transient spike relative to baseline
+        ratio = abs_val / baseline
+        if ratio > threshold_ratio:
+            # Target gain attenuates spike proportionally
+            excess = ratio / threshold_ratio
+            target_gain = max(min_g, 1.0 / excess)
+        else:
+            target_gain = 1.0
+
+        # Smooth gain with attack/release dynamics
+        if target_gain < gain:
+            gain = alpha_att * gain + (1.0 - alpha_att) * target_gain
+        else:
+            gain = alpha_rel * gain + (1.0 - alpha_rel) * target_gain
+
+        output[i] = val * gain
+
+    return env, gain
 
 
 class WebRTCTransientRuntime:
@@ -41,56 +126,65 @@ class WebRTCTransientRuntime:
         self.slow_env = 1e-4
 
         # Pre-allocated scratch buffers
-        self.out_buf = np.zeros(frame_samples, dtype=np.float32)
+        shape = (frame_samples, channels) if channels > 1 else (frame_samples, 1) if channels == 1 else (frame_samples,)
+        self.out_buf = np.zeros(shape, dtype=np.float32)
+        self.out_buf_1d = np.zeros(frame_samples, dtype=np.float32)
+
+        # Pre-warm JIT kernels
+        _dummy_2d = np.zeros((2, 1), dtype=np.float32)
+        _dummy_o2d = np.zeros((2, 1), dtype=np.float32)
+        _webrtc_transient_core(_dummy_2d, _dummy_o2d, 2, 1, 0.9, 0.1, 0.1, 0.1, 2.0, 1e-4, 1.0)
+        _dummy_1d = np.zeros(2, dtype=np.float32)
+        _dummy_o1d = np.zeros(2, dtype=np.float32)
+        _webrtc_transient_core_1d(_dummy_1d, _dummy_o1d, 2, 0.9, 0.1, 0.1, 0.1, 2.0, 1e-4, 1.0)
 
     def process(self, frame: np.ndarray) -> np.ndarray:
-        flat = frame.reshape(-1)
-        n = flat.shape[0]
         alpha_env = self.alpha_env
         alpha_att = self.alpha_attack
         alpha_rel = self.alpha_release
         min_g = self.min_gain
         sens = self.sensitivity
-        # Sensitivity maps to energy ratio threshold (higher sensitivity -> lower ratio threshold)
         threshold_ratio = max(1.5, 6.0 - 4.5 * sens)
 
-        env = self.slow_env
-        gain = self.current_gain
-        out = self.out_buf
-
-        for i in range(n):
-            val = float(flat[i])
-            abs_val = abs(val)
-
-            # Update slow background baseline envelope
-            env = alpha_env * env + (1.0 - alpha_env) * abs_val
-            baseline = max(env, 1e-5)
-
-            # Check for transient spike relative to baseline
-            ratio = abs_val / baseline
-            if ratio > threshold_ratio:
-                # Target gain attenuates spike proportionally
-                excess = ratio / threshold_ratio
-                target_gain = max(min_g, 1.0 / excess)
-            else:
-                target_gain = 1.0
-
-            # Smooth gain with attack/release dynamics
-            if target_gain < gain:
-                gain = alpha_att * gain + (1.0 - alpha_att) * target_gain
-            else:
-                gain = alpha_rel * gain + (1.0 - alpha_rel) * target_gain
-
-            out[i] = val * gain
-
-        self.slow_env = env
-        self.current_gain = gain
-        return self.out_buf.reshape(frame.shape)
+        if frame.ndim == 2:
+            if self.out_buf.shape != frame.shape:
+                self.out_buf = np.zeros(frame.shape, dtype=np.float32)
+            self.slow_env, self.current_gain = _webrtc_transient_core(
+                frame,
+                self.out_buf,
+                frame.shape[0],
+                frame.shape[1],
+                alpha_env,
+                alpha_att,
+                alpha_rel,
+                min_g,
+                threshold_ratio,
+                self.slow_env,
+                self.current_gain,
+            )
+            return self.out_buf
+        else:
+            if self.out_buf_1d.shape != frame.shape:
+                self.out_buf_1d = np.zeros(frame.shape, dtype=np.float32)
+            self.slow_env, self.current_gain = _webrtc_transient_core_1d(
+                frame,
+                self.out_buf_1d,
+                frame.shape[0],
+                alpha_env,
+                alpha_att,
+                alpha_rel,
+                min_g,
+                threshold_ratio,
+                self.slow_env,
+                self.current_gain,
+            )
+            return self.out_buf_1d
 
     def reset(self) -> None:
         self.current_gain = 1.0
         self.slow_env = 1e-4
         self.out_buf.fill(0.0)
+        self.out_buf_1d.fill(0.0)
 
     def close(self) -> None:
         pass
