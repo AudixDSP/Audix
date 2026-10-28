@@ -50,7 +50,7 @@ The engine is partitioned into logical domains with strict rules governing state
 
 | Domain / Layer | Core Responsibilities | Explicit Architectural Constraints |
 | --- | --- | --- |
-| **Core Architecture (`core/`)** | Manages Tier-1 audio context bindings, Tier-2 processing lifecycle, hardware stream synchronization, runtime device failover (`core/device_monitor.py`), resampler object management, input gain scaling, post-DSP auxiliary mixing (`core/background_audio.py`), sidetone monitoring (`core/sidetone.py`), per-channel filter dispatch, and multi-bus routing. | Resampling and buffer framing logic managed by `core/` must execute strictly within the Tier-2 processing thread context. `core/` must not perform unbounded work in Tier-1, acquire blocking locks on Tier-2, couple directly to UI frameworks, or hardcode specific filter algorithms. |
+| **Core Architecture (`core/`)** | Manages Tier-1 audio context bindings, Tier-2 processing lifecycle, hardware stream synchronization, runtime device recovery and reconnection (`core/device_monitor.py`), resampler object management, input gain scaling, post-DSP auxiliary mixing (`core/background_audio.py`), sidetone monitoring (`core/sidetone.py`), per-channel filter dispatch, and multi-bus routing. | Resampling and buffer framing logic managed by `core/` must execute strictly within the Tier-2 processing thread context. `core/` must not perform unbounded work in Tier-1, acquire blocking locks on Tier-2, couple directly to UI frameworks, or hardcode specific filter algorithms. |
 | **DSP Framework (`dsp/`)** | Implements signal transformations conforming to the abstract filter contract on 480-sample canonical frames within Tier-2. | Forbidden from directly accessing audio hardware drivers, performing file system operations, acquiring thread locks, or maintaining GUI/application UI state. |
 | **Presentation / Control (`ui/` / `api`)** | Handles user interface rendering, system telemetry visualization, and dispatches configuration updates via Copy-On-Write mutations. | Strictly prohibited from directly touching audio frame queues or executing code within audio thread contexts. |
 | **Utilities & Persistence (`utils/`)** | Provides background configuration persistence, structured logging, resampler resource wrappers, and system diagnostics. | Must not retain cross-request state outside designated configuration management systems or mutate active audio buffers. |
@@ -390,7 +390,7 @@ To preserve real-time predictability and prevent inter-bus cross-talk, configura
 6. **Active Processing Loop:** Tier-2 processes frames driven by audio clock availability while UI polls engine status asynchronously.
 7. **Graceful Shutdown:** Deactivate Tier-1 audio streams, drain and join Tier-2 processing loops, flush background workers, execute component teardown routines, and commit configuration states.
 
-### 11.1 Runtime Device Recovery (Failover)
+### 11.1 Runtime Device Recovery (Reconnection)
 
 Beyond the linear startup/shutdown lifecycle above, an active input or 
 output device may become unavailable during Stream Activation (step 5) 
@@ -399,10 +399,10 @@ by an explicit per-endpoint state machine, independent of the Tier-2
 processing loop:
 
 `Connected → Lost (stream error/disconnect detected) → Reconnecting 
-(periodic retry against a backup or the same device) → Connected 
+(periodic retry against the configured device) → Connected 
 (resumed) | Failed (retries exhausted, user notified)`
 
-* **Input Device Recovery (`core/device_monitor.py`):** Runs on a dedicated daemon monitor thread. Failure detection combines PortAudio's public `finished_callback` registration with secondary `stream.active`/`stream.closed` polling. Upon failure, the monitor enters `Lost` followed by `Reconnecting`, iterating candidate clean devices and the configured host API default without blocking Tier-1 callbacks or the Tier-2 processing loop. On reconnection, `engine.replace_input_stream()` activates the replacement stream and executes a coordinated accumulator and filter reset per §4.1. If the original hardware endpoint reappears, the monitor automatically restores the primary stream.
+* **Input Device Recovery (`core/device_monitor.py`):** Runs on a dedicated daemon monitor thread. Failure detection combines PortAudio's public `finished_callback` registration with secondary `stream.active`/`stream.closed` polling and immediate wake-ups triggered by `AudioDeviceManager` hotplug detection. Upon failure, the monitor enters `Lost` followed by `Reconnecting`, retrying the configured hardware endpoint without blocking Tier-1 callbacks or the Tier-2 processing loop. On reconnection, `engine.replace_input_stream()` activates the replacement stream and executes a coordinated accumulator and filter reset per §4.1, recovering engine state cleanly.
 
 ---
 

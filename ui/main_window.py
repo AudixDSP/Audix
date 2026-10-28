@@ -107,9 +107,13 @@ class AudixMainWindow(QMainWindow):
     ) -> None:
         super().__init__(parent)
         self._config = config
-        self._dm = device_manager or AudioDeviceManager(config)
+        self._dm = device_manager or AudioDeviceManager.get_instance(config)
         self._bridge = ConfigBridge(config)
         self._sidetone_monitor = SidetoneMonitor(self._dm, self._config)
+
+        # Background audio hotplug subscription
+        self._dm.subscribe_device_changes(self._on_devices_changed)
+        self._dm.start_monitoring(interval_s=1.0)
 
         # Background Audio & Playlist Controller (persists across engine restarts)
         self._bg_audio = BackgroundAudioController(
@@ -645,8 +649,26 @@ class AudixMainWindow(QMainWindow):
             if app is not None:
                 app.quit()
 
+    def _on_devices_changed(self) -> None:
+        """Triggered from background device monitor thread when devices are plugged or unplugged."""
+        from PyQt6.QtCore import QTimer
+        QTimer.singleShot(0, self._refresh_ui_device_lists)
+
+    def _refresh_ui_device_lists(self) -> None:
+        """Refresh device selector dropdowns across active UI views dynamically on hotplug."""
+        if self._is_quitting:
+            return
+        if hasattr(self, "_dsp_rack") and self._dsp_rack is not None:
+            self._dsp_rack.refresh_devices()
+        if hasattr(self, "_settings_panel") and self._settings_panel is not None:
+            self._settings_panel.refresh_devices()
+        if self._settings_dialog is not None and self._settings_dialog.isVisible():
+            self._settings_dialog.refresh_devices()
+
     def _cleanup_and_shutdown(self) -> None:
         """Perform orderly shutdown of background workers, audio threads, and config."""
+        self._dm.stop_monitoring()
+        self._dm.unsubscribe_device_changes(self._on_devices_changed)
         if self._hotkey_manager:
             self._hotkey_manager.close()
         shutdown_timeout_ms = self._config.get("persistence", "shutdown_timeout_ms")

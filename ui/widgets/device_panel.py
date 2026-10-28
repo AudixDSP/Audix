@@ -145,6 +145,10 @@ class AudioDevicesCard(BaseSettingsCard):
         self._bridge.config_changed.connect(self._on_config_changed)
         self.sync_tab_order()
 
+    def refresh_devices(self) -> None:
+        """Dynamically refresh available input and output devices on hotplug."""
+        self._populate()
+
     def _populate(self) -> None:
         self._is_populating = True
         host_idx = self._dm.default_host_api_index()

@@ -14,6 +14,7 @@ from typing import Any, Callable
 
 from core.device_monitor import InputDeviceMonitor
 from core.engine import AudioEngine
+from utils.audio_streams import stop_and_close
 from utils.logger import get_logger
 
 if sys.platform == "win32":
@@ -32,6 +33,7 @@ def default_engine_factory(
     background_audio: Any = None,
     vst3_manager: Any = None,
     sidetone_monitor: Any = None,
+    device_manager: Any = None,
 ) -> Any:
     """Default AudioEngine factory callable."""
     return AudioEngine(
@@ -41,6 +43,7 @@ def default_engine_factory(
         vst3_manager=vst3_manager,
         sidetone_monitor=sidetone_monitor,
         bus_id=bus_id,
+        device_manager=device_manager,
     )
 
 
@@ -274,24 +277,10 @@ class EngineLifecycle:
                 self._logger.warning(f"Error stopping monitor for bus '{bus_id}': {exc}")
 
         if out_stream is not None:
-            try:
-                out_stream.stop()
-            except Exception as exc:
-                self._logger.warning(f"Error stopping out_stream for bus '{bus_id}': {exc}")
-            try:
-                out_stream.close()
-            except Exception as exc:
-                self._logger.warning(f"Error closing out_stream for bus '{bus_id}': {exc}")
+            stop_and_close(out_stream, name=f"bus '{bus_id}' output stream")
 
         if in_stream is not None:
-            try:
-                in_stream.stop()
-            except Exception as exc:
-                self._logger.warning(f"Error stopping in_stream for bus '{bus_id}': {exc}")
-            try:
-                in_stream.close()
-            except Exception as exc:
-                self._logger.warning(f"Error closing in_stream for bus '{bus_id}': {exc}")
+            stop_and_close(in_stream, name=f"bus '{bus_id}' input stream")
 
         if engine is not None:
             try:
@@ -350,14 +339,17 @@ class EngineLifecycle:
                 pass
 
             # Construct engine via injectable factory
-            engine = self._engine_factory(
-                bus_id,
-                sc,
-                self._config,
-                background_audio=self._bg_audio,
-                vst3_manager=vst3_manager,
-                sidetone_monitor=self._sidetone_monitor,
-            )
+            import inspect
+            sig = inspect.signature(self._engine_factory)
+            factory_kwargs: dict[str, Any] = {
+                "background_audio": self._bg_audio,
+                "vst3_manager": vst3_manager,
+                "sidetone_monitor": self._sidetone_monitor,
+            }
+            if "device_manager" in sig.parameters or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()):
+                factory_kwargs["device_manager"] = self._dm
+
+            engine = self._engine_factory(bus_id, sc, self._config, **factory_kwargs)
             engine.prepare()
 
             monitor = InputDeviceMonitor(
@@ -407,23 +399,9 @@ class EngineLifecycle:
                     except Exception:
                         pass
                 if in_stream is not None:
-                    try:
-                        in_stream.stop()
-                    except Exception:
-                        pass
-                    try:
-                        in_stream.close()
-                    except Exception:
-                        pass
+                    stop_and_close(in_stream, name=f"bus '{bus_id}' failed input stream")
                 if out_stream is not None:
-                    try:
-                        out_stream.stop()
-                    except Exception:
-                        pass
-                    try:
-                        out_stream.close()
-                    except Exception:
-                        pass
+                    stop_and_close(out_stream, name=f"bus '{bus_id}' failed output stream")
                 if engine is not None:
                     try:
                         engine.stop()

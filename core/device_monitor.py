@@ -1,4 +1,4 @@
-"""Runtime audio input device recovery and failover monitor."""
+"""Runtime audio input device recovery and reconnection monitor."""
 from __future__ import annotations
 
 import enum
@@ -10,6 +10,7 @@ try:
 except ImportError as exc:
     raise RuntimeError("sounddevice module missing. Please install requirements.txt.") from exc
 
+from utils.audio_streams import stop_and_close
 from utils.logger import get_logger
 
 if TYPE_CHECKING:
@@ -26,10 +27,10 @@ class DeviceState(enum.Enum):
 
 
 class InputDeviceMonitor:
-    """Dedicated daemon monitor thread for input device failover and recovery.
+    """Dedicated daemon monitor thread for input device recovery and reconnection.
     
     State Machine:
-    Connected -> Lost (error/disconnect detected) -> Reconnecting (retry backup/original)
+    Connected -> Lost (error/disconnect detected) -> Reconnecting (retry configured device)
     -> Connected (resumed) | Failed (retries exhausted)
     
     Invariants:
@@ -67,21 +68,17 @@ class InputDeviceMonitor:
 
         self._active_device_id = original_device_id
         self._active_device_name = self._original_device_name
-        self._is_using_backup = False
         self._state = DeviceState.CONNECTED
         self._retry_count = 0
 
         self._stream_failed = threading.Event()
         self._stop_event = threading.Event()
+        self._wake_event = threading.Event()
         self._thread: threading.Thread | None = None
 
     @property
     def state(self) -> DeviceState:
         return self._state
-
-    @property
-    def is_using_backup_device(self) -> bool:
-        return self._is_using_backup
 
     @property
     def active_device_name(self) -> str:
@@ -105,22 +102,35 @@ class InputDeviceMonitor:
         Strictly lock-free and zero-allocation: sets the failure flag only.
         """
         self._stream_failed.set()
+        self._wake_event.set()
+
+    def _on_device_topology_changed(self) -> None:
+        """Triggered when AudioDeviceManager detects plugged/unplugged hardware."""
+        self._wake_event.set()
 
     def start(self) -> None:
         if self._thread is None:
             self._stop_event.clear()
+            self._wake_event.clear()
+            if hasattr(self._device_manager, "subscribe_device_changes"):
+                self._device_manager.subscribe_device_changes(self._on_device_topology_changed)
             self._thread = threading.Thread(target=self._monitor_loop, name="device-monitor", daemon=True)
             self._thread.start()
 
     def stop(self, timeout: float = 2.0) -> None:
         self._stop_event.set()
+        self._wake_event.set()
+        if hasattr(self._device_manager, "unsubscribe_device_changes"):
+            self._device_manager.unsubscribe_device_changes(self._on_device_topology_changed)
         if self._thread is not None and self._thread.is_alive():
             self._thread.join(timeout=timeout)
             self._thread = None
 
     def _monitor_loop(self) -> None:
         while not self._stop_event.is_set():
-            if self._stop_event.wait(timeout=self._poll_interval_s):
+            self._wake_event.wait(timeout=self._poll_interval_s)
+            self._wake_event.clear()
+            if self._stop_event.is_set():
                 break
 
             stream = self._engine.input_stream
@@ -152,6 +162,7 @@ class InputDeviceMonitor:
 
         target_id = self._find_original_device()
         if target_id is not None:
+            new_stream = None
             try:
                 new_stream = self._device_manager.create_input_stream(
                     target_id,
@@ -162,10 +173,8 @@ class InputDeviceMonitor:
                 new_stream.start()
             except Exception as exc:
                 self._logger.warning(f"Failed to start input stream on ID {target_id}: {exc}")
-                try:
-                    new_stream.close()
-                except Exception:
-                    pass
+                if new_stream is not None:
+                    stop_and_close(new_stream, name=f"failed input stream on ID {target_id}")
                 self._retry_count += 1
                 if self._max_retries is not None and self._retry_count >= self._max_retries:
                     self._state = DeviceState.FAILED
@@ -179,7 +188,6 @@ class InputDeviceMonitor:
             self._active_device_id = target_id
             self._original_device_id = target_id
             self._active_device_name = self._original_device_name
-            self._is_using_backup = False
             self._state = DeviceState.CONNECTED
             self._retry_count = 0
             self._logger.info(

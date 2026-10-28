@@ -450,6 +450,10 @@ class SettingsPanel(QWidget):
 
     # ── Population & Data Binding ─────────────────────────────────────
 
+    def refresh_devices(self) -> None:
+        """Refresh driver host APIs and device lists on hotplug."""
+        self._populate_host_apis()
+
     def _populate_host_apis(self) -> None:
         self._host_api_combo.clear()
         if self._dm is not None:
@@ -699,6 +703,11 @@ class SettingsPanel(QWidget):
                 self._hotkey_edit.setText(str(value))
                 self._is_loading = False
 
+    def refresh_devices(self) -> None:
+        """Propagate device refresh to inner panel."""
+        if hasattr(self, "_panel"):
+            self._panel.refresh_devices()
+
     def update_theme(self, theme_mode: str | None = None) -> None:
         """Update icons and child elements on theme switch."""
         if hasattr(self, "_header_icon_lbl"):
@@ -751,6 +760,11 @@ class SettingsDialog(QDialog):
         btn_box = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
         btn_box.rejected.connect(self.accept)
         layout.addWidget(btn_box)
+
+    def refresh_devices(self) -> None:
+        """Propagate device refresh to inner panel."""
+        if hasattr(self, "_panel"):
+            self._panel.refresh_devices()
 
     def update_theme(self, theme_mode: str | None = None) -> None:
         """Propagate theme update to inner panel."""

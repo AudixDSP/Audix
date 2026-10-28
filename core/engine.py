@@ -14,6 +14,7 @@ from core.device_mgr import AudioDeviceManager
 from core.sidetone import SidetoneMonitor
 from dsp.base_filter import PrepareExecutor
 from dsp.pipeline import DSPPipeline
+from utils.audio_streams import stop_and_close
 from utils.frame_accumulator import FrameAccumulator
 from utils.gain_ramp import GainRamp
 from utils.logger import get_logger
@@ -190,6 +191,7 @@ class AudioEngine:
         vst3_manager=None,
         sidetone_monitor: SidetoneMonitor | None = None,
         bus_id: str | None = None,
+        device_manager: AudioDeviceManager | None = None,
     ) -> None:
         self._logger = get_logger(__name__)
         self._config = config
@@ -259,7 +261,7 @@ class AudioEngine:
         self._frames_since_commit = 0
         self._final_pending = False
 
-        self._device_manager = AudioDeviceManager(config)
+        self._device_manager = device_manager or AudioDeviceManager.get_instance(config)
         self._sidetone_monitor = sidetone_monitor
         self._owns_background_audio = (background_audio is None)
         if background_audio is not None:
@@ -850,14 +852,7 @@ class AudioEngine:
             self._loopback_failed = True
         finally:
             if ref is not None and ref.stream is not None:
-                try:
-                    ref.stream.stop()
-                except Exception:
-                    pass
-                try:
-                    ref.stream.close()
-                except Exception:
-                    pass
+                stop_and_close(ref.stream, name="candidate WASAPI loopback stream")
             self._loopback_opening = False
 
     def _stop_loopback_stream(self) -> None:
@@ -865,14 +860,7 @@ class AudioEngine:
             ref, self._loopback_ref = self._loopback_ref, None
             self._active_loopback_device = None
         if ref is not None and ref.stream is not None:
-            try:
-                ref.stream.stop()
-            except Exception:
-                pass
-            try:
-                ref.stream.close()
-            except Exception:
-                pass
+            stop_and_close(ref.stream, name="WASAPI loopback stream")
 
     def _fetch_reference_frame(self) -> np.ndarray:
         ref = self._loopback_ref
@@ -1032,14 +1020,7 @@ class AudioEngine:
         old_stream = self._input_stream
         self._input_stream = new_stream
         if old_stream is not None and old_stream is not new_stream:
-            try:
-                old_stream.stop()
-            except Exception:
-                pass
-            try:
-                old_stream.close()
-            except Exception:
-                pass
+            stop_and_close(old_stream, name="previous input stream")
         self.reset_state()
 
     def stop(self) -> None:
@@ -1052,14 +1033,7 @@ class AudioEngine:
         self._stop_loopback_stream()
         self._background_audio.unregister_bus(self._bus_id)
         if self._input_stream is not None:
-            try:
-                self._input_stream.stop()
-            except Exception:
-                pass
-            try:
-                self._input_stream.close()
-            except Exception:
-                pass
+            stop_and_close(self._input_stream, name="engine input stream")
             self._input_stream = None
         for pipeline in self._pipelines:
             pipeline.release()

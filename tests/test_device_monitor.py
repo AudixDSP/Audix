@@ -44,7 +44,6 @@ class TestInputDeviceMonitor(unittest.TestCase):
             poll_interval_ms=50,
         )
         self.assertEqual(monitor.state, DeviceState.CONNECTED)
-        self.assertFalse(monitor.is_using_backup_device)
         self.assertEqual(monitor.active_device_name, "Primary Mic")
         self.assertEqual(monitor.active_device_id, 1)
         self.assertEqual(monitor.original_device_id, 1)
@@ -78,7 +77,6 @@ class TestInputDeviceMonitor(unittest.TestCase):
         # Must not switch to device 2 or 3
         self.assertEqual(monitor.state, DeviceState.RECONNECTING)
         self.assertEqual(monitor.active_device_id, 1)
-        self.assertFalse(monitor.is_using_backup_device)
         self.device_mgr.create_input_stream.assert_not_called()
 
     @patch("core.device_monitor.sd.query_devices")
@@ -125,7 +123,6 @@ class TestInputDeviceMonitor(unittest.TestCase):
         self.assertEqual(monitor.state, DeviceState.CONNECTED)
         self.assertEqual(monitor.active_device_id, 1)
         self.assertEqual(monitor.active_device_name, "Primary Mic")
-        self.assertFalse(monitor.is_using_backup_device)
         self.device_mgr.create_input_stream.assert_called_once_with(
             1,
             self.stream_config,
@@ -168,7 +165,6 @@ class TestInputDeviceMonitor(unittest.TestCase):
         self.assertEqual(monitor.state, DeviceState.CONNECTED)
         self.assertEqual(monitor.active_device_id, 5)
         self.assertEqual(monitor.active_device_name, "Primary Mic")
-        self.assertFalse(monitor.is_using_backup_device)
         self.device_mgr.create_input_stream.assert_called_once()
         self.assertEqual(self.device_mgr.create_input_stream.call_args[0][0], 5)
 
@@ -196,6 +192,28 @@ class TestInputDeviceMonitor(unittest.TestCase):
         time.sleep(0.12)
         monitor.stop()
 
+        self.assertEqual(monitor.state, DeviceState.FAILED)
+
+    @patch("core.device_monitor.sd.query_devices")
+    def test_stream_creation_failure_does_not_raise_unbound_variable(self, mock_query):
+        """When device_manager.create_input_stream raises, handle gracefully without UnboundLocalError."""
+        mock_query.return_value = {"name": "Primary Mic"}
+        self.device_mgr.default_host_api_index.return_value = 0
+        self.device_mgr.get_clean_device_list.return_value = ({1: "Primary Mic"}, {})
+        self.device_mgr.create_input_stream.side_effect = RuntimeError("PortAudio device open error")
+
+        monitor = InputDeviceMonitor(
+            self.device_mgr,
+            original_device_id=1,
+            stream_config=self.stream_config,
+            engine=self.engine,
+            poll_interval_ms=20,
+            max_retries=1,
+        )
+
+        monitor.on_stream_finished()
+        # Trigger single failure handling step directly
+        monitor._handle_stream_failure()
         self.assertEqual(monitor.state, DeviceState.FAILED)
 
 

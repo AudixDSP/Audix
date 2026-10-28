@@ -2,10 +2,18 @@
 """Audio endpoint discovery and sounddevice stream construction."""
 from __future__ import annotations
 
+import threading
+from typing import TYPE_CHECKING, Any, Callable
+
 try:
     import sounddevice as sd
 except ImportError as exc:
     raise RuntimeError("sounddevice module missing. Please install requirements.txt.") from exc
+
+from utils.audio_streams import stop_and_close
+from utils.logger import get_logger
+
+_logger = get_logger(__name__)
 
 
 class PyAudioWASAPILoopbackStream:
@@ -19,44 +27,186 @@ class PyAudioWASAPILoopbackStream:
         self.blocksize = int(blocksize)
         self._closed = False
 
+    @property
+    def active(self) -> bool:
+        return not self._closed and self._stream is not None and getattr(self._stream, "is_active", lambda: True)()
+
+    @property
+    def closed(self) -> bool:
+        return self._closed
+
     def start(self) -> None:
         if not self._closed and self._stream:
             try:
                 self._stream.start_stream()
-            except Exception:
-                pass
+            except Exception as exc:
+                _logger.warning("Error starting WASAPI loopback stream: %s", exc)
 
     def stop(self) -> None:
         if not self._closed and self._stream:
             try:
                 self._stream.stop_stream()
-            except Exception:
-                pass
+            except Exception as exc:
+                _logger.warning("Error stopping WASAPI loopback stream: %s", exc)
 
     def close(self) -> None:
         if not self._closed:
             self._closed = True
             if self._stream:
-                try:
-                    self._stream.stop_stream()
-                except Exception:
-                    pass
-                try:
-                    self._stream.close()
-                except Exception:
-                    pass
+                stop_and_close(self._stream, name="WASAPI loopback stream")
                 self._stream = None
             if self._pa:
                 try:
                     self._pa.terminate()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    _logger.warning("Error terminating PyAudio WASAPI loopback: %s", exc)
                 self._pa = None
 
 
 class AudioDeviceManager:
+    """Application-wide singleton and dependency-injected audio device discovery and streaming manager."""
+
+    _instance: AudioDeviceManager | None = None
+
+    @classmethod
+    def get_instance(cls, config=None) -> AudioDeviceManager:
+        """Resolve the shared application-wide AudioDeviceManager instance."""
+        if cls._instance is None:
+            if config is None:
+                from utils.config import ConfigManager
+                config = ConfigManager.load()
+            cls._instance = cls(config)
+        elif config is not None:
+            cls._instance._config = config
+        return cls._instance
+
+    @classmethod
+    def reset_instance(cls) -> None:
+        """Reset the singleton instance (for testing environments)."""
+        if cls._instance is not None:
+            cls._instance.close()
+            cls._instance = None
+
     def __init__(self, config) -> None:
         self._config = config
+        self._logger = get_logger(__name__)
+        self._active_streams: set[Any] = set()
+        self._device_listeners: list[Callable[[], None]] = []
+        self._monitor_thread: threading.Thread | None = None
+        self._monitor_stop = threading.Event()
+        self._monitor_interval_s = 1.0
+        self._last_device_snapshot: tuple | None = None
+        try:
+            self._last_device_snapshot = self._take_device_snapshot()
+        except Exception:
+            self._last_device_snapshot = ()
+
+        if AudioDeviceManager._instance is None:
+            AudioDeviceManager._instance = self
+
+    def register_stream(self, stream: Any) -> None:
+        """Track an active audio stream for hotplug re-enumeration safety."""
+        if stream is not None:
+            self._active_streams.add(stream)
+
+    def unregister_stream(self, stream: Any) -> None:
+        """Unregister a stream from active tracking."""
+        self._active_streams.discard(stream)
+
+    @property
+    def has_active_streams(self) -> bool:
+        """Check if any sounddevice streams are actively streaming."""
+        self._active_streams = {
+            s for s in self._active_streams
+            if hasattr(s, "active") and s.active and not getattr(s, "closed", False)
+        }
+        return len(self._active_streams) > 0
+
+    def _take_device_snapshot(self) -> tuple:
+        """Return a hashable snapshot of available devices."""
+        try:
+            devices = list(sd.query_devices())
+            return tuple(
+                (
+                    int(d.get("index", idx)),
+                    str(d.get("name", "")),
+                    int(d.get("max_input_channels", 0)),
+                    int(d.get("max_output_channels", 0)),
+                    int(d.get("hostapi", 0)),
+                )
+                for idx, d in enumerate(devices)
+            )
+        except Exception as exc:
+            self._logger.warning("Failed to query devices for snapshot: %s", exc)
+            return ()
+
+    def refresh_devices(self, force: bool = False) -> bool:
+        """Check for device list changes. Re-enumerates PortAudio if no active streams.
+
+        Returns True if a device topology change was detected.
+        """
+        if not self.has_active_streams:
+            try:
+                sd._terminate()
+                sd._initialize()
+            except Exception as exc:
+                self._logger.warning("Error re-initializing sounddevice: %s", exc)
+
+        new_snapshot = self._take_device_snapshot()
+        if force or new_snapshot != self._last_device_snapshot:
+            self._last_device_snapshot = new_snapshot
+            self._notify_device_listeners()
+            return True
+        return False
+
+    def subscribe_device_changes(self, callback: Callable[[], None]) -> None:
+        """Register a callback to be invoked when audio devices are plugged or unplugged."""
+        if callback not in self._device_listeners:
+            self._device_listeners.append(callback)
+
+    def unsubscribe_device_changes(self, callback: Callable[[], None]) -> None:
+        """Unregister a device change listener callback."""
+        if callback in self._device_listeners:
+            self._device_listeners.remove(callback)
+
+    def _notify_device_listeners(self) -> None:
+        for cb in list(self._device_listeners):
+            try:
+                cb()
+            except Exception as exc:
+                self._logger.warning("Error in device change listener: %s", exc)
+
+    def start_monitoring(self, interval_s: float = 1.0) -> None:
+        """Start background device hotplug polling."""
+        if self._monitor_thread is not None and self._monitor_thread.is_alive():
+            return
+        self._monitor_interval_s = max(0.1, float(interval_s))
+        self._monitor_stop.clear()
+        self._monitor_thread = threading.Thread(
+            target=self._monitor_loop,
+            name="audio-device-monitor",
+            daemon=True,
+        )
+        self._monitor_thread.start()
+
+    def stop_monitoring(self, timeout: float = 2.0) -> None:
+        """Stop background device hotplug polling."""
+        self._monitor_stop.set()
+        if self._monitor_thread is not None and self._monitor_thread.is_alive():
+            self._monitor_thread.join(timeout=timeout)
+            self._monitor_thread = None
+
+    def close(self) -> None:
+        """Tear down device monitoring and stop tracking active streams."""
+        self.stop_monitoring()
+        self._device_listeners.clear()
+        self._active_streams.clear()
+
+    def _monitor_loop(self) -> None:
+        while not self._monitor_stop.is_set():
+            if self._monitor_stop.wait(timeout=self._monitor_interval_s):
+                break
+            self.refresh_devices()
 
     def list_host_apis(self) -> list[dict]:
         return [
@@ -80,121 +230,97 @@ class AudioDeviceManager:
             return exact
         return next((api["index"] for api in host_apis if needle in api["name"].lower()), None)
 
-    def default_input_device_index(self) -> int | None:
+    def _default_device_index(self, kind: str) -> int | None:
+        """Unified device resolution for default input and output audio endpoints."""
+        if kind not in ("input", "output"):
+            raise ValueError(f"Invalid device kind: {kind}")
+
+        ch_key = "max_input_channels" if kind == "input" else "max_output_channels"
+        host_api_def_key = "default_input_device" if kind == "input" else "default_output_device"
+        default_dev_slot = 0 if kind == "input" else 1
+
+        # 1. Prefer default device for configured host API
         host_api_index = self.default_host_api_index()
         if host_api_index is not None:
             try:
                 for api in self.list_host_apis():
-                    if api["index"] == host_api_index:
-                        dev = api.get("default_input_device")
-                        if dev is not None and dev >= 0:
+                    if api.get("index") == host_api_index:
+                        dev = api.get(host_api_def_key)
+                        if dev is not None and int(dev) >= 0:
                             return int(dev)
-            except Exception:
-                pass
+            except Exception as exc:
+                self._logger.warning("Failed querying default %s device from host API %s: %s", kind, host_api_index, exc)
 
+        # 2. Query default device info from sounddevice
         default_name = ""
         try:
-            device_info = sd.query_devices(kind="input")
-            if device_info:
+            device_info = sd.query_devices(kind=kind)
+            if device_info and isinstance(device_info, dict):
                 default_name = device_info.get("name", "")
-        except Exception:
-            pass
+        except Exception as exc:
+            self._logger.warning("Failed querying sounddevice default %s: %s", kind, exc)
 
+        # 3. Fallback to sd.default.device index to resolve device name
         if not default_name:
             try:
                 default_dev = sd.default.device
-                if isinstance(default_dev, (list, tuple)) and len(default_dev) > 0:
-                    dev_idx = default_dev[0]
+                if isinstance(default_dev, (list, tuple)) and len(default_dev) > default_dev_slot:
+                    dev_idx = default_dev[default_dev_slot]
                     if dev_idx is not None and dev_idx >= 0:
-                        default_name = sd.query_devices(dev_idx).get("name", "")
-            except Exception:
-                pass
+                        info = sd.query_devices(dev_idx)
+                        if info and isinstance(info, dict):
+                            default_name = info.get("name", "")
+            except Exception as exc:
+                self._logger.warning("Failed resolving device name from sd.default.device: %s", exc)
 
+        # 4. If default device name found, match against devices with available channels
         if default_name:
             norm_target = default_name.strip().lower()
             try:
                 all_devices = list(sd.query_devices())
+                # First attempt: match within configured host API
                 if host_api_index is not None:
                     for idx, dev in enumerate(all_devices):
-                        if dev.get("hostapi") == host_api_index and dev.get("max_input_channels", 0) > 0:
+                        if dev.get("hostapi") == host_api_index and dev.get(ch_key, 0) > 0:
                             dname = dev.get("name", "").strip().lower()
                             if norm_target in dname or dname in norm_target:
                                 return idx
+                # Second attempt: match across all host APIs
                 for idx, dev in enumerate(all_devices):
-                    if dev.get("max_input_channels", 0) > 0:
+                    if dev.get(ch_key, 0) > 0:
                         dname = dev.get("name", "").strip().lower()
                         if norm_target in dname or dname in norm_target:
                             return idx
-            except Exception:
-                pass
+            except Exception as exc:
+                self._logger.warning("Failed matching device name '%s': %s", default_name, exc)
 
+        # 5. Direct index fallback from sd.default.device
         try:
             default_dev = sd.default.device
-            if isinstance(default_dev, (list, tuple)) and len(default_dev) > 0:
-                dev = default_dev[0]
+            if isinstance(default_dev, (list, tuple)) and len(default_dev) > default_dev_slot:
+                dev = default_dev[default_dev_slot]
                 if dev is not None and dev >= 0:
                     return int(dev)
-        except Exception:
-            pass
+        except Exception as exc:
+            self._logger.warning("Failed falling back to sd.default.device[%d]: %s", default_dev_slot, exc)
+
+        # 6. Fallback to first available device with channels > 0
+        try:
+            for idx, dev in enumerate(sd.query_devices()):
+                if host_api_index is not None and dev.get("hostapi") != host_api_index:
+                    continue
+                if dev.get(ch_key, 0) > 0:
+                    return idx
+        except Exception as exc:
+            self._logger.warning("Failed scanning available %s devices: %s", kind, exc)
+
         return None
+
+    def default_input_device_index(self) -> int | None:
+        return self._default_device_index("input")
 
     def default_output_device_index(self) -> int | None:
-        host_api_index = self.default_host_api_index()
-        if host_api_index is not None:
-            try:
-                for api in self.list_host_apis():
-                    if api["index"] == host_api_index:
-                        dev = api.get("default_output_device")
-                        if dev is not None and dev >= 0:
-                            return int(dev)
-            except Exception:
-                pass
-
-        default_name = ""
-        try:
-            device_info = sd.query_devices(kind="output")
-            if device_info:
-                default_name = device_info.get("name", "")
-        except Exception:
-            pass
-
-        if not default_name:
-            try:
-                default_dev = sd.default.device
-                if isinstance(default_dev, (list, tuple)) and len(default_dev) > 1:
-                    dev_idx = default_dev[1]
-                    if dev_idx is not None and dev_idx >= 0:
-                        default_name = sd.query_devices(dev_idx).get("name", "")
-            except Exception:
-                pass
-
-        if default_name:
-            norm_target = default_name.strip().lower()
-            try:
-                all_devices = list(sd.query_devices())
-                if host_api_index is not None:
-                    for idx, dev in enumerate(all_devices):
-                        if dev.get("hostapi") == host_api_index and dev.get("max_output_channels", 0) > 0:
-                            dname = dev.get("name", "").strip().lower()
-                            if norm_target in dname or dname in norm_target:
-                                return idx
-                for idx, dev in enumerate(all_devices):
-                    if dev.get("max_output_channels", 0) > 0:
-                        dname = dev.get("name", "").strip().lower()
-                        if norm_target in dname or dname in norm_target:
-                            return idx
-            except Exception:
-                pass
-
-        try:
-            default_dev = sd.default.device
-            if isinstance(default_dev, (list, tuple)) and len(default_dev) > 1:
-                dev = default_dev[1]
-                if dev is not None and dev >= 0:
-                    return int(dev)
-        except Exception:
-            pass
-        return None
+        return self._default_device_index("output")
 
     def get_clean_device_list(self, host_api_index: int | None = None) -> tuple[dict[int, str], dict[int, str]]:
         inputs, outputs = {}, {}
@@ -230,7 +356,7 @@ class AudioDeviceManager:
     def create_input_stream(self, device, config, callback, finished_callback=None):
         dtype = self._config.get("audio", "stream_dtype")
         latency = self._config.get("audio", "stream_latency")
-        return sd.InputStream(
+        stream = sd.InputStream(
             device=device,
             samplerate=config["input_rate"],
             blocksize=config["input_block"],
@@ -240,11 +366,13 @@ class AudioDeviceManager:
             latency=latency,
             finished_callback=finished_callback,
         )
+        self.register_stream(stream)
+        return stream
 
     def create_output_stream(self, device, config, callback, finished_callback=None):
         dtype = self._config.get("audio", "stream_dtype")
         latency = self._config.get("audio", "stream_latency")
-        return sd.OutputStream(
+        stream = sd.OutputStream(
             device=device,
             samplerate=config["output_rate"],
             blocksize=config["output_block"],
@@ -254,13 +382,16 @@ class AudioDeviceManager:
             latency=latency,
             finished_callback=finished_callback,
         )
+        self.register_stream(stream)
+        return stream
 
     def create_streams(self, input_device, output_device, config, input_callback, output_callback, input_finished_callback=None, output_finished_callback=None):
         input_stream = self.create_input_stream(input_device, config, input_callback, finished_callback=input_finished_callback)
         try:
             output_stream = self.create_output_stream(output_device, config, output_callback, finished_callback=output_finished_callback)
         except Exception:
-            input_stream.close()
+            stop_and_close(input_stream, name="input stream on output stream creation failure")
+            self.unregister_stream(input_stream)
             raise
         return input_stream, output_stream
 
@@ -443,7 +574,9 @@ class AudioDeviceManager:
                     frames_per_buffer=blocksize,
                     stream_callback=_pa_callback,
                 )
-                return PyAudioWASAPILoopbackStream(p, pa_stream, rate, channels, blocksize)
+                loopback_s = PyAudioWASAPILoopbackStream(p, pa_stream, rate, channels, blocksize)
+                self.register_stream(loopback_s)
+                return loopback_s
             else:
                 p.terminate()
         except ImportError:
@@ -495,7 +628,7 @@ class AudioDeviceManager:
             extra_settings = None
 
         try:
-            return sd.InputStream(
+            stream = sd.InputStream(
                 device=device_index,
                 samplerate=rate,
                 blocksize=blocksize,
@@ -505,9 +638,11 @@ class AudioDeviceManager:
                 extra_settings=extra_settings,
                 finished_callback=finished_callback,
             )
+            self.register_stream(stream)
+            return stream
         except Exception:
             try:
-                return sd.InputStream(
+                stream = sd.InputStream(
                     device=device_index,
                     samplerate=rate,
                     blocksize=blocksize,
@@ -516,5 +651,7 @@ class AudioDeviceManager:
                     callback=callback,
                     finished_callback=finished_callback,
                 )
+                self.register_stream(stream)
+                return stream
             except Exception:
                 return None

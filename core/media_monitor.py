@@ -14,6 +14,7 @@ except ImportError as exc:
     raise RuntimeError("sounddevice module missing. Please install requirements.txt.") from exc
 
 from core.buffer import BoundedFrameQueue, OutputQueueDrainer
+from utils.audio_streams import stop_and_close
 from utils.logger import get_logger
 from utils.resampler import StreamingResampler
 
@@ -301,14 +302,7 @@ class MediaMonitor:
         stream = self._stream
         self._stream = None
         if stream is not None:
-            try:
-                stream.stop()
-            except Exception:
-                pass
-            try:
-                stream.close()
-            except Exception:
-                pass
+            stop_and_close(stream, name="media monitor output stream")
         if self._queue is not None:
             self._queue.clear()
         self._pending_output = None

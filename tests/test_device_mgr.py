@@ -125,6 +125,47 @@ class TestAudioDeviceManager(unittest.TestCase):
         in_idx = self.mgr.default_input_device_index()
         self.assertEqual(in_idx, 1)
 
+    def test_singleton_get_instance_and_reset(self):
+        AudioDeviceManager.reset_instance()
+        inst1 = AudioDeviceManager.get_instance(self.config)
+        inst2 = AudioDeviceManager.get_instance(self.config)
+        self.assertIs(inst1, inst2)
+        AudioDeviceManager.reset_instance()
+        inst3 = AudioDeviceManager.get_instance(self.config)
+        self.assertIsNot(inst1, inst3)
+        AudioDeviceManager.reset_instance()
+
+    def test_default_device_index_invalid_kind_raises(self):
+        with self.assertRaises(ValueError):
+            self.mgr._default_device_index("invalid_kind")
+
+    @patch("core.device_mgr.sd.query_devices")
+    def test_hotplug_detection_triggers_listener_on_change(self, mock_query):
+        # Initial snapshot
+        mock_query.return_value = [
+            {"index": 0, "name": "Built-in Mic", "max_input_channels": 2, "max_output_channels": 0, "hostapi": 0}
+        ]
+        mgr = AudioDeviceManager(self.config)
+        callback_called = []
+        mgr.subscribe_device_changes(lambda: callback_called.append(True))
+
+        # Re-query with no changes -> returns False, callback not called
+        changed = mgr.refresh_devices()
+        self.assertFalse(changed)
+        self.assertEqual(len(callback_called), 0)
+
+        # Plug in new device
+        mock_query.return_value = [
+            {"index": 0, "name": "Built-in Mic", "max_input_channels": 2, "max_output_channels": 0, "hostapi": 0},
+            {"index": 1, "name": "USB Headset", "max_input_channels": 2, "max_output_channels": 2, "hostapi": 0},
+        ]
+        changed = mgr.refresh_devices()
+        self.assertTrue(changed)
+        self.assertEqual(len(callback_called), 1)
+
+        # Unsubscribe
+        mgr.unsubscribe_device_changes(callback_called.append)
+
 
 if __name__ == "__main__":
     unittest.main()

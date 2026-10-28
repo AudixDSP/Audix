@@ -13,7 +13,7 @@ Audix is a high-performance, real-time audio processing engine and studio contro
 - **Interactive Dual-Mode Parameter Sliders:** Precision sliders with double-click or Enter-key numeric entry, linear volume scaling, and accessible keyboard navigation.
 - **Clocked Background Media Mixer:** Integrated media player with Playlist management, dedicated real-time mixer thread (`bg-audio-mixer`), per-bus lock-free queues, and independent Auto-Ducking envelope followers sidechained per bus.
 - **Native OS Global Hotkeys:** Zero-latency system-level shortcut triggers (RegisterHotKey API) for microphone master mute and volume controls without third-party keyboard hooks.
-- **Runtime Input Device Failover:** Dedicated monitor daemon detects disconnects and stream errors, automatically failing over to backup devices and restoring primary hardware upon recovery.
+- **Runtime Input Device Reconnection:** Dedicated monitor daemon detects disconnects and stream errors, automatically restoring the audio stream and recovering engine state upon device reconnection.
 - **Single Sidetone Monitoring Bus:** Lazy sidetone output stream tapped from a designated source bus (`sidetone.source_bus`), running on an isolated background worker thread.
 - **Delta Configuration & Presets:** Save and switch custom DSP presets per bus seamlessly while storing only user overrides (Delta Overrides) in `config.json`.
 - **Zero-Allocation Callbacks:** Audio callbacks operate lock-free without heap allocations to prevent buffer underruns and crackling.
@@ -29,7 +29,7 @@ Audix System Topology
 │   ├── engine.py          # One AudioEngine per Bus, Processing Loop & Routing
 │   ├── buffer.py          # Bounded Lock-Free SPSC Frame Queues
 │   ├── device_mgr.py      # sounddevice Driver Interface
-│   ├── device_monitor.py  # Runtime Input Device Failover Monitor
+│   ├── device_monitor.py  # Runtime Input Device Reconnection Monitor
 │   ├── background_audio.py# Real-Time Mixer Thread, Per-Bus Queues & Duckers
 │   ├── media_monitor.py   # Local Media Monitor Stream
 │   └── sidetone.py        # Dedicated Single-Source Sidetone Output Stream

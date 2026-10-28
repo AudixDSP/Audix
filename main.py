@@ -23,7 +23,7 @@ def main() -> None:
     if workers is not None:
         PrepareExecutor.configure(int(workers))
 
-    device_manager = AudioDeviceManager(config)
+    device_manager = AudioDeviceManager.get_instance(config)
 
     # --- GUI mode ----------------------------------------------------------
     from PyQt6.QtCore import Qt
