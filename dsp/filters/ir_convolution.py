@@ -60,16 +60,18 @@ class _IRAsset:
         if self.conv is not None and hasattr(self.conv, "close"):
             try:
                 self.conv.close()
-            except Exception:
-                pass
+            except Exception as exc:
+                logger = get_logger("dsp.ir_convolution")
+                logger.debug("Convolution asset close error: %s", exc)
 
     def reset(self) -> None:
         """Reset internal convolution delay lines."""
         if self.conv is not None and hasattr(self.conv, "reset"):
             try:
                 self.conv.reset()
-            except Exception:
-                pass
+            except Exception as exc:
+                logger = get_logger("dsp.ir_convolution")
+                logger.debug("Convolution asset reset error: %s", exc)
 
 
 @dataclass(frozen=True)
@@ -745,11 +747,10 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
     def _handle_active_reset(self, rt: Any) -> None:
         """Idempotently clear internal convolution delay lines and buffers on Tier-2."""
         self._rt_error = None
-        if rt is not None and hasattr(rt, "reset"):
-            try:
-                rt.reset()
-            except Exception:
-                pass
+        if isinstance(rt, IRRuntimeSnapshot):
+            rt.reset()
+        elif isinstance(rt, _IRAsset):
+            rt.reset()
         self._dry_buffer.fill(0.0)
         self._plugin_input.fill(0.0)
         self._blend_scratch.fill(0.0)

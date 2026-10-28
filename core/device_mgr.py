@@ -98,7 +98,8 @@ class AudioDeviceManager:
         self._last_device_snapshot: tuple | None = None
         try:
             self._last_device_snapshot = self._take_device_snapshot()
-        except Exception:
+        except Exception as exc:
+            self._logger.debug("Failed initial device snapshot: %s", exc)
             self._last_device_snapshot = ()
 
         if AudioDeviceManager._instance is None:
@@ -408,8 +409,8 @@ class AudioDeviceManager:
                 p.terminate()
             if loopback_devices:
                 return loopback_devices
-        except Exception:
-            pass
+        except Exception as exc:
+            self._logger.debug("pyaudiowpatch loopback discovery failed: %s", exc)
 
         try:
             devices = list(sd.query_devices())
@@ -428,8 +429,8 @@ class AudioDeviceManager:
                 is_input_loopback = device.get("max_input_channels", 0) > 0 and is_loopback
                 if is_loopback or is_wasapi_output or is_input_loopback:
                     loopback_devices[index] = device.get("name", "")
-        except Exception:
-            pass
+        except Exception as exc:
+            self._logger.debug("sounddevice loopback discovery failed: %s", exc)
         return loopback_devices
 
     def default_loopback_device_index(self) -> int | None:
@@ -455,8 +456,8 @@ class AudioDeviceManager:
                     return int(lb["index"])
             finally:
                 p.terminate()
-        except Exception:
-            pass
+        except Exception as exc:
+            self._logger.debug("pyaudiowpatch default loopback matching failed: %s", exc)
 
         # 2. Fallback to sounddevice discovery
         try:
@@ -483,8 +484,8 @@ class AudioDeviceManager:
                 host_api = hostapis[api_idx]["name"].lower() if api_idx < len(hostapis) else ""
                 if "wasapi" in host_api and device.get("max_output_channels", 0) > 0:
                     return index
-        except Exception:
-            pass
+        except Exception as exc:
+            self._logger.debug("sounddevice default loopback discovery failed: %s", exc)
         return None
 
     def create_loopback_stream(self, device_index: int | None, callback, finished_callback=None):
@@ -497,7 +498,8 @@ class AudioDeviceManager:
             p = pyaudio.PyAudio()
             try:
                 wasapi_info = p.get_host_api_info_by_type(pyaudio.paWASAPI)
-            except Exception:
+            except Exception as exc:
+                self._logger.debug("Could not query paWASAPI info: %s", exc)
                 wasapi_info = None
 
             loopback_devices = [dev for dev in p.get_loopback_device_info_generator()]
@@ -518,8 +520,8 @@ class AudioDeviceManager:
                         try:
                             dev_info = sd.query_devices(device_index)
                             target_name = dev_info.get("name", "").strip().lower()
-                        except Exception:
-                            pass
+                        except Exception as exc:
+                            self._logger.debug("Failed querying device info for %s: %s", device_index, exc)
 
                 if not target_name:
                     out_idx = self.default_output_device_index()
@@ -527,8 +529,8 @@ class AudioDeviceManager:
                         try:
                             dev_info = sd.query_devices(out_idx)
                             target_name = dev_info.get("name", "").strip().lower()
-                        except Exception:
-                            pass
+                        except Exception as exc:
+                            self._logger.debug("Failed querying device info for default out %s: %s", out_idx, exc)
 
                 if target_name:
                     for lb in loopback_devices:
@@ -547,8 +549,8 @@ class AudioDeviceManager:
                             if def_name in lb.get("name", "").strip().lower():
                                 target_lb = lb
                                 break
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        self._logger.debug("Failed getting device info for def_out_idx %s: %s", def_out_idx, exc)
 
             if target_lb is None and loopback_devices:
                 target_lb = loopback_devices[0]
@@ -580,9 +582,10 @@ class AudioDeviceManager:
             else:
                 p.terminate()
         except ImportError:
+            # pyaudiowpatch is optional on non-Windows platforms
             pass
-        except Exception:
-            pass
+        except Exception as exc:
+            self._logger.debug("pyaudiowpatch loopback stream creation failed: %s", exc)
 
         # 2. Fallback to sounddevice InputStream (only valid for actual input devices)
         if device_index is None:
@@ -598,14 +601,15 @@ class AudioDeviceManager:
                     if target_str in dev.get("name", "").lower():
                         found_idx = idx
                         break
-            except Exception:
-                pass
+            except Exception as exc:
+                self._logger.debug("Failed querying devices for name match %s: %s", target_str, exc)
             if found_idx is not None:
                 device_index = found_idx
 
         try:
             dev_info = sd.query_devices(device_index)
-        except Exception:
+        except Exception as exc:
+            self._logger.debug("Failed querying device %s: %s", device_index, exc)
             return None
 
         if dev_info.get("max_input_channels", 0) <= 0:
@@ -624,7 +628,8 @@ class AudioDeviceManager:
             host_api = hostapis[api_idx]["name"].lower() if api_idx < len(hostapis) else ""
             if "wasapi" in host_api and hasattr(sd, "WasapiSettings"):
                 extra_settings = sd.WasapiSettings(auto_convert=True)
-        except Exception:
+        except Exception as exc:
+            self._logger.debug("Failed creating WasapiSettings: %s", exc)
             extra_settings = None
 
         try:
@@ -640,7 +645,8 @@ class AudioDeviceManager:
             )
             self.register_stream(stream)
             return stream
-        except Exception:
+        except Exception as exc:
+            self._logger.debug("Failed opening loopback InputStream with extra_settings: %s", exc)
             try:
                 stream = sd.InputStream(
                     device=device_index,
@@ -653,5 +659,6 @@ class AudioDeviceManager:
                 )
                 self.register_stream(stream)
                 return stream
-            except Exception:
+            except Exception as exc_fallback:
+                self._logger.warning("Failed opening loopback InputStream: %s", exc_fallback)
                 return None

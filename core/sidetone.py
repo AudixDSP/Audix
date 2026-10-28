@@ -177,8 +177,8 @@ class SidetoneMonitor:
         if self._config is not None:
             try:
                 self._config.unsubscribe(self._on_config_changed)
-            except Exception:
-                pass
+            except Exception as exc:
+                self._logger.debug("Failed unregistering sidetone config listener: %s", exc)
         with self._cv:
             self._closing = True
             self._cv.notify()
@@ -359,7 +359,7 @@ class SidetoneMonitor:
                             reserved[:rows, ch] = reserved[:rows, 0]
                     self._queue.commit_write(rows)
         except Exception:
-            # Drop frame on error / backpressure without interrupting Tier-2
+            # Real-time audio boundary: drop frame on backpressure/format mismatch without interrupting Tier-2 audio thread
             pass
 
     # ------------------------------------------------------------------

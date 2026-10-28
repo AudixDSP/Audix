@@ -76,13 +76,15 @@ class DeepFilterRuntime:
         if hasattr(self.lib, "df_set_atten_lim"):
             try:
                 self.lib.df_set_atten_lim(self.handle, ctypes.c_float(params.atten_lim_db))
-            except Exception:
-                pass
+            except Exception as exc:
+                logger = get_logger("dsp.deepfilter")
+                logger.debug("df_set_atten_lim error: %s", exc)
         if hasattr(self.lib, "df_set_post_filter_beta") and params.post_filter_beta != 0.0:
             try:
                 self.lib.df_set_post_filter_beta(self.handle, ctypes.c_float(params.post_filter_beta))
-            except Exception:
-                pass
+            except Exception as exc:
+                logger = get_logger("dsp.deepfilter")
+                logger.debug("df_set_post_filter_beta error: %s", exc)
         self._current_params = params
 
     def sync_params_if_needed(self, params: DeepFilterParams) -> None:
@@ -108,8 +110,9 @@ class DeepFilterRuntime:
             if hasattr(self.lib, "df_free"):
                 try:
                     self.lib.df_free(self.handle)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger = get_logger("dsp.deepfilter")
+                    logger.debug("df_free error on close: %s", exc)
             self.handle = None
             self._closed = True
 
@@ -253,7 +256,7 @@ class DeepFilterNet(BaseFilter):
     def _handle_active_reset(self, rt: Any) -> None:
         """Swap to pre-built spare runtime without audio-thread allocation."""
         new_rt, swapped = self._spare_mgr.swap_on_reset(self, rt)
-        if not swapped and rt is not None and hasattr(rt, "pcm_in"):
+        if not swapped and isinstance(rt, DeepFilterRuntime):
             rt.pcm_in.fill(0.0)
             rt.pcm_out.fill(0.0)
 
@@ -265,7 +268,7 @@ class DeepFilterNet(BaseFilter):
         return rt.process(frame)
 
     def _free_runtime(self, rt: Any) -> None:
-        if rt is not None and hasattr(rt, "close"):
+        if isinstance(rt, DeepFilterRuntime):
             rt.close()
 
     def release(self) -> None:

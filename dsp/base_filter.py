@@ -134,8 +134,8 @@ class PrepareExecutor:
             for flt in filters:
                 try:
                     flt._drain_graveyard()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    self._logger.debug("Failed draining graveyard for filter %s: %s", flt.__class__.__name__, exc)
         finally:
             self._drain_lock.release()
 
@@ -642,6 +642,7 @@ class BaseFilter(ABC):
             try:
                 rt.reset()
             except Exception:
+                # Real-time audio boundary: do not interrupt audio processing on runtime reset failure
                 pass
 
     def _replenish_spare(self) -> None:
@@ -670,13 +671,13 @@ class BaseFilter(ABC):
             if hasattr(rt, "close"):
                 try:
                     rt.close()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    self._logger.debug("Error calling close() on runtime %r: %s", rt, exc)
             elif hasattr(rt, "release"):
                 try:
                     rt.release()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    self._logger.debug("Error calling release() on runtime %r: %s", rt, exc)
 
     def reset(self) -> None:
         """Reset state accumulated between frames across threads."""

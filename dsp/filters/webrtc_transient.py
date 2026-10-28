@@ -239,18 +239,31 @@ class WebRTCTransientFilter(BaseFilter):
         )
 
     def _handle_active_reset(self, rt: Any) -> None:
-        if rt is not None and hasattr(rt, "reset"):
+        if isinstance(rt, WebRTCTransientRuntime):
             rt.reset()
 
     def _apply_parameters(self, params: dict[str, Any]) -> None:
         needs_reprepare = False
-        for key in ("sensitivity", "max_attenuation_db", "attack_ms", "release_ms"):
-            if key in params:
-                attr = f"_{key}"
-                val = float(params[key])
-                if val != getattr(self, attr):
-                    setattr(self, attr, val)
-                    needs_reprepare = True
+        if "sensitivity" in params:
+            val = float(params["sensitivity"])
+            if val != self._sensitivity:
+                self._sensitivity = val
+                needs_reprepare = True
+        if "max_attenuation_db" in params:
+            val = float(params["max_attenuation_db"])
+            if val != self._max_attenuation_db:
+                self._max_attenuation_db = val
+                needs_reprepare = True
+        if "attack_ms" in params:
+            val = float(params["attack_ms"])
+            if val != self._attack_ms:
+                self._attack_ms = val
+                needs_reprepare = True
+        if "release_ms" in params:
+            val = float(params["release_ms"])
+            if val != self._release_ms:
+                self._release_ms = val
+                needs_reprepare = True
 
         if needs_reprepare:
             self.request_prepare()
@@ -265,5 +278,5 @@ class WebRTCTransientFilter(BaseFilter):
         return out, None
 
     def _free_runtime(self, rt: Any) -> None:
-        if rt is not None and hasattr(rt, "close"):
+        if isinstance(rt, WebRTCTransientRuntime):
             rt.close()

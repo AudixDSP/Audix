@@ -468,8 +468,8 @@ class BackgroundAudioController:
             if self._active_audio is not None and self._active_audio.reader is not None:
                 try:
                     self._active_audio.reader.close()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    self._logger.warning("Failed to close audio reader: %s", exc)
             self._active_audio = None
 
     # ------------------------------------------------------------------
@@ -533,9 +533,8 @@ class BackgroundAudioController:
         """Seek to a timestamp in seconds within the current track."""
         if 0 <= self._current_index < len(self._playlist):
             item = self._playlist[self._current_index]
-            item_dur = getattr(item, 'duration_seconds', None)
-            if isinstance(item_dur, (int, float)):
-                max_dur = float(item_dur)
+            if isinstance(item.duration_seconds, (int, float)) and item.duration_seconds > 0.0:
+                max_dur = float(item.duration_seconds)
             elif self._active_audio is not None:
                 max_dur = float(self._active_audio.duration_seconds)
             else:
@@ -1296,6 +1295,7 @@ class BackgroundAudioController:
                     self.play(next_index)
                     return True
             except ValueError:
+                # Boundary: active index was not found in shuffle order; fall back to sequential transition
                 pass
         else:
             next_index = self._current_index + 1

@@ -2,10 +2,17 @@
 from __future__ import annotations
 
 import logging
-from typing import Any, Callable, Optional, TYPE_CHECKING
+from typing import Any, Callable, Optional, Protocol, runtime_checkable, TYPE_CHECKING
 
 if TYPE_CHECKING:
     from dsp.base_filter import BaseFilter
+
+
+@runtime_checkable
+class ResettableRuntime(Protocol):
+    """Protocol for filter runtime engines supporting state clearing."""
+
+    def reset(self) -> None: ...
 
 
 class SpareRuntimeManager:
@@ -60,7 +67,7 @@ class SpareRuntimeManager:
             return spare, True
 
         # Fallback in-place reset if spare runtime is not yet available
-        if active_rt is not None and hasattr(active_rt, "reset"):
+        if isinstance(active_rt, ResettableRuntime):
             active_rt.reset()
         return active_rt, False
 

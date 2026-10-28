@@ -82,8 +82,9 @@ class VST3HostRuntimeSnapshot:
             if p.plugin is not None and hasattr(p.plugin, "reset"):
                 try:
                     p.plugin.reset()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger = get_logger("dsp.vst3_host")
+                    logger.debug("Plugin reset error: %s", exc)
 
     def close(self) -> None:
         for p in self.plugins:
@@ -247,19 +248,17 @@ class VST3HostFilter(PreallocatedFrameFilter):
 
     def _handle_active_reset(self, rt: Any) -> None:
         """Idempotently clear internal filter delay lines and plugin states on Tier-2 (§7.3)."""
-        if rt is not None:
-            if hasattr(rt, "reset"):
-                try:
-                    rt.reset()
-                except Exception:
-                    pass
-            elif isinstance(rt, (tuple, list)):
-                for item in rt:
-                    if getattr(item, "plugin", None) is not None and hasattr(item.plugin, "reset"):
-                        try:
-                            item.plugin.reset()
-                        except Exception:
-                            pass
+        if isinstance(rt, VST3HostRuntimeSnapshot):
+            rt.reset()
+        elif isinstance(rt, (tuple, list)):
+            for item in rt:
+                plug = item.plugin if isinstance(item, VST3PluginInstance) else item
+                if plug is not None and hasattr(plug, "reset"):
+                    try:
+                        plug.reset()
+                    except Exception:
+                        # Real-time audio boundary: do not interrupt audio processing on plugin reset failure
+                        pass
         self._dry_buffer.fill(0.0)
         self._plugin_input.fill(0.0)
         self._blend_scratch.fill(0.0)
@@ -274,12 +273,12 @@ class VST3HostFilter(PreallocatedFrameFilter):
                     snapshot if isinstance(snapshot, (tuple, list)) else []
                 )
                 for item in chain:
-                    plug = getattr(item, "plugin", item)
+                    plug = item.plugin if isinstance(item, VST3PluginInstance) else item
                     if plug is not None and plug not in plugins_to_release:
                         plugins_to_release.append(plug)
 
         for item in self._pending_plugins:
-            plug = getattr(item, "plugin", item)
+            plug = item.plugin if isinstance(item, VST3PluginInstance) else item
             if plug is not None and plug not in plugins_to_release:
                 plugins_to_release.append(plug)
 
@@ -302,7 +301,7 @@ class VST3HostFilter(PreallocatedFrameFilter):
                         active_rt if isinstance(active_rt, (tuple, list)) else []
                     )
                     for item in chain:
-                        plug = getattr(item, "plugin", None)
+                        plug = item.plugin if isinstance(item, VST3PluginInstance) else item
                         if plug is not None:
                             active_plugin_ids.add(id(plug))
 
@@ -310,7 +309,7 @@ class VST3HostFilter(PreallocatedFrameFilter):
             rt if isinstance(rt, (tuple, list)) else [rt]
         )
         for item in dead_items:
-            plug = getattr(item, "plugin", item)
+            plug = item.plugin if isinstance(item, VST3PluginInstance) else item
             if plug is not None and id(plug) not in active_plugin_ids:
                 release_plugin(plug)
 

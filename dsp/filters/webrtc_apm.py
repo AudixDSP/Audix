@@ -277,7 +277,8 @@ class WebRTCAPMRuntime:
         if not self._closed and self.handle:
             try:
                 self.binding.wap_destroy(self.handle)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger = get_logger("dsp.webrtc_apm")
+                logger.debug("wap_destroy error on close: %s", exc)
             self.handle = None
             self._closed = True

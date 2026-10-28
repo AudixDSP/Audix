@@ -51,6 +51,10 @@ class FilterCardProtocol(Protocol):
     """Protocol for filter card actions, expansion, and keyboard traversal."""
 
     @property
+    def header_widget(self) -> QWidget:
+        ...
+
+    @property
     def is_expanded(self) -> bool:
         ...
 

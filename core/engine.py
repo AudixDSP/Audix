@@ -756,7 +756,7 @@ class AudioEngine:
                 return dev
         if self._loopback_device_index is not None:
             return self._loopback_device_index
-        if hasattr(self, "output_device") and self.output_device is not None:
+        if self.output_device is not None:
             return self.output_device
         return None
 

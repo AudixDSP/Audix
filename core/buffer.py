@@ -41,6 +41,7 @@ class BoundedFrameQueue:
             try:
                 self._wake.release()
             except RuntimeError:
+                # Boundary: lock was concurrently released by waiting thread; safe no-op
                 pass
 
     def wake(self) -> None:

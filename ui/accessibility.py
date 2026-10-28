@@ -15,11 +15,12 @@ from ui.protocols import (
     TabWidgetProvider,
     find_typed_ancestor,
 )
+from utils.logger import get_logger
 
 if TYPE_CHECKING:
     from ui.config_bridge import ConfigBridge
 
-
+_logger = get_logger(__name__)
 _speaker = None
 _screen_reader_enabled = False
 
@@ -32,7 +33,8 @@ def is_screen_reader_enabled() -> bool:
         if ctypes.windll.user32.SystemParametersInfoW(70, 0, byref(pv), 0):
             if bool(pv.value):
                 return True
-    except Exception:
+    except (AttributeError, OSError):
+        # Boundary: User32 SystemParametersInfoW not available on non-Windows platforms
         pass
     try:
         spk = _get_speaker()
@@ -40,8 +42,8 @@ def is_screen_reader_enabled() -> bool:
             for out in getattr(spk, "outputs", []):
                 if getattr(out, "name", "").lower() != "sapi5" and getattr(out, "is_active", lambda: False)():
                     return True
-    except Exception:
-        pass
+    except Exception as exc:
+        _logger.debug("Failed querying screen reader outputs: %s", exc)
     return False
 
 
@@ -56,7 +58,8 @@ def _get_speaker():
         try:
             import accessible_output2.outputs.auto
             _speaker = accessible_output2.outputs.auto.Auto()
-        except Exception:
+        except Exception as exc:
+            _logger.debug("accessible_output2 init error: %s", exc)
             _speaker = False
     return _speaker if _speaker is not False else None
 
@@ -71,12 +74,13 @@ def announce(text: str, widget: QWidget | None = None) -> None:
             import pythoncom
             pythoncom.CoInitialize()
         except Exception:
+            # Boundary: pythoncom already initialized on thread or not installed
             pass
         spk = _get_speaker()
         if spk is not None:
             spk.speak(text, interrupt=True)
-    except Exception:
-        pass
+    except Exception as exc:
+        _logger.debug("Screen reader announcement error: %s", exc)
 
 
 
@@ -322,14 +326,13 @@ class DynamicFocusManager:
     def navigate_card_down(
         cards: list[QWidget],
         current_card: QWidget,
-        header_attr: str = "_header",
     ) -> bool:
         """Focus the next card's header in the ordered card list."""
         if current_card in cards:
             idx = cards.index(current_card)
             if idx + 1 < len(cards):
                 next_card = cards[idx + 1]
-                target = getattr(next_card, header_attr, next_card)
+                target = next_card.header_widget if isinstance(next_card, FilterCardProtocol) else next_card
                 target.setFocus(Qt.FocusReason.TabFocusReason)
                 return True
         return False
@@ -338,7 +341,6 @@ class DynamicFocusManager:
     def navigate_card_up(
         cards: list[QWidget],
         current_card: QWidget,
-        header_attr: str = "_header",
         to_last_option: bool = True,
     ) -> bool:
         """Focus the previous card (its last option if expanded, else header)."""
@@ -350,7 +352,7 @@ class DynamicFocusManager:
                 if to_last_option and isinstance(prev_card, CardOptionContainer) and is_expanded:
                     if prev_card.focus_last_option():
                         return True
-                target = getattr(prev_card, header_attr, prev_card)
+                target = prev_card.header_widget if isinstance(prev_card, FilterCardProtocol) else prev_card
                 target.setFocus(Qt.FocusReason.TabFocusReason)
                 return True
         return False

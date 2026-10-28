@@ -57,10 +57,7 @@ class NumbaFilter(PreallocatedFrameFilter):
     def _apply_parameters(self, params: dict[str, Any]) -> None:
         """Declaratively apply parameter updates without per-key manual dictionary unpacking."""
         if dataclasses.is_dataclass(self._params):
-            current = {
-                f.name: getattr(self._params, f.name)
-                for f in dataclasses.fields(self._params)
-            }
+            current = dataclasses.asdict(self._params)
             current.update(params)
             current["enabled"] = self.enabled
             self._params = self._create_params(current)

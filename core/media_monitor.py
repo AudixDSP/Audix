@@ -219,8 +219,8 @@ class MediaMonitor:
                     and default_dev[1] >= 0
                 ):
                     device_index = int(default_dev[1])
-            except Exception:
-                pass
+            except Exception as exc:
+                self._logger.debug("Failed querying sounddevice default output device: %s", exc)
         if device_index is None:
             try:
                 device_info = sd.query_devices(kind="output")
@@ -230,8 +230,8 @@ class MediaMonitor:
                         if dev["name"] == default_name and dev["max_output_channels"] > 0:
                             device_index = idx
                             break
-            except Exception:
-                pass
+            except Exception as exc:
+                self._logger.debug("Failed resolving default output device index: %s", exc)
 
         if device_index is None:
             self._logger.warning("No valid audio output device available for media monitoring.")
@@ -379,7 +379,7 @@ class MediaMonitor:
                 reserved[:rows, :target_channels] = native[:rows, :target_channels]
                 self._queue.commit_write(rows)
         except Exception:
-            # Drop frame on error / backpressure without interrupting audio thread
+            # Real-time audio boundary: drop frame on backpressure/format mismatch without interrupting audio thread
             pass
 
     # ------------------------------------------------------------------

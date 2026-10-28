@@ -117,8 +117,8 @@ class DSPPipeline:
     def loopback_reference_device(self) -> str | None:
         """Device name explicitly selected for far-end AEC loopback reference, or None for system default."""
         for f in self._target_chain:
-            if f.filter_key == "webrtc_aec" and f.enabled:
-                dev = getattr(f, "reference_device", "")
+            if isinstance(f, WebRTCAECFilter) and f.enabled:
+                dev = f.reference_device
                 if dev:
                     return str(dev)
         return None

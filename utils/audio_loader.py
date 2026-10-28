@@ -7,6 +7,9 @@ import threading
 import numpy as np
 import samplerate
 import soundfile as sf
+from utils.logger import get_logger
+
+_logger = get_logger(__name__)
 
 
 def load_audio_file(path: Path, target_rate: int, channels: int, converter: str = "sinc_fastest") -> tuple[np.ndarray, np.ndarray]:
@@ -138,8 +141,8 @@ class AudioStreamReader:
                     src_seek = max(0, min(src_seek, sfile.frames))
                     try:
                         sfile.seek(src_seek)
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        _logger.debug("Failed seeking audio stream file: %s", exc)
                     if resampler is not None:
                         resampler.reset()
                     self._read_pos = 0
@@ -209,8 +212,8 @@ class AudioStreamReader:
 
         try:
             sfile.close()
-        except Exception:
-            pass
+        except Exception as exc:
+            _logger.debug("Failed closing audio stream file: %s", exc)
 
     def read_into(
         self,

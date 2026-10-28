@@ -123,6 +123,7 @@ class TrayManager(QObject):
             if not sip.isdeleted(self._tray_icon):
                 self._tray_icon.show()
         except RuntimeError:
+            # Qt boundary: underlying C++ QSystemTrayIcon deleted during shutdown
             pass
 
     def hide(self) -> None:
@@ -130,6 +131,7 @@ class TrayManager(QObject):
             if not sip.isdeleted(self._tray_icon):
                 self._tray_icon.hide()
         except RuntimeError:
+            # Qt boundary: underlying C++ QSystemTrayIcon deleted during shutdown
             pass
 
     def is_visible(self) -> bool:
@@ -139,6 +141,7 @@ class TrayManager(QObject):
             if not sip.isdeleted(self._tray_icon):
                 return self._tray_icon.isVisible()
         except RuntimeError:
+            # Qt boundary: underlying C++ QSystemTrayIcon deleted during shutdown
             pass
         return False
 
@@ -153,6 +156,7 @@ class TrayManager(QObject):
                 self._tray_icon.setIcon(create_tray_icon(is_muted=is_muted))
                 self._tray_icon.setToolTip(f"{self._app_name} — Mic Muted" if is_muted else f"{self._app_name} — Real-Time Audio DSP")
         except RuntimeError:
+            # Qt boundary: underlying C++ QSystemTrayIcon deleted during shutdown
             pass
 
         if self._mute_action is not None:
@@ -220,6 +224,7 @@ class TrayManager(QObject):
             if not sip.isdeleted(self._tray_icon) and self._tray_icon.isVisible():
                 self._tray_icon.showMessage(title, message, icon, timeout_ms)
         except RuntimeError:
+            # Qt boundary: underlying C++ QSystemTrayIcon deleted during shutdown
             pass
 
     def close(self) -> None:
@@ -229,12 +234,14 @@ class TrayManager(QObject):
             if not sip.isdeleted(self._tray_icon):
                 self._tray_icon.hide()
         except RuntimeError:
+            # Qt boundary: underlying C++ QSystemTrayIcon deleted during shutdown
             pass
 
         try:
             if not sip.isdeleted(self._menu):
                 self._menu.clear()
         except RuntimeError:
+            # Qt boundary: underlying C++ QMenu deleted during shutdown
             pass
 
         self._show_hide_action = None

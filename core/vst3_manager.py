@@ -184,8 +184,9 @@ def resolve_vst3_path(path_or_name: str | Path | None) -> Path | None:
             for item in d.glob("**/*.vst3"):
                 if item.stem.lower() == target_stem:
                     return item
-        except Exception:
-            pass
+        except (OSError, PermissionError) as exc:
+            logger = get_logger(__name__)
+            logger.debug("Failed scanning directory %s: %s", d, exc)
 
     return None
 
@@ -326,8 +327,8 @@ class VST3Manager:
                 self._sample_rate = int(config.get("audio", "target_rate"))
                 frame_ms = float(config.get("audio", "frame_ms"))
                 self._frame_samples = int(self._sample_rate * frame_ms / 1000.0)
-            except Exception:
-                pass
+            except Exception as exc:
+                self._logger.debug("Failed reading audio sample settings from config: %s", exc)
 
         self._master_enabled: bool = False
         self._master_dry_wet: float = 1.0
@@ -337,8 +338,8 @@ class VST3Manager:
                 if isinstance(dsp_vst3, dict):
                     self._master_enabled = bool(dsp_vst3.get("enabled", False))
                     self._master_dry_wet = float(dsp_vst3.get("dry_wet", 1.0))
-            except Exception:
-                pass
+            except Exception as exc:
+                self._logger.debug("Failed reading vst3 settings from config for bus %s: %s", self._bus_id, exc)
 
         self._items: list[VST3Item] = []
         self._attached_filters: list[VST3HostFilter] = []
@@ -368,8 +369,8 @@ class VST3Manager:
         if config:
             try:
                 config.subscribe(self._on_config_changed)
-            except Exception:
-                pass
+            except Exception as exc:
+                self._logger.debug("Failed subscribing to config changes: %s", exc)
 
     @property
     def bus_id(self) -> str:
@@ -397,8 +398,8 @@ class VST3Manager:
                         params_map[param.python_name] = float(p_val)
                     elif isinstance(p_val, str):
                         params_map[param.python_name] = str(p_val)
-            except Exception:
-                pass
+            except Exception as exc:
+                self._logger.debug("Failed reading parameter snapshot: %s", exc)
         return params_map
 
     def _save_rack_config(self) -> None:
@@ -454,8 +455,8 @@ class VST3Manager:
         for cb in list(self._change_listeners):
             try:
                 cb()
-            except Exception:
-                pass
+            except Exception as exc:
+                self._logger.warning("Error in VST3Manager change listener: %s", exc)
 
     def create_filter(
         self,
@@ -673,6 +674,7 @@ class VST3Manager:
                         self._master_dry_wet = new_dw
                         master_changed = True
                 except (TypeError, ValueError):
+                    # Boundary: malformed or missing dry_wet value in config dict; keep current value
                     pass
 
             if master_changed:
@@ -779,8 +781,8 @@ class VST3Manager:
         if self._config:
             try:
                 self._config.unsubscribe(self._on_config_changed)
-            except Exception:
-                pass
+            except Exception as exc:
+                self._logger.debug("Failed unsubscribing from config: %s", exc)
         self.close_plugin_editor()
         with self._lock:
             for it in self._items:
@@ -805,8 +807,8 @@ class VST3Manager:
             if on_complete:
                 try:
                     on_complete(success, msg, item)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    self._logger.warning("Error in VST3Manager on_complete callback: %s", exc)
         else:
             self._load_queue.put(
                 LoadRequest(
@@ -846,8 +848,8 @@ class VST3Manager:
         if callback:
             try:
                 callback(success, msg, item)
-            except Exception:
-                pass
+            except Exception as exc:
+                self._logger.warning("Error in VST3Manager worker callback: %s", exc)
 
     def _clone_item_for_channel(self, item_id: str, channel: int) -> None:
         """Clone an existing canonical plugin for a specific channel on the loader thread."""
@@ -967,8 +969,8 @@ class VST3Manager:
                 try:
                     if hasattr(plugin_inst, p_name):
                         setattr(plugin_inst, p_name, p_val)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    self._logger.debug("Failed restoring parameter '%s' on plugin '%s': %s", p_name, resolved_path, exc)
 
         name = getattr(plugin_inst, "name", None) or Path(resolved_path).stem
         try:
@@ -1055,14 +1057,14 @@ class VST3Manager:
             if item.plugin is not None:
                 try:
                     setattr(item.plugin, name, value)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    self._logger.debug("Failed setting parameter '%s' on %s: %s", name, item.name, exc)
             for clone in list(item.channel_plugins.values()):
                 if clone is not None:
                     try:
                         setattr(clone, name, value)
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        self._logger.debug("Failed setting parameter '%s' on clone of %s: %s", name, item.name, exc)
         self._save_rack_config()
 
     def refresh_channel_instances(self, item_id: str) -> None:
@@ -1126,8 +1128,8 @@ class VST3Manager:
             if on_close:
                 try:
                     on_close()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    self._logger.warning("Error in plugin editor on_close callback: %s", exc)
 
     def close_plugin_editor(self, item_id: str | None = None) -> None:
         """Programmatically close any currently open plugin GUI window."""
@@ -1160,7 +1162,8 @@ class VST3Manager:
                     if any(item != found and found in item.parents for found in found_plugins):
                         continue
                     found_plugins.append(item)
-            except Exception:
-                pass
+            except (OSError, PermissionError) as exc:
+                logger = get_logger(__name__)
+                logger.debug("Failed scanning directory '%s': %s", d, exc)
 
         return sorted(list(set(found_plugins)))

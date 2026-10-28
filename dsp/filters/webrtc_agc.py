@@ -113,27 +113,47 @@ class WebRTCAGCFilter(BaseFilter):
     def _handle_active_reset(self, rt: Any) -> None:
         """Swap to pre-built spare runtime on Tier-2 without RT allocation."""
         new_rt, swapped = self._spare_mgr.swap_on_reset(self, rt)
-        if not swapped and rt is not None and hasattr(rt, "in_buf"):
+        if not swapped and isinstance(rt, WebRTCAPMRuntime):
             rt.in_buf.fill(0.0)
             rt.out_buf.fill(0.0)
 
     def _apply_parameters(self, params: dict[str, Any]) -> None:
         needs_reprepare = False
-        for key in (
-            "fixed_gain_db",
-            "adaptive_digital",
-            "headroom_db",
-            "max_gain_db",
-            "initial_gain_db",
-            "max_gain_change_db_per_sec",
-            "max_output_noise_dbfs",
-        ):
-            if key in params:
-                attr = f"_{key}"
-                val = type(getattr(self, attr))(params[key])
-                if val != getattr(self, attr):
-                    setattr(self, attr, val)
-                    needs_reprepare = True
+        if "fixed_gain_db" in params:
+            val = float(params["fixed_gain_db"])
+            if val != self._fixed_gain_db:
+                self._fixed_gain_db = val
+                needs_reprepare = True
+        if "adaptive_digital" in params:
+            val = bool(params["adaptive_digital"])
+            if val != self._adaptive_digital:
+                self._adaptive_digital = val
+                needs_reprepare = True
+        if "headroom_db" in params:
+            val = float(params["headroom_db"])
+            if val != self._headroom_db:
+                self._headroom_db = val
+                needs_reprepare = True
+        if "max_gain_db" in params:
+            val = float(params["max_gain_db"])
+            if val != self._max_gain_db:
+                self._max_gain_db = val
+                needs_reprepare = True
+        if "initial_gain_db" in params:
+            val = float(params["initial_gain_db"])
+            if val != self._initial_gain_db:
+                self._initial_gain_db = val
+                needs_reprepare = True
+        if "max_gain_change_db_per_sec" in params:
+            val = float(params["max_gain_change_db_per_sec"])
+            if val != self._max_gain_change_db_per_sec:
+                self._max_gain_change_db_per_sec = val
+                needs_reprepare = True
+        if "max_output_noise_dbfs" in params:
+            val = float(params["max_output_noise_dbfs"])
+            if val != self._max_output_noise_dbfs:
+                self._max_output_noise_dbfs = val
+                needs_reprepare = True
 
         if needs_reprepare:
             self.request_prepare(force=True)
@@ -148,7 +168,7 @@ class WebRTCAGCFilter(BaseFilter):
         return out, None
 
     def _free_runtime(self, rt: Any) -> None:
-        if rt is not None and hasattr(rt, "close"):
+        if isinstance(rt, WebRTCAPMRuntime):
             rt.close()
 
     def release(self) -> None:

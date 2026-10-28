@@ -8,6 +8,8 @@ from PyQt6.QtWidgets import QApplication
 
 from utils.logger import get_logger
 
+_logger = get_logger(__name__)
+
 if sys.platform == "win32":
     import ctypes
     from ctypes import wintypes
@@ -80,8 +82,8 @@ class _WindowsHotkeyEventFilter(QAbstractNativeEventFilter):
                 if msg.message == _WM_HOTKEY:
                     hotkey_id = int(msg.wParam)
                     self._callback(hotkey_id)
-            except Exception:
-                pass
+            except Exception as exc:
+                _logger.debug("Error processing native Windows hotkey event: %s", exc)
         return False, 0
 
 
@@ -197,6 +199,6 @@ class HotkeyManager(QObject):
             if app is not None:
                 try:
                     app.removeNativeEventFilter(self._native_filter)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    _logger.debug("Failed removing native event filter: %s", exc)
             self._native_filter = None

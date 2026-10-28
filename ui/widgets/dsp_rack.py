@@ -28,6 +28,9 @@ from core.vst3_manager import (
     is_bundled_vst3,
     is_user_vst3,
 )
+from utils.logger import get_logger
+
+_logger = get_logger(__name__)
 from dsp.registry import (
     CANONICAL_FILTER_SPECS,
     get_filter_spec,
@@ -582,8 +585,8 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
             try:
                 imported = import_vst3(source_path, overwrite=True)
                 path = str(imported)
-            except Exception:
-                pass
+            except Exception as exc:
+                _logger.warning("Failed importing VST3 plugin into user directory, using original path: %s", exc)
 
         def on_complete(success: bool, msg: str, item: VST3Item | None) -> None:
             QTimer.singleShot(0, lambda: self._on_vst3_loaded_result(success, msg, item))

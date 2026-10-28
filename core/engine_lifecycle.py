@@ -245,7 +245,8 @@ class EngineLifecycle:
             finally:
                 try:
                     self._queue.task_done()
-                except Exception:
+                except ValueError:
+                    # Boundary: task_done called more times than put items; no-op
                     pass
 
     def _process_command(self, cmd: _Command) -> None:
@@ -326,8 +327,8 @@ class EngineLifecycle:
                     in_name = in_info.get("name") if in_info else None
                     if in_name:
                         self._config.set(f"buses.{bus_id}.device.saved_input_name", in_name)
-            except Exception:
-                pass
+            except Exception as exc:
+                self._logger.debug("Failed querying/persisting saved_input_name for bus '%s': %s", bus_id, exc)
 
             try:
                 if not self._config.get("buses", bus_id, "device", "saved_output_name"):
@@ -335,8 +336,8 @@ class EngineLifecycle:
                     out_name = out_info.get("name") if out_info else None
                     if out_name:
                         self._config.set(f"buses.{bus_id}.device.saved_output_name", out_name)
-            except Exception:
-                pass
+            except Exception as exc:
+                self._logger.debug("Failed querying/persisting saved_output_name for bus '%s': %s", bus_id, exc)
 
             # Construct engine via injectable factory
             import inspect
@@ -396,8 +397,8 @@ class EngineLifecycle:
                 if monitor is not None:
                     try:
                         monitor.stop()
-                    except Exception:
-                        pass
+                    except Exception as mon_exc:
+                        self._logger.debug("Error stopping device monitor during rollback: %s", mon_exc)
                 if in_stream is not None:
                     stop_and_close(in_stream, name=f"bus '{bus_id}' failed input stream")
                 if out_stream is not None:
@@ -405,8 +406,8 @@ class EngineLifecycle:
                 if engine is not None:
                     try:
                         engine.stop()
-                    except Exception:
-                        pass
+                    except Exception as eng_exc:
+                        self._logger.debug("Error stopping engine during rollback: %s", eng_exc)
             if self._on_failed is not None:
                 try:
                     self._on_failed(bus_id, str(exc))

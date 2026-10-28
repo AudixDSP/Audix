@@ -102,7 +102,7 @@ class WebRTCAECFilter(BaseFilter):
     def _handle_active_reset(self, rt: Any) -> None:
         """Swap to pre-built spare runtime on Tier-2 without RT allocation."""
         new_rt, swapped = self._spare_mgr.swap_on_reset(self, rt)
-        if not swapped and rt is not None and hasattr(rt, "in_buf"):
+        if not swapped and isinstance(rt, WebRTCAPMRuntime):
             rt.in_buf.fill(0.0)
             rt.out_buf.fill(0.0)
             rt.rev_in_buf.fill(0.0)
@@ -118,7 +118,7 @@ class WebRTCAECFilter(BaseFilter):
 
         if "stream_delay_ms" in params:
             self._stream_delay_ms = int(params["stream_delay_ms"])
-            if self._rt is not None and hasattr(self._rt, "set_delay_ms"):
+            if isinstance(self._rt, WebRTCAPMRuntime):
                 self._rt.set_delay_ms(self._stream_delay_ms)
 
         if "reference_device" in params:
@@ -139,7 +139,7 @@ class WebRTCAECFilter(BaseFilter):
         return out, None
 
     def _free_runtime(self, rt: Any) -> None:
-        if rt is not None and hasattr(rt, "close"):
+        if isinstance(rt, WebRTCAPMRuntime):
             rt.close()
 
     def release(self) -> None:

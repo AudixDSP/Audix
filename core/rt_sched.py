@@ -303,11 +303,10 @@ def apply_process_settings(perf_cfg: dict[str, Any] | None = None) -> Scheduling
     else:
         try:
             target_ms = timer_ms
-            if hasattr(api, "timeGetDevCaps"):
-                caps = TIMECAPS()
-                if api.timeGetDevCaps(ctypes.byref(caps), ctypes.sizeof(TIMECAPS)) == TIMERR_NOERROR:
-                    if caps.wPeriodMin <= caps.wPeriodMax:
-                        target_ms = max(int(caps.wPeriodMin), min(timer_ms, int(caps.wPeriodMax)))
+            caps = TIMECAPS()
+            if api.timeGetDevCaps(ctypes.byref(caps), ctypes.sizeof(TIMECAPS)) == TIMERR_NOERROR:
+                if caps.wPeriodMin <= caps.wPeriodMax:
+                    target_ms = max(int(caps.wPeriodMin), min(timer_ms, int(caps.wPeriodMax)))
             res = api.timeBeginPeriod(target_ms)
             if res == TIMERR_NOERROR:
                 with _state_lock:
@@ -433,36 +432,34 @@ class ThreadRegistration:
 
         # 1. Opt out of thread power throttling (EcoQoS)
         # https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-setthreadinformation
-        if hasattr(api, "SetThreadInformation") and hasattr(api, "GetCurrentThread"):
-            try:
-                cur_thread = api.GetCurrentThread()
-                t_state = THREAD_POWER_THROTTLING_STATE(
-                    Version=THREAD_POWER_THROTTLING_CURRENT_VERSION,
-                    ControlMask=THREAD_POWER_THROTTLING_EXECUTION_SPEED,
-                    StateMask=0,
-                )
-                api.SetThreadInformation(
-                    cur_thread,
-                    THREAD_POWER_THROTTLING,
-                    ctypes.byref(t_state),
-                    ctypes.sizeof(t_state),
-                )
-            except Exception as exc:
-                _logger.debug("SetThreadInformation(ThreadPowerThrottling) failed for %s: %s", self.role, exc)
+        try:
+            cur_thread = api.GetCurrentThread()
+            t_state = THREAD_POWER_THROTTLING_STATE(
+                Version=THREAD_POWER_THROTTLING_CURRENT_VERSION,
+                ControlMask=THREAD_POWER_THROTTLING_EXECUTION_SPEED,
+                StateMask=0,
+            )
+            api.SetThreadInformation(
+                cur_thread,
+                THREAD_POWER_THROTTLING,
+                ctypes.byref(t_state),
+                ctypes.sizeof(t_state),
+            )
+        except Exception as exc:
+            _logger.debug("SetThreadInformation(ThreadPowerThrottling) failed for %s: %s", self.role, exc)
 
         # 2. MMCSS Thread Characteristics
         # https://learn.microsoft.com/en-us/windows/win32/api/avrt/nf-avrt-avsetmmthreadcharacteristicsw
         # https://learn.microsoft.com/en-us/windows/win32/api/avrt/nf-avrt-avsetmmthreadpriority
         mmcss_success = False
-        if self.mmcss_enabled and hasattr(api, "AvSetMmThreadCharacteristicsW"):
+        if self.mmcss_enabled:
             try:
                 task_idx = ctypes.c_uint32(0)
                 handle = api.AvSetMmThreadCharacteristicsW(self.task, ctypes.byref(task_idx))
                 if handle:
                     self.handle = handle
                     pri_val = AVRT_PRIORITY_MAP.get(self.priority, AVRT_PRIORITY_HIGH)
-                    if hasattr(api, "AvSetMmThreadPriority"):
-                        api.AvSetMmThreadPriority(handle, pri_val)
+                    api.AvSetMmThreadPriority(handle, pri_val)
                     mmcss_success = True
                     self.status = f"applied: mmcss ({self.task}/{self.priority})"
                 else:
@@ -482,7 +479,7 @@ class ThreadRegistration:
 
         # 3. Fallback to SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST)
         # https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-setthreadpriority
-        if not mmcss_success and hasattr(api, "SetThreadPriority") and hasattr(api, "GetCurrentThread"):
+        if not mmcss_success:
             try:
                 cur_thread = api.GetCurrentThread()
                 if api.SetThreadPriority(cur_thread, THREAD_PRIORITY_HIGHEST):
@@ -510,14 +507,14 @@ class ThreadRegistration:
         if api is None:
             return
 
-        if self.handle and hasattr(api, "AvRevertMmThreadCharacteristics"):
+        if self.handle:
             try:
                 api.AvRevertMmThreadCharacteristics(self.handle)
             except Exception as exc:
                 _logger.debug("AvRevertMmThreadCharacteristics error for %s: %s", self.role, exc)
             self.handle = None
 
-        if self.fallback_used and hasattr(api, "SetThreadPriority") and hasattr(api, "GetCurrentThread"):
+        if self.fallback_used:
             try:
                 cur_thread = api.GetCurrentThread()
                 api.SetThreadPriority(cur_thread, THREAD_PRIORITY_NORMAL)
@@ -558,14 +555,14 @@ def shutdown() -> None:
     api = _win_api() if is_windows else None
 
     # Restore multimedia timer resolution
-    if period_to_end is not None and api is not None and hasattr(api, "timeEndPeriod"):
+    if period_to_end is not None and api is not None:
         try:
             api.timeEndPeriod(period_to_end)
         except Exception as exc:
             _logger.debug("timeEndPeriod error during shutdown: %s", exc)
 
     # Restore process priority class
-    if priority_to_restore and api is not None and hasattr(api, "SetPriorityClass") and hasattr(api, "GetCurrentProcess"):
+    if priority_to_restore and api is not None:
         try:
             h_proc = api.GetCurrentProcess()
             api.SetPriorityClass(h_proc, NORMAL_PRIORITY_CLASS)

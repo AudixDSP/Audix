@@ -357,6 +357,7 @@ class ConfigManager:
         try:
             self._listeners.remove(listener)
         except ValueError:
+            # Boundary: listener already unsubscribed or not present; idempotent no-op
             pass
 
     def set(self, path: str, value: Any) -> None:

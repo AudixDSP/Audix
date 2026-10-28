@@ -1014,7 +1014,7 @@ class MediaPlayerPanel(QWidget, FocusContainerMixin):
         self._table.clear()
 
         for i, track in enumerate(playlist):
-            dur = getattr(track, "duration_seconds", 0.0)
+            dur = track.duration_seconds
             dur_str = format_time(dur) if dur > 0.0 else "--:--"
             is_active = (i == curr_idx)
             if is_active:
@@ -1126,6 +1126,7 @@ class MediaPlayerPanel(QWidget, FocusContainerMixin):
                         self._duck_attenuation_slider.set_value(d_atten)
                         self._controller.set_ducking_attenuation(d_atten)
             except (KeyError, TypeError):
+                # Boundary: ducking config section missing or malformed; retain current slider settings
                 pass
 
     def update_theme(self, theme_mode: str | None = None) -> None:

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import enum
 import threading
-from typing import TYPE_CHECKING, Callable
+from typing import TYPE_CHECKING, Callable, Protocol, runtime_checkable
 
 try:
     import sounddevice as sd
@@ -16,6 +16,14 @@ from utils.logger import get_logger
 if TYPE_CHECKING:
     from core.device_mgr import AudioDeviceManager
     from core.engine import AudioEngine
+
+
+@runtime_checkable
+class DeviceChangeNotifier(Protocol):
+    """Protocol for device managers that notify listeners of hardware topology changes."""
+
+    def subscribe_device_changes(self, callback: Callable[[], None]) -> None: ...
+    def unsubscribe_device_changes(self, callback: Callable[[], None]) -> None: ...
 
 
 class DeviceState(enum.Enum):
@@ -112,7 +120,7 @@ class InputDeviceMonitor:
         if self._thread is None:
             self._stop_event.clear()
             self._wake_event.clear()
-            if hasattr(self._device_manager, "subscribe_device_changes"):
+            if isinstance(self._device_manager, DeviceChangeNotifier):
                 self._device_manager.subscribe_device_changes(self._on_device_topology_changed)
             self._thread = threading.Thread(target=self._monitor_loop, name="device-monitor", daemon=True)
             self._thread.start()
@@ -120,7 +128,7 @@ class InputDeviceMonitor:
     def stop(self, timeout: float = 2.0) -> None:
         self._stop_event.set()
         self._wake_event.set()
-        if hasattr(self._device_manager, "unsubscribe_device_changes"):
+        if isinstance(self._device_manager, DeviceChangeNotifier):
             self._device_manager.unsubscribe_device_changes(self._on_device_topology_changed)
         if self._thread is not None and self._thread.is_alive():
             self._thread.join(timeout=timeout)

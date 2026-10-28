@@ -53,8 +53,9 @@ class RNNoiseRuntime:
         if not self._closed and self.state and self.fn_destroy:
             try:
                 self.fn_destroy(self.state)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger = get_logger("dsp.rnnoise")
+                logger.debug("rnnoise destroy error on close: %s", exc)
             self.state = None
             self._closed = True
 
@@ -136,7 +137,7 @@ class RNNoiseFilter(BaseFilter):
     def _handle_active_reset(self, rt: Any) -> None:
         """Swap to pre-built spare runtime on Tier-2 without RT allocation."""
         new_rt, swapped = self._spare_mgr.swap_on_reset(self, rt)
-        if not swapped and rt is not None and hasattr(rt, "pcm_in"):
+        if not swapped and isinstance(rt, RNNoiseRuntime):
             rt.pcm_in.fill(0.0)
             rt.pcm_out.fill(0.0)
 
@@ -149,7 +150,7 @@ class RNNoiseFilter(BaseFilter):
         return out, prob
 
     def _free_runtime(self, rt: Any) -> None:
-        if rt is not None and hasattr(rt, "close"):
+        if isinstance(rt, RNNoiseRuntime):
             rt.close()
 
     def release(self) -> None:

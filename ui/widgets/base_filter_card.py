@@ -645,6 +645,10 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
             layout.activate()
 
     @property
+    def header_widget(self) -> QWidget:
+        return self._header
+
+    @property
     def is_expanded(self) -> bool:
         return self._is_expanded
 
@@ -744,4 +748,5 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
                 if val is not None:
                     slider.set_value(float(val))
         except (KeyError, TypeError):
+            # Boundary: config key not yet initialized; retain card defaults
             pass

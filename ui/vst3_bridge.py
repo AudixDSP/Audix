@@ -6,6 +6,7 @@ from typing import Any
 from PyQt6.QtCore import QObject, pyqtSignal
 
 from core.vst3_manager import VST3Manager
+from utils.logger import get_logger
 
 
 class VST3Bridge(QObject):
@@ -35,5 +36,6 @@ class VST3Bridge(QObject):
     def _run_on_main(self, fn: Any) -> None:
         try:
             fn()
-        except Exception:
-            pass
+        except Exception as exc:
+            logger = get_logger("ui.vst3_bridge")
+            logger.error("Error executing callback on main Qt thread: %s", exc, exc_info=True)
