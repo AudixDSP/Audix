@@ -11,8 +11,8 @@ import numpy as np
 import pedalboard
 
 from dsp.base_filter import PreallocatedFrameFilter, FilterState
-from utils.config import bundled_root
 from utils.logger import get_logger
+from utils.paths import bundled_root, user_ir_dir
 
 MAX_IR_DURATION_SECONDS: float = 10.0
 
@@ -133,12 +133,8 @@ def get_ir_profiles_dir() -> Path:
 
 
 def get_user_ir_profiles_dir() -> Path:
-    """Return the user-writable application IR profiles directory in app data."""
-    from utils.config import user_config_path
-    cfg_path = user_config_path("Audix")
-    p = cfg_path.parent / "ir_profiles"
-    p.mkdir(parents=True, exist_ok=True)
-    return p
+    """Return the user-writable application IR profiles directory in app data (side-effect free)."""
+    return user_ir_dir()
 
 
 def is_user_profile(path_or_name: str | Path | None) -> bool:

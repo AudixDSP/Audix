@@ -4,10 +4,9 @@ import sys
 
 # Ensure Numba JIT cache directory is in a user-writable location when running in frozen/bundled mode
 if getattr(sys, "frozen", False) and "NUMBA_CACHE_DIR" not in os.environ:
-    from utils.config import user_config_path
-    cache_dir = user_config_path("Audix").parent / "numba_cache"
+    from utils.paths import ensure_numba_cache_dir
     try:
-        cache_dir.mkdir(parents=True, exist_ok=True)
+        cache_dir = ensure_numba_cache_dir()
         os.environ["NUMBA_CACHE_DIR"] = str(cache_dir)
     except Exception:
         pass

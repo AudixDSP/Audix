@@ -12,130 +12,113 @@ from pathlib import Path
 from typing import Any
 
 from utils.logger import get_logger
+from utils.paths import atomic_replace, bundled_root, ensure_dir
 
-# Built-in starting templates seeded on first launch if presets directory is empty
-DEFAULT_PRESETS: dict[str, dict[str, Any]] = {
+
+def _get_default_bus_template() -> dict[str, Any]:
+    default_cfg = bundled_root() / "config-default.json"
+    with default_cfg.open("r", encoding="utf-8") as f:
+        data = json.load(f)
+    return data["buses"]["bus_1"]
+
+
+def _deep_merge(base: dict[str, Any], delta: dict[str, Any]) -> dict[str, Any]:
+    res = copy.deepcopy(base)
+    for k, v in delta.items():
+        if isinstance(v, dict) and isinstance(res.get(k), dict):
+            res[k] = _deep_merge(res[k], v)
+        else:
+            res[k] = copy.deepcopy(v)
+    return res
+
+
+# Minimal delta overrides applied on top of the canonical bus template from config-default.json
+_PRESET_DELTAS: dict[str, dict[str, Any]] = {
     "Default": {
-        "name": "Default",
         "description": "Baseline natural audio pass-through with no active filters.",
-        "dsp": {
-            "chain": [],
-            "deepfilter_enabled": False,
-            "deepfilter": {
-                "model_name": "DeepFilterNet3-LL",
-                "atten_lim_db": 100.0,
-                "post_filter_beta": 0.0,
-            },
-            "rnnoise_enabled": False,
-            "vad_gate_enabled": False,
-            "vad_threshold": 0.3,
-            "highpass": {"enabled": False, "cutoff_hz": 80.0, "q": 0.707},
-            "webrtc_aec": {"enabled": False, "enforce_high_pass": True, "stream_delay_ms": 0, "reference_device": ""},
-            "transient_removal": {"enabled": False, "attack_ms": 1.0, "release_ms": 50.0, "threshold_ratio": 3.0, "rms_window_ms": 50.0, "max_attenuation_db": 18.0},
-            "webrtc_transient": {"enabled": False, "sensitivity": 0.8, "max_attenuation_db": 18.0, "attack_ms": 1.0, "release_ms": 40.0},
-            "noise_gate": {"enabled": False, "threshold_db": -40.0, "floor_db": -80.0, "attack_ms": 5.0, "hold_ms": 100.0, "release_ms": 200.0},
-            "webrtc_ns": {"enabled": False, "level": "high", "analyze_linear_aec": False},
-            "ir_convolution": {"enabled": False, "mix": 0.25, "gain_db": 0.0, "ir_file": "", "slots": []},
-            "deesser": {"enabled": False, "low_hz": 5000.0, "high_hz": 8000.0, "threshold_db": -15.0, "ratio": 4.0, "attack_ms": 1.0, "release_ms": 20.0},
-            "compressor": {"enabled": False, "threshold_db": -20.0, "ratio": 3.0, "knee_width_db": 6.0, "makeup_gain_db": 0.0, "attack_ms": 10.0, "release_ms": 100.0, "rms_window_ms": 10.0},
-            "agc": {"enabled": False, "target_db": -12.0, "max_gain_db": 12.0, "attack_ms": 10.0, "release_ms": 200.0},
-            "webrtc_agc": {"enabled": False, "fixed_gain_db": 0.0, "adaptive_digital": True, "headroom_db": 5.0, "max_gain_db": 30.0, "initial_gain_db": 15.0, "max_gain_change_db_per_sec": 6.0, "max_output_noise_dbfs": -50.0},
-            "limiter": {"enabled": False, "threshold": 0.95, "release_ms": 50.0},
-            "vst3": {"enabled": False, "dry_wet": 1.0, "plugins": []},
-        },
-        "engine": {"force_mono": False, "input_gain": 1.0},
+        "delta": {},
     },
     "Gaming": {
-        "name": "Gaming",
         "description": "Ultra-low-latency profile with keyboard click suppression, AI denoising, voice leveling, and peak protection for Discord & gaming.",
-        "dsp": {
-            "chain": ["highpass", "webrtc_transient", "noise_gate", "rnnoise", "compressor", "limiter"],
-            "deepfilter_enabled": False,
-            "deepfilter": {
-                "model_name": "DeepFilterNet3-LL",
-                "atten_lim_db": 100.0,
-                "post_filter_beta": 0.0,
+        "delta": {
+            "dsp": {
+                "chain": ["highpass", "webrtc_transient", "noise_gate", "rnnoise", "compressor", "limiter"],
+                "webrtc_transient": {"sensitivity": 0.85},
+                "noise_gate": {"hold_ms": 120.0, "release_ms": 180.0},
+                "compressor": {
+                    "threshold_db": -18.0,
+                    "ratio": 3.5,
+                    "makeup_gain_db": 2.0,
+                    "attack_ms": 8.0,
+                    "release_ms": 80.0,
+                },
+                "limiter": {"release_ms": 40.0},
             },
-            "rnnoise_enabled": False,
-            "vad_gate_enabled": False,
-            "vad_threshold": 0.3,
-            "highpass": {"enabled": False, "cutoff_hz": 80.0, "q": 0.707},
-            "webrtc_aec": {"enabled": False, "enforce_high_pass": True, "stream_delay_ms": 0, "reference_device": ""},
-            "transient_removal": {"enabled": False, "attack_ms": 1.0, "release_ms": 50.0, "threshold_ratio": 3.0, "rms_window_ms": 50.0, "max_attenuation_db": 18.0},
-            "webrtc_transient": {"enabled": False, "sensitivity": 0.85, "max_attenuation_db": 18.0, "attack_ms": 1.0, "release_ms": 40.0},
-            "noise_gate": {"enabled": False, "threshold_db": -40.0, "floor_db": -80.0, "attack_ms": 5.0, "hold_ms": 120.0, "release_ms": 180.0},
-            "webrtc_ns": {"enabled": False, "level": "high", "analyze_linear_aec": False},
-            "ir_convolution": {"enabled": False, "mix": 0.25, "gain_db": 0.0, "ir_file": "", "slots": []},
-            "deesser": {"enabled": False, "low_hz": 5000.0, "high_hz": 8000.0, "threshold_db": -15.0, "ratio": 4.0, "attack_ms": 1.0, "release_ms": 20.0},
-            "compressor": {"enabled": False, "threshold_db": -18.0, "ratio": 3.5, "knee_width_db": 6.0, "makeup_gain_db": 2.0, "attack_ms": 8.0, "release_ms": 80.0, "rms_window_ms": 10.0},
-            "agc": {"enabled": False, "target_db": -12.0, "max_gain_db": 12.0, "attack_ms": 10.0, "release_ms": 200.0},
-            "webrtc_agc": {"enabled": False, "fixed_gain_db": 0.0, "adaptive_digital": True, "headroom_db": 5.0, "max_gain_db": 30.0, "initial_gain_db": 15.0, "max_gain_change_db_per_sec": 6.0, "max_output_noise_dbfs": -50.0},
-            "limiter": {"enabled": False, "threshold": 0.95, "release_ms": 40.0},
-            "vst3": {"enabled": False, "dry_wet": 1.0, "plugins": []},
         },
-        "engine": {"force_mono": False, "input_gain": 1.0},
     },
     "Work Meetings": {
-        "name": "Work Meetings",
         "description": "Clear dialogue with AI noise gate, keyboard suppression, sibilance reduction, and automatic leveling for Zoom, Teams, and Google Meet.",
-        "dsp": {
-            "chain": ["highpass", "webrtc_aec", "webrtc_transient", "noise_gate", "rnnoise", "deesser", "agc", "limiter"],
-            "deepfilter_enabled": False,
-            "deepfilter": {
-                "model_name": "DeepFilterNet3-LL",
-                "atten_lim_db": 100.0,
-                "post_filter_beta": 0.0,
+        "delta": {
+            "dsp": {
+                "chain": ["highpass", "webrtc_aec", "webrtc_transient", "noise_gate", "rnnoise", "deesser", "agc", "limiter"],
+                "vad_threshold": 0.35,
+                "highpass": {"cutoff_hz": 90.0},
+                "webrtc_transient": {"sensitivity": 0.85},
+                "noise_gate": {"threshold_db": -36.0},
+                "deesser": {"threshold_db": -16.0, "ratio": 3.5},
+                "agc": {"target_db": -14.0, "max_gain_db": 10.0},
             },
-            "rnnoise_enabled": False,
-            "vad_gate_enabled": False,
-            "vad_threshold": 0.35,
-            "highpass": {"enabled": False, "cutoff_hz": 90.0, "q": 0.707},
-            "webrtc_aec": {"enabled": False, "enforce_high_pass": True, "stream_delay_ms": 0, "reference_device": ""},
-            "transient_removal": {"enabled": False, "attack_ms": 1.0, "release_ms": 50.0, "threshold_ratio": 3.0, "rms_window_ms": 50.0, "max_attenuation_db": 18.0},
-            "webrtc_transient": {"enabled": False, "sensitivity": 0.85, "max_attenuation_db": 18.0, "attack_ms": 1.0, "release_ms": 40.0},
-            "noise_gate": {"enabled": False, "threshold_db": -36.0, "floor_db": -80.0, "attack_ms": 5.0, "hold_ms": 100.0, "release_ms": 200.0},
-            "webrtc_ns": {"enabled": False, "level": "high", "analyze_linear_aec": False},
-            "ir_convolution": {"enabled": False, "mix": 0.25, "gain_db": 0.0, "ir_file": "", "slots": []},
-            "deesser": {"enabled": False, "low_hz": 5000.0, "high_hz": 8000.0, "threshold_db": -16.0, "ratio": 3.5, "attack_ms": 1.0, "release_ms": 20.0},
-            "compressor": {"enabled": False, "threshold_db": -20.0, "ratio": 3.0, "knee_width_db": 6.0, "makeup_gain_db": 0.0, "attack_ms": 10.0, "release_ms": 100.0, "rms_window_ms": 10.0},
-            "agc": {"enabled": False, "target_db": -14.0, "max_gain_db": 10.0, "attack_ms": 10.0, "release_ms": 200.0},
-            "webrtc_agc": {"enabled": False, "fixed_gain_db": 0.0, "adaptive_digital": True, "headroom_db": 5.0, "max_gain_db": 30.0, "initial_gain_db": 15.0, "max_gain_change_db_per_sec": 6.0, "max_output_noise_dbfs": -50.0},
-            "limiter": {"enabled": False, "threshold": 0.95, "release_ms": 50.0},
-            "vst3": {"enabled": False, "dry_wet": 1.0, "plugins": []},
         },
-        "engine": {"force_mono": False, "input_gain": 1.0},
     },
     "Broadcasting": {
-        "name": "Broadcasting",
         "description": "Warm, polished studio vocal profile with transparent expansion, sibilance control, and broadcast compression for podcasting and streaming.",
-        "dsp": {
-            "chain": ["highpass", "noise_gate", "rnnoise", "deesser", "compressor", "limiter"],
-            "deepfilter_enabled": False,
-            "deepfilter": {
-                "model_name": "DeepFilterNet3-LL",
-                "atten_lim_db": 100.0,
-                "post_filter_beta": 0.0,
+        "delta": {
+            "dsp": {
+                "chain": ["highpass", "noise_gate", "rnnoise", "deesser", "compressor", "limiter"],
+                "highpass": {"cutoff_hz": 75.0},
+                "noise_gate": {
+                    "threshold_db": -42.0,
+                    "floor_db": -60.0,
+                    "hold_ms": 120.0,
+                    "release_ms": 220.0,
+                },
+                "deesser": {
+                    "low_hz": 5500.0,
+                    "high_hz": 8500.0,
+                    "threshold_db": -16.0,
+                    "ratio": 3.5,
+                },
+                "compressor": {
+                    "threshold_db": -18.0,
+                    "ratio": 3.5,
+                    "makeup_gain_db": 3.0,
+                    "attack_ms": 12.0,
+                },
+                "agc": {"max_gain_db": 8.0},
             },
-            "rnnoise_enabled": False,
-            "vad_gate_enabled": False,
-            "vad_threshold": 0.3,
-            "highpass": {"enabled": False, "cutoff_hz": 75.0, "q": 0.707},
-            "webrtc_aec": {"enabled": False, "enforce_high_pass": True, "stream_delay_ms": 0, "reference_device": ""},
-            "transient_removal": {"enabled": False, "attack_ms": 1.0, "release_ms": 50.0, "threshold_ratio": 3.0, "rms_window_ms": 50.0, "max_attenuation_db": 18.0},
-            "webrtc_transient": {"enabled": False, "sensitivity": 0.8, "max_attenuation_db": 18.0, "attack_ms": 1.0, "release_ms": 40.0},
-            "noise_gate": {"enabled": False, "threshold_db": -42.0, "floor_db": -60.0, "attack_ms": 5.0, "hold_ms": 120.0, "release_ms": 220.0},
-            "webrtc_ns": {"enabled": False, "level": "high", "analyze_linear_aec": False},
-            "ir_convolution": {"enabled": False, "mix": 0.25, "gain_db": 0.0, "ir_file": "", "slots": []},
-            "deesser": {"enabled": False, "low_hz": 5500.0, "high_hz": 8500.0, "threshold_db": -16.0, "ratio": 3.5, "attack_ms": 1.0, "release_ms": 20.0},
-            "compressor": {"enabled": False, "threshold_db": -18.0, "ratio": 3.5, "knee_width_db": 6.0, "makeup_gain_db": 3.0, "attack_ms": 12.0, "release_ms": 100.0, "rms_window_ms": 10.0},
-            "agc": {"enabled": False, "target_db": -12.0, "max_gain_db": 8.0, "attack_ms": 10.0, "release_ms": 200.0},
-            "webrtc_agc": {"enabled": False, "fixed_gain_db": 0.0, "adaptive_digital": True, "headroom_db": 5.0, "max_gain_db": 30.0, "initial_gain_db": 15.0, "max_gain_change_db_per_sec": 6.0, "max_output_noise_dbfs": -50.0},
-            "limiter": {"enabled": False, "threshold": 0.95, "release_ms": 50.0},
-            "vst3": {"enabled": False, "dry_wet": 1.0, "plugins": []},
         },
-        "engine": {"force_mono": False, "input_gain": 1.0},
     },
 }
+
+
+def _build_default_presets() -> dict[str, dict[str, Any]]:
+    template = _get_default_bus_template()
+    presets: dict[str, dict[str, Any]] = {}
+    for name, spec in _PRESET_DELTAS.items():
+        bus_cfg = _deep_merge(template, spec["delta"])
+        presets[name] = {
+            "name": name,
+            "description": spec["description"],
+            "dsp": copy.deepcopy(bus_cfg["dsp"]),
+            "engine": {
+                "force_mono": bool(bus_cfg["engine"]["force_mono"]),
+                "input_gain": float(bus_cfg["engine"]["input_gain"]),
+            },
+        }
+    return presets
+
+
+DEFAULT_PRESETS: dict[str, dict[str, Any]] = _build_default_presets()
 
 
 def sanitize_preset_name(name: str) -> str:
@@ -223,14 +206,13 @@ class PresetManager:
             "description": description or settings.get("description", f"Custom preset: {clean_name}"),
             "dsp": copy.deepcopy(dsp_data),
             "engine": copy.deepcopy(settings.get("engine", {"force_mono": False, "input_gain": 1.0})),
-            "sidetone": copy.deepcopy(settings.get("sidetone", {"enabled": False})),
         }
 
-        self._dir.mkdir(parents=True, exist_ok=True)
+        ensure_dir(self._dir)
         with temp_path.open("w", encoding="utf-8") as f:
             json.dump(payload, f, indent=2, sort_keys=True)
             f.write("\n")
-        temp_path.replace(path)
+        atomic_replace(temp_path, path)
         return clean_name
 
     def create_preset(

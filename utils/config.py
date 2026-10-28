@@ -7,32 +7,140 @@ import os
 import sys
 import threading
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
 from utils.logger import get_logger
+from utils.paths import atomic_replace, bundled_root, user_config_path
 from utils.preset_mgr import PresetManager
 
 _PersistCommand = tuple[str, dict[str, Any] | None]
 MAX_BUSES: int = 5
 
 
-def bundled_root() -> Path:
-    """Return the source root, or PyInstaller's unpacked resource directory."""
-    if getattr(sys, "frozen", False):
-        return Path(getattr(sys, "_MEIPASS", Path(sys.executable).parent))
-    return Path(__file__).resolve().parents[1]
+@dataclass(frozen=True)
+class _ValidationRule:
+    path: tuple[str, ...]
+    expected_type: type | tuple[type, ...]
+    min_val: float | int | None = None
+    max_val: float | int | None = None
+    allowed: set[Any] | None = None
+    dynamic_min_path: tuple[str, ...] | None = None
+    allow_empty_str: bool = True
+    error_msg: str | None = None
 
 
-def user_config_path(application_name: str) -> Path:
-    """Resolve the writable platform-specific configuration location."""
-    if sys.platform == "win32":
-        base = Path(os.environ.get("APPDATA", Path.home() / "AppData" / "Roaming"))
-    elif sys.platform == "darwin":
-        base = Path.home() / "Library" / "Application Support"
-    else:
-        base = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
-    return base / application_name / "config.json"
+_VALIDATION_RULES: tuple[_ValidationRule, ...] = (
+    _ValidationRule(
+        path=("audio", "queue_capacity"),
+        expected_type=int,
+        min_val=1,
+        error_msg="audio.queue_capacity must be positive.",
+    ),
+    _ValidationRule(
+        path=("audio", "adaptive_buffering"),
+        expected_type=bool,
+        error_msg="audio.adaptive_buffering must be a boolean.",
+    ),
+    _ValidationRule(
+        path=("audio", "input_backlog_max_frames"),
+        expected_type=int,
+        min_val=2,
+        max_val=32,
+        error_msg="audio.input_backlog_max_frames must be an integer between 2 and 32.",
+    ),
+    _ValidationRule(
+        path=("audio", "output_prefill_min_frames"),
+        expected_type=int,
+        min_val=1,
+        error_msg="audio.output_prefill_min_frames must be an integer >= 1.",
+    ),
+    _ValidationRule(
+        path=("audio", "output_prefill_max_frames"),
+        expected_type=int,
+        max_val=32,
+        dynamic_min_path=("audio", "output_prefill_min_frames"),
+        error_msg="audio.output_prefill_max_frames must be an integer between output_prefill_min_frames and 32.",
+    ),
+    _ValidationRule(
+        path=("audio", "output_trim_headroom_frames"),
+        expected_type=int,
+        min_val=1,
+        max_val=16,
+        error_msg="audio.output_trim_headroom_frames must be an integer between 1 and 16.",
+    ),
+    _ValidationRule(
+        path=("audio", "adapt_down_after_s"),
+        expected_type=int,
+        min_val=5,
+        max_val=600,
+        error_msg="audio.adapt_down_after_s must be an integer between 5 and 600.",
+    ),
+    _ValidationRule(
+        path=("performance", "prepare_workers"),
+        expected_type=int,
+        min_val=1,
+        max_val=4,
+        error_msg="performance.prepare_workers must be an integer between 1 and 4.",
+    ),
+    _ValidationRule(
+        path=("performance", "timer_resolution_ms"),
+        expected_type=int,
+        min_val=0,
+        max_val=15,
+        error_msg="performance.timer_resolution_ms must be an integer between 0 and 15.",
+    ),
+    _ValidationRule(
+        path=("performance", "disable_power_throttling"),
+        expected_type=bool,
+        error_msg="performance.disable_power_throttling must be a boolean.",
+    ),
+    _ValidationRule(
+        path=("performance", "process_priority"),
+        expected_type=str,
+        allowed={"normal", "above_normal", "high"},
+        error_msg="performance.process_priority must be one of 'normal', 'above_normal', 'high'.",
+    ),
+    _ValidationRule(
+        path=("performance", "mmcss_enabled"),
+        expected_type=bool,
+        error_msg="performance.mmcss_enabled must be a boolean.",
+    ),
+    _ValidationRule(
+        path=("performance", "mmcss_task"),
+        expected_type=str,
+        allow_empty_str=False,
+        error_msg="performance.mmcss_task must be a non-empty string.",
+    ),
+    _ValidationRule(
+        path=("performance", "mmcss_priority"),
+        expected_type=str,
+        allowed={"normal", "high", "critical"},
+        error_msg="performance.mmcss_priority must be one of 'normal', 'high', 'critical'.",
+    ),
+    _ValidationRule(
+        path=("performance", "gil_switch_interval_ms"),
+        expected_type=(int, float),
+        min_val=0.1,
+        max_val=10.0,
+        error_msg="performance.gil_switch_interval_ms must be a float between 0.1 and 10.0.",
+    ),
+    _ValidationRule(
+        path=("performance", "persist_debounce_ms"),
+        expected_type=int,
+        min_val=0,
+        max_val=5000,
+        error_msg="performance.persist_debounce_ms must be an integer between 0 and 5000.",
+    ),
+    _ValidationRule(
+        path=("performance", "persist_max_delay_ms"),
+        expected_type=int,
+        max_val=30000,
+        dynamic_min_path=("performance", "persist_debounce_ms"),
+        error_msg="performance.persist_max_delay_ms must be an integer between persist_debounce_ms and 30000.",
+    ),
+)
 
 
 def _merge(defaults: dict[str, Any], overrides: dict[str, Any]) -> dict[str, Any]:
@@ -123,8 +231,6 @@ class ConfigManager:
                 raise ValueError(f"User configuration must be an object: {path}")
             overrides = candidate
 
-        cls._migrate_legacy_overrides(overrides)
-
         template = defaults["buses"]["bus_1"]
         settings = copy.deepcopy(defaults)
         del settings["buses"]
@@ -149,7 +255,6 @@ class ConfigManager:
         if settings.get("active_bus") not in settings["buses"]:
             settings["active_bus"] = next(iter(settings["buses"].keys()))
 
-        cls._migrate_legacy_settings(settings)
         cls._validate(settings)
         instance = cls(defaults, path, preset_mgr=preset_mgr, initial_settings=settings)
 
@@ -160,159 +265,54 @@ class ConfigManager:
         return instance
 
     @staticmethod
-    def _migrate_legacy_overrides(overrides: dict[str, Any]) -> None:
-        """Migrate legacy top-level overrides into the target bus in place."""
-        has_dsp = "dsp" in overrides
-        has_preset = "active_preset" in overrides
-        dev = overrides.get("device")
-        has_dev_in = isinstance(dev, dict) and "saved_input_name" in dev
-        has_dev_out = isinstance(dev, dict) and "saved_output_name" in dev
-        eng = overrides.get("engine")
-        legacy_eng_keys = [
-            k for k in ("raw_input_gain", "input_gain", "output_gain", "force_mono")
-            if isinstance(eng, dict) and k in eng
-        ]
-
-        if not (has_dsp or has_preset or has_dev_in or has_dev_out or legacy_eng_keys):
-            return
-
-        buses = overrides.get("buses")
-        if not isinstance(buses, dict):
-            buses = {}
-            overrides["buses"] = buses
-
-        active_bus = overrides.get("active_bus")
-        if active_bus and active_bus in buses:
-            target_bus = active_bus
-        elif buses:
-            target_bus = next(iter(buses.keys()))
-        else:
-            target_bus = "bus_1"
-
-        target_cfg = buses.setdefault(target_bus, {})
-
-        if has_dsp:
-            legacy_dsp = overrides.pop("dsp")
-            existing_bus_dsp = target_cfg.get("dsp")
-            if isinstance(existing_bus_dsp, dict) and isinstance(legacy_dsp, dict):
-                target_cfg["dsp"] = _merge(legacy_dsp, existing_bus_dsp)
-            elif "dsp" not in target_cfg:
-                target_cfg["dsp"] = copy.deepcopy(legacy_dsp)
-
-        if has_preset:
-            legacy_preset = overrides.pop("active_preset")
-            if "active_preset" not in target_cfg:
-                target_cfg["active_preset"] = legacy_preset
-
-        if has_dev_in and isinstance(dev, dict):
-            val = dev.pop("saved_input_name")
-            target_dev = target_cfg.setdefault("device", {})
-            if "saved_input_name" not in target_dev:
-                target_dev["saved_input_name"] = val
-
-        if has_dev_out and isinstance(dev, dict):
-            val = dev.pop("saved_output_name")
-            target_dev = target_cfg.setdefault("device", {})
-            if "saved_output_name" not in target_dev:
-                target_dev["saved_output_name"] = val
-
-        if isinstance(eng, dict):
-            for k in legacy_eng_keys:
-                val = eng.pop(k)
-                target_eng = target_cfg.setdefault("engine", {})
-                if k not in target_eng:
-                    target_eng[k] = val
-
-    @staticmethod
-    def _migrate_legacy_settings(settings: dict[str, Any]) -> None:
-        """Perform one-time migrations for legacy configuration formats."""
-        for b_cfg in settings.get("buses", {}).values():
-            try:
-                ir_cfg = b_cfg.get("dsp", {}).get("ir_convolution", {})
-                if "mix" in ir_cfg and isinstance(ir_cfg["mix"], (int, float)):
-                    if ir_cfg["mix"] > 1.0:
-                        ir_cfg["mix"] = float(min(1.0, max(0.0, ir_cfg["mix"] / 100.0)))
-                if "slots" not in ir_cfg:
-                    ir_cfg["slots"] = []
-                if "gain_db" not in ir_cfg:
-                    ir_cfg["gain_db"] = 0.0
-            except Exception:
-                pass
-
-    @staticmethod
     def _validate(settings: dict[str, Any]) -> None:
-
-        audio = settings["audio"]
-        if audio["target_rate"] != 48_000 or audio["frame_ms"] != 10:
+        audio = settings.get("audio", {})
+        if audio.get("target_rate") != 48_000 or audio.get("frame_ms") != 10:
             raise ValueError("The canonical audio format must remain 48 kHz with 10 ms frames.")
-        if audio["queue_capacity"] < 1:
-            raise ValueError("audio.queue_capacity must be positive.")
-        if "adaptive_buffering" in audio:
-            if not isinstance(audio["adaptive_buffering"], bool):
-                raise ValueError("audio.adaptive_buffering must be a boolean.")
-        if "input_backlog_max_frames" in audio:
-            ib_max = audio["input_backlog_max_frames"]
-            if not isinstance(ib_max, int) or isinstance(ib_max, bool) or not (2 <= ib_max <= 32):
-                raise ValueError("audio.input_backlog_max_frames must be an integer between 2 and 32.")
-        if "output_prefill_min_frames" in audio:
-            out_min = audio["output_prefill_min_frames"]
-            if not isinstance(out_min, int) or isinstance(out_min, bool) or out_min < 1:
-                raise ValueError("audio.output_prefill_min_frames must be an integer >= 1.")
-        if "output_prefill_max_frames" in audio:
-            out_max = audio["output_prefill_max_frames"]
-            out_min = audio.get("output_prefill_min_frames", 1)
-            if not isinstance(out_max, int) or isinstance(out_max, bool) or not (out_min <= out_max <= 32):
-                raise ValueError("audio.output_prefill_max_frames must be an integer between output_prefill_min_frames and 32.")
-        if "output_trim_headroom_frames" in audio:
-            trim_hr = audio["output_trim_headroom_frames"]
-            if not isinstance(trim_hr, int) or isinstance(trim_hr, bool) or not (1 <= trim_hr <= 16):
-                raise ValueError("audio.output_trim_headroom_frames must be an integer between 1 and 16.")
-        if "adapt_down_after_s" in audio:
-            adapt_down = audio["adapt_down_after_s"]
-            if not isinstance(adapt_down, int) or isinstance(adapt_down, bool) or not (5 <= adapt_down <= 600):
-                raise ValueError("audio.adapt_down_after_s must be an integer between 5 and 600.")
 
-        if "performance" in settings:
-            perf = settings["performance"]
-            if "prepare_workers" in perf:
-                workers = perf["prepare_workers"]
-                if not isinstance(workers, int) or isinstance(workers, bool) or not (1 <= workers <= 4):
-                    raise ValueError("performance.prepare_workers must be an integer between 1 and 4.")
-            if "timer_resolution_ms" in perf:
-                timer_res = perf["timer_resolution_ms"]
-                if not isinstance(timer_res, int) or isinstance(timer_res, bool) or not (0 <= timer_res <= 15):
-                    raise ValueError("performance.timer_resolution_ms must be an integer between 0 and 15.")
-            if "disable_power_throttling" in perf:
-                if not isinstance(perf["disable_power_throttling"], bool):
-                    raise ValueError("performance.disable_power_throttling must be a boolean.")
-            if "process_priority" in perf:
-                priority = perf["process_priority"]
-                if priority not in {"normal", "above_normal", "high"}:
-                    raise ValueError("performance.process_priority must be one of 'normal', 'above_normal', 'high'.")
-            if "mmcss_enabled" in perf:
-                if not isinstance(perf["mmcss_enabled"], bool):
-                    raise ValueError("performance.mmcss_enabled must be a boolean.")
-            if "mmcss_task" in perf:
-                task = perf["mmcss_task"]
-                if not isinstance(task, str) or not task.strip():
-                    raise ValueError("performance.mmcss_task must be a non-empty string.")
-            if "mmcss_priority" in perf:
-                mmcss_pri = perf["mmcss_priority"]
-                if mmcss_pri not in {"normal", "high", "critical"}:
-                    raise ValueError("performance.mmcss_priority must be one of 'normal', 'high', 'critical'.")
-            if "gil_switch_interval_ms" in perf:
-                gil_interval = perf["gil_switch_interval_ms"]
-                if not isinstance(gil_interval, (int, float)) or isinstance(gil_interval, bool) or not (0.1 <= float(gil_interval) <= 10.0):
-                    raise ValueError("performance.gil_switch_interval_ms must be a float between 0.1 and 10.0.")
-            if "persist_debounce_ms" in perf:
-                debounce = perf["persist_debounce_ms"]
-                if not isinstance(debounce, int) or isinstance(debounce, bool) or not (0 <= debounce <= 5000):
-                    raise ValueError("performance.persist_debounce_ms must be an integer between 0 and 5000.")
-            if "persist_max_delay_ms" in perf:
-                max_delay = perf["persist_max_delay_ms"]
-                debounce = perf.get("persist_debounce_ms", 400)
-                if not isinstance(max_delay, int) or isinstance(max_delay, bool) or not (debounce <= max_delay <= 30000):
-                    raise ValueError("performance.persist_max_delay_ms must be an integer between persist_debounce_ms and 30000.")
+        for rule in _VALIDATION_RULES:
+            curr = settings
+            found = True
+            for part in rule.path:
+                if isinstance(curr, dict) and part in curr:
+                    curr = curr[part]
+                else:
+                    found = False
+                    break
+            if not found:
+                continue
+
+            val = curr
+            # In Python, bool is a subclass of int. Reject bool when int is expected.
+            if rule.expected_type is int and isinstance(val, bool):
+                raise ValueError(rule.error_msg)
+            if not isinstance(val, rule.expected_type):
+                raise ValueError(rule.error_msg)
+
+            if isinstance(val, str) and not rule.allow_empty_str and not val.strip():
+                raise ValueError(rule.error_msg)
+
+            if rule.allowed is not None and val not in rule.allowed:
+                raise ValueError(rule.error_msg)
+
+            min_boundary = rule.min_val
+            if rule.dynamic_min_path is not None:
+                d_curr = settings
+                d_found = True
+                for d_part in rule.dynamic_min_path:
+                    if isinstance(d_curr, dict) and d_part in d_curr:
+                        d_curr = d_curr[d_part]
+                    else:
+                        d_found = False
+                        break
+                if d_found and isinstance(d_curr, (int, float)):
+                    min_boundary = d_curr
+
+            if min_boundary is not None and val < min_boundary:
+                raise ValueError(rule.error_msg)
+
+            if rule.max_val is not None and val > rule.max_val:
+                raise ValueError(rule.error_msg)
 
     def get(self, *path: str) -> Any:
         with self._lock:
@@ -767,7 +767,6 @@ class ConfigManager:
                         with self._lock:
                             snapshot = copy.deepcopy(self._settings)
 
-                    self.path.parent.mkdir(parents=True, exist_ok=True)
                     delta = _diff(self._defaults, snapshot)
                     delta["buses"] = copy.deepcopy(snapshot["buses"])
                     temporary = self.path.with_suffix(".tmp")
@@ -775,16 +774,7 @@ class ConfigManager:
                         json.dump(delta, destination, indent=2, sort_keys=True)
                         destination.write("\n")
 
-                    # Windows hardening: retry on PermissionError (antivirus/indexer)
-                    for attempt in range(4):
-                        try:
-                            temporary.replace(self.path)
-                            break
-                        except PermissionError:
-                            if attempt < 3:
-                                time.sleep(0.02)
-                            else:
-                                raise
+                    atomic_replace(temporary, self.path)
 
                     with self._persist_lock:
                         self._persist_write_count += 1

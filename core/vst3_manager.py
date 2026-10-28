@@ -59,9 +59,8 @@ class VST3Item:
 
 def get_bundled_vst3_dir() -> Path:
     """Return the bundled read-only assets directory containing default VST3 plugins."""
-    from utils.config import bundled_root
-
-    return bundled_root() / "assets" / "vst3"
+    from utils.paths import bundled_vst3_dir
+    return bundled_vst3_dir()
 
 
 def get_vst3_dir() -> Path:
@@ -74,13 +73,11 @@ def get_user_vst3_dir(create: bool = False) -> Path:
 
     Side-effect free unless create=True.
     """
-    from utils.config import user_config_path
+    from utils.paths import ensure_user_vst3_dir, user_vst3_dir
 
-    cfg_path = user_config_path("Audix")
-    p = cfg_path.parent / "vst3"
     if create:
-        p.mkdir(parents=True, exist_ok=True)
-    return p
+        return ensure_user_vst3_dir()
+    return user_vst3_dir()
 
 
 def get_vst3_search_paths() -> list[Path]:

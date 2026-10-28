@@ -363,35 +363,6 @@ class TestConfigManagerMultiBus(unittest.TestCase):
         # Verify bus_2 still has Gaming preset chain
         self.assertEqual(self.config.get(f"buses.{bus_2_id}.dsp.chain"), ["highpass", "webrtc_transient", "noise_gate", "rnnoise", "compressor", "limiter"])
 
-    def test_legacy_config_migration(self) -> None:
-        legacy_data = {
-            "dsp": {
-                "highpass": {"enabled": True, "cutoff_hz": 110.0},
-                "chain": ["highpass", "limiter"],
-            },
-            "device": {
-                "saved_input_name": "Legacy USB Mic",
-                "saved_output_name": "Legacy Headphones",
-            },
-            "engine": {
-                "input_gain": 1.5,
-            },
-            "active_preset": "Gaming",
-        }
-        ConfigManager._migrate_legacy_overrides(legacy_data)
-        self.assertIn("buses", legacy_data)
-        self.assertNotIn("dsp", legacy_data)
-        self.assertNotIn("saved_input_name", legacy_data.get("device", {}))
-        self.assertNotIn("saved_output_name", legacy_data.get("device", {}))
-        self.assertNotIn("input_gain", legacy_data.get("engine", {}))
-        self.assertNotIn("active_preset", legacy_data)
-        bus_1 = legacy_data["buses"]["bus_1"]
-        self.assertEqual(bus_1["dsp"]["highpass"]["cutoff_hz"], 110.0)
-        self.assertEqual(bus_1["device"]["saved_input_name"], "Legacy USB Mic")
-        self.assertEqual(bus_1["device"]["saved_output_name"], "Legacy Headphones")
-        self.assertEqual(bus_1["engine"]["input_gain"], 1.5)
-        self.assertEqual(bus_1["active_preset"], "Gaming")
-
 
 if __name__ == "__main__":
     unittest.main()
