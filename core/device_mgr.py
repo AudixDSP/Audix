@@ -90,6 +90,7 @@ class AudioDeviceManager:
     def __init__(self, config) -> None:
         self._config = config
         self._logger = get_logger(__name__)
+        self._pa_lock = threading.RLock()
         self._active_streams: set[Any] = set()
         self._device_listeners: list[Callable[[], None]] = []
         self._monitor_thread: threading.Thread | None = None
@@ -107,58 +108,63 @@ class AudioDeviceManager:
 
     def register_stream(self, stream: Any) -> None:
         """Track an active audio stream for hotplug re-enumeration safety."""
-        if stream is not None:
-            self._active_streams.add(stream)
+        with self._pa_lock:
+            if stream is not None:
+                self._active_streams.add(stream)
 
     def unregister_stream(self, stream: Any) -> None:
         """Unregister a stream from active tracking."""
-        self._active_streams.discard(stream)
+        with self._pa_lock:
+            self._active_streams.discard(stream)
 
     @property
     def has_active_streams(self) -> bool:
         """Check if any sounddevice streams are actively streaming."""
-        self._active_streams = {
-            s for s in self._active_streams
-            if hasattr(s, "active") and s.active and not getattr(s, "closed", False)
-        }
-        return len(self._active_streams) > 0
+        with self._pa_lock:
+            self._active_streams = {
+                s for s in self._active_streams
+                if hasattr(s, "active") and s.active and not getattr(s, "closed", False)
+            }
+            return len(self._active_streams) > 0
 
     def _take_device_snapshot(self) -> tuple:
         """Return a hashable snapshot of available devices."""
-        try:
-            devices = list(sd.query_devices())
-            return tuple(
-                (
-                    int(d.get("index", idx)),
-                    str(d.get("name", "")),
-                    int(d.get("max_input_channels", 0)),
-                    int(d.get("max_output_channels", 0)),
-                    int(d.get("hostapi", 0)),
+        with self._pa_lock:
+            try:
+                devices = list(sd.query_devices())
+                return tuple(
+                    (
+                        int(d.get("index", idx)),
+                        str(d.get("name", "")),
+                        int(d.get("max_input_channels", 0)),
+                        int(d.get("max_output_channels", 0)),
+                        int(d.get("hostapi", 0)),
+                    )
+                    for idx, d in enumerate(devices)
                 )
-                for idx, d in enumerate(devices)
-            )
-        except Exception as exc:
-            self._logger.warning("Failed to query devices for snapshot: %s", exc)
-            return ()
+            except Exception as exc:
+                self._logger.warning("Failed to query devices for snapshot: %s", exc)
+                return ()
 
     def refresh_devices(self, force: bool = False) -> bool:
         """Check for device list changes. Re-enumerates PortAudio if no active streams.
 
         Returns True if a device topology change was detected.
         """
-        if not self.has_active_streams:
-            try:
-                sd._terminate()
-                sd._initialize()
-            except Exception as exc:
-                self._logger.warning("Error re-initializing sounddevice: %s", exc)
+        with self._pa_lock:
+            if not self.has_active_streams:
+                try:
+                    sd._terminate()
+                    sd._initialize()
+                except Exception as exc:
+                    self._logger.warning("Error re-initializing sounddevice: %s", exc)
 
-        new_snapshot = self._take_device_snapshot()
-        if force or new_snapshot != self._last_device_snapshot:
-            self._last_device_snapshot = new_snapshot
-            self._notify_device_listeners()
-            return True
-        return False
+            new_snapshot = self._take_device_snapshot()
+            if force or new_snapshot != self._last_device_snapshot:
+                self._last_device_snapshot = new_snapshot
+                self._notify_device_listeners()
+                return True
+            return False
 
     def subscribe_device_changes(self, callback: Callable[[], None]) -> None:
         """Register a callback to be invoked when audio devices are plugged or unplugged."""
@@ -210,15 +216,16 @@ class AudioDeviceManager:
             self.refresh_devices()
 
     def list_host_apis(self) -> list[dict]:
-        return [
-            {
-                "index": index,
-                "name": api["name"],
-                "default_input_device": api["default_input_device"],
-                "default_output_device": api["default_output_device"],
-            }
-            for index, api in enumerate(sd.query_hostapis())
-        ]
+        with self._pa_lock:
+            return [
+                {
+                    "index": index,
+                    "name": api["name"],
+                    "default_input_device": api["default_input_device"],
+                    "default_output_device": api["default_output_device"],
+                }
+                for index, api in enumerate(sd.query_hostapis())
+            ]
 
     def default_host_api_index(self) -> int | None:
         host_api_name = self._config.get("device", "host_api_name")
@@ -324,77 +331,82 @@ class AudioDeviceManager:
         return self._default_device_index("output")
 
     def get_clean_device_list(self, host_api_index: int | None = None) -> tuple[dict[int, str], dict[int, str]]:
-        inputs, outputs = {}, {}
-        for index, device in enumerate(sd.query_devices()):
-            if host_api_index is not None and device["hostapi"] != host_api_index:
-                continue
-            if device["max_input_channels"] > 0:
-                inputs[index] = device["name"]
-            if device["max_output_channels"] > 0:
-                outputs[index] = device["name"]
-        return inputs, outputs
+        with self._pa_lock:
+            inputs, outputs = {}, {}
+            for index, device in enumerate(sd.query_devices()):
+                if host_api_index is not None and device["hostapi"] != host_api_index:
+                    continue
+                if device["max_input_channels"] > 0:
+                    inputs[index] = device["name"]
+                if device["max_output_channels"] > 0:
+                    outputs[index] = device["name"]
+            return inputs, outputs
 
     def get_stream_config(self, input_device: int, output_device: int, frame_ms: int) -> dict:
-        try:
-            input_info, output_info = sd.query_devices(input_device), sd.query_devices(output_device)
-        except Exception as exc:
-            raise ValueError(f"Failed to query selected audio devices ({input_device}, {output_device}): {exc}") from exc
-        input_channels, output_channels = int(input_info["max_input_channels"]), int(output_info["max_output_channels"])
-        if not input_channels or not output_channels:
-            raise ValueError("Selected devices must have at least one channel.")
-        input_rate, output_rate = float(input_info["default_samplerate"]), float(output_info["default_samplerate"])
-        return dict(
-            input_device=input_device,
-            output_device=output_device,
-            in_channels=input_channels,
-            out_channels=output_channels,
-            input_rate=input_rate,
-            output_rate=output_rate,
-            input_block=int(round(input_rate * frame_ms / 1000)),
-            output_block=int(round(output_rate * frame_ms / 1000)),
-        )
+        with self._pa_lock:
+            try:
+                input_info, output_info = sd.query_devices(input_device), sd.query_devices(output_device)
+            except Exception as exc:
+                raise ValueError(f"Failed to query selected audio devices ({input_device}, {output_device}): {exc}") from exc
+            input_channels, output_channels = int(input_info["max_input_channels"]), int(output_info["max_output_channels"])
+            if not input_channels or not output_channels:
+                raise ValueError("Selected devices must have at least one channel.")
+            input_rate, output_rate = float(input_info["default_samplerate"]), float(output_info["default_samplerate"])
+            return dict(
+                input_device=input_device,
+                output_device=output_device,
+                in_channels=input_channels,
+                out_channels=output_channels,
+                input_rate=input_rate,
+                output_rate=output_rate,
+                input_block=int(round(input_rate * frame_ms / 1000)),
+                output_block=int(round(output_rate * frame_ms / 1000)),
+            )
 
     def create_input_stream(self, device, config, callback, finished_callback=None):
-        dtype = self._config.get("audio", "stream_dtype")
-        latency = self._config.get("audio", "stream_latency")
-        stream = sd.InputStream(
-            device=device,
-            samplerate=config["input_rate"],
-            blocksize=config["input_block"],
-            dtype=dtype,
-            channels=config["in_channels"],
-            callback=callback,
-            latency=latency,
-            finished_callback=finished_callback,
-        )
-        self.register_stream(stream)
-        return stream
+        with self._pa_lock:
+            dtype = self._config.get("audio", "stream_dtype")
+            latency = self._config.get("audio", "stream_latency")
+            stream = sd.InputStream(
+                device=device,
+                samplerate=config["input_rate"],
+                blocksize=config["input_block"],
+                dtype=dtype,
+                channels=config["in_channels"],
+                callback=callback,
+                latency=latency,
+                finished_callback=finished_callback,
+            )
+            self.register_stream(stream)
+            return stream
 
     def create_output_stream(self, device, config, callback, finished_callback=None):
-        dtype = self._config.get("audio", "stream_dtype")
-        latency = self._config.get("audio", "stream_latency")
-        stream = sd.OutputStream(
-            device=device,
-            samplerate=config["output_rate"],
-            blocksize=config["output_block"],
-            dtype=dtype,
-            channels=config["out_channels"],
-            callback=callback,
-            latency=latency,
-            finished_callback=finished_callback,
-        )
-        self.register_stream(stream)
-        return stream
+        with self._pa_lock:
+            dtype = self._config.get("audio", "stream_dtype")
+            latency = self._config.get("audio", "stream_latency")
+            stream = sd.OutputStream(
+                device=device,
+                samplerate=config["output_rate"],
+                blocksize=config["output_block"],
+                dtype=dtype,
+                channels=config["out_channels"],
+                callback=callback,
+                latency=latency,
+                finished_callback=finished_callback,
+            )
+            self.register_stream(stream)
+            return stream
 
     def create_streams(self, input_device, output_device, config, input_callback, output_callback, input_finished_callback=None, output_finished_callback=None):
-        input_stream = self.create_input_stream(input_device, config, input_callback, finished_callback=input_finished_callback)
-        try:
-            output_stream = self.create_output_stream(output_device, config, output_callback, finished_callback=output_finished_callback)
-        except Exception:
-            stop_and_close(input_stream, name="input stream on output stream creation failure")
-            self.unregister_stream(input_stream)
-            raise
-        return input_stream, output_stream
+        with self._pa_lock:
+            input_stream = self.create_input_stream(input_device, config, input_callback, finished_callback=input_finished_callback)
+            try:
+                output_stream = self.create_output_stream(output_device, config, output_callback, finished_callback=output_finished_callback)
+            except Exception:
+                stop_and_close(input_stream, name="input stream on output stream creation failure")
+                self.unregister_stream(input_stream)
+                raise
+            return input_stream, output_stream
 
     def get_loopback_devices(self) -> dict[int, str]:
         """Discover candidate WASAPI and loopback audio output devices."""

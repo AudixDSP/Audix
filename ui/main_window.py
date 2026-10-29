@@ -62,6 +62,7 @@ class AudixMainWindow(QMainWindow):
         self._bg_audio = app_context.background_audio
         self._sidetone_monitor = app_context.sidetone_monitor
         self._bridge = ConfigBridge(self._config)
+        self._bridge.device_list_updated.connect(self._refresh_ui_device_lists)
 
         # Background audio hotplug subscription
         self._dm.subscribe_device_changes(self._on_devices_changed)
@@ -577,9 +578,7 @@ class AudixMainWindow(QMainWindow):
 
     def _on_devices_changed(self) -> None:
         """Triggered from background device monitor thread when devices are plugged or unplugged."""
-        from PyQt6.QtCore import QTimer
-        QTimer.singleShot(0, self._bridge.device_list_updated.emit)
-        QTimer.singleShot(0, self._refresh_ui_device_lists)
+        self._bridge.notify_devices_changed()
 
     def _refresh_ui_device_lists(self) -> None:
         """Refresh device selector dropdowns across active UI views dynamically on hotplug."""

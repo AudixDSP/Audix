@@ -105,3 +105,27 @@ class TestBridgeEvents(unittest.TestCase):
         self.config.factory_reset()
         self.app.processEvents()
         self.assertEqual(preset_count, 1)
+
+    def test_notify_devices_changed_from_background_thread(self) -> None:
+        """Verify cross-thread notify_devices_changed delivers device_list_updated to GUI thread."""
+        import threading
+        main_thread_ident = threading.get_ident()
+        called_thread_ident = None
+        device_update_count = 0
+
+        def on_device_update() -> None:
+            nonlocal device_update_count, called_thread_ident
+            device_update_count += 1
+            called_thread_ident = threading.get_ident()
+
+        self.bridge.device_list_updated.connect(on_device_update)
+
+        worker = threading.Thread(target=self.bridge.notify_devices_changed, daemon=True)
+        worker.start()
+        worker.join(timeout=2.0)
+
+        self.app.processEvents()
+
+        self.assertEqual(device_update_count, 1)
+        self.assertEqual(called_thread_ident, main_thread_ident)
+

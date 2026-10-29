@@ -226,9 +226,6 @@ class AudioDevicesCard(BaseSettingsCard):
             out_val = float(self._bridge.get(f"buses.{self._bus_id}.engine", "output_gain"))
             self._out_gain.set_value(out_val)
 
-    def refresh_devices(self) -> None:
-        self._populate()
-
     def _on_input_device_changed(self) -> None:
         if self._is_populating:
             return

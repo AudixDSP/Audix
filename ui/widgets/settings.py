@@ -463,6 +463,7 @@ class SettingsPanel(QWidget):
     def refresh_devices(self) -> None:
         """Refresh driver host APIs and device lists on hotplug."""
         self._populate_host_apis()
+        self._load_from_config()
 
     def _populate_host_apis(self) -> None:
         self._host_api_combo.clear()
@@ -712,10 +713,6 @@ class SettingsPanel(QWidget):
                 self._is_loading = True
                 self._hotkey_edit.setText(str(value))
                 self._is_loading = False
-
-    def refresh_devices(self) -> None:
-        """Propagate device refresh to inner panel."""
-        self._load_from_config()
 
     def update_theme(self, theme_mode: str | None = None) -> None:
         """Update icons and child elements on theme switch."""

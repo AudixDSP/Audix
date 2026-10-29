@@ -30,6 +30,10 @@ class ConfigBridge(QObject):
     bus_list_changed = pyqtSignal()
     device_list_updated = pyqtSignal()
 
+    def notify_devices_changed(self) -> None:
+        """Thread-safe notification for audio device list changes."""
+        self.device_list_updated.emit()
+
     def __init__(self, config: ConfigManager, parent: QObject | None = None) -> None:
         super().__init__(parent)
         self._config = config

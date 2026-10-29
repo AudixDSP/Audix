@@ -349,10 +349,6 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
         """Concise filter name without subtitles or extra tags (e.g. 'RNNoise' instead of 'RNNoise — AI Denoiser')."""
         return self._title.split(" — ")[0].split(" – ")[0].split(" (")[0].strip()
 
-    @property
-    def chain_index(self) -> int:
-        return self._chain_index
-
     # -- Accessibility & Focus Navigation Helpers ---------------------------
 
     def _update_container_accessibility(self) -> None:
