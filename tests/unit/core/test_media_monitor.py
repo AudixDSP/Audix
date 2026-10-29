@@ -136,7 +136,7 @@ class TestBackgroundAudioMonitoring(unittest.TestCase):
     """Test suite for BackgroundAudioController integration with local monitoring."""
 
     def setUp(self) -> None:
-        self.controller = BackgroundAudioController(target_rate=48000, channels=2)
+        self.controller = BackgroundAudioController(target_rate=48000, channels=2, start_producer=False)
         num_samples = 48000
         mono = np.ones(num_samples, dtype=np.float32)
         multi = np.ones((num_samples, 2), dtype=np.float32)

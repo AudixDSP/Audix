@@ -19,7 +19,7 @@ Audix is a high-performance, real-time audio processing engine and studio contro
 - **Delta Configuration & Presets:** Save and switch custom DSP presets per bus seamlessly while storing only user overrides (Delta Overrides) in `config.json`.
 - **Zero-Allocation Callbacks:** Audio callbacks operate lock-free without heap allocations to prevent buffer underruns and crackling.
 - **Strict Platform Policy:** Optimized implementation for Windows 10/11 64-bit (MMCSS Pro Audio scheduling, 1 ms multimedia timer period, power throttling opt-out) encapsulated cleanly behind modular abstractions ready for future cross-platform expansion.
-- **Testing Invariant:** Automated tests strictly verify backend, DSP, audio routing, mathematical filters, thread concurrency, and data integrity; UI unit testing is strictly prohibited by policy.
+- **Testing Invariant:** Automated tests strictly verify backend, DSP, audio routing, mathematical filters, thread concurrency, data integrity, UI controllers, signal bridges, theme tokens, and parameter transformations; volatile UI widget layouts and cosmetic pixel testing are excluded by policy.
 
 ---
 

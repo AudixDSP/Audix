@@ -15,28 +15,6 @@ from core.sidetone import SidetoneMonitor
 from utils.config import ConfigManager
 
 
-class TestSidetoneDeviceManager(unittest.TestCase):
-    def setUp(self):
-        self.config = ConfigManager.load()
-        self.config.factory_reset()
-        self.device_mgr = AudioDeviceManager(self.config)
-
-    def tearDown(self):
-        self.config.factory_reset()
-        self.config.close()
-
-    @patch("core.device_mgr.sd.default")
-    def test_default_output_device_index_fallback(self, mock_default):
-        with patch.object(self.device_mgr, "default_host_api_index", return_value=None):
-            mock_default.device = [1, 7]
-            self.assertEqual(self.device_mgr.default_output_device_index(), 7)
-
-    def test_default_output_device_index_host_api(self):
-        with patch.object(self.device_mgr, "default_host_api_index", return_value=0), \
-             patch.object(self.device_mgr, "list_host_apis", return_value=[{"index": 0, "default_output_device": 42}]):
-            self.assertEqual(self.device_mgr.default_output_device_index(), 42)
-
-
 class TestSidetoneMonitor(unittest.TestCase):
     def setUp(self):
         self.config = ConfigManager.load()

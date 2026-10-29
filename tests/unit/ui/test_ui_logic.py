@@ -1,0 +1,145 @@
+"""Unified unit tests for UI logic, bridges, and Qt thread marshalers.
+
+Validates:
+- EngineController lifecycle signals and active bus queries
+- ConfigBridge structural bus notifications vs leaf setting changes
+- VST3Bridge rack change notifications and execute_on_main thread marshaling
+- ParamSlider numeric bounds clamping and feedback loop prevention
+- Theme color palette lookup and stylesheet generation
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import MagicMock
+
+os.environ["QT_QPA_PLATFORM"] = "offscreen"
+
+from PyQt6.QtCore import QCoreApplication
+from PyQt6.QtWidgets import QApplication
+
+from ui.config_bridge import ConfigBridge
+from ui.engine_controller import EngineController
+from ui.theme import DARK_COLORS, LIGHT_COLORS, THEME_DARK, THEME_LIGHT, get_theme_color, resolve_theme
+from ui.vst3_bridge import VST3Bridge
+from ui.widgets.param_slider import ParamSlider
+from utils.config import ConfigManager
+from utils.paths import bundled_root
+from utils.preset_mgr import PresetManager
+
+
+class TestEngineController(unittest.TestCase):
+    """EngineController Qt signal adapter."""
+
+    def setUp(self) -> None:
+        self.app = QCoreApplication.instance() or QCoreApplication(sys.argv[:1])
+        self.controller = EngineController(
+            config=MagicMock(),
+            device_manager=MagicMock(),
+        )
+
+    def tearDown(self) -> None:
+        self.controller.stop_all(wait=True)
+
+    def test_signals_emit_and_connect(self) -> None:
+        started_buses: list[str] = []
+        stopped_buses: list[str] = []
+
+        self.controller.started.connect(started_buses.append)
+        self.controller.stopped.connect(stopped_buses.append)
+
+        self.controller.lifecycle._on_started("bus_1")
+        self.controller.lifecycle._on_stopped("bus_1")
+        self.app.processEvents()
+
+        self.assertEqual(started_buses, ["bus_1"])
+        self.assertEqual(stopped_buses, ["bus_1"])
+
+
+class TestConfigBridgeEvents(unittest.TestCase):
+    """ConfigBridge Qt event dispatching."""
+
+    def setUp(self) -> None:
+        self.app = QCoreApplication.instance() or QCoreApplication(sys.argv[:1])
+        self.temp_dir = Path(tempfile.mkdtemp())
+        self.config_path = self.temp_dir / "config.json"
+        self.preset_dir = self.temp_dir / "presets"
+        self.preset_mgr = PresetManager(self.preset_dir)
+
+        default_file = bundled_root() / "config-default.json"
+        with default_file.open("r", encoding="utf-8") as f:
+            self.defaults = json.load(f)
+
+        self.config = ConfigManager(self.defaults, self.config_path, preset_mgr=self.preset_mgr)
+        self.bridge = ConfigBridge(self.config)
+
+    def tearDown(self) -> None:
+        self.config.close()
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def test_leaf_dsp_change_does_not_emit_bus_list_changed(self) -> None:
+        bus_list_changed = False
+
+        def on_change():
+            nonlocal bus_list_changed
+            bus_list_changed = True
+
+        self.bridge.bus_list_changed.connect(on_change)
+        self.bridge.set("buses.bus_1.dsp.highpass.cutoff_hz", 120.0)
+        self.app.processEvents()
+
+        self.assertFalse(bus_list_changed)
+
+
+class TestVST3Bridge(unittest.TestCase):
+    """VST3Bridge thread marshaling."""
+
+    def setUp(self) -> None:
+        self.app = QCoreApplication.instance() or QCoreApplication(sys.argv[:1])
+        self.bridge = VST3Bridge()
+
+    def test_execute_on_main(self) -> None:
+        executed = []
+        self.bridge.execute_on_main.emit(lambda: executed.append("ok"))
+        self.app.processEvents()
+        self.assertEqual(executed, ["ok"])
+
+
+class TestParamSliderAndTheme(unittest.TestCase):
+    """ParamSlider numeric boundaries and Theme styling."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication(sys.argv[:1])
+
+    def test_slider_clamping_and_feedback_prevention(self) -> None:
+        slider = ParamSlider(
+            label="Gain",
+            min_val=-60.0,
+            max_val=12.0,
+            initial=0.0,
+            step=0.5,
+            suffix="dB",
+            decimals=1,
+        )
+        # Clamping
+        slider.set_value(50.0)
+        self.assertAlmostEqual(slider.value(), 12.0, places=1)
+        slider.set_value(-100.0)
+        self.assertAlmostEqual(slider.value(), -60.0, places=1)
+
+        # Feedback loop prevention: programmatic set_value must not emit value_changed
+        emitted = []
+        slider.value_changed.connect(emitted.append)
+        slider.set_value(5.0)
+        self.assertEqual(len(emitted), 0)
+
+    def test_theme_color_lookup_and_symmetry(self) -> None:
+        self.assertEqual(DARK_COLORS.keys(), LIGHT_COLORS.keys())
+        self.assertEqual(get_theme_color("accent", THEME_DARK), DARK_COLORS["accent"])
+        self.assertEqual(resolve_theme(THEME_DARK), THEME_DARK)

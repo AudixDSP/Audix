@@ -1,5 +1,6 @@
-"""Standard test helpers for Audix backend test suites."""
 from __future__ import annotations
+from utils.paths import bundled_root
+"""Standard test helpers for Audix backend test suites."""
 
 import copy
 import json
@@ -13,7 +14,7 @@ from utils.preset_mgr import PresetManager
 
 def get_default_config_data() -> dict[str, Any]:
     """Load canonical defaults directly from config-default.json."""
-    default_path = Path(__file__).resolve().parents[1] / "config-default.json"
+    default_path = bundled_root() / "config-default.json"
     with default_path.open("r", encoding="utf-8") as f:
         return json.load(f)
 

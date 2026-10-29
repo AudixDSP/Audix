@@ -1,3 +1,5 @@
+from __future__ import annotations
+from utils.paths import bundled_root
 """Integration test suite for Audix multi-bus architecture without audio hardware.
 
 Verifies two AudioEngines (bus_1 mono input, bus_2 stereo input) sharing one
@@ -9,7 +11,6 @@ BackgroundAudioController and one ConfigManager across:
 (e) Bus deletion and engine stop isolating surviving bus workers;
 (f) Global factory_reset preserving Tier-2 worker thread liveliness.
 """
-from __future__ import annotations
 
 import json
 from pathlib import Path
@@ -35,7 +36,7 @@ class TestMultiBusIntegration(unittest.TestCase):
         self.preset_dir = self.temp_dir / "presets"
         self.preset_mgr = PresetManager(self.preset_dir)
 
-        default_file = Path(__file__).resolve().parents[1] / "config-default.json"
+        default_file = bundled_root() / "config-default.json"
         with default_file.open("r", encoding="utf-8") as f:
             self.defaults = json.load(f)
 
@@ -343,6 +344,43 @@ class TestMultiBusIntegration(unittest.TestCase):
 
         self.assertEqual(out_1.shape, (480, 2))
         self.assertEqual(out_2.shape, (480, 2))
+
+
+class TestAppContextIntegration(unittest.TestCase):
+    """Test AppContext composition root, dependency wiring, and shutdown ordering."""
+
+    def test_app_context_wiring_and_shutdown(self) -> None:
+        from core.app_context import AppContext
+        mock_cfg = MagicMock()
+        mock_dm = MagicMock()
+        mock_bg = MagicMock()
+        mock_st = MagicMock()
+
+        close_calls = []
+        mock_bg.close.side_effect = lambda: close_calls.append("bg")
+        mock_st.close.side_effect = lambda: (_ for _ in ()).throw(RuntimeError("sidetone err"))
+        mock_dm.close.side_effect = lambda: close_calls.append("dm")
+        mock_cfg.close.side_effect = lambda: close_calls.append("cfg")
+
+        ctx = AppContext(
+            config=mock_cfg,
+            device_manager=mock_dm,
+            background_audio=mock_bg,
+            sidetone_monitor=mock_st,
+        )
+
+        self.assertIs(ctx.config, mock_cfg)
+        self.assertIs(ctx.device_manager, mock_dm)
+        self.assertIs(ctx.background_audio, mock_bg)
+        self.assertIs(ctx.sidetone_monitor, mock_st)
+
+        # Must not raise despite sidetone throwing
+        ctx.close()
+        self.assertIn("bg", close_calls)
+        self.assertIn("dm", close_calls)
+        self.assertIn("cfg", close_calls)
+        mock_st.close.assert_called_once()
+
 
 
 if __name__ == "__main__":

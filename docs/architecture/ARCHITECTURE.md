@@ -443,8 +443,8 @@ processing loop:
 
 ## 12. Testing Invariant & Policy
 
-* **Scope of Automated Tests:** Automated tests strictly verify backend, DSP, audio routing, mathematical signal filters, gain ramping, thread concurrency invariants, and data integrity.
-* **Prohibition of UI Unit Tests:** Testing presentation widgets, PyQt layouts, static text, or cosmetic UI state with unit tests is strictly prohibited by architectural policy. Presentation behavior is verified through manual testing and end-to-end user workflows, while all underlying controllers, bridges, and protocols are covered by typed contracts.
+* **Scope of Automated Tests:** Automated tests strictly verify backend, DSP, audio routing, mathematical signal filters, gain ramping, thread concurrency invariants, data integrity, as well as UI controllers (EngineController), thread bridges (VST3Bridge, ConfigBridge), theme token integrity, and parameter input transformations.
+* **Exclusion of Volatile UI Layout & Pixel Tests:** Testing presentation widgets, PyQt layouts, static text, or cosmetic pixel states with unit tests is excluded by architectural policy to prevent brittle tests on frequently evolving UI designs. Presentation appearance is verified through manual inspection, while all underlying controllers, bridges, data bindings, and protocols are verified by automated tests.
 
 ---
 
