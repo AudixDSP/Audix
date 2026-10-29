@@ -9,7 +9,7 @@ from unittest.mock import MagicMock, patch
 
 import numpy as np
 
-from dsp.base_filter import PreallocatedFrameFilter
+from dsp.base_filter import FilterState, PreallocatedFrameFilter
 from dsp.filters import IRConvolutionFilter, VST3HostFilter
 from dsp.filters.ir_convolution import (
     get_ir_profiles_dir,
@@ -605,6 +605,59 @@ class TestIRConvolutionFilter(unittest.TestCase):
         self.assertIsNotNone(flt.last_error)
         self.assertIn("exceeds maximum allowed", flt.last_error)
         self.assertIsNone(flt._conv)
+
+    def test_multi_slot_partial_and_total_failure_with_recovery(self):
+        """Verify graceful partial failure in multi-slot IR convolution, total failure bypass, and recovery."""
+        import soundfile as sf
+        dirac20_path = self.profiles_dir / "delayed_20_dirac.wav"
+        ir = np.zeros(480, dtype=np.float32)
+        ir[20] = 1.0
+        sf.write(str(dirac20_path), ir, 48000, subtype="FLOAT")
+        self.addCleanup(lambda: dirac20_path.unlink(missing_ok=True))
+
+        slots_partial = [
+            {"id": "slot_1", "file": str(dirac20_path), "enabled": True, "mix": 1.0},
+            {"id": "slot_2", "file": "missing_slot.wav", "enabled": True, "mix": 1.0},
+        ]
+
+        # 1. Multi-slot partial failure
+        flt = IRConvolutionFilter(
+            480, 1, 48000,
+            settings={"enabled": True, "slots": slots_partial}
+        )
+        self.assertEqual(flt.state, FilterState.READY)
+        self.assertEqual(flt.status, "error")
+        self.assertIsNotNone(flt.last_error)
+        self.assertIn("not found or invalid", flt.last_error)
+
+        # Signal processing through Slot 1 must actively convolve (not bit-exact dry)
+        rng = np.random.RandomState(42)
+        frame = rng.randn(480).astype(np.float32)
+        out, _ = flt.process(frame)
+        expected_2d = frame[:, np.newaxis] if out.ndim == 2 else frame
+        self.assertFalse(np.array_equal(out, expected_2d))
+
+        # 2. Multi-slot total failure
+        slots_total_fail = [
+            {"id": "slot_1", "file": "missing_slot_1.wav", "enabled": True, "mix": 1.0},
+            {"id": "slot_2", "file": "missing_slot_2.wav", "enabled": True, "mix": 1.0},
+        ]
+        flt_fail = IRConvolutionFilter(
+            480, 1, 48000,
+            settings={"enabled": True, "slots": slots_total_fail}
+        )
+        self.assertEqual(flt_fail.status, "error")
+        out_fail, _ = flt_fail.process(frame)
+        np.testing.assert_array_equal(out_fail, expected_2d)
+
+        # 3. Recovery: Update Slot 2 to a valid WAV
+        valid_slots = [
+            {"id": "slot_1", "file": str(dirac20_path), "enabled": True, "mix": 1.0},
+            {"id": "slot_2", "file": str(self.test_ir_path), "enabled": True, "mix": 1.0},
+        ]
+        flt.configure("dsp.ir_convolution.slots", valid_slots)
+        self.assertEqual(flt.status, "ready")
+        self.assertIsNone(flt.last_error)
 
     def test_missing_ir_file_bypass_and_error(self):
         """Missing IR file causes error status and bit-exact bypass."""

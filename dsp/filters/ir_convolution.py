@@ -360,7 +360,7 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
     @property
     def slots(self) -> tuple[IRSlotRuntime, ...]:
         """Return the immutable sequence of runtime IR slots."""
-        rt = self._rt or self._pending_rt
+        rt = self._pending_rt if self._pending_rt is not None else self._rt
         if isinstance(rt, IRRuntimeSnapshot):
             return rt.slots
         return ()
@@ -368,7 +368,7 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
     @property
     def loaded_file(self) -> str | None:
         """Return path of the currently loaded impulse response file without blocking."""
-        rt = self._rt or self._pending_rt
+        rt = self._pending_rt if self._pending_rt is not None else self._rt
         if isinstance(rt, IRRuntimeSnapshot) and rt.slots:
             for s in rt.slots:
                 if s.asset.loaded_file:
@@ -380,7 +380,18 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
     @property
     def last_error(self) -> str | None:
         """Return description of the most recent error, or None if healthy without blocking."""
-        return self._rt_error or self._last_error
+        if self._rt_error is not None:
+            return self._rt_error
+        if self._last_error is not None:
+            return self._last_error
+        rt = self._pending_rt if self._pending_rt is not None else self._rt
+        if isinstance(rt, IRRuntimeSnapshot):
+            if rt.error is not None:
+                return rt.error
+            for s in rt.slots:
+                if s.asset.error is not None:
+                    return s.asset.error
+        return None
 
     @property
     def status(self) -> str:
@@ -395,7 +406,7 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
             if not self._slots_config or not has_file:
                 return "no_ir"
 
-        rt = self._rt or self._pending_rt
+        rt = self._pending_rt if self._pending_rt is not None else self._rt
         if isinstance(rt, IRRuntimeSnapshot):
             if rt.error is not None or any(s.asset.error is not None for s in rt.slots):
                 return "error"
@@ -407,7 +418,7 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
 
     @property
     def _asset(self) -> _IRAsset:
-        rt = self._rt or self._pending_rt
+        rt = self._pending_rt if self._pending_rt is not None else self._rt
         if isinstance(rt, IRRuntimeSnapshot) and rt.slots:
             return rt.slots[0].asset
         if isinstance(rt, _IRAsset):
@@ -671,10 +682,7 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
                 )
             )
 
-        if first_error is not None:
-            raise RuntimeError(first_error)
-
-        return IRRuntimeSnapshot(slots=tuple(new_slots), error=None)
+        return IRRuntimeSnapshot(slots=tuple(new_slots), error=first_error)
 
     # --- Real-Time Audio Context (Tier-2) ---
 
