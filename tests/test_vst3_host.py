@@ -389,6 +389,33 @@ class TestVST3Manager(unittest.TestCase):
         saved = self.config.get("buses", self.manager.bus_id, "dsp", "vst3", "plugins")
         self.assertEqual(len(saved), 0)
 
+    def test_snapshot_parameters_exception_handling_in_save_rack_config(self) -> None:
+        """Verify _save_rack_config completes safely when plugin parameters raise RuntimeError."""
+        mock_plugin = MagicMock()
+        mock_params = MagicMock()
+        mock_params.items.side_effect = RuntimeError("corrupt param")
+        mock_plugin.parameters = mock_params
+        mock_plugin.name = "CorruptPlugin"
+
+        item = VST3Item(
+            item_id="corrupt-1",
+            path="corrupt.vst3",
+            name="CorruptPlugin",
+            enabled=True,
+            dry_wet=1.0,
+            plugin=mock_plugin,
+        )
+        with self.manager._lock:
+            self.manager._items.append(item)
+
+        # Calling _save_rack_config must not raise NameError or abort
+        self.manager._save_rack_config()
+
+        saved = self.config.get("buses", self.manager.bus_id, "dsp", "vst3", "plugins")
+        self.assertEqual(len(saved), 1)
+        self.assertEqual(saved[0]["path"], "corrupt.vst3")
+        self.assertEqual(saved[0]["parameters"], {})
+
     def test_manager_restores_saved_plugins_from_config(self) -> None:
         mock_config = MagicMock()
         mock_config.get.return_value = {

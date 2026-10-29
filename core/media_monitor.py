@@ -359,19 +359,23 @@ class MediaMonitor:
                 native = self._resampler_output[:resampled_rows, :target_channels]
             else:
                 if mono_slice is not None:
-                    native = np.empty((in_rows, target_channels), dtype=np.float32)
+                    if self._resampler_input is None or self._resampler_input.shape[0] < in_rows:
+                        return
                     for c in range(target_channels):
-                        native[:, c] = mono_slice
+                        self._resampler_input[:in_rows, c] = mono_slice
+                    native = self._resampler_input[:in_rows, :target_channels]
                 else:
                     if ch_count == target_channels:
                         native = frame
                     else:
+                        if self._resampler_input is None or self._resampler_input.shape[0] < in_rows:
+                            return
                         take_ch = min(ch_count, target_channels)
-                        native = np.empty((in_rows, target_channels), dtype=np.float32)
-                        native[:, :take_ch] = frame[:, :take_ch]
+                        self._resampler_input[:in_rows, :take_ch] = frame[:, :take_ch]
                         if target_channels > take_ch:
                             for c in range(take_ch, target_channels):
-                                native[:, c] = frame[:, 0]
+                                self._resampler_input[:in_rows, c] = frame[:, 0]
+                        native = self._resampler_input[:in_rows, :target_channels]
 
             rows = native.shape[0]
             reserved = self._queue.reserve_write()

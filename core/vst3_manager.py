@@ -399,7 +399,11 @@ class VST3Manager:
                     elif isinstance(p_val, str):
                         params_map[param.python_name] = str(p_val)
             except Exception as exc:
-                self._logger.debug("Failed reading parameter snapshot: %s", exc)
+                get_logger(__name__).warning(
+                    "Failed reading parameter snapshot from plugin %r: %s",
+                    getattr(plugin, "name", plugin),
+                    exc,
+                )
         return params_map
 
     def _save_rack_config(self) -> None:
