@@ -266,7 +266,7 @@ class WebRTCTransientFilter(BaseFilter):
                 needs_reprepare = True
 
         if needs_reprepare:
-            self.request_prepare()
+            self.request_prepare(force=True)
 
     def _process_active(
         self,
