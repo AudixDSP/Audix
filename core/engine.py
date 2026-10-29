@@ -158,6 +158,10 @@ class _LoopbackReference:
             else:
                 samples = ref_mono
 
+            if samples.shape[0] >= self._accum_capacity:
+                samples = samples[-self._accum_capacity:]
+                self._accum.reset()
+
             # Discard oldest reference frames if accumulator would overflow
             while self._accum.length + samples.shape[0] > self._accum_capacity:
                 if not self._accum.pop_frame(self.frame, self.frame_samples):
@@ -853,8 +857,16 @@ class AudioEngine:
         ref = self._loopback_ref
         if ref is None:
             return self._zero_ref_frame
-        frame = ref.fetch_frame()
-        return frame if frame is not None else self._zero_ref_frame
+        try:
+            frame = ref.fetch_frame()
+            return frame if frame is not None else self._zero_ref_frame
+        except Exception as exc:
+            self._logger.warning("Error fetching loopback reference frame: %s", exc)
+            try:
+                ref.reset()
+            except Exception:
+                pass
+            return self._zero_ref_frame
 
     def _process_frame_stream(self, chunk: np.ndarray, chunk_rows: int, mono: bool) -> None:
         if mono:

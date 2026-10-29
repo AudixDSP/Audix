@@ -422,6 +422,59 @@ class TestEngineResilience(unittest.TestCase):
             bad["audio"]["adapt_down_after_s"] = 601
             ConfigManager._validate(bad)
 
+    def test_loopback_accumulator_overflow_resilience(self) -> None:
+        """Verify loopback accumulator overflow cannot raise exceptions or drop mic audio."""
+        from core.engine import _LoopbackReference
+
+        self.engine.stop()
+        self.engine.input_queue.clear()
+        self.engine.output_queue.clear()
+
+        ref = _LoopbackReference(
+            stream=None,
+            target_rate=48000,
+            frame_samples=480,
+            converter="sinc_fastest",
+            capacity=8,
+        )
+
+        # Pre-fill ref._accum with non-frame-multiple samples near capacity
+        fill_len = ref._accum_capacity - 100
+        ref._accum.push(np.full((fill_len,), 0.5, dtype=np.float32))
+
+        # Enqueue multiple full chunks via ref.on_audio(...)
+        chunk = np.full((480, 1), 0.7, dtype=np.float32)
+        for _ in range(5):
+            ref.on_audio(chunk, 480, None, 0)
+
+        self.engine._loopback_ref = ref
+
+        # Call ref.fetch_frame() directly to verify no overflow exception
+        fetched = ref.fetch_frame()
+        self.assertIsNotNone(fetched)
+
+        # Run a microphone frame through engine._process_frame_stream
+        mic_chunk = np.full((480, 1), 0.3, dtype=np.float32)
+        self.engine._process_frame_stream(mic_chunk, 480, mono=True)
+
+        # Assert no ValueError was raised and output queue received non-zero audio
+        self.assertGreaterEqual(self.engine.output_queue.size, 1)
+        out_buf, count = self.engine.output_queue.get_nowait()
+        self.assertEqual(count, 480)
+        self.assertGreater(np.max(np.abs(out_buf[:count])), 0.0)
+
+        # Simulate unexpected exception during ref.fetch_frame()
+        def faulty_fetch():
+            raise RuntimeError("unexpected loopback driver crash")
+
+        ref.fetch_frame = faulty_fetch
+        ref_fallback = self.engine._fetch_reference_frame()
+        self.assertIs(ref_fallback, self.engine._zero_ref_frame)
+
+        # Microphone processing continues uninterrupted despite reference failure
+        self.engine._process_frame_stream(mic_chunk, 480, mono=True)
+        self.assertGreaterEqual(self.engine.output_queue.size, 1)
+
 
 
 if __name__ == "__main__":
