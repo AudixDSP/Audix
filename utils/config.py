@@ -584,11 +584,9 @@ class ConfigManager:
                 return copy.deepcopy(buses[bus_id])
             return None
 
-    MAX_BUSES: int = 5
-
     def add_bus(self, name: str | None = None, clone_from: str | None = None, max_buses: int | None = None) -> str:
         """Add a new independent audio bus. Returns the new bus ID."""
-        limit = max_buses if max_buses is not None else self.MAX_BUSES
+        limit = max_buses if max_buses is not None else MAX_BUSES
         with self._lock:
             buses = self._settings.get("buses", {})
             if len(buses) >= limit:

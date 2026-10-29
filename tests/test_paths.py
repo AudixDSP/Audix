@@ -44,8 +44,13 @@ class TestPathsManagement(unittest.TestCase):
         """Query getters must not create directories on disk."""
         with tempfile.TemporaryDirectory() as tmp_dir:
             orig_appdata = os.environ.get("APPDATA")
+            orig_xdg = os.environ.get("XDG_CONFIG_HOME")
+            orig_home = os.environ.get("HOME")
             try:
-                os.environ["APPDATA"] = str(Path(tmp_dir) / "appdata")
+                fake_root = str(Path(tmp_dir) / "appdata")
+                os.environ["APPDATA"] = fake_root
+                os.environ["XDG_CONFIG_HOME"] = fake_root
+                os.environ["HOME"] = str(Path(tmp_dir) / "home")
                 target_app_dir = app_data_dir()
                 self.assertFalse(target_app_dir.exists())
 
@@ -82,6 +87,14 @@ class TestPathsManagement(unittest.TestCase):
                     os.environ["APPDATA"] = orig_appdata
                 else:
                     os.environ.pop("APPDATA", None)
+                if orig_xdg is not None:
+                    os.environ["XDG_CONFIG_HOME"] = orig_xdg
+                else:
+                    os.environ.pop("XDG_CONFIG_HOME", None)
+                if orig_home is not None:
+                    os.environ["HOME"] = orig_home
+                else:
+                    os.environ.pop("HOME", None)
 
     def test_atomic_replace(self) -> None:
         """Verify atomic_replace writes atomically without leaving temporary artifacts."""
