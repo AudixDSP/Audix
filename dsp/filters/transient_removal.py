@@ -59,16 +59,20 @@ def _transient_removal_frame(
     for index in range(rows):
         for channel in range(channels):
             sample = matrix[index, channel]
-            instantaneous = sample * sample
-            rms_squared[channel] = rms_response * rms_squared[channel] + (1.0 - rms_response) * instantaneous
-            if instantaneous > threshold_ratio * max(rms_squared[channel], 1e-9):
-                desired = math.sqrt(max(rms_squared[channel], 1e-9) / instantaneous)
+            rms = math.sqrt(max(rms_squared[channel], 1e-12))
+            sample_abs = abs(sample)
+            threshold_level = threshold_ratio * rms
+            if sample_abs > threshold_level and sample_abs > 1e-4:
+                desired = threshold_level / sample_abs
                 if desired < minimum_gain:
                     desired = minimum_gain
                 elif desired > 1.0:
                     desired = 1.0
+                clamped_energy = threshold_level * threshold_level
+                rms_squared[channel] = rms_response * rms_squared[channel] + (1.0 - rms_response) * clamped_energy
             else:
                 desired = 1.0
+                rms_squared[channel] = rms_response * rms_squared[channel] + (1.0 - rms_response) * (sample * sample)
             coefficient = attack if desired < gain[channel] else release
             gain[channel] = desired + coefficient * (gain[channel] - desired)
             output[index, channel] = sample * gain[channel]

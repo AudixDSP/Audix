@@ -27,6 +27,7 @@ class DeEsserParams:
     ratio_exponent: float
     attack: float
     release: float
+    env_coeff: float
 
 
 def _create_deesser_params(enabled: bool, settings: dict, sample_rate: int) -> DeEsserParams:
@@ -62,6 +63,7 @@ def _create_deesser_params(enabled: bool, settings: dict, sample_rate: int) -> D
     ratio_exponent = 1.0 - (1.0 / max(1.0, ratio))
     attack = math.exp(-1.0 / max(1.0, attack_ms * sample_rate / 1000.0))
     release = math.exp(-1.0 / max(1.0, release_ms * sample_rate / 1000.0))
+    env_coeff = math.exp(-1.0 / max(1.0, 5.0 * sample_rate / 1000.0))
 
     return DeEsserParams(
         enabled=enabled,
@@ -79,12 +81,13 @@ def _create_deesser_params(enabled: bool, settings: dict, sample_rate: int) -> D
         ratio_exponent=ratio_exponent,
         attack=attack,
         release=release,
+        env_coeff=env_coeff,
     )
 
 
 @njit(fastmath=True, cache=True, nogil=True)
 def _deesser_frame(
-    matrix, output, z1, z2, band_power, gain, b0, b2, a1, a2, threshold, ratio_exponent, attack, release
+    matrix, output, z1, z2, band_power, gain, b0, b2, a1, a2, threshold, ratio_exponent, attack, release, env_coeff
 ):
     rows = matrix.shape[0]
     channels = matrix.shape[1]
@@ -95,7 +98,7 @@ def _deesser_frame(
             z1[channel] = -a1 * band_sample + z2[channel]
             z2[channel] = b2 * sample - a2 * band_sample
 
-            band_power[channel] = 0.95 * band_power[channel] + 0.05 * band_sample * band_sample
+            band_power[channel] = env_coeff * band_power[channel] + (1.0 - env_coeff) * (band_sample * band_sample)
             level = math.sqrt(max(0.0, band_power[channel]))
 
             if level > threshold:
@@ -149,6 +152,7 @@ class DeEsser(NumbaFilter):
             np.float32(self._params.ratio_exponent),
             np.float32(self._params.attack),
             np.float32(self._params.release),
+            np.float32(self._params.env_coeff),
         )
 
     def _process_active(
@@ -171,5 +175,6 @@ class DeEsser(NumbaFilter):
             np.float32(params.ratio_exponent),
             np.float32(params.attack),
             np.float32(params.release),
+            np.float32(params.env_coeff),
         )
         return self._result(mono), 0.0

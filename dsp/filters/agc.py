@@ -22,6 +22,7 @@ class AGCParams:
     attack: float
     release: float
     freeze_floor: float
+    rms_coeff: float
 
 
 def _create_agc_params(enabled: bool, settings: dict, sample_rate: int) -> AGCParams:
@@ -34,7 +35,9 @@ def _create_agc_params(enabled: bool, settings: dict, sample_rate: int) -> AGCPa
     max_gain = 10.0 ** (max_gain_db / 20.0)
     attack = math.exp(-1.0 / max(1.0, attack_ms * sample_rate / 1000.0))
     release = math.exp(-1.0 / max(1.0, release_ms * sample_rate / 1000.0))
-    freeze_floor = 10.0 ** (-50.0 / 20.0)
+    rms_coeff = math.exp(-1.0 / max(1.0, 50.0 * sample_rate / 1000.0))
+    floor_db = float(settings.get("noise_gate_floor_db", settings.get("freeze_floor_db", -65.0)))
+    freeze_floor = 10.0 ** (floor_db / 20.0)
 
     return AGCParams(
         enabled=enabled,
@@ -47,22 +50,23 @@ def _create_agc_params(enabled: bool, settings: dict, sample_rate: int) -> AGCPa
         attack=attack,
         release=release,
         freeze_floor=freeze_floor,
+        rms_coeff=rms_coeff,
     )
 
 
 @njit(fastmath=True, cache=True, nogil=True)
-def _agc_frame(matrix, output, rms_squared, gain, target, max_gain, attack, release, freeze_floor):
+def _agc_frame(matrix, output, rms_squared, gain, target, max_gain, attack, release, freeze_floor, rms_coeff):
     rows = matrix.shape[0]
     channels = matrix.shape[1]
     for index in range(rows):
         for channel in range(channels):
             sample = matrix[index, channel]
-            rms_squared[channel] = 0.999 * rms_squared[channel] + 0.001 * sample * sample
+            rms_squared[channel] = rms_coeff * rms_squared[channel] + (1.0 - rms_coeff) * (sample * sample)
             rms = math.sqrt(max(0.0, rms_squared[channel]))
             if rms > freeze_floor:
                 desired = min(max_gain, target / max(rms, 1e-6))
             else:
-                desired = gain[channel]
+                desired = max(gain[channel], 1.0)
             gain_coefficient = attack if desired < gain[channel] else release
             gain[channel] = desired + gain_coefficient * (gain[channel] - desired)
             output[index, channel] = sample * gain[channel]
@@ -98,6 +102,7 @@ class AutoGainControl(NumbaFilter):
             np.float32(self._params.attack),
             np.float32(self._params.release),
             np.float32(self._params.freeze_floor),
+            np.float32(self._params.rms_coeff),
         )
 
     def _process_active(
@@ -115,5 +120,6 @@ class AutoGainControl(NumbaFilter):
             np.float32(params.attack),
             np.float32(params.release),
             np.float32(params.freeze_floor),
+            np.float32(params.rms_coeff),
         )
         return self._result(mono), 0.0

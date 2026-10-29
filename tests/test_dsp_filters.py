@@ -338,5 +338,150 @@ class TestDSPPipelineExecution(unittest.TestCase):
         mock_filter.reset.assert_called_once()
 
 
+
+
+class TestDSPMathVerification(unittest.TestCase):
+    """Verify textbook DSP mathematical accuracy and stability for Numba filters."""
+
+    def test_transient_removal_math(self) -> None:
+        sr = 48000
+        frame_len = 480
+        settings = {
+            "enabled": True,
+            "attack_ms": 1.0,
+            "release_ms": 20.0,
+            "threshold_ratio": 3.0,
+            "rms_window_ms": 20.0,
+            "max_attenuation_db": 18.0,
+        }
+        flt = TransientRemoval(frame_len, 1, sr, settings)
+        flt.wait_until_ready()
+
+        # 1. Steady sine wave at -20 dBFS (amplitude = 0.1)
+        amp = 10.0 ** (-20.0 / 20.0)
+        t = np.arange(frame_len) / sr
+        sine_frame = (amp * np.sin(2.0 * np.pi * 1000.0 * t)).astype(np.float32).reshape(-1, 1)
+
+        # Feed steady sine frames to settle RMS
+        for _ in range(15):
+            out, _ = flt.process(sine_frame)
+
+        # Gain should be at unity (1.0) without false triggering (no false attenuation)
+        self.assertGreater(float(flt._gain[0]), 0.99)
+
+        # 2. Impulsive click 8x above steady RMS (1 ms burst)
+        click_frame = sine_frame.copy()
+        click_frame[200:250, 0] = amp * 8.0
+        out_click, _ = flt.process(click_frame)
+
+        # Click burst must be attenuated
+        self.assertLess(out_click.flat[240], click_frame.flat[240] * 0.7)
+
+        # 3. Subsequent steady frames must quickly return to unity gain
+        for _ in range(15):
+            out_post, _ = flt.process(sine_frame)
+        self.assertGreater(float(flt._gain[0]), 0.99)
+
+    def test_deesser_math(self) -> None:
+        sr = 48000
+        frame_len = 480
+        settings = {
+            "enabled": True,
+            "low_hz": 4000.0,
+            "high_hz": 9000.0,
+            "threshold_db": -24.0,
+            "ratio": 4.0,
+            "attack_ms": 1.0,
+            "release_ms": 50.0,
+        }
+        flt = DeEsser(frame_len, 1, sr, settings)
+        flt.wait_until_ready()
+
+        t = np.arange(frame_len) / sr
+        # Sibilant tone: 6.5 kHz above threshold (-12 dBFS)
+        sibilant_amp = 10.0 ** (-12.0 / 20.0)
+        sibilant = (sibilant_amp * np.sin(2.0 * np.pi * 6500.0 * t)).astype(np.float32).reshape(-1, 1)
+
+        for _ in range(15):
+            out_sib, _ = flt.process(sibilant)
+
+        # Sibilant tone must be attenuated (gain < 1.0)
+        self.assertLess(float(flt._gain[0]), 0.8)
+
+        # Low voice tone: 300 Hz (-12 dBFS) should pass unattenuated (gain settles back to 1.0)
+        low_tone = (sibilant_amp * np.sin(2.0 * np.pi * 300.0 * t)).astype(np.float32).reshape(-1, 1)
+        for _ in range(25):
+            out_low, _ = flt.process(low_tone)
+
+        self.assertGreater(float(flt._gain[0]), 0.99)
+
+    def test_auto_gain_control_math(self) -> None:
+        sr = 48000
+        frame_len = 480
+        settings = {
+            "enabled": True,
+            "target_db": -12.0,
+            "max_gain_db": 18.0,
+            "attack_ms": 5.0,
+            "release_ms": 50.0,
+            "freeze_floor_db": -65.0,
+        }
+        flt = AutoGainControl(frame_len, 1, sr, settings)
+        flt.wait_until_ready()
+
+        t = np.arange(frame_len) / sr
+        # 1. -25 dBFS tone boosted toward -12 dBFS
+        amp_25 = 10.0 ** (-25.0 / 20.0)
+        tone_25 = (amp_25 * np.sin(2.0 * np.pi * 1000.0 * t)).astype(np.float32).reshape(-1, 1)
+        for _ in range(30):
+            flt.process(tone_25)
+        self.assertGreater(float(flt._gain[0]), 1.5)
+
+        # 2. Silence at -75 dBFS (below -65 dBFS freeze_floor): gain freezes and does NOT boost silence toward max_gain
+        flt_silent = AutoGainControl(frame_len, 1, sr, settings)
+        flt_silent.wait_until_ready()
+        amp_75 = 10.0 ** (-75.0 / 20.0)
+        silence_frame = (amp_75 * np.sin(2.0 * np.pi * 1000.0 * t)).astype(np.float32).reshape(-1, 1)
+        for _ in range(30):
+            flt_silent.process(silence_frame)
+        self.assertAlmostEqual(float(flt_silent._gain[0]), 1.0, places=2)
+
+        # 3. If gain was < 1.0 after a loud signal, during silence it recovers back to 1.0
+        flt_silent._gain.fill(0.35)
+        for _ in range(50):
+            flt_silent.process(silence_frame)
+        self.assertAlmostEqual(float(flt_silent._gain[0]), 1.0, places=2)
+
+    def test_smart_noise_gate_math(self) -> None:
+        sr = 48000
+        frame_len = 480
+        settings = {
+            "enabled": True,
+            "threshold_db": -35.0,
+            "floor_db": -40.0,
+            "attack_ms": 2.0,
+            "hold_ms": 10.0,
+            "release_ms": 50.0,
+        }
+        flt = SmartNoiseGate(frame_len, 1, sr, settings)
+        flt.wait_until_ready()
+
+        t = np.arange(frame_len) / sr
+        # 100 Hz tone above threshold at -20 dBFS
+        amp = 10.0 ** (-20.0 / 20.0)
+        tone_100hz = (amp * np.sin(2.0 * np.pi * 100.0 * t)).astype(np.float32).reshape(-1, 1)
+
+        # Process multiple continuous frames
+        gains = []
+        for _ in range(20):
+            out, _ = flt.process(tone_100hz)
+            gains.append(float(flt._gain[0]))
+
+        # Gate must stay open smoothly without chattering across zero crossings
+        self.assertAlmostEqual(gains[-1], 1.0, places=2)
+        for g in gains[5:]:
+            self.assertGreater(g, 0.95)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -23,6 +23,7 @@ class NoiseGateParams:
     attack: float
     release: float
     hold_samples: int
+    rms_coeff: float
 
 
 def _create_noise_gate_params(enabled: bool, settings: dict, sample_rate: int) -> NoiseGateParams:
@@ -37,6 +38,7 @@ def _create_noise_gate_params(enabled: bool, settings: dict, sample_rate: int) -
     attack = math.exp(-1.0 / max(1.0, attack_ms * sample_rate / 1000.0))
     release = math.exp(-1.0 / max(1.0, release_ms * sample_rate / 1000.0))
     hold_samples = int(hold_ms * sample_rate / 1000.0)
+    rms_coeff = math.exp(-1.0 / max(1.0, 5.0 * sample_rate / 1000.0))
 
     return NoiseGateParams(
         enabled=enabled,
@@ -50,17 +52,18 @@ def _create_noise_gate_params(enabled: bool, settings: dict, sample_rate: int) -
         attack=attack,
         release=release,
         hold_samples=hold_samples,
+        rms_coeff=rms_coeff,
     )
 
 
 @njit(fastmath=True, cache=True, nogil=True)
-def _noise_gate_frame(matrix, output, gain, hold, rms_squared, threshold, floor_gain, attack, release, hold_samples):
+def _noise_gate_frame(matrix, output, gain, hold, rms_squared, threshold, floor_gain, attack, release, hold_samples, rms_coeff):
     rows = matrix.shape[0]
     channels = matrix.shape[1]
     for index in range(rows):
         for channel in range(channels):
             sample = matrix[index, channel]
-            rms_squared[channel] = 0.95 * rms_squared[channel] + 0.05 * sample * sample
+            rms_squared[channel] = rms_coeff * rms_squared[channel] + (1.0 - rms_coeff) * (sample * sample)
             rms = math.sqrt(max(0.0, rms_squared[channel]))
             if rms >= threshold:
                 hold[channel] = hold_samples
@@ -112,6 +115,7 @@ class SmartNoiseGate(NumbaFilter):
             np.float32(self._params.attack),
             np.float32(self._params.release),
             np.int32(self._params.hold_samples),
+            np.float32(self._params.rms_coeff),
         )
 
     def _process_active(
@@ -130,5 +134,6 @@ class SmartNoiseGate(NumbaFilter):
             np.float32(params.attack),
             np.float32(params.release),
             np.int32(params.hold_samples),
+            np.float32(params.rms_coeff),
         )
         return self._result(mono), 0.0
