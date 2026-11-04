@@ -32,12 +32,20 @@ from dsp.filters import (
     SmartNoiseGate,
     SoftLimiter,
     TransientRemoval,
-    VST3HostFilter,
+    VST3Filter,
+    VST3Manager,
     WebRTCAECFilter,
     WebRTCAGCFilter,
     WebRTCNoiseSuppressionFilter,
     WebRTCTransientFilter,
 )
+from dsp.filters.vst3 import (
+    get_bundled_vst3_dir,
+    get_user_vst3_dir,
+    get_vst3_search_paths,
+    sanitize_vst3_name,
+)
+from utils.config import ConfigManager
 
 
 class TestDSPFilterStateLifecycle:
@@ -54,7 +62,7 @@ class TestDSPFilterStateLifecycle:
             HighPassFilter(480, 1, 48000, {"enabled": True, "cutoff_hz": 80.0, "q": 0.707}),
             TransientRemoval(480, 1, 48000, {"enabled": True, "attack_ms": 1.0, "release_ms": 20.0, "threshold_ratio": 2.5, "rms_window_ms": 10.0, "max_attenuation_db": 18.0}),
             IRConvolutionFilter(480, 1, 48000, {"enabled": True, "mix": 1.0, "ir_file": ""}),
-            VST3HostFilter(480, 1, 48000, {"enabled": True, "dry_wet": 1.0}),
+            VST3Filter(480, 1, 48000, {"enabled": True, "dry_wet": 1.0}),
         ]
         silent = np.zeros((480, 1), dtype=np.float32)
 
@@ -128,24 +136,26 @@ class TestDSPFilterProcessing:
 
     def test_ir_convolution_invalid_file_fallback(self) -> None:
         flt = IRConvolutionFilter(480, 1, 48000, settings={"enabled": True, "mix": 1.0, "ir_file": "missing.wav"})
+        flt.wait_until_ready(timeout=2.0)
         frame = np.ones(480, dtype=np.float32) * 0.3
         out, _ = flt.process(frame)
         np.testing.assert_array_equal(out, frame)
-        assert flt.status in ("error", "no_ir")
+        assert flt.state == FilterState.FAILED or flt.last_error is not None
 
-    def test_vst3_host_dry_wet_and_fault_isolation(self) -> None:
-        flt = VST3HostFilter(480, 1, 48000, settings={"enabled": True, "dry_wet": 0.5})
+    def test_vst3_dry_wet_and_fault_isolation(self) -> None:
+        flt = VST3Filter(480, 1, 48000, settings={"enabled": True, "dry_wet": 0.5})
         flt.wait_until_ready()
 
-        # Without plugins loaded, host passes audio untouched
+        # Without plugins loaded, filter passes audio untouched
         frame = np.ones((480, 1), dtype=np.float32) * 0.4
         out, _ = flt.process(frame)
         np.testing.assert_array_equal(out, frame[:, 0])
 
         # Fault isolation: plugin raising exception does not crash process()
+        from dsp.filters.vst3 import VST3Runtime
         broken_plugin = MagicMock()
         broken_plugin.process.side_effect = RuntimeError("Plugin crashed")
-        flt._plugins = [broken_plugin]
+        flt._rt = VST3Runtime(plugin=broken_plugin)
 
         out_safe, _ = flt.process(frame)
         np.testing.assert_array_equal(out_safe, frame[:, 0])
@@ -183,7 +193,7 @@ class TestDSPFilterBypassIdentity:
             (SmartNoiseGate, {"enabled": False, "threshold_db": -40.0, "floor_db": -60.0, "attack_ms": 5.0, "hold_ms": 50.0, "release_ms": 100.0}),
             (Compressor, {"enabled": False, "threshold_db": -20.0, "ratio": 4.0, "knee_width_db": 6.0, "makeup_gain_db": 0.0, "attack_ms": 5.0, "release_ms": 50.0, "rms_window_ms": 10.0}),
             (IRConvolutionFilter, {"enabled": False, "mix": 1.0, "ir_file": ""}),
-            (VST3HostFilter, {"enabled": False, "dry_wet": 1.0}),
+            (VST3Filter, {"enabled": False, "dry_wet": 1.0}),
         ],
     )
     def test_filter_bypass_is_bit_exact(self, filter_cls: type, settings: dict) -> None:
@@ -201,4 +211,99 @@ class TestNativeLibResolution(unittest.TestCase):
         for name in ("rnnoise", "df", "deepfilter", "webrtc_audio_processing"):
             path = get_native_library_path(name)
             self.assertTrue(path.name.endswith((".dll", ".dylib", ".so")))
+
+
+class TestVST3PathsAndSanitization(unittest.TestCase):
+    """File path resolution and naming helpers."""
+
+    def test_search_paths_include_bundled_and_user(self) -> None:
+        paths = get_vst3_search_paths()
+        self.assertIn(get_bundled_vst3_dir(), paths)
+        self.assertIn(get_user_vst3_dir(), paths)
+
+    def test_sanitize_vst3_name(self) -> None:
+        self.assertEqual(sanitize_vst3_name("FabFilter Pro-Q 3.vst3"), "FabFilter Pro-Q 3.vst3")
+        self.assertEqual(sanitize_vst3_name("Plugin:Special?*Name.vst3"), "PluginSpecialName.vst3")
+
+
+class TestVST3ManagerCore(unittest.TestCase):
+    """VST3Manager plugin lifecycle, cloning, and parameter snapshots."""
+
+    def setUp(self) -> None:
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        cfg_path = Path(self.tmp_dir.name) / "config.json"
+        self.config = ConfigManager.load(path=cfg_path)
+        self.manager = VST3Manager(self.config, bus_id="default")
+
+    def tearDown(self) -> None:
+        self.manager.close()
+        self.config.close()
+        self.tmp_dir.cleanup()
+
+    def test_parameter_snapshot_and_persistence(self) -> None:
+        mock_param = MagicMock()
+        mock_param.value = 0.75
+        mock_plugin = MagicMock()
+        mock_plugin.parameters = {"gain": mock_param}
+
+        inst_id = "vst3:item-1"
+        with self.manager._plugins_lock:
+            self.manager._canonical_plugins[inst_id] = mock_plugin
+
+        params = self.manager.snapshot_parameters(mock_plugin)
+        self.assertEqual(params, {"gain": 0.75})
+
+        self.manager.persist_instance_parameters(inst_id)
+        saved = self.config.get("buses", self.manager.bus_id, "dsp", "instances", inst_id, "parameters")
+        self.assertEqual(saved, {"gain": 0.75})
+
+    def test_channel_cloning_and_sync(self) -> None:
+        canonical = MagicMock()
+        canonical.raw_state = b"canonical_state_123"
+
+        clone = MagicMock()
+        clone.raw_state = b""
+
+        inst_id = "vst3:test-clone"
+        with self.manager._plugins_lock:
+            self.manager._canonical_plugins[inst_id] = canonical
+            self.manager._channel_plugins[inst_id] = {0: canonical, 1: clone}
+
+        self.manager.sync_channel_plugins(inst_id)
+        self.assertEqual(clone.raw_state, b"canonical_state_123")
+
+
+class TestMultiBusVST3Isolation(unittest.TestCase):
+    """Verify distinct audio buses maintain isolated plugin managers."""
+
+    def setUp(self) -> None:
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        cfg_path = Path(self.tmp_dir.name) / "config.json"
+        self.config = ConfigManager.load(path=cfg_path)
+        self.mgr_a = VST3Manager(self.config, bus_id="default")
+        self.mgr_b = VST3Manager(self.config, bus_id="chat")
+
+    def tearDown(self) -> None:
+        self.mgr_a.close()
+        self.mgr_b.close()
+        self.config.close()
+        self.tmp_dir.cleanup()
+
+    def test_buses_have_independent_manager_states(self) -> None:
+        self.assertEqual(self.mgr_a.bus_id, "default")
+        self.assertEqual(self.mgr_b.bus_id, "chat")
+
+        plug_a = MagicMock()
+        plug_b = MagicMock()
+
+        inst_id = "vst3:shared-id"
+        with self.mgr_a._plugins_lock:
+            self.mgr_a._canonical_plugins[inst_id] = plug_a
+
+        with self.mgr_b._plugins_lock:
+            self.mgr_b._canonical_plugins[inst_id] = plug_b
+
+        self.assertIs(self.mgr_a.get_canonical_plugin(inst_id), plug_a)
+        self.assertIs(self.mgr_b.get_canonical_plugin(inst_id), plug_b)
+        self.assertIsNot(self.mgr_a.get_canonical_plugin(inst_id), self.mgr_b.get_canonical_plugin(inst_id))
 

@@ -27,6 +27,9 @@ from ui.config_bridge import ConfigBridge
 from ui.engine_controller import EngineController
 from ui.theme import DARK_COLORS, LIGHT_COLORS, THEME_DARK, THEME_LIGHT, get_theme_color, resolve_theme
 from ui.vst3_bridge import VST3Bridge
+from ui.widgets.dsp_rack import DSPCore
+from ui.widgets.filter_cards.ir_convolution_card import IRConvolutionCard
+from ui.widgets.filter_cards.vst3_card import VST3Card
 from ui.widgets.param_slider import ParamSlider
 from utils.config import ConfigManager
 from utils.paths import bundled_root
@@ -143,3 +146,78 @@ class TestParamSliderAndTheme(unittest.TestCase):
         self.assertEqual(DARK_COLORS.keys(), LIGHT_COLORS.keys())
         self.assertEqual(get_theme_color("accent", THEME_DARK), DARK_COLORS["accent"])
         self.assertEqual(resolve_theme(THEME_DARK), THEME_DARK)
+
+
+class TestDSPRackMultiInstance(unittest.TestCase):
+    """Test dynamic card creation and manipulation in DSPCore for multi-instance filters."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication(sys.argv[:1])
+
+    def setUp(self) -> None:
+        self.temp_dir = Path(tempfile.mkdtemp())
+        self.config_path = self.temp_dir / "config.json"
+        self.preset_dir = self.temp_dir / "presets"
+        self.preset_mgr = PresetManager(self.preset_dir)
+
+        default_file = bundled_root() / "config-default.json"
+        with default_file.open("r", encoding="utf-8") as f:
+            self.defaults = json.load(f)
+
+        self.config = ConfigManager(self.defaults, self.config_path, preset_mgr=self.preset_mgr)
+        self.bridge = ConfigBridge(self.config)
+        self.rack = DSPCore(bridge=self.bridge)
+
+    def tearDown(self) -> None:
+        self.rack.deleteLater()
+        self.config.close()
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    @unittest.mock.patch("ui.widgets.dsp_rack.announce")
+    def test_multi_instance_cards_created_and_managed(self, mock_announce) -> None:
+        vst3_id = "vst3:inst-test-1"
+        ir_id = "ir_convolution:inst-test-2"
+
+        # Initialize instance configs
+        self.bridge.set(f"buses.bus_1.dsp.instances.{vst3_id}", {
+            "type": "vst3",
+            "path": "test.vst3",
+            "enabled": True,
+            "dry_wet": 0.8,
+            "parameters": {},
+        })
+        self.bridge.set(f"buses.bus_1.dsp.instances.{ir_id}", {
+            "type": "ir_convolution",
+            "ir_file": "test.wav",
+            "enabled": True,
+            "mix": 0.5,
+            "gain_db": -2.0,
+        })
+        # Add to chain
+        self.bridge.set("buses.bus_1.dsp.chain", ["highpass", vst3_id, ir_id])
+        self.app.processEvents()
+
+        self.assertIn(vst3_id, self.rack._cards_by_id)
+        self.assertIn(ir_id, self.rack._cards_by_id)
+        self.assertIsInstance(self.rack._cards_by_id[vst3_id], VST3Card)
+        self.assertIsInstance(self.rack._cards_by_id[ir_id], IRConvolutionCard)
+
+        # Move vst3 down
+        self.rack._move_card(vst3_id, 1)
+        self.app.processEvents()
+        self.assertEqual(
+            self.bridge.get("buses.bus_1.dsp.chain"),
+            ["highpass", ir_id, vst3_id],
+        )
+
+        # Remove IR card
+        self.rack._remove_card(ir_id)
+        self.app.processEvents()
+        self.assertEqual(
+            self.bridge.get("buses.bus_1.dsp.chain"),
+            ["highpass", vst3_id],
+        )
+        self.assertNotIn(ir_id, self.rack._cards_by_id)
+        instances = self.bridge.get("buses.bus_1.dsp.instances")
+        self.assertNotIn(ir_id, instances)

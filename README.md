@@ -8,7 +8,7 @@ Audix is a high-performance, real-time audio processing engine and studio contro
 
 - **Multi-Bus Audio Routing:** Independent audio routes per bus—each bus owns its input device, full DSP chain, level controls, and output destination.
 - **Fixed Canonical Processing:** Operates strictly on 48.0 kHz, 32-bit floating-point, 10 ms audio frames (480 samples per frame).
-- **Studio DSP Pipeline & Per-Bus VST3 Rack:** Extensible filter chain per bus including High-Pass Filter, WebRTC AEC (Acoustic Echo Cancellation with WASAPI loopback reference), Transient Removal, Smart Noise Gate, RNNoise AI Noise Suppression, DeepFilterNet, De-Esser, RMS Compressor, Auto Gain Control (AGC), Soft Limiter, Multi-Slot Impulse Response (IR) Convolution, and isolated VST3 Plugin Hosting.
+- **Studio DSP Pipeline & First-Class VST3/IR Nodes:** Extensible filter chain per bus including High-Pass Filter, WebRTC AEC (Acoustic Echo Cancellation with WASAPI loopback reference), Transient Removal, Smart Noise Gate, RNNoise AI Noise Suppression, DeepFilterNet, De-Esser, RMS Compressor, Auto Gain Control (AGC), Soft Limiter, and fully independent, first-class Impulse Response (IR) Convolution and VST3 Plugin Instances.
 - **Modern PyQt6 Graphical Interface:** Clean Dark and Light themes generated from tokenized QSS, collapsible navigation sidebar, accessible parameter cards, and high-DPI scaling support.
 - **Precision Parameter Sliders:** Precision controls with click-to-edit or Enter-key numeric entry, linear volume scaling, and keyboard arrow micro-navigation (unwanted double-click reset removed).
 - **Clocked Background Media Mixer:** Integrated media player with Playlist management, dedicated real-time mixer thread (`bg-audio-mixer`), monotonic multi-clock broadcast ring (`BroadcastRing`), per-bus lock-free queues, and independent Auto-Ducking envelope followers sidechained per bus.
@@ -39,8 +39,7 @@ Audix System Topology
 │   ├── broadcast_ring.py  # Zero-Allocation Monotonic Multi-Clock Ring Buffer
 │   ├── media_monitor.py   # Local Media Monitor Stream
 │   ├── rt_sched.py        # Windows MMCSS, Timer Period, & Power Throttling API
-│   ├── sidetone.py        # Dedicated Single-Source Sidetone Output Stream
-│   └── vst3_manager.py    # VST3 Plugin Discovery, Host Scanning, & Rack Manager
+│   └── sidetone.py        # Dedicated Single-Source Sidetone Output Stream
 ├── dsp/                   # Signal Processing Pipeline
 │   ├── base_filter.py     # Base Contracts & Unified Lifecycle for DSP Nodes
 │   ├── pipeline.py        # Sequential Filter Execution & Dynamic Chain Order
@@ -83,8 +82,8 @@ Every bus-specific parameter is scoped strictly under `buses.<bus_id>.*`:
 - `buses.<bus_id>.active_preset`: Name of the active DSP profile assigned to this bus.
 - `buses.<bus_id>.device`: Hardware endpoints `{saved_input_name, saved_output_name}`.
 - `buses.<bus_id>.dsp`: Pipeline configuration `{chain, <filter_sections>, vad_gate_enabled, vad_threshold}`.
-  - **Canonical Nested Filter Enablers:** Every filter conforms strictly to `dsp.<filter_name>.enabled` (e.g. `dsp.highpass.enabled`, `dsp.rnnoise.enabled`, `dsp.deepfilter.enabled`, `dsp.webrtc_aec.enabled`, `dsp.ir_convolution.enabled`). Flat legacy flags have been fully eliminated.
-  - **Multi-Slot IR Convolution Schema:** `dsp.ir_convolution` defines a multi-slot array (`slots: [{"file": str, "mix": float, "gain_db": float, "enabled": bool}]`) alongside master `mix` and `gain_db` parameters.
+  - **Canonical Filter Enablers & Multi-Instance Filters:** Every filter conforms strictly to `dsp.<filter_name>.enabled` for static filters (e.g. `dsp.highpass.enabled`, `dsp.rnnoise.enabled`, `dsp.deepfilter.enabled`, `dsp.webrtc_aec.enabled`). Multi-instance nodes (VST3 and IR Convolution) are first-class filters identified by `<type>:<uuid>` instances in `dsp.chain` and configured uniformly under `dsp.instances.<instance_id>` (`{type, enabled, ...}`).
+  - **First-Class Independent IR & VST3 Nodes:** Each loaded IR profile and VST3 plugin is an independent `BaseFilter` node with standard 1-frame crossfaded bypass, lifecycle states, and position in `dsp.chain`.
   - **AEC Loopback Reference Wiring:** `dsp.webrtc_aec.reference_device` binds to a physical render endpoint, capturing far-end echo reference directly through WASAPI loopback streams.
 - `buses.<bus_id>.engine`: Transport parameters `{raw_input_gain, input_gain, output_gain, force_mono}`.
 

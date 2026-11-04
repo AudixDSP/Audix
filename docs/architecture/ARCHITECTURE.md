@@ -280,19 +280,19 @@ A DSP module is approved for integration into the Audix framework only if it sat
 
 ### 7.5 Impulse Response (IR) Convolution Architecture & Lifecycle Contract
 
-IR convolution (`dsp/filters/ir_convolution.py`) provides cabinet/room acoustic emulation using JUCE-backed convolution via `pedalboard`. To ensure deterministic behaviour in the real-time pipeline, it obeys strict calibration, thread ownership, storage, and observability rules:
+IR convolution (`dsp/filters/ir_convolution.py`) provides cabinet/room acoustic emulation using JUCE-backed convolution via `pedalboard`. Every loaded IR file is its own independent, first-class `IRConvolutionFilter` instance with its own instance ID (`ir_convolution:<uuid>`), its own lifecycle state (`UNPREPARED → PREPARING → READY/FAILED → RELEASED`), its own enabled/bypass state, its own UI card, and its own position in `dsp.chain`. To ensure deterministic behaviour in the real-time pipeline, it obeys strict calibration, thread ownership, storage, and observability rules:
 
 * **Wet-Path Unit-Energy Normalisation & Gain Calibration:**
   JUCE normalises loaded impulse responses to arbitrary internal bounds, discarding input amplitude and attenuating unit Dirac impulses by exactly −18.06 dB (gain 0.125). To deliver industry-standard behaviour (where `mix=1.0` preserves nominal acoustic level without unintended 18 dB attenuation):
   * **Multi-Channel Calibration Probe:** Upon loading an IR off the audio thread, a separate temporary probe instance feeds a unit impulse across all pipeline channels (`self.channels`) in an optimized single-block evaluation (`reset=False`). The root-mean-square energy across channels is computed in `float64`: $E_{\text{rms}} = \sqrt{\frac{1}{C} \sum_{c=1}^C \|y_c\|_2^2}$. The wet compensation gain is $g_{\text{wet}} = 1.0 / \max(E_{\text{rms}}, 10^{-8})$. This preserves the natural stereo imaging balance (e.g. asymmetrical acoustic panning) while normalizing total multi-channel energy to unity. Gains are cached across identical audio channels and mtimes to eliminate redundant calibration when configuring multi-channel pipeline instances.
   * **Linear Dry/Wet Blend:** Blending follows standard linear law: for $mix \ge 1.0$, $y = g_{\text{wet}} \cdot y_{\text{conv}}$; for $0 < mix < 1.0$, $y = (1 - mix) \cdot x_{\text{dry}} + (mix \cdot g_{\text{wet}}) \cdot y_{\text{conv}}$.
-  * **Bit-Exact Bypass Endpoints:** When disabled, when no IR is loaded, or when $mix \le 0.0$, the filter executes a bit-exact pass-through copy of the input buffer without invoking the plugin or floating-point arithmetic.
+  * **Bit-Exact Bypass Endpoints:** When disabled, when no IR is loaded, or when $mix \le 0.0$, the filter executes a bit-exact pass-through copy of the input buffer without invoking the plugin or floating-point arithmetic. Standard 1-frame crossfade is executed on enable/disable transitions.
   * **Dynamic Range Protection:** Convolved wet signals may exhibit peak excursions higher than the dry signal. To preserve architectural modularity, `IRConvolutionFilter` does not embed an internal limiter; peak protection is provided by the downstream `SoftLimiter` at the pipeline terminus.
 
 * **Thread Ownership & State Publication:**
-  * **Audio Thread Exclusivity:** The real-time audio thread exclusively owns mutable scratch and output arrays (`_dry_buffer`, `_plugin_input`, `_blend_scratch`, `_conv_output`, `_output`).
-  * **Non-Real-Time Load & Calibration:** File reading, audio validation, probe calibration, and pedalboard wrapper instantiation occur entirely off the audio thread during `configure()` or initialization.
-  * **Lock-Free Atomic Publication:** State is packaged into immutable snapshots (`IRParams` and `_IRAsset`). `configure()` publishes these snapshots via single reference swaps and requests a pending reset (`_reset_gen += 1`). It never mutates processing buffers or calls `reset()` directly.
+  * **Audio Thread Exclusivity:** The real-time audio thread exclusively owns mutable scratch and output arrays (`_dry_buffer`, `_plugin_input`, `_blend_scratch`, `_conv_output`).
+  * **Non-Real-Time Load & Calibration:** File reading, audio validation, probe calibration, and pedalboard wrapper instantiation occur entirely off the audio thread in `_build_runtime()` on `PrepareExecutor`.
+  * **RT-Safe Scalar Updates:** Changing `mix` or `gain_db` does NOT rebuild the runtime; they are scalar parameters updated atomically on the filter instance and picked up lock-free by Tier-2. Only changing `ir_file` initiates a make-before-break runtime preparation.
   * **Audio-Thread Reset Consumption:** The audio thread checks `_reset_gen != _reset_seen` at the top of `process()`. If set, it updates `_reset_seen`, invokes pedalboard plugin reset, and zeroes internal buffers locally on the audio thread before processing the frame. `reset()` on the control thread only signals `request_reset()` to prevent race conditions with background publications. When transitioning from `mix <= 0.0` (bypassed) to `mix > 0.0`, a reset is automatically requested to purge any stale convolution history.
   * **Real-Time Memory Profile:** Audix code allocates zero heap memory during steady-state `process()` calls. (Pedalboard's internal C++ wrapper allocates per-block output arrays; this is isolated to the library boundary).
 
@@ -307,8 +307,8 @@ IR convolution (`dsp/filters/ir_convolution.py`) provides cabinet/room acoustic 
   * Bare filenames are never resolved relative to the process CWD. Built-in profiles cannot be renamed or deleted from the UI.
 
 * **Observable Failure Reporting & Fault Isolation:**
-  * **Read-Only Status Interface:** The filter exposes `status` (`"disabled" | "no_ir" | "ready" | "error"`) and `last_error: str | None`.
-  * **Pre-Load Validation & Deduplication:** Files are validated off the audio thread against corrupt headers, zero audio frames, NaN/Inf samples, zero energy ($L_2 < 10^{-8}$), or excessive duration ($> 10.0$ s). Invalid files transition the filter to `"error"` status with diagnostic logging and bit-exact dry bypass. Re-applying parameters (such as `enabled`, `mix`, or preset switches) deduplicates failed load attempts to prevent warning log spam.
+  * **Standard Lifecycle States:** Failures during IR file validation or loading transition the filter to `FilterState.FAILED` with diagnostic information recorded in `filter.last_error`.
+  * **Pre-Load Validation & Deduplication:** Files are validated off the audio thread against corrupt headers, zero audio frames, NaN/Inf samples, zero energy ($L_2 < 10^{-8}$), or excessive duration ($> 10.0$ s). Invalid files transition the filter to `FilterState.FAILED` with bit-exact dry bypass.
   * **Audio-Thread Fault Isolation:** If an internal JUCE or pedalboard error occurs during real-time processing, the audio thread catches the exception, engages bit-exact dry fallback, and triggers rate-limited warning logs (at most once every 5.0 seconds) to prevent console flooding or audio dropout. Transient errors automatically clear upon the next successful frame.
 
 
@@ -325,9 +325,9 @@ All bus-specific configuration lives strictly and exclusively under the `buses.<
 * `buses.<bus_id>.active_preset`: Name of the persisted profile currently active for this bus.
 * `buses.<bus_id>.device`: Hardware bindings `{saved_input_name, saved_output_name}`.
 * `buses.<bus_id>.dsp`: Signal processing pipeline configuration, including:
-  * `chain`: Ordered list of filter IDs executed sequentially within Tier-2.
-  * **Canonical Nested Filter Enablers:** All filter bypass states are governed by `dsp.<filter_id>.enabled` (e.g. `dsp.highpass.enabled`, `dsp.rnnoise.enabled`, `dsp.deepfilter.enabled`, `dsp.webrtc_aec.enabled`, `dsp.ir_convolution.enabled`). Flat legacy flags have been fully removed.
-  * **Multi-Slot IR Convolution Schema:** `dsp.ir_convolution.slots` manages an array of slot configurations (`[{"file": str, "mix": float, "gain_db": float, "enabled": bool}]`) in conjunction with master `mix` and `gain_db` parameters.
+  * `chain`: Ordered list of filter IDs executed sequentially within Tier-2. Contains static filter IDs (e.g., `highpass`, `rnnoise`) and dynamic multi-instance IDs (e.g., `vst3:<uuid>`, `ir_convolution:<uuid>`).
+  * **Canonical Nested Filter Enablers:** All filter bypass states are governed by `dsp.<filter_id>.enabled` for static filters (e.g. `dsp.highpass.enabled`, `dsp.rnnoise.enabled`, `dsp.deepfilter.enabled`, `dsp.webrtc_aec.enabled`).
+  * **Multi-Instance Filters Container (`instances`):** Dynamic multi-instance filters store typed instance configs uniformly under `dsp.instances.<instance_id>` (e.g. `{"type": "vst3", "path": ..., "enabled": bool, "dry_wet": float, "parameters": dict}` or `{"type": "ir_convolution", "ir_file": ..., "enabled": bool, "mix": float, "gain_db": float}`).
   * **AEC Loopback Reference Device:** `dsp.webrtc_aec.reference_device` specifies the physical or virtual render endpoint for WASAPI loopback capture.
   * VAD settings: `vad_gate_enabled`, `vad_threshold`.
 * `buses.<bus_id>.engine`: Audio transport parameters `{raw_input_gain, input_gain, output_gain, force_mono}`.
@@ -375,9 +375,11 @@ To preserve real-time predictability and prevent inter-bus cross-talk, configura
 * **Dedicated Sidetone Tap:** Sidetone monitoring (`core/sidetone.py`) taps canonical post-mix audio frames from exactly one user-configured bus (`sidetone.source_bus`, default `"bus_1"`).
 * **Isolated Monitoring Worker:** Captured frames are pushed non-blocking via SPSC queue to a dedicated sidetone output worker thread, ensuring downstream output buffer underruns, latency spikes, or device disconnects cannot stall the primary Tier-2 processing loop.
 
-### 8.7 Per-Bus VST3 Host Rack
+### 8.7 Per-Bus Independent VST3 & Multi-Instance DSP Nodes
 
-* **Independent Plugin Instances:** Third-party VST3 hosting operates per bus. Each bus instantiates its own `VST3HostFilter` and rack, maintaining independent plugin chains, parameter states, and dry/wet balances without cross-bus memory contention.
+* **Independent Plugin Instances:** Every loaded VST3 plugin and IR profile is an independent `BaseFilter` node with its own instance ID (`vst3:<uuid>`, `ir_convolution:<uuid>`), lifecycle state, position in `dsp.chain`, and UI card.
+* **Service-Based VST3 Manager:** `VST3Manager` acts as a service providing plugin path discovery/validation, off-thread instantiation with JUCE main-thread runner constraints, channel cloning, parameter snapshotting, and native editor GUI lifecycle. It does not own an ordered rack, master bypass, or mutate chains.
+* **Isolated Channel Pipelines:** Multi-channel buses instantiate independent plugin instances per channel, cloned from canonical instance state (via parameter snapshot or `raw_state`), preventing cross-channel or cross-bus memory contention.
 
 ### 8.8 Channel Downmixing & Output Backpressure
 

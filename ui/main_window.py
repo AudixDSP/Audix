@@ -28,7 +28,7 @@ from PyQt6.QtWidgets import (
 
 from core.app_context import AppContext
 from core.device_mgr import AudioDeviceManager
-from core.vst3_manager import VST3Manager
+from dsp.filters.vst3 import VST3Manager
 from ui.accessibility import AccessibilityManager, announce
 from ui.config_bridge import ConfigBridge
 from ui.engine_controller import EngineController

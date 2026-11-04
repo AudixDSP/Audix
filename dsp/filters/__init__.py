@@ -9,7 +9,7 @@ from .highpass import HighPassFilter
 from .limiter import SoftLimiter
 from .noise_gate import SmartNoiseGate
 from .transient_removal import TransientRemoval
-from .vst3_host import VST3HostFilter, VST3PluginInstance
+from .vst3 import VST3Filter, VST3Manager
 from .ir_convolution import IRConvolutionFilter
 from .webrtc_aec import WebRTCAECFilter
 from .webrtc_ns import WebRTCNoiseSuppressionFilter
@@ -28,8 +28,8 @@ __all__ = [
     "Compressor",
     "AutoGainControl",
     "SoftLimiter",
-    "VST3HostFilter",
-    "VST3PluginInstance",
+    "VST3Filter",
+    "VST3Manager",
     "WebRTCAECFilter",
     "WebRTCNoiseSuppressionFilter",
     "WebRTCAGCFilter",

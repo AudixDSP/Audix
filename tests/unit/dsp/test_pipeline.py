@@ -59,8 +59,13 @@ class TestDSPRegistry(unittest.TestCase):
         self.assertEqual(sorted_chain, ["highpass", "rnnoise", "compressor", "limiter"])
         self.assertTrue(is_canonical_order(sorted_chain))
 
-        dirty = ["highpass", "unknown", "noise_gate", "highpass", "compressor"]
-        self.assertEqual(sanitize_chain(dirty), ["highpass", "noise_gate", "compressor"])
+        dirty = ["highpass", "unknown", "noise_gate", "highpass", "compressor", "vst3", "ir_convolution", "vst3:abc"]
+        self.assertEqual(sanitize_chain(dirty), ["highpass", "noise_gate", "compressor", "vst3:abc"])
+
+        # Multi-instance stable sorting
+        multi_chain = ["compressor", "vst3:2", "highpass", "vst3:1", "ir_convolution:x"]
+        sorted_multi = sort_chain_canonical(multi_chain)
+        self.assertEqual(sorted_multi, ["highpass", "ir_convolution:x", "vst3:2", "vst3:1", "compressor"])
 
 
 class TestDSPPipelineDynamicChain(unittest.TestCase):

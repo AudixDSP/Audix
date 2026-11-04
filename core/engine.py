@@ -342,14 +342,9 @@ class AudioEngine:
                 self._target_rate,
                 self._frame_samples,
                 self._config,
-                vst3_filter=self._vst3_manager.create_filter(
-                    channel=ch,
-                    frame_samples=self._frame_samples,
-                    sample_rate=self._target_rate,
-                )
-                if self._vst3_manager
-                else None,
                 dsp_prefix=prefix,
+                channel_idx=ch,
+                vst3_manager=self._vst3_manager,
             )
             for ch in range(max(1, self.channels))
         ]
@@ -1038,10 +1033,6 @@ class AudioEngine:
             self._input_stream = None
         for pipeline in self._pipelines:
             pipeline.release()
-            if self._vst3_manager is not None:
-                flt = pipeline.filters_by_id.get("vst3")
-                if flt is not None:
-                    self._vst3_manager.unregister_filter(flt)
 
     @property
     def background_audio(self) -> BackgroundAudioController | None:

@@ -84,13 +84,12 @@
         "webrtc_transient": {"enabled": false, "sensitivity": 0.8, "max_attenuation_db": 18.0, "attack_ms": 1.0, "release_ms": 40.0},
         "noise_gate": {"enabled": false, "threshold_db": -40.0, "floor_db": -80.0, "attack_ms": 5.0, "hold_ms": 100.0, "release_ms": 200.0},
         "webrtc_ns": {"enabled": false, "level": "high", "analyze_linear_aec": false},
-        "ir_convolution": {"enabled": false, "slot_defaults": {"mix": 0.25, "gain_db": 0.0}, "slots": []},
         "deesser": {"enabled": false, "low_hz": 5000.0, "high_hz": 8000.0, "threshold_db": -15.0, "ratio": 4.0, "attack_ms": 1.0, "release_ms": 20.0},
         "compressor": {"enabled": false, "threshold_db": -20.0, "ratio": 3.0, "knee_width_db": 6.0, "makeup_gain_db": 0.0, "attack_ms": 10.0, "release_ms": 100.0, "rms_window_ms": 10.0},
         "agc": {"enabled": false, "target_db": -12.0, "max_gain_db": 12.0, "attack_ms": 10.0, "release_ms": 200.0},
         "webrtc_agc": {"enabled": false, "fixed_gain_db": 0.0, "adaptive_digital": true, "headroom_db": 5.0, "max_gain_db": 30.0, "initial_gain_db": 15.0, "max_gain_change_db_per_sec": 6.0, "max_output_noise_dbfs": -50.0},
         "limiter": {"enabled": false, "threshold": 0.95, "release_ms": 50.0},
-        "vst3": {"enabled": false, "dry_wet": 1.0, "plugins": []}
+        "instances": {}
       }
     }
   },

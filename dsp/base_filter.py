@@ -527,15 +527,21 @@ class BaseFilter(ABC):
         if path == "":
             if isinstance(value, dict) and "dsp" in value:
                 dsp = value["dsp"]
-                if isinstance(dsp, dict) and key in dsp and isinstance(dsp[key], dict):
-                    self.apply_settings(dsp[key])
-        elif path == f"dsp.{key}":
+                if isinstance(dsp, dict):
+                    if key in dsp and isinstance(dsp[key], dict):
+                        self.apply_settings(dsp[key])
+                    elif "instances" in dsp and isinstance(dsp["instances"], dict) and key in dsp["instances"]:
+                        self.apply_settings(dsp["instances"][key])
+        elif path in (f"dsp.{key}", f"dsp.instances.{key}"):
             if isinstance(value, dict):
                 self.apply_settings(value)
-        elif path == f"dsp.{key}.enabled":
+        elif path in (f"dsp.{key}.enabled", f"dsp.instances.{key}.enabled"):
             self.apply_setting("enabled", value)
         elif path.startswith(f"dsp.{key}."):
             param_name = path[len(f"dsp.{key}."):]
+            self.apply_setting(param_name, value)
+        elif path.startswith(f"dsp.instances.{key}."):
+            param_name = path[len(f"dsp.instances.{key}."):]
             self.apply_setting(param_name, value)
 
     def _apply_parameters(self, params: dict[str, Any]) -> None:

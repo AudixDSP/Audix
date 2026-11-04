@@ -108,8 +108,7 @@ class TestConfigManagerPresetIntegration(unittest.TestCase):
         bus_1_dsp = self.config.get("buses.bus_1.dsp")
         self.assertIn("deepfilter", bus_1_dsp)
         self.assertFalse(self.config.get("buses.bus_1.dsp.deepfilter.enabled"))
-        self.assertIn("ir_convolution", bus_1_dsp)
-        self.assertIn("vst3", bus_1_dsp)
+        self.assertIn("instances", bus_1_dsp)
 
         # Assert no '' notification on apply
         full_resets = [n for n in notified if n[0] == ""]

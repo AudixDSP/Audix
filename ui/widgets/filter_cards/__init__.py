@@ -9,7 +9,7 @@ from .webrtc_ns_card import WebRTCNSCard
 from .deepfilter_card import DeepFilterCard
 from .rnnoise_card import RNNoiseCard
 from .ir_convolution_card import IRConvolutionCard
-from .vst3_card import VST3HostCard, VST3PluginCard
+from .vst3_card import VST3Card
 from .deesser_card import DeEsserCard
 from .agc_card import AGCCard
 from .webrtc_agc_card import WebRTCAGCCard
@@ -26,8 +26,7 @@ __all__ = [
     "DeepFilterCard",
     "RNNoiseCard",
     "IRConvolutionCard",
-    "VST3HostCard",
-    "VST3PluginCard",
+    "VST3Card",
     "DeEsserCard",
     "AGCCard",
     "WebRTCAGCCard",
