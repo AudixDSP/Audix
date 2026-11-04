@@ -86,12 +86,21 @@ class PlaylistTable(QListWidget):
         on_play_toggle_callback=None,
         on_delete_track_callback=None,
         parent: QWidget | None = None,
+        *,
+        on_move_up_callback=None,
+        on_move_down_callback=None,
     ) -> None:
         super().__init__(parent)
         self._on_files_dropped = on_files_dropped_callback
         self._on_move_track = on_move_track_callback
         self._on_play_toggle = on_play_toggle_callback
         self._on_delete_track = on_delete_track_callback
+        self._on_move_up = on_move_up_callback
+        self._on_move_down = on_move_down_callback
+        if self._on_move_up is None and self._on_move_track is not None:
+            self._on_move_up = lambda r: self._on_move_track(r, r - 1)
+        if self._on_move_down is None and self._on_move_track is not None:
+            self._on_move_down = lambda r: self._on_move_track(r, r + 1)
 
         self.setAcceptDrops(True)
         self.setDragEnabled(True)
@@ -112,12 +121,35 @@ class PlaylistTable(QListWidget):
         if 0 <= row < self.count():
             self.setCurrentRow(row)
 
+    def focus_track(self, index: int) -> None:
+        """Select, focus, and ensure visible the specified playlist track row."""
+        if 0 <= index < self.count():
+            self.setCurrentRow(index)
+            it = self.item(index)
+            if it is not None:
+                self.scrollToItem(it)
+
     def item(self, row: int, col: int | None = None) -> QListWidgetItem | None:  # noqa: N802
         return super().item(row)
 
     def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802
         key = event.key()
         modifiers = event.modifiers()
+
+        # Alt + Up / Alt + Down -> Reorder track up / down
+        if modifiers & Qt.KeyboardModifier.AltModifier:
+            if key == Qt.Key.Key_Up:
+                row = self.currentRow()
+                if row > 0 and self._on_move_up:
+                    self._on_move_up(row)
+                    event.accept()
+                    return
+            elif key == Qt.Key.Key_Down:
+                row = self.currentRow()
+                if 0 <= row < self.count() - 1 and self._on_move_down:
+                    self._on_move_down(row)
+                    event.accept()
+                    return
 
         # Enter / Space -> Toggle Play / Pause on selected track
         if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
@@ -470,8 +502,10 @@ class MediaPlayerPanel(QWidget, FocusContainerMixin):
             self._on_files_dropped,
             self._on_move_track,
             self._on_track_toggle_play,
-            self._on_remove_selected,
+            self._on_remove_idx,
             self,
+            on_move_up_callback=self._on_move_up_idx,
+            on_move_down_callback=self._on_move_down_idx,
         )
         self._table.itemDoubleClicked.connect(
             lambda item: self._on_track_toggle_play(self._table.row(item))
@@ -875,10 +909,10 @@ class MediaPlayerPanel(QWidget, FocusContainerMixin):
         if paths:
             announce(f"Added {len(paths)} file{'s' if len(paths) != 1 else ''} to playlist", self)
 
-    def _on_remove_selected(self) -> None:
-        row = self._table.currentRow()
-        if row >= 0:
-            self._on_remove_idx(row)
+    def _on_remove_selected(self, row: int | None = None) -> None:
+        target_row = row if isinstance(row, int) and not isinstance(row, bool) else self._table.currentRow()
+        if target_row >= 0:
+            self._on_remove_idx(target_row)
 
     def _on_remove_idx(self, row: int) -> None:
         if 0 <= row < self._table.count():
@@ -890,18 +924,25 @@ class MediaPlayerPanel(QWidget, FocusContainerMixin):
 
     def _on_move_up_idx(self, row: int) -> None:
         if row > 0:
-            self._controller.move_track(row, row - 1)
-            self._table.setCurrentRow(row - 1)
-            announce(f"Moved track up to position {row}", self)
+            new_row = row - 1
+            self._controller.move_track(row, new_row)
+            self._refresh_playlist_table(target_row=new_row)
+            playlist = self._controller.playlist
+            title = playlist[new_row].title if 0 <= new_row < len(playlist) else "track"
+            announce(f"Moved {title} to position {new_row + 1}", self)
 
     def _on_move_down_idx(self, row: int) -> None:
         if 0 <= row < self._table.count() - 1:
-            self._controller.move_track(row, row + 1)
-            self._table.setCurrentRow(row + 1)
-            announce(f"Moved track down to position {row + 2}", self)
+            new_row = row + 1
+            self._controller.move_track(row, new_row)
+            self._refresh_playlist_table(target_row=new_row)
+            playlist = self._controller.playlist
+            title = playlist[new_row].title if 0 <= new_row < len(playlist) else "track"
+            announce(f"Moved {title} to position {new_row + 1}", self)
 
     def _on_clear_playlist(self) -> None:
         self._controller.clear_playlist()
+        self._refresh_playlist_table()
         announce("Playlist cleared", self)
 
     def _on_move_up(self) -> None:
@@ -915,8 +956,12 @@ class MediaPlayerPanel(QWidget, FocusContainerMixin):
             self._on_move_down_idx(row)
 
     def _on_move_track(self, from_row: int, to_row: int) -> None:
-        self._controller.move_track(from_row, to_row)
-        self._table.setCurrentRow(to_row)
+        if 0 <= from_row < self._table.count() and 0 <= to_row < self._table.count() and from_row != to_row:
+            self._controller.move_track(from_row, to_row)
+            self._refresh_playlist_table(target_row=to_row)
+            playlist = self._controller.playlist
+            title = playlist[to_row].title if 0 <= to_row < len(playlist) else "track"
+            announce(f"Moved {title} to position {to_row + 1}", self)
 
     # -- UI Refresh & Timer Tick --------------------------------------------
 
@@ -1004,7 +1049,7 @@ class MediaPlayerPanel(QWidget, FocusContainerMixin):
         else:
             self._controller.play(index)
 
-    def _refresh_playlist_table(self) -> None:
+    def _refresh_playlist_table(self, target_row: int | None = None) -> None:
         playlist = self._controller.playlist
         curr_idx = self._controller.current_index
         is_playing = self._controller.is_playing
@@ -1038,8 +1083,11 @@ class MediaPlayerPanel(QWidget, FocusContainerMixin):
             self._table.addItem(item)
 
         if self._table.count() > 0:
-            target_row = curr_idx if curr_idx >= 0 else (prev_selected if 0 <= prev_selected < self._table.count() else 0)
-            self._table.setCurrentRow(target_row)
+            if target_row is not None and 0 <= target_row < self._table.count():
+                self._table.focus_track(target_row)
+            else:
+                sel = curr_idx if curr_idx >= 0 else (prev_selected if 0 <= prev_selected < self._table.count() else 0)
+                self._table.focus_track(sel)
 
         self._sync_panel_tab_order()
 

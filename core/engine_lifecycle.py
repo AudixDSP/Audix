@@ -377,6 +377,9 @@ class EngineLifecycle:
             out_stream.start()
             in_stream.start()
 
+            if self._sidetone_monitor is not None and hasattr(self._sidetone_monitor, "ensure_active"):
+                self._sidetone_monitor.ensure_active()
+
             with self._lock:
                 self._engines[bus_id] = engine
                 self._monitors[bus_id] = monitor

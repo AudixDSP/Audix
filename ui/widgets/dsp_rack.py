@@ -387,7 +387,6 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
         else:
             add_all_action.triggered.connect(self._add_all_filters)
 
-        self.style_menu(menu)
         menu.exec(self._add_btn.mapToGlobal(QPoint(0, self._add_btn.height() + 4)))
 
     def _browse_ir_file(self) -> None:
@@ -422,7 +421,7 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
         instances[inst_id] = {
             "type": "ir_convolution",
             "ir_file": str(p.resolve()),
-            "enabled": True,
+            "enabled": False,
             "mix": 0.25,
             "gain_db": 0.0,
         }
@@ -516,7 +515,7 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
         instances[inst_id] = {
             "type": "vst3",
             "path": str(resolved),
-            "enabled": True,
+            "enabled": False,
             "dry_wet": 1.0,
             "parameters": {},
         }
@@ -534,7 +533,7 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
         announce(f"Loaded {resolved.stem}")
 
     def _add_filter(self, filter_id: str) -> None:
-        """Append static filter to end of chain, enable it, focus it, and announce."""
+        """Append static filter to end of chain, focus it, and announce."""
         current_chain = self._get_chain()
         if filter_id in current_chain:
             return
@@ -544,7 +543,6 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
 
         new_chain = current_chain + [filter_id]
         self._bridge.set(f"{self._dsp_prefix}.chain", new_chain)
-        self._bridge.set(f"{self._dsp_prefix}.{spec.enable_key_rel}", True)
         self._sync_chain_layout()
 
         card = self._cards_by_id.get(filter_id)
@@ -564,10 +562,6 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
 
         new_chain = current_chain + to_add
         self._bridge.set(f"{self._dsp_prefix}.chain", new_chain)
-        for fid in to_add:
-            spec = get_filter_spec(fid)
-            if spec:
-                self._bridge.set(f"{self._dsp_prefix}.{spec.enable_key_rel}", True)
         self._sync_chain_layout()
         announce("Added all filters", self._add_btn)
 

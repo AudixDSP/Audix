@@ -121,10 +121,16 @@ class AudioDeviceManager:
     def has_active_streams(self) -> bool:
         """Check if any sounddevice streams are actively streaming."""
         with self._pa_lock:
-            self._active_streams = {
-                s for s in self._active_streams
-                if hasattr(s, "active") and s.active and not getattr(s, "closed", False)
-            }
+            active: set[Any] = set()
+            for s in self._active_streams:
+                if getattr(s, "closed", None) is True:
+                    continue
+                try:
+                    if hasattr(s, "active") and (getattr(s, "active", False) is not False):
+                        active.add(s)
+                except Exception as exc:
+                    self._logger.debug("Failed querying stream active state: %s", exc)
+            self._active_streams = active
             return len(self._active_streams) > 0
 
     def _take_device_snapshot(self) -> tuple:

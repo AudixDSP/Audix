@@ -5,6 +5,7 @@ from ctypes import byref, c_int, c_void_p, wintypes
 from typing import TYPE_CHECKING, Any, Sequence
 from PyQt6.QtCore import QCoreApplication, QEvent, QObject, Qt, pyqtSignal
 from PyQt6.QtWidgets import (
+    QAbstractButton,
     QComboBox,
     QDialog,
     QDialogButtonBox,
@@ -198,7 +199,7 @@ def block_wheel_scroll(widget: QWidget) -> None:
 
 
 class StandardButtonNavigationFilter(QObject):
-    """Governs keyboard arrow navigation across QPushButton widgets.
+    """Governs keyboard arrow navigation across button widgets (QAbstractButton, QPushButton, QToolButton).
 
     - Standalone buttons (Start Engine, Stop Engine, Hamburger, card headers, etc.):
       arrow keys are blocked to prevent focus from leaking to unrelated panels.
@@ -206,11 +207,18 @@ class StandardButtonNavigationFilter(QObject):
     - Sibling button groups and dialog boxes (QMessageBox Yes/No, QDialogButtonBox, button rows):
       Left/Right and Up/Down arrow keys navigate smoothly between sibling buttons
       within the container, wrapping at boundaries without leaking focus.
+    - Child controls inside composite containers (cards / panels):
+      Up/Down delegates to micro-navigation within options, while Left/Right does
+      not leak focus to action buttons outside the card body.
     """
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
         if event.type() == QEvent.Type.KeyPress:
-            if isinstance(watched, (QPushButton, QToolButton)):
+            # Accordion and card headers implement their own complete keyboard navigation.
+            if getattr(watched, "objectName", lambda: "")() == "CardHeader" or hasattr(watched, "_card"):
+                return super().eventFilter(watched, event)
+
+            if isinstance(watched, QAbstractButton):
                 key = event.key()
                 if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
                     if not event.isAutoRepeat() and not (
@@ -240,30 +248,86 @@ class StandardButtonNavigationFilter(QObject):
                         elif key in (Qt.Key.Key_Left, Qt.Key.Key_Up):
                             if idx > 0:
                                 siblings[idx - 1].setFocus(Qt.FocusReason.TabFocusReason)
+                        event.accept()
+                        return True
+
+                    # Micro-navigation inside containers (e.g., BaseFilterCard options)
+                    container = find_typed_ancestor(watched, KeyboardNavigable)
+                    if isinstance(container, KeyboardNavigable):
+                        if key == Qt.Key.Key_Down:
+                            if container.navigate_option_down(watched):
+                                event.accept()
+                                return True
+                        elif key == Qt.Key.Key_Up:
+                            if container.navigate_option_up(watched):
+                                event.accept()
+                                return True
+                        elif key in (Qt.Key.Key_Left, Qt.Key.Key_Right):
+                            event.accept()
+                            return True
+
                     event.accept()
                     return True
         return super().eventFilter(watched, event)
 
     @staticmethod
-    def _get_sibling_buttons(btn: QPushButton | QToolButton) -> list[QPushButton | QToolButton]:
+    def _find_containing_layout(layout: QLayout | None, widget: QWidget) -> QLayout | None:
+        if layout is None:
+            return None
+        for i in range(layout.count()):
+            item = layout.itemAt(i)
+            if item is None:
+                continue
+            if item.widget() == widget:
+                return layout
+            child_layout = item.layout()
+            if child_layout is not None:
+                found = StandardButtonNavigationFilter._find_containing_layout(child_layout, widget)
+                if found is not None:
+                    return found
+        return None
+
+    @staticmethod
+    def _get_sibling_buttons(btn: QAbstractButton) -> list[QAbstractButton]:
         parent = btn.parentWidget()
         if parent is None:
             return []
+
+        # 1. Dialog button boxes (QMessageBox, QDialogButtonBox)
         if isinstance(parent, QDialogButtonBox):
-            return [b for b in parent.buttons() if not b.isHidden() and b.isEnabled()]
+            btns = [
+                b for b in parent.buttons()
+                if isinstance(b, (QPushButton, QToolButton)) and not b.isHidden() and b.isEnabled()
+            ]
+            btns.sort(key=lambda b: (b.y(), b.x()))
+            return btns
+
         win = parent.window()
         if isinstance(win, QMessageBox):
-            return [b for b in win.findChildren((QPushButton, QToolButton)) if not b.isHidden() and b.isEnabled()]
-        layout = parent.layout()
-        if layout is not None:
-            btns: list[QPushButton | QToolButton] = []
-            for i in range(layout.count()):
-                item = layout.itemAt(i)
-                w = item.widget() if item else None
-                if isinstance(w, (QPushButton, QToolButton)) and not w.isHidden() and w.isEnabled():
-                    btns.append(w)
-            if len(btns) > 1:
-                return btns
+            btns = [
+                b for b in win.findChildren((QPushButton, QToolButton))
+                if not b.isHidden() and b.isEnabled()
+            ]
+            btns.sort(key=lambda b: (b.y(), b.x()))
+            return btns
+
+        # 2. Direct layout or nested sub-layout containing this button (standard push / tool buttons only)
+        if not isinstance(btn, (QPushButton, QToolButton)):
+            return []
+
+        root_layout = parent.layout()
+        if root_layout is not None:
+            cont_layout = StandardButtonNavigationFilter._find_containing_layout(root_layout, btn)
+            if cont_layout is not None:
+                btns = []
+                for i in range(cont_layout.count()):
+                    item = cont_layout.itemAt(i)
+                    w = item.widget() if item else None
+                    if isinstance(w, (QPushButton, QToolButton)) and not w.isHidden() and w.isEnabled():
+                        btns.append(w)
+                if len(btns) > 1:
+                    return btns
+
         return []
 
 

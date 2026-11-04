@@ -134,9 +134,27 @@ class SidetoneMonitor:
     # ------------------------------------------------------------------
     # UI-Thread Public API (Non-blocking)
     # ------------------------------------------------------------------
+    def _is_stream_active(self) -> bool:
+        """Check if sidetone output stream is alive and actively running."""
+        stream = self._stream
+        if stream is None:
+            return False
+        if getattr(stream, "closed", None) is True:
+            return False
+        try:
+            active = getattr(stream, "active", True)
+            if active is False:
+                return False
+            return True
+        except Exception as exc:
+            self._logger.warning("Sidetone stream health check failed (%s); treating as inactive", exc)
+            return False
+
     @property
     def is_enabled(self) -> bool:
-        return self._enabled
+        if not self._enabled:
+            return False
+        return self._is_stream_active()
 
     @property
     def active_device_index(self) -> int | None:
@@ -153,6 +171,16 @@ class SidetoneMonitor:
     @volume.setter
     def volume(self, val: float) -> None:
         self._volume = max(0.0, float(val))
+
+    def ensure_active(self) -> None:
+        """Ensure sidetone monitoring stream is actively running if enabled in config."""
+        if self._config is None or not bool(self._config.get("sidetone", "enabled")):
+            return
+        with self._cv:
+            needs_open = (not self._enabled) or (not self._is_stream_active())
+        if needs_open:
+            dev_idx = self._config.get("sidetone", "device_index")
+            self.enable(dev_idx)
 
     def enable(self, device_index: int | None = None) -> None:
         """Enable sidetone output on the specified or default device."""
@@ -207,8 +235,10 @@ class SidetoneMonitor:
             elif command == "disable":
                 self._close_stream()
             elif command == "set_device":
-                if self._enabled:
-                    self._open_stream(target_device)
+                should_be_enabled = bool(self._config.get("sidetone", "enabled")) if self._config is not None else False
+                if self._enabled or should_be_enabled:
+                    if target_device != self._active_device_index or not self._is_stream_active():
+                        self._open_stream(target_device)
                 else:
                     self._active_device_index = target_device
 
@@ -216,9 +246,31 @@ class SidetoneMonitor:
         self._close_stream()
 
         device_index = target_device_index
-        if device_index is None:
+        if device_index is None and self._config is not None:
             device_index = self._config.get("sidetone", "device_index")
-        if device_index is None:
+
+        saved_name = self._config.get("sidetone", "saved_device_name") if self._config is not None else None
+        if saved_name and self._device_manager is not None:
+            name_matches = False
+            if device_index is not None:
+                try:
+                    info = sd.query_devices(device_index)
+                    if info.get("name") == saved_name and int(info.get("max_output_channels", 0)) > 0:
+                        name_matches = True
+                except Exception:
+                    name_matches = False
+            if not name_matches:
+                try:
+                    host_idx = self._device_manager.default_host_api_index()
+                    _, outputs = self._device_manager.get_clean_device_list(host_idx)
+                    for dev_id, dev_name in outputs.items():
+                        if dev_name == saved_name:
+                            device_index = dev_id
+                            break
+                except Exception as exc:
+                    self._logger.debug("Failed resolving sidetone device by saved_name: %s", exc)
+
+        if device_index is None and self._device_manager is not None:
             device_index = self._device_manager.default_output_device_index()
 
         if device_index is None:
@@ -272,6 +324,8 @@ class SidetoneMonitor:
             )
             stream.start()
             self._stream = stream
+            if self._device_manager is not None:
+                self._device_manager.register_stream(stream)
             self._active_device_index = device_index
             self._active_device_name = str(device_info.get("name", f"Device {device_index}"))
             self._enabled = True
@@ -288,6 +342,8 @@ class SidetoneMonitor:
         stream = self._stream
         self._stream = None
         if stream is not None:
+            if self._device_manager is not None:
+                self._device_manager.unregister_stream(stream)
             stop_and_close(stream, name="sidetone output stream")
         if self._queue is not None:
             self._queue.clear()
@@ -312,8 +368,9 @@ class SidetoneMonitor:
 
         try:
             if mono:
+                mono_frame = processed[:, 0] if processed.ndim > 1 else processed
                 if self._stream_rate != self._target_rate:
-                    self._mono_resampler_input[:self._frame_samples, 0] = processed
+                    self._mono_resampler_input[:self._frame_samples, 0] = mono_frame
                     resampled = self._mono_resampler.process(
                         self._mono_resampler_input[:self._frame_samples, :],
                         self._48k_to_output,
@@ -322,7 +379,7 @@ class SidetoneMonitor:
                     resampled_rows = resampled.shape[0]
                     native = self._mono_resampler_output[:resampled_rows, 0]
                 else:
-                    native = processed
+                    native = mono_frame
 
                 rows = native.shape[0]
                 reserved = self._queue.reserve_write()
@@ -335,8 +392,9 @@ class SidetoneMonitor:
             else:
                 in_channels = processed.shape[1] if processed.ndim > 1 else 1
                 ch_count = min(in_channels, self._stream_channels)
+                proc_2d = processed[:, np.newaxis] if processed.ndim == 1 else processed
                 if self._stream_rate != self._target_rate:
-                    self._resampler_input[:self._frame_samples, :ch_count] = processed[:, :ch_count]
+                    self._resampler_input[:self._frame_samples, :ch_count] = proc_2d[:self._frame_samples, :ch_count]
                     resampled = self._resampler.process(
                         self._resampler_input[:self._frame_samples, :ch_count],
                         self._48k_to_output,
@@ -345,7 +403,7 @@ class SidetoneMonitor:
                     resampled_rows = resampled.shape[0]
                     native = self._resampler_output[:resampled_rows, :ch_count]
                 else:
-                    native = processed[:, :ch_count] if processed.ndim > 1 else processed
+                    native = proc_2d[:, :ch_count]
 
                 rows = native.shape[0]
                 reserved = self._queue.reserve_write()

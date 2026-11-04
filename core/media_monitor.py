@@ -286,6 +286,8 @@ class MediaMonitor:
             )
             stream.start()
             self._stream = stream
+            if self._device_manager is not None:
+                self._device_manager.register_stream(stream)
             self._active_device_index = device_index
             self._active_device_name = str(device_info.get("name", f"Device {device_index}"))
             self._enabled = True
@@ -302,6 +304,8 @@ class MediaMonitor:
         stream = self._stream
         self._stream = None
         if stream is not None:
+            if self._device_manager is not None:
+                self._device_manager.unregister_stream(stream)
             stop_and_close(stream, name="media monitor output stream")
         if self._queue is not None:
             self._queue.clear()
