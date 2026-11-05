@@ -1,18 +1,17 @@
-"""Post-DSP background-audio mixing and playlist controller with Lazy Loading.
+"""Post-DSP background-audio mixing and auxiliary inputs controller.
 
-Stores only lightweight track references (file paths & metadata) in the playlist.
-The audio payload for ONLY the currently-playing track is lazily loaded and decoded
-into memory on a background worker thread. When switching tracks, clearing the playlist,
-or advancing, previous audio buffers are immediately dereferenced and purged from memory,
-guaranteeing minimal memory usage and zero audio stuttering/lag.
+Coordinates two independent background audio sources:
+1. Media Player (FileAudioSource): local file playback with playlist and lazy loading.
+2. App Audio (AppAudioSource): live WASAPI process loopback capture of a selected desktop app.
+
+Both sources write into their own lock-free SPSC rings.
+The mixer unit running on the 'bg-audio-mixer' thread pulls frames from each enabled source,
+applies per-source linear gain ramps, sums into a pre-allocated scratch buffer, and feeds
+the result into the BroadcastRing for multi-bus distribution and local monitoring.
 """
 from __future__ import annotations
 
-import enum
-import itertools
 import math
-import queue
-import random
 import threading
 import time
 from dataclasses import dataclass
@@ -21,8 +20,10 @@ from typing import Any, Callable
 
 import numpy as np
 
+from core.app_audio import AppAudioSource, enumerate_audio_processes, is_app_audio_supported
 from core.broadcast_ring import BroadcastRing, RingEpoch, RingReader
-from utils.audio_loader import AudioStreamReader, load_audio_file, probe_audio_duration
+from core.file_audio import FileAudioSource, LoadedTrackAudio, PlaylistItem, RepeatMode
+from utils.gain_ramp import GainRamp
 from utils.logger import get_logger
 
 _RING_SECONDS = 2.0
@@ -31,32 +32,6 @@ _MAX_LAG_FRAMES = 30
 _DRIFT_KP = 4e-6  # step change per sample of lag error
 _DRIFT_MAX_ADJ = 0.002
 _PRODUCER_POLL_S = 0.005
-
-
-class RepeatMode(enum.Enum):
-    OFF = "off"
-    ONE = "one"
-    ALL = "all"
-
-
-@dataclass(frozen=True)
-class PlaylistItem:
-    """Lightweight playlist track reference (stores only metadata/path, NO audio buffers in RAM)."""
-    path: Path
-    title: str
-    duration_seconds: float = 0.0
-
-
-@dataclass(frozen=True)
-class LoadedTrackAudio:
-    """Decoded audio buffer for the single active playing track in RAM."""
-    index: int
-    path: Path
-    multi: np.ndarray        # shape (num_samples, channels), float32
-    mono: np.ndarray         # shape (num_samples,), float32
-    duration_seconds: float
-    num_samples: int
-    reader: AudioStreamReader | None = None
 
 
 class AutoDucker:
@@ -202,6 +177,7 @@ class AutoDucker:
 @dataclass
 class _BusVoice:
     """Per-bus audio playback voice holding fractional reader, ducker, and scratch buffers."""
+
     reader: RingReader
     frame: np.ndarray
     ducker: AutoDucker
@@ -219,7 +195,7 @@ class _BusVoice:
 
 
 class BackgroundAudioController:
-    """Multi-track background-audio playback and playlist management engine with Lazy Loading."""
+    """Multi-source auxiliary background audio controller and real-time mixer engine."""
 
     def __init__(
         self,
@@ -228,19 +204,30 @@ class BackgroundAudioController:
         config=None,
         device_manager=None,
         start_producer: bool = True,
+        frame_ms: int = 10,
     ) -> None:
         self._logger = get_logger(__name__)
         self._target_rate = target_rate
         self._channels = max(1, channels)
+        self._target_frame_samples = int(self._target_rate * (frame_ms / 1000.0))
 
-        # UI / caller configuration state (lightweight playlist metadata only)
-        self._playlist: list[PlaylistItem] = []
+        # Independent sources
+        self._file_source = FileAudioSource(
+            target_rate=self._target_rate,
+            channels=self._channels,
+            frame_samples=self._target_frame_samples,
+        )
+        self._app_source = AppAudioSource(
+            target_rate=self._target_rate,
+            channels=self._channels,
+            frame_samples=self._target_frame_samples,
+        )
+
+        # Master / Stream mix volume
         self._volume: float = 1.0
         self._last_volume: float = 1.0
-        self._repeat_mode: RepeatMode = RepeatMode.OFF
-        self._shuffle: bool = False
-        self._shuffle_order: list[int] = []
         self._config = config
+
         if config is not None:
             tb = config.get("background_audio", "target_buses")
             self._target_buses: list[str] = list(tb)
@@ -253,6 +240,28 @@ class BackgroundAudioController:
             ducker_attack_ms = float(ducking_cfg["attack_ms"])
             ducker_hold_ms = float(ducking_cfg["hold_ms"])
             ducker_release_ms = float(ducking_cfg["release_ms"])
+
+            # Load per-source configs if present
+            try:
+                mp_cfg = config.get("background_audio", "media_player")
+                if isinstance(mp_cfg, dict):
+                    self._file_source.set_enabled(bool(mp_cfg.get("enabled", True)))
+                    self._file_source.set_volume(float(mp_cfg.get("volume", 1.0)))
+            except Exception:
+                pass
+
+            try:
+                app_cfg = config.get("background_audio", "app_audio")
+                if isinstance(app_cfg, dict):
+                    app_enabled = bool(app_cfg.get("enabled", False))
+                    app_vol = float(app_cfg.get("volume", 1.0))
+                    app_proc = str(app_cfg.get("process_name", ""))
+                    self._app_source.set_volume(app_vol)
+                    self._app_source.set_process_name(app_proc)
+                    if app_enabled:
+                        self._app_source.set_enabled(True)
+            except Exception:
+                pass
         else:
             self._target_buses: list[str] = ["bus_1"]
             self._volume = 1.0
@@ -267,7 +276,6 @@ class BackgroundAudioController:
         # Per-bus voices dictionary (replaced copy-on-write from control threads)
         self._bus_voices: dict[str, _BusVoice] = {}
 
-        self._target_frame_samples = int(self._target_rate * 0.010)
         self._ducker = AutoDucker(
             sample_rate=self._target_rate,
             frame_samples=self._target_frame_samples,
@@ -279,28 +287,23 @@ class BackgroundAudioController:
             release_ms=ducker_release_ms,
         )
 
-        # Pre-allocated scratch and gain ramp buffers for zero-allocation rendering
+        # Pre-allocated scratch buffers for mixing
+        self._file_frame = np.zeros((self._target_frame_samples, self._channels), dtype=np.float32)
+        self._app_frame = np.zeros((self._target_frame_samples, self._channels), dtype=np.float32)
         self._rendered_frame = np.zeros((self._target_frame_samples, self._channels), dtype=np.float32)
+
+        # Per-source gain ramps to prevent zipper noise on volume changes
+        self._file_gain_ramp = GainRamp(self._target_frame_samples, initial_gain=self._file_source.volume)
+        self._app_gain_ramp = GainRamp(self._target_frame_samples, initial_gain=self._app_source.volume)
+
+        # Monitor gain ramp buffers
         self._ramp_weights = np.linspace(0.0, 1.0, self._target_frame_samples, dtype=np.float32)
         self._mix_ramp = np.empty(self._target_frame_samples, dtype=np.float32)
-        self._stream_buf_multi = np.zeros((self._target_frame_samples * 4, self._channels), dtype=np.float32)
-        self._stream_buf_mono = np.zeros(self._target_frame_samples * 4, dtype=np.float32)
 
         # Broadcast ring buffer for multi-clock shared timeline
         self._ring = BroadcastRing(int(self._target_rate * _RING_SECONDS), self._channels)
-        self._ring_track_index: int = -1
         self._monitor_frame = np.zeros((self._target_frame_samples, self._channels), dtype=np.float32)
         self._idle_deadline: float | None = None
-
-        # Playback cursor state
-        self._current_index: int = -1
-        self._position: int = 0
-        self._playing: bool = False
-        self._paused: bool = False
-
-        # Active loaded audio buffer (ONLY ONE TRACK IN RAM AT ANY TIME)
-        self._active_audio: LoadedTrackAudio | None = None
-        self._load_lock = threading.Lock()
 
         # Local audio monitor stream
         self._monitor = None
@@ -315,30 +318,10 @@ class BackgroundAudioController:
                 channels=self._channels,
             )
         except Exception as exc:
-            self._logger.debug(f"MediaMonitor initialization deferred or failed: {exc}")
-
-        # Thread-safe commands for Tier-2 handoff
-        self._seek_requested = threading.Event()
-        self._pending_seek_position: int = 0
-
-        self._track_change_requested = threading.Event()
-        self._pending_track_index: int = -1
-
-        # Callbacks for UI notification
-        self._on_playlist_changed_callbacks: list[Callable[[], None]] = []
-        self._on_track_changed_callbacks: list[Callable[[int], None]] = []
-
-        # Asynchronous background loader thread & request queue for lazy loading
-        self._load_queue: queue.Queue[tuple[int, int, Path, bool, int] | None] = queue.Queue()
-        self._load_id_gen = itertools.count(1)
-        self._current_load_id = 0
-        self._closing = False
-        self._worker = threading.Thread(
-            target=self._lazy_loader_loop, name="bgaudio-lazy-loader", daemon=True
-        )
-        self._worker.start()
+            self._logger.debug("MediaMonitor initialization deferred or failed: %s", exc)
 
         # Producer thread 'bg-audio-mixer'
+        self._closing = False
         self._mixer_stop_event = threading.Event()
         self._mixer_thread = threading.Thread(
             target=self._mixer_loop, name="bg-audio-mixer", daemon=True
@@ -350,243 +333,258 @@ class BackgroundAudioController:
             self._config.subscribe(self._apply_config_change)
 
     # ------------------------------------------------------------------
-    # Notification & Subscriber API
+    # Source Accessors & Per-Source Control API
     # ------------------------------------------------------------------
+
+    @property
+    def file_source(self) -> FileAudioSource:
+        return self._file_source
+
+    @property
+    def app_source(self) -> AppAudioSource:
+        return self._app_source
+
+    @property
+    def media_player_enabled(self) -> bool:
+        return self._file_source.is_enabled
+
+    def set_media_player_enabled(self, enabled: bool) -> None:
+        self._file_source.set_enabled(enabled)
+
+    @property
+    def media_player_volume(self) -> float:
+        return self._file_source.volume
+
+    def set_media_player_volume(self, volume: float) -> None:
+        self._file_source.set_volume(volume)
+
+    @property
+    def app_audio_enabled(self) -> bool:
+        return self._app_source.is_enabled
+
+    def set_app_audio_enabled(self, enabled: bool) -> None:
+        self._app_source.set_enabled(enabled)
+
+    @property
+    def app_audio_volume(self) -> float:
+        return self._app_source.volume
+
+    def set_app_audio_volume(self, volume: float) -> None:
+        self._app_source.set_volume(volume)
+
+    @property
+    def app_audio_process_name(self) -> str:
+        return self._app_source.process_name
+
+    def set_app_audio_process_name(self, name: str) -> None:
+        self._app_source.set_process_name(name)
+
+    def refresh_app_audio_processes(self) -> list[dict[str, Any]]:
+        return enumerate_audio_processes()
+
+    def get_app_audio_status(self) -> dict[str, Any]:
+        return self._app_source.get_status()
+
+    # ------------------------------------------------------------------
+    # Backwards-Compatible Media Player Attributes & Methods
+    # ------------------------------------------------------------------
+
+    @property
+    def _playlist(self) -> list[PlaylistItem]:
+        return self._file_source._playlist
+
+    @_playlist.setter
+    def _playlist(self, val: list[PlaylistItem]) -> None:
+        self._file_source._playlist = val
+
+    @property
+    def _active_audio(self) -> LoadedTrackAudio | None:
+        return self._file_source._active_audio
+
+    @_active_audio.setter
+    def _active_audio(self, val: LoadedTrackAudio | None) -> None:
+        self._file_source._active_audio = val
+
+    @property
+    def _current_index(self) -> int:
+        return self._file_source._current_index
+
+    @_current_index.setter
+    def _current_index(self, val: int) -> None:
+        self._file_source._current_index = val
+
+    @property
+    def _playing(self) -> bool:
+        return self._file_source._playing
+
+    @_playing.setter
+    def _playing(self, val: bool) -> None:
+        self._file_source._playing = val
+
+    @property
+    def _paused(self) -> bool:
+        return self._file_source._paused
+
+    @_paused.setter
+    def _paused(self, val: bool) -> None:
+        self._file_source._paused = val
+
+    @property
+    def _position(self) -> int:
+        return self._file_source._position
+
+    @_position.setter
+    def _position(self, val: int) -> None:
+        self._file_source._position = val
+
+    @property
+    def _seek_requested(self) -> threading.Event:
+        return self._file_source._seek_requested
+
+    @property
+    def playlist(self) -> list[PlaylistItem]:
+        return self._file_source.playlist
+
+    @property
+    def current_index(self) -> int:
+        return self._file_source.current_index
+
+    @property
+    def current_track(self) -> PlaylistItem | None:
+        return self._file_source.current_track
+
+    @property
+    def current_path(self) -> str | None:
+        return self._file_source.current_path
+
+    @property
+    def is_playing(self) -> bool:
+        return self._file_source.is_playing
+
+    @property
+    def is_paused(self) -> bool:
+        return self._file_source.is_paused
+
+    @property
+    def repeat_mode(self) -> RepeatMode:
+        return self._file_source.repeat_mode
+
+    @property
+    def is_shuffle(self) -> bool:
+        return self._file_source.is_shuffle
 
     def subscribe_playlist_changed(self, callback: Callable[[], None]) -> None:
-        self._on_playlist_changed_callbacks.append(callback)
+        self._file_source.subscribe_playlist_changed(callback)
 
     def subscribe_track_changed(self, callback: Callable[[int], None]) -> None:
-        self._on_track_changed_callbacks.append(callback)
-
-    def _notify_playlist_changed(self) -> None:
-        for cb in self._on_playlist_changed_callbacks:
-            try:
-                cb()
-            except Exception as exc:
-                self._logger.debug(f"Playlist callback failed: {exc}")
-
-    def _notify_track_changed(self, index: int) -> None:
-        for cb in self._on_track_changed_callbacks:
-            try:
-                cb(index)
-            except Exception as exc:
-                self._logger.debug(f"Track change callback failed: {exc}")
-
-    # ------------------------------------------------------------------
-    # Playlist Management (Lightweight References only)
-    # ------------------------------------------------------------------
+        self._file_source.subscribe_track_changed(callback)
 
     def enqueue_file(self, path: str | Path, play_when_ready: bool = False) -> None:
-        """Add an audio file reference to the playlist without loading audio data into RAM."""
-        p = Path(path)
-        if not p.exists():
-            return
-        duration = probe_audio_duration(p)
-        item = PlaylistItem(path=p, title=p.stem, duration_seconds=duration)
-
-        new_list = list(self._playlist)
-        new_list.append(item)
-        self._playlist = new_list
-        self._update_shuffle_order()
-        self._notify_playlist_changed()
-
-        if (len(new_list) == 1 and play_when_ready) or (self._current_index < 0 and play_when_ready):
-            self.play(0)
+        self._file_source.enqueue_file(path, play_when_ready=play_when_ready)
 
     def remove_track(self, index: int) -> None:
-        """Remove a track reference from the playlist safely via Copy-On-Write."""
-        if 0 <= index < len(self._playlist):
-            new_list = list(self._playlist)
-            new_list.pop(index)
-            self._playlist = new_list
-            if self._current_index == index:
-                self._clear_active_audio_memory()
-                if new_list:
-                    self.play(min(index, len(new_list) - 1))
-                else:
-                    self.stop()
-                    self._current_index = -1
-            elif self._current_index > index:
-                self._current_index -= 1
-                with self._load_lock:
-                    if self._active_audio is not None:
-                        self._active_audio = LoadedTrackAudio(
-                            index=self._current_index,
-                            path=self._active_audio.path,
-                            multi=self._active_audio.multi,
-                            mono=self._active_audio.mono,
-                            duration_seconds=self._active_audio.duration_seconds,
-                            num_samples=self._active_audio.num_samples,
-                            reader=self._active_audio.reader,
-                        )
-            self._update_shuffle_order()
-            self._notify_playlist_changed()
+        self._file_source.remove_track(index)
 
     def move_track(self, from_index: int, to_index: int) -> None:
-        """Reorder tracks in the playlist."""
-        if 0 <= from_index < len(self._playlist) and 0 <= to_index < len(self._playlist):
-            new_list = list(self._playlist)
-            track = new_list.pop(from_index)
-            new_list.insert(to_index, track)
-
-            if self._current_index == from_index:
-                self._current_index = to_index
-            elif from_index < self._current_index <= to_index:
-                self._current_index -= 1
-            elif to_index <= self._current_index < from_index:
-                self._current_index += 1
-
-            with self._load_lock:
-                if self._active_audio is not None and self._active_audio.index == from_index:
-                    self._active_audio = LoadedTrackAudio(
-                        index=self._current_index,
-                        path=self._active_audio.path,
-                        multi=self._active_audio.multi,
-                        mono=self._active_audio.mono,
-                        duration_seconds=self._active_audio.duration_seconds,
-                        num_samples=self._active_audio.num_samples,
-                        reader=self._active_audio.reader,
-                    )
-
-            self._playlist = new_list
-            self._update_shuffle_order()
-            self._notify_playlist_changed()
+        self._file_source.move_track(from_index, to_index)
 
     def clear_playlist(self) -> None:
-        """Clear all track references and immediately free active audio buffer memory."""
-        self.stop()
-        self._clear_active_audio_memory()
-        self._playlist = []
-        self._current_index = -1
-        self._shuffle_order = []
-        self._notify_playlist_changed()
+        self._file_source.clear_playlist()
 
     def _clear_active_audio_memory(self) -> None:
-        """Immediately release loaded audio arrays and close background stream readers to free RAM."""
-        with self._load_lock:
-            if self._active_audio is not None and self._active_audio.reader is not None:
-                try:
-                    self._active_audio.reader.close()
-                except Exception as exc:
-                    self._logger.warning("Failed to close audio reader: %s", exc)
-            self._active_audio = None
-
-    # ------------------------------------------------------------------
-    # Playback Controls with Lazy Loading
-    # ------------------------------------------------------------------
+        self._file_source._clear_active_audio_memory()
 
     def play(self, index: int | None = None) -> None:
-        """Start or resume playback with lazy loading of the requested track."""
-        if not self._playlist:
-            return
-
-        if index is not None and 0 <= index < len(self._playlist):
-            self._current_index = index
-            self._position = 0
-            self._pending_seek_position = 0
-            self._paused = False
-            self._playing = True
-
-            if self._active_audio is not None and self._active_audio.index == index:
-                self._seek_requested.set()
-                self._notify_track_changed(index)
-            else:
-                self._request_lazy_load(index, play_immediately=True, seek_pos=0)
-        else:
-            if self._current_index < 0 and self._playlist:
-                self.play(0)
-            else:
-                self._paused = False
-                self._playing = True
-                if self._active_audio is None and 0 <= self._current_index < len(self._playlist):
-                    self._request_lazy_load(self._current_index, play_immediately=True, seek_pos=self._position)
+        self._file_source.play(index)
 
     def pause(self) -> None:
-        """Pause playback without resetting position."""
-        if self._playing:
-            self._paused = True
+        self._file_source.pause()
 
     def resume(self) -> None:
-        """Resume playback from paused state."""
-        if self._playing and self._paused:
-            self._paused = False
+        self._file_source.resume()
 
     def toggle_play_pause(self) -> None:
-        """Toggle between Play and Pause states."""
-        if not self._playing:
-            if self._playlist:
-                self.play(self._current_index if self._current_index >= 0 else 0)
-        elif self._paused:
-            self.resume()
-        else:
-            self.pause()
+        self._file_source.toggle_play_pause()
 
     def stop(self) -> None:
-        """Stop playback and rewind position."""
-        self._playing = False
-        self._paused = False
-        self._position = 0
-        self._last_volume = self._volume
+        self._file_source.stop()
 
     def seek(self, position_seconds: float) -> None:
-        """Seek to a timestamp in seconds within the current track."""
-        if 0 <= self._current_index < len(self._playlist):
-            item = self._playlist[self._current_index]
-            if isinstance(item.duration_seconds, (int, float)) and item.duration_seconds > 0.0:
-                max_dur = float(item.duration_seconds)
-            elif self._active_audio is not None:
-                max_dur = float(self._active_audio.duration_seconds)
-            else:
-                max_dur = 0.0
-            sample_pos = int(max(0.0, min(position_seconds, max_dur)) * self._target_rate)
-            self._pending_seek_position = sample_pos
-            self._seek_requested.set()
+        self._file_source.seek(position_seconds)
+        if self._ring is not None:
+            new_origin = self._file_source.check_epoch_request()
+            if new_origin is not None:
+                self._ring.start_new_epoch(track_origin=new_origin)
+
+    def _mix_sources(self, num_samples: int | None = None) -> np.ndarray:
+        """Mix enabled sources into rendered scratch frame (used by tests and rendering)."""
+        self._rendered_frame.fill(0.0)
+        file_active = (
+            self._file_source.is_enabled
+            and (
+                getattr(self._file_source, "_test_force_active", False)
+                or (
+                    self._file_source.is_playing
+                    and not self._file_source.is_paused
+                    and bool(self._file_source.playlist)
+                )
+            )
+        )
+        app_active = self._app_source.is_enabled
+
+        if file_active:
+            if self._file_source.pull_frame(self._file_frame):
+                self._file_gain_ramp.apply(self._file_frame, self._file_source.volume)
+                self._rendered_frame += self._file_frame
+
+        if app_active:
+            if self._app_source.pull_frame(self._app_frame):
+                self._app_gain_ramp.apply(self._app_frame, self._app_source.volume)
+                self._rendered_frame += self._app_frame
+
+        np.nan_to_num(self._rendered_frame, copy=False, nan=0.0, posinf=0.0, neginf=0.0)
+        return self._rendered_frame
 
     def next_track(self) -> None:
-        """Skip to the next track in playlist (lazily loaded)."""
-        if not self._playlist:
-            return
-        if self._shuffle and self._shuffle_order:
-            try:
-                curr_pos = self._shuffle_order.index(self._current_index)
-                next_idx = self._shuffle_order[(curr_pos + 1) % len(self._shuffle_order)]
-            except ValueError:
-                next_idx = 0
-            self.play(next_idx)
-        else:
-            next_idx = (self._current_index + 1) % len(self._playlist)
-            self.play(next_idx)
+        self._file_source.next_track()
 
     def previous_track(self) -> None:
-        """Go to the previous track or restart current track if > 3s elapsed."""
-        if not self._playlist:
-            return
-        current_time = self._position / float(self._target_rate) if self._target_rate else 0.0
-        if current_time > 3.0:
-            self.seek(0.0)
-            return
-
-        if self._shuffle and self._shuffle_order:
-            try:
-                curr_pos = self._shuffle_order.index(self._current_index)
-                prev_idx = self._shuffle_order[(curr_pos - 1) % len(self._shuffle_order)]
-            except ValueError:
-                prev_idx = 0
-            self.play(prev_idx)
-        else:
-            prev_idx = (self._current_index - 1) % len(self._playlist)
-            self.play(prev_idx)
+        self._file_source.previous_track()
 
     def set_repeat_mode(self, mode: RepeatMode) -> None:
-        self._repeat_mode = mode
+        self._file_source.set_repeat_mode(mode)
 
     def set_shuffle(self, enabled: bool) -> None:
-        self._shuffle = enabled
-        self._update_shuffle_order()
+        self._file_source.set_shuffle(enabled)
+
+    # ------------------------------------------------------------------
+    # Master Volume & Routing API
+    # ------------------------------------------------------------------
+
+    @property
+    def volume(self) -> float:
+        return self._volume
 
     def set_volume(self, volume: float) -> None:
         self._volume = max(0.0, min(2.0, float(volume)))
+
+    @property
+    def target_buses(self) -> list[str]:
+        return list(self._target_buses)
+
+    def set_target_buses(self, buses: list[str]) -> None:
+        target_list = list(buses)
+        old_targets = set(self._target_buses)
+        self._target_buses = target_list
+        new_targets = set(target_list)
+        changed = old_targets ^ new_targets
+        for bus_id in changed:
+            voice = self._bus_voices.get(bus_id)
+            if voice is not None:
+                voice.flush_gen += 1
+
+    def is_bus_targeted(self, bus_id: str) -> bool:
+        return bus_id in self._target_buses
 
     # ------------------------------------------------------------------
     # Auto-Ducking API
@@ -632,55 +630,9 @@ class BackgroundAudioController:
                 voice.ducker.reset()
                 voice.last_duck_gain = 1.0
 
-    def _update_shuffle_order(self) -> None:
-        if self._playlist:
-            self._shuffle_order = list(range(len(self._playlist)))
-            random.shuffle(self._shuffle_order)
-        else:
-            self._shuffle_order = []
-
     # ------------------------------------------------------------------
     # Telemetry & Status API
     # ------------------------------------------------------------------
-
-    @property
-    def is_playing(self) -> bool:
-        return self._playing and not self._paused
-
-    @property
-    def is_paused(self) -> bool:
-        return self._playing and self._paused
-
-    @property
-    def current_index(self) -> int:
-        return self._current_index
-
-    @property
-    def current_track(self) -> PlaylistItem | None:
-        if 0 <= self._current_index < len(self._playlist):
-            return self._playlist[self._current_index]
-        return None
-
-    @property
-    def current_path(self) -> str | None:
-        track = self.current_track
-        return str(track.path) if track else None
-
-    @property
-    def playlist(self) -> list[PlaylistItem]:
-        return self._playlist
-
-    @property
-    def repeat_mode(self) -> RepeatMode:
-        return self._repeat_mode
-
-    @property
-    def is_shuffle(self) -> bool:
-        return self._shuffle
-
-    @property
-    def volume(self) -> float:
-        return self._volume
 
     def _playhead_samples(self) -> int:
         ring = self._ring
@@ -701,31 +653,12 @@ class BackgroundAudioController:
 
     def get_playback_status(self) -> dict:
         """Returns a snapshot of the playback state for GUI updates."""
-        track = self.current_track
-        if self._playing:
-            pos_samples = self._playhead_samples()
-        else:
-            pos_samples = self._position
-        pos_sec = pos_samples / float(self._target_rate) if self._target_rate else 0.0
-        dur_sec = track.duration_seconds if track else 0.0
-        if dur_sec == 0.0 and self._active_audio is not None and self._active_audio.index == self._current_index:
-            dur_sec = self._active_audio.duration_seconds
-        title = track.title if track else "No track loaded"
-
-        return {
-            "is_playing": self._playing and not self._paused,
-            "is_paused": self._playing and self._paused,
-            "current_index": self._current_index,
-            "title": title,
-            "position_seconds": pos_sec,
-            "duration_seconds": dur_sec,
-            "repeat_mode": self._repeat_mode,
-            "is_shuffle": self._shuffle,
-            "playlist_count": len(self._playlist),
-            "volume": self._volume,
-            "monitor_enabled": self.monitor_enabled,
-            "monitor_volume": self.monitor_volume,
-        }
+        playhead = self._playhead_samples() if self._file_source.is_playing else None
+        status = self._file_source.get_playback_status(playhead_samples=playhead)
+        status["master_volume"] = self._volume
+        status["monitor_enabled"] = self.monitor_enabled
+        status["monitor_volume"] = self.monitor_volume
+        return status
 
     # ------------------------------------------------------------------
     # Local Media Monitoring API
@@ -734,6 +667,11 @@ class BackgroundAudioController:
     @property
     def monitor(self):
         return self._monitor
+
+    @property
+    def broadcast_ring(self) -> BroadcastRing:
+        """Return the shared broadcast ring buffer."""
+        return self._ring
 
     @property
     def monitor_enabled(self) -> bool:
@@ -771,98 +709,15 @@ class BackgroundAudioController:
                     channels=self._channels,
                 )
             except Exception as exc:
-                self._logger.warning(f"Failed to initialize MediaMonitor: {exc}")
+                self._logger.warning("Failed to initialize MediaMonitor: %s", exc)
         else:
             if config is not None:
                 self._monitor.set_config(config)
             if device_manager is not None:
                 self._monitor.set_device_manager(device_manager)
 
-
     # ------------------------------------------------------------------
-    # Lazy Loader Worker Loop
-    # ------------------------------------------------------------------
-
-    def _request_lazy_load(self, index: int, play_immediately: bool = True, seek_pos: int = 0) -> None:
-        if 0 <= index < len(self._playlist):
-            self._current_load_id = next(self._load_id_gen)
-            path = self._playlist[index].path
-            self._load_queue.put((self._current_load_id, index, path, play_immediately, seek_pos))
-
-    def _lazy_loader_loop(self) -> None:
-        while not self._closing:
-            try:
-                item = self._load_queue.get(timeout=0.2)
-            except queue.Empty:
-                continue
-
-            if item is None or self._closing:
-                break
-
-            req_id, index, path, play_imm, seek_pos = item
-
-            if req_id != self._current_load_id:
-                self._load_queue.task_done()
-                continue
-
-            try:
-                # 1. IMMEDIATE MEMORY CLEARING of previous track before decoding
-                self._clear_active_audio_memory()
-
-                # 2. Probe track duration to choose between in-RAM vs Streaming
-                dur = probe_audio_duration(path)
-
-                # For audio under 30 seconds (sound effects, short clips), load entirely into memory.
-                # For longer audio (music, podcasts, long tracks), use chunked streaming with a 3s ring buffer.
-                if dur <= 30.0:
-                    multi, mono = load_audio_file(path, self._target_rate, self._channels)
-                    num_samples = multi.shape[0]
-                    duration_sec = num_samples / float(self._target_rate)
-                    reader = None
-                else:
-                    reader = AudioStreamReader(
-                        path=path,
-                        target_rate=self._target_rate,
-                        channels=self._channels,
-                        buffer_seconds=3.0,
-                    )
-                    if seek_pos > 0:
-                        reader.seek(seek_pos)
-                    duration_sec = reader.duration_seconds
-                    num_samples = reader.num_samples
-                    empty_multi = np.empty((0, self._channels), dtype=np.float32)
-                    empty_mono = np.empty(0, dtype=np.float32)
-                    multi = empty_multi
-                    mono = empty_mono
-
-                if req_id == self._current_load_id:
-                    loaded = LoadedTrackAudio(
-                        index=index,
-                        path=path,
-                        multi=multi,
-                        mono=mono,
-                        duration_seconds=duration_sec,
-                        num_samples=num_samples,
-                        reader=reader,
-                    )
-                    with self._load_lock:
-                        self._active_audio = loaded
-                        self._position = seek_pos
-                        if play_imm:
-                            self._playing = True
-                            self._paused = False
-
-                    self._notify_track_changed(index)
-                else:
-                    if reader is not None:
-                        reader.close()
-            except Exception as exc:
-                self._logger.exception(f"Failed to lazily load audio '{path}': {exc}")
-            finally:
-                self._load_queue.task_done()
-
-    # ------------------------------------------------------------------
-    # Producer Thread & Frame Rendering
+    # Producer Thread & Frame Rendering (Mixer Unit)
     # ------------------------------------------------------------------
 
     def _mixer_loop(self) -> None:
@@ -877,15 +732,13 @@ class BackgroundAudioController:
                 self._tick_once()
 
     def _tick_once(self) -> None:
-        if self._seek_requested.is_set():
+        if self._file_source._seek_requested.is_set():
             self._render_into_ring()
 
         ring = self._ring
         current_epoch = ring.epoch
         frame_samples = self._target_frame_samples
 
-        # Build the list of active reader positions:
-        # for each voice whose bus is targeted and whose epoch_seen is ring.epoch
         active_read_pos = []
         for bus_id in self._target_buses:
             voice = self._bus_voices.get(bus_id)
@@ -922,83 +775,57 @@ class BackgroundAudioController:
                         break
 
     def _render_into_ring(self) -> bool:
-        loaded = self._active_audio
+        """Mix enabled auxiliary sources into BroadcastRing in-place."""
+        # 1. Handle epoch synchronization from file source (track transition or seek)
+        new_track_origin = self._file_source.check_epoch_request()
+        if new_track_origin is not None:
+            self._ring.start_new_epoch(track_origin=new_track_origin)
 
-        # Consume pending seek request
-        seek_applied = False
-        if self._seek_requested.is_set():
-            self._position = self._pending_seek_position
-            if loaded is not None and loaded.reader is not None:
-                loaded.reader.seek(self._position)
-            self._seek_requested.clear()
-            seek_applied = True
+        file_active = (
+            self._file_source.is_enabled
+            and self._file_source.is_playing
+            and not self._file_source.is_paused
+            and bool(self._file_source.playlist)
+        )
+        app_active = self._app_source.is_enabled
 
-        if not self._playing or self._paused or not self._playlist:
+        if not file_active and not app_active:
             return False
 
-        if loaded is None or loaded.index != self._current_index:
-            return False
+        self._rendered_frame.fill(0.0)
+        mixed_any = False
 
-        # Epoch handling: when loaded.index != self._ring_track_index or right after a seek was applied,
-        # call self._ring.start_new_epoch(track_origin=self._position) (before writing the first frame of the new content)
-        # and update self._ring_track_index.
-        if loaded.index != self._ring_track_index or seek_applied:
-            self._ring.start_new_epoch(track_origin=self._position)
-            self._ring_track_index = loaded.index
-
-        frame_len = self._target_frame_samples
-
-        if loaded.reader is not None:
-            # Chunked streaming path via ring buffer
-            reader = loaded.reader
-            take = reader.read_into(self._stream_buf_multi, self._stream_buf_mono, frame_len)
-            self._position = reader.position_samples
-
-            if take <= 0:
-                if reader.is_finished() or self._position >= loaded.num_samples:
-                    self._advance_track()
-                return False
-
-            self._rendered_frame[:take, :] = self._stream_buf_multi[:take, :]
-            if take < frame_len:
-                self._rendered_frame[take:, :].fill(0.0)
-
-            if reader.is_finished() or self._position >= loaded.num_samples:
-                self._advance_track()
-        else:
-            # Pre-loaded full array in RAM path
-            source = loaded.multi
-            remaining = source.shape[0] - self._position
-
-            if remaining <= 0:
-                if not self._advance_track():
-                    return False
-                return False
-
-            take = min(frame_len, remaining)
-            if source.ndim == 1:
-                for ch in range(self._channels):
-                    self._rendered_frame[:take, ch] = source[self._position : self._position + take]
-            elif source.shape[1] < self._channels:
-                for ch in range(self._channels):
-                    src_ch = min(ch, source.shape[1] - 1)
-                    self._rendered_frame[:take, ch] = source[self._position : self._position + take, src_ch]
+        # 2. Pull from File Source (Media Player)
+        if file_active:
+            got_file = self._file_source.pull_frame(self._file_frame)
+            if got_file:
+                self._file_gain_ramp.apply(self._file_frame, self._file_source.volume)
+                self._rendered_frame += self._file_frame
+                mixed_any = True
             else:
-                self._rendered_frame[:take, :] = source[self._position : self._position + take, :self._channels]
+                self._file_gain_ramp.reset(self._file_source.volume)
 
-            if take < frame_len:
-                self._rendered_frame[take:, :].fill(0.0)
+        # 3. Pull from App Audio Source (WASAPI Process Loopback)
+        if app_active:
+            got_app = self._app_source.pull_frame(self._app_frame)
+            if got_app:
+                self._app_gain_ramp.apply(self._app_frame, self._app_source.volume)
+                self._rendered_frame += self._app_frame
+            else:
+                self._app_gain_ramp.reset(self._app_source.volume)
+            # Even on underrun (silence), app source is active so mixer must pace frames
+            mixed_any = True
 
-            self._position += take
-            if self._position >= source.shape[0]:
-                self._advance_track()
+        if not mixed_any:
+            return False
 
-        # The ring always holds raw, unscaled audio
+        # 4. Handle NaN / Inf without steady-state allocations
+        np.nan_to_num(self._rendered_frame, copy=False, nan=0.0, posinf=1.0, neginf=-1.0)
+
+        # 5. Write unscaled raw mixed audio to broadcast ring
         self._ring.write(self._rendered_frame)
 
-        # Monitor: if self._monitor is enabled, apply the global volume
-        # (with the same ramp logic as today, using self._last_volume / self._volume)
-        # to a pre-allocated self._monitor_frame COPY and push_frame that copy.
+        # 6. Feed local monitor if active (scaled by master volume)
         if self._monitor is not None and self._monitor.is_enabled:
             np.copyto(self._monitor_frame, self._rendered_frame)
             effective_start = self._last_volume
@@ -1072,24 +899,6 @@ class BackgroundAudioController:
         new_voices.pop(bus_id)
         self._bus_voices = new_voices
 
-    @property
-    def target_buses(self) -> list[str]:
-        return list(self._target_buses)
-
-    def set_target_buses(self, buses: list[str]) -> None:
-        target_list = list(buses)
-        old_targets = set(self._target_buses)
-        self._target_buses = target_list
-        new_targets = set(target_list)
-        changed = old_targets ^ new_targets
-        for bus_id in changed:
-            voice = self._bus_voices.get(bus_id)
-            if voice is not None:
-                voice.flush_gen += 1
-
-    def is_bus_targeted(self, bus_id: str) -> bool:
-        return bus_id in self._target_buses
-
     # ------------------------------------------------------------------
     # Tier-2 Real-Time Mixing (Zero allocation, lock-free steady state)
     # ------------------------------------------------------------------
@@ -1101,17 +910,16 @@ class BackgroundAudioController:
         mic_frame: np.ndarray | None = None,
         bus_id: str | None = None,
     ) -> None:
-        """Cheap and bus-local mixing into canonical frame in-place.
+        """Bus-local mixing from BroadcastRing into canonical frame in-place.
+
         Must only be called from Tier-2 audio thread for the specified bus.
         """
-        # 1. voice = self._bus_voices.get(bus_id); return if None or bus_id not in self._target_buses.
         if bus_id is None:
             return
         voice = self._bus_voices.get(bus_id)
         if voice is None:
             return
 
-        # 2. If voice.flush_gen != voice.flush_seen: voice.flush_seen = voice.flush_gen; voice.epoch_seen = None (forces a resync).
         if voice.flush_gen != voice.flush_seen:
             voice.flush_seen = voice.flush_gen
             voice.epoch_seen = None
@@ -1119,8 +927,6 @@ class BackgroundAudioController:
         if bus_id not in self._target_buses:
             return
 
-        # 3. ring = self._ring; epoch = ring.epoch; write_pos = ring.write_pos (read each once).
-        # n = min(output.shape[0], frame_samples).
         ring = self._ring
         epoch = ring.epoch
         write_pos = ring.write_pos
@@ -1129,15 +935,11 @@ class BackgroundAudioController:
         if n <= 0:
             return
 
-        # 4. If epoch is not voice.epoch_seen: voice.epoch_seen = epoch; voice.read_pos = float(max(epoch.base_pos + 1, write_pos - _TARGET_LAG_FRAMES * frame_samples)); voice.step = 1.0.
         if epoch is not voice.epoch_seen:
             voice.epoch_seen = epoch
             voice.read_pos = float(max(epoch.base_pos + 1, write_pos - _TARGET_LAG_FRAMES * frame_samples))
             voice.step = 1.0
 
-        # 5. lag = write_pos - voice.read_pos. If lag < n * voice.step + 4: voice.underruns += 1; return (no mixing, no cursor movement).
-        # If lag > _MAX_LAG_FRAMES * frame_samples or lag > ring.capacity - 2 * frame_samples:
-        # hard resync voice.read_pos = float(write_pos - _TARGET_LAG_FRAMES * frame_samples), voice.resyncs += 1, then continue.
         lag = write_pos - voice.read_pos
         if lag < n * voice.step + 4:
             voice.underruns += 1
@@ -1148,18 +950,13 @@ class BackgroundAudioController:
             voice.resyncs += 1
             lag = write_pos - voice.read_pos
 
-        # 6. Drift control: err = lag - _TARGET_LAG_FRAMES * frame_samples; adj = clip(_DRIFT_KP * err, -_DRIFT_MAX_ADJ, _DRIFT_MAX_ADJ); voice.step = 1.0 + adj.
         err = (lag - n) - _TARGET_LAG_FRAMES * frame_samples
         adj = max(-_DRIFT_MAX_ADJ, min(_DRIFT_MAX_ADJ, _DRIFT_KP * err))
         voice.step = 1.0 + adj
 
-        # 7. voice.reader.read(ring, voice.read_pos, voice.step, voice.frame); voice.read_pos += voice.step * n.
         voice.reader.read(ring, voice.read_pos, voice.step, voice.frame)
         voice.read_pos += voice.step * n
 
-        # 8. Gain: total start gain voice.last_duck_gain * voice.last_volume, end gain duck_end * self._volume
-        # (global volume is now applied here, per voice, with the existing ramp mechanism); afterwards voice.last_volume = self._volume.
-        # Then keep the existing ducking / mono-downmix / channel-mapping / accumulate-into-output code, using voice.frame as the source.
         take = n
         duck_start, duck_end = voice.ducker.process_frame(mic_frame, take)
         effective_start = voice.last_duck_gain * voice.last_volume
@@ -1212,10 +1009,24 @@ class BackgroundAudioController:
             voice.last_duck_gain = duck_end
             voice.last_volume = self._volume
 
+    # ------------------------------------------------------------------
+    # Config Subscription Handler
+    # ------------------------------------------------------------------
+
     def _apply_config_change(self, path: str, value: Any) -> None:
         """Handle background_audio configuration updates."""
         if path == "background_audio.volume":
             self.set_volume(float(value))
+        elif path == "background_audio.media_player.enabled":
+            self.set_media_player_enabled(bool(value))
+        elif path == "background_audio.media_player.volume":
+            self.set_media_player_volume(float(value))
+        elif path == "background_audio.app_audio.enabled":
+            self.set_app_audio_enabled(bool(value))
+        elif path == "background_audio.app_audio.volume":
+            self.set_app_audio_volume(float(value))
+        elif path == "background_audio.app_audio.process_name":
+            self.set_app_audio_process_name(str(value))
         elif path == "background_audio.monitor_volume":
             self.set_monitor_volume(float(value))
         elif path == "background_audio.monitor_enabled":
@@ -1261,6 +1072,20 @@ class BackgroundAudioController:
                 if isinstance(bg, dict):
                     if "volume" in bg:
                         self.set_volume(float(bg["volume"]))
+                    if "media_player" in bg and isinstance(bg["media_player"], dict):
+                        mp = bg["media_player"]
+                        if "enabled" in mp:
+                            self.set_media_player_enabled(bool(mp["enabled"]))
+                        if "volume" in mp:
+                            self.set_media_player_volume(float(mp["volume"]))
+                    if "app_audio" in bg and isinstance(bg["app_audio"], dict):
+                        app = bg["app_audio"]
+                        if "enabled" in app:
+                            self.set_app_audio_enabled(bool(app["enabled"]))
+                        if "volume" in app:
+                            self.set_app_audio_volume(float(app["volume"]))
+                        if "process_name" in app:
+                            self.set_app_audio_process_name(str(app["process_name"]))
                     if "monitor_volume" in bg:
                         self.set_monitor_volume(float(bg["monitor_volume"]))
                     if "monitor_device_index" in bg:
@@ -1274,54 +1099,17 @@ class BackgroundAudioController:
                     if "target_buses" in bg and isinstance(bg["target_buses"], list):
                         self.set_target_buses(list(bg["target_buses"]))
 
-    def _advance_track(self) -> bool:
-        """Advance cursor to next track upon track completion."""
-        if self._repeat_mode == RepeatMode.ONE:
-            self._position = 0
-            if self._active_audio is not None and self._active_audio.reader is not None:
-                self._active_audio.reader.seek(0)
-            return True
-
-        if self._shuffle and self._shuffle_order:
-            try:
-                curr_pos = self._shuffle_order.index(self._current_index)
-                if curr_pos + 1 < len(self._shuffle_order):
-                    next_index = self._shuffle_order[curr_pos + 1]
-                    self.play(next_index)
-                    return True
-                elif self._repeat_mode == RepeatMode.ALL and self._shuffle_order:
-                    self._update_shuffle_order()
-                    next_index = self._shuffle_order[0]
-                    self.play(next_index)
-                    return True
-            except ValueError:
-                # Boundary: active index was not found in shuffle order; fall back to sequential transition
-                pass
-        else:
-            next_index = self._current_index + 1
-            if next_index < len(self._playlist):
-                self.play(next_index)
-                return True
-            elif self._repeat_mode == RepeatMode.ALL and self._playlist:
-                self.play(0)
-                return True
-
-        self._playing = False
-        self._position = 0
-        return False
-
     def close(self) -> None:
-        """Shut down background worker thread, close monitor stream, and clear memory."""
+        """Shut down background worker threads, close monitor and app capture streams, and clear memory."""
         self._closing = True
         self._mixer_stop_event.set()
-        self._load_queue.put(None)
         if self._mixer_thread.is_alive():
             self._mixer_thread.join(timeout=2.0)
-        self._worker.join(timeout=2.0)
         if self._config is not None:
             self._config.unsubscribe(self._apply_config_change)
         if self._monitor is not None:
             self._monitor.close()
             self._monitor = None
-        self._clear_active_audio_memory()
+        self._file_source.close()
+        self._app_source.close()
         self._bus_voices = {}
