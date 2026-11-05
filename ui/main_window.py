@@ -40,7 +40,7 @@ from ui.tray_manager import TrayManager
 from ui.widgets.animated_stack import AnimatedStackedWidget
 from ui.widgets.bus_tab_bar import BusTabBar
 from ui.widgets.dsp_rack import DSPCore
-from ui.widgets.media_player import MediaPlayerPanel
+from ui.widgets.auxiliary import AuxiliaryInputsPanel
 from ui.widgets.settings import SettingsDialog, SettingsPanel
 from ui.widgets.sidebar import RoutingSidebar
 from ui.vst3_bridge import VST3Bridge
@@ -210,10 +210,9 @@ class AudixMainWindow(QMainWindow):
         self._rack.device_changed.connect(self._on_device_changed)
         self._stack.addWidget(self._rack)
 
-        # Page 1: Media Player Panel
-        self._media_player = MediaPlayerPanel(self._bridge, self._bg_audio)
-        self._media_player.setAccessibleName("Media Player")
-        self._stack.addWidget(self._media_player)
+        # Page 1: Auxiliary Inputs Panel
+        self._auxiliary_panel = AuxiliaryInputsPanel(self._bridge, self._bg_audio)
+        self._stack.addWidget(self._auxiliary_panel)
 
         # Page 2: Settings Panel
         self._settings_panel = SettingsPanel(self._bridge, self._dm)
@@ -398,7 +397,7 @@ class AudixMainWindow(QMainWindow):
         for component in (
             self._sidebar,
             self._rack,
-            self._media_player,
+            self._auxiliary_panel,
             self._settings_panel,
             self._tray_manager,
             self._bus_tab_bar,

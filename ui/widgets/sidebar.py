@@ -1,8 +1,6 @@
 """Hamburger sidebar navigation with smooth width animation, tooltips, and active indicator."""
 from __future__ import annotations
 
-import qtawesome as qta
-from ui.theme import get_icon
 from PyQt6.QtCore import (
     QEasingCurve,
     QPropertyAnimation,
@@ -24,6 +22,8 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+
+from ui.theme import get_icon
 
 
 class NavigationItem:
@@ -54,7 +54,7 @@ class NavItemDelegate(QStyledItemDelegate):
         rect = option.rect.toRectF()
         is_selected = bool(option.state & QStyle.StateFlag.State_Selected)
         is_hover = bool(option.state & QStyle.StateFlag.State_MouseOver)
-        is_active = (self._sidebar is not None and index.row() == self._sidebar._active_row)
+        is_active = (self._sidebar is not None and index.row() == getattr(self._sidebar, "_active_row", 0))
 
         # Dynamically resolve background colors based on current active theme
         from ui.theme import _CURRENT_THEME, THEME_DARK
@@ -146,7 +146,7 @@ class RoutingSidebar(QWidget):
 
         layout.addLayout(top_row)
 
-        # ── Primary Navigation List (DSP Core / Media Player / VST3 Host / Settings)
+        # ── Primary Navigation List (DSP Core / Auxiliary Inputs / Settings)
         self._primary_nav = QListWidget()
         self._primary_nav.setObjectName("BusList")
         self._primary_nav.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
@@ -156,7 +156,7 @@ class RoutingSidebar(QWidget):
 
         self._primary_items = [
             NavigationItem("fa5s.wave-square", "DSP Core", "Audio DSP Core & Filters", page_index=0),
-            NavigationItem("fa5s.music", "Media Player", "Background Audio & Playlist", page_index=1),
+            NavigationItem("fa5s.sliders-h", "Auxiliary Inputs", "Media Player & App Audio Inputs", page_index=1),
             NavigationItem("fa5s.cog", "Settings", "Audio Engine & Application Settings", page_index=2),
         ]
 
