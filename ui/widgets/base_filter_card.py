@@ -616,29 +616,34 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
         self._anim_group.start()
 
     def _sync_parent_container(self) -> None:
-        """Synchronize parent container geometry immediately to prevent
-        QVBoxLayout from compressing upper widgets during the layout pass."""
-        parent = self.parentWidget()
-        if parent is None:
-            return
-        layout = parent.layout()
-        if layout is None:
-            return
-
+        """Synchronize parent and scroll area container geometries dynamically
+        during accordion animation to prevent layout compression and jumps."""
         self.updateGeometry()
         if self._main_layout is not None:
             self._main_layout.activate()
 
-        scroll_area = parent.parentWidget()
-        while scroll_area is not None and not isinstance(scroll_area, QAbstractScrollArea):
-            scroll_area = scroll_area.parentWidget()
+        parent = self.parentWidget()
+        if parent is not None and parent.layout() is not None:
+            parent.updateGeometry()
+            parent.layout().activate()
 
-        viewport_h = scroll_area.viewport().height() if scroll_area is not None else 0
-        target_h = max(layout.sizeHint().height(), viewport_h)
+        # Find enclosing QScrollArea (e.g. DSPCore) using the project-standard helper.
+        scroll_area = find_typed_ancestor(self, QAbstractScrollArea)
 
-        if parent.height() != target_h:
-            parent.resize(parent.width(), target_h)
-            layout.activate()
+        if scroll_area is not None:
+            scroll_widget = scroll_area.widget()
+            if scroll_widget is not None and scroll_widget.layout() is not None:
+                scroll_widget.updateGeometry()
+                viewport_h = scroll_area.viewport().height()
+                target_h = max(scroll_widget.layout().sizeHint().height(), viewport_h)
+                if scroll_widget.height() != target_h:
+                    scroll_widget.resize(scroll_widget.width(), target_h)
+                    scroll_widget.layout().activate()
+        elif parent is not None and parent.layout() is not None:
+            target_h = parent.layout().sizeHint().height()
+            if parent.height() != target_h:
+                parent.resize(parent.width(), target_h)
+                parent.layout().activate()
 
     @property
     def header_widget(self) -> QWidget:

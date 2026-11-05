@@ -6,12 +6,14 @@ from typing import TYPE_CHECKING, Any, Sequence
 from PyQt6.QtCore import QCoreApplication, QEvent, QObject, Qt, pyqtSignal
 from PyQt6.QtWidgets import (
     QAbstractButton,
+    QAbstractScrollArea,
     QComboBox,
     QDialog,
     QDialogButtonBox,
     QLayout,
     QMessageBox,
     QPushButton,
+    QScrollArea,
     QToolButton,
     QWidget,
 )
@@ -199,20 +201,38 @@ def block_wheel_scroll(widget: QWidget) -> None:
 
 
 class StandardButtonNavigationFilter(QObject):
-    """Governs keyboard arrow navigation across button widgets (QAbstractButton, QPushButton, QToolButton).
+    """Application-level event filter for focus management and keyboard navigation.
 
-    - Standalone buttons (Start Engine, Stop Engine, Hamburger, card headers, etc.):
-      arrow keys are blocked to prevent focus from leaking to unrelated panels.
-      They are traversed via Tab / Shift+Tab and activated via Space / Enter.
-    - Sibling button groups and dialog boxes (QMessageBox Yes/No, QDialogButtonBox, button rows):
-      Left/Right and Up/Down arrow keys navigate smoothly between sibling buttons
-      within the container, wrapping at boundaries without leaking focus.
-    - Child controls inside composite containers (cards / panels):
-      Up/Down delegates to micro-navigation within options, while Left/Right does
-      not leak focus to action buttons outside the card body.
+    Responsibilities:
+    - **Focus → scroll (FocusIn):** When any widget receives focus, auto-scrolls
+      the nearest enclosing ``QScrollArea`` to make it visible via the standard
+      ``ensureWidgetVisible()`` API.  An ``isAncestorOf`` guard prevents
+      unintended scrolling triggered by transient popup widgets (e.g. combo-box
+      drop-downs) whose Qt parent chain passes through a scroll area.
+    - **Standalone buttons** (Start Engine, Stop Engine, Hamburger, card
+      headers, etc.): arrow keys are blocked to prevent focus from leaking to
+      unrelated panels.  Traversed via Tab / Shift+Tab; activated via Space /
+      Enter.
+    - **Sibling button groups and dialogs** (QMessageBox Yes/No,
+      QDialogButtonBox, button rows): Left/Right and Up/Down navigate smoothly
+      between siblings within the container, wrapping at boundaries without
+      leaking focus.
+    - **Child controls inside composite containers** (cards / panels): Up/Down
+      delegates to micro-navigation within options; Left/Right does not leak
+      focus to action buttons outside the card body.
     """
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if event.type() == QEvent.Type.FocusIn and isinstance(watched, QWidget):
+            # Auto-scroll the nearest enclosing QScrollArea to keep the focused
+            # widget visible.  Uses find_typed_ancestor — the project-standard
+            # helper — instead of an inline loop.
+            scroll_area = find_typed_ancestor(watched, QScrollArea)
+            if scroll_area is not None:
+                scroll_content = scroll_area.widget()
+                if scroll_content is not None and scroll_content.isAncestorOf(watched):
+                    scroll_area.ensureWidgetVisible(watched)
+
         if event.type() == QEvent.Type.KeyPress:
             # Accordion and card headers implement their own complete keyboard navigation.
             if getattr(watched, "objectName", lambda: "")() == "CardHeader" or hasattr(watched, "_card"):
