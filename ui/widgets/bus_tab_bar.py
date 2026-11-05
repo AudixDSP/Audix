@@ -133,7 +133,7 @@ class BusTabItem(QFrame):
         menu.exec(self.mapToGlobal(QPoint(0, self.height() + 2)))
 
     def keyPressEvent(self, event) -> None:
-        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Space):
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
             self.selected.emit(self.bus_id)
             event.accept()
             return
@@ -221,7 +221,7 @@ class AddBusTabItem(QFrame):
         super().mousePressEvent(event)
 
     def keyPressEvent(self, event) -> None:
-        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Space):
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
             self.clicked.emit()
             event.accept()
             return

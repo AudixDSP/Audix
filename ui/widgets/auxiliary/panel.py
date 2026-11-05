@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from PyQt6.QtCore import QRectF, QSize, Qt, QTimer
-from PyQt6.QtGui import QBrush, QColor, QPainter, QPen
+from PyQt6.QtGui import QBrush, QColor, QKeyEvent, QPainter, QPen
 from PyQt6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -76,6 +76,24 @@ class TabItemDelegate(QStyledItemDelegate):
         painter.restore()
 
 
+class AuxiliaryTabNavList(QListWidget):
+    """Accessible horizontal tab list that activates on Enter, Return, or Space."""
+
+    def focusInEvent(self, event) -> None:  # noqa: N802
+        super().focusInEvent(event)
+        if self.currentRow() < 0 and self.count() > 0:
+            self.setCurrentRow(0)
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
+            item = self.currentItem()
+            if item is not None:
+                self.itemActivated.emit(item)
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+
 class AuxiliaryInputsPanel(QWidget, FocusContainerMixin):
     """Unified Auxiliary Inputs panel for media player and application audio capture.
 
@@ -133,7 +151,7 @@ class AuxiliaryInputsPanel(QWidget, FocusContainerMixin):
         main_layout.addLayout(header_row)
 
         # ── 2. Two-Tab Section (Media Player & App Audio) ──────────────
-        self._tab_nav = QListWidget()
+        self._tab_nav = AuxiliaryTabNavList()
         self._tab_nav.setObjectName("AuxiliaryTabNav")
         self._tab_nav.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self._tab_nav.setIconSize(QSize(14, 14))

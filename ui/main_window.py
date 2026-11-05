@@ -42,7 +42,7 @@ from ui.widgets.bus_tab_bar import BusTabBar
 from ui.widgets.dsp_rack import DSPCore
 from ui.widgets.auxiliary import AuxiliaryInputsPanel
 from ui.widgets.settings import SettingsDialog, SettingsPanel
-from ui.widgets.sidebar import RoutingSidebar
+from ui.widgets.sidebar import Sidebar
 from ui.vst3_bridge import VST3Bridge
 from utils.config import ConfigManager
 
@@ -190,7 +190,7 @@ class AudixMainWindow(QMainWindow):
         content.setSpacing(0)
 
         # 1. Sidebar Navigation
-        self._sidebar = RoutingSidebar()
+        self._sidebar = Sidebar()
         self._sidebar.page_changed.connect(self._on_navigation_page_changed)
         self._sidebar.bus_selected.connect(self._on_bus_selected)
         content.addWidget(self._sidebar)

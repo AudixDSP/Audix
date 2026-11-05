@@ -247,16 +247,21 @@ class FileAudioSource(AudioSource):
                             num_samples=self._active_audio.num_samples,
                             reader=self._active_audio.reader,
                         )
+                self._last_epoch_track_index = self._current_index
             self._update_shuffle_order()
             self._notify_playlist_changed()
 
     def move_track(self, from_index: int, to_index: int) -> None:
         """Reorder tracks in the playlist."""
         if 0 <= from_index < len(self._playlist) and 0 <= to_index < len(self._playlist):
+            if from_index == to_index:
+                return
+
             new_list = list(self._playlist)
             track = new_list.pop(from_index)
             new_list.insert(to_index, track)
 
+            old_current_index = self._current_index
             if self._current_index == from_index:
                 self._current_index = to_index
             elif from_index < self._current_index <= to_index:
@@ -264,17 +269,19 @@ class FileAudioSource(AudioSource):
             elif to_index <= self._current_index < from_index:
                 self._current_index += 1
 
-            with self._load_lock:
-                if self._active_audio is not None and self._active_audio.index == from_index:
-                    self._active_audio = LoadedTrackAudio(
-                        index=self._current_index,
-                        path=self._active_audio.path,
-                        multi=self._active_audio.multi,
-                        mono=self._active_audio.mono,
-                        duration_seconds=self._active_audio.duration_seconds,
-                        num_samples=self._active_audio.num_samples,
-                        reader=self._active_audio.reader,
-                    )
+            if self._current_index != old_current_index:
+                with self._load_lock:
+                    if self._active_audio is not None:
+                        self._active_audio = LoadedTrackAudio(
+                            index=self._current_index,
+                            path=self._active_audio.path,
+                            multi=self._active_audio.multi,
+                            mono=self._active_audio.mono,
+                            duration_seconds=self._active_audio.duration_seconds,
+                            num_samples=self._active_audio.num_samples,
+                            reader=self._active_audio.reader,
+                        )
+                self._last_epoch_track_index = self._current_index
 
             self._playlist = new_list
             self._update_shuffle_order()

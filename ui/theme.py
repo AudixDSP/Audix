@@ -314,7 +314,7 @@ QToolButton#ChevronButton:hover {
     letter-spacing: 2px;
 }
 
-#BusList {
+#SidebarNavList {
     background-color: transparent;
     border: none;
     color: @text_primary@;
@@ -322,19 +322,19 @@ QToolButton#ChevronButton:hover {
     outline: none;
 }
 
-#BusList::item {
+#SidebarNavList::item {
     padding: 8px 8px;
     border-radius: 6px;
     margin: 2px 0;
 }
 
-#BusList::item:selected {
+#SidebarNavList::item:selected {
     background-color: @bg_selected@;
     color: #e94560;
     font-weight: 600;
 }
 
-#BusList::item:hover:!selected {
+#SidebarNavList::item:hover:!selected {
     background-color: @bg_hover_subtle@;
 }
 
@@ -1077,7 +1077,7 @@ QTabBar::tab:focus {
 QTableWidget:focus,
 QTableView:focus,
 QListWidget:focus,
-#BusList:focus {
+#SidebarNavList:focus {
     border: 1px solid @border_focus@;
 }
 """

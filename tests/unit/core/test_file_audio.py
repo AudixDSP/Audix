@@ -84,6 +84,47 @@ class TestFileAudioSource(unittest.TestCase):
         self.assertFalse(has_audio)
         np.testing.assert_allclose(buf, 0.0)
 
+    def test_move_track_preserves_active_audio_playback(self) -> None:
+        """Moving another track above or past playing track must keep active audio synchronized."""
+        from unittest.mock import patch
+        from core.file_audio import LoadedTrackAudio
+
+        items = [
+            PlaylistItem(path=Path("track1.wav"), title="Track 1", duration_seconds=10.0),
+            PlaylistItem(path=Path("track2.wav"), title="Track 2", duration_seconds=10.0),
+            PlaylistItem(path=Path("track3.wav"), title="Track 3", duration_seconds=10.0),
+        ]
+        self.source._playlist = list(items)
+        self.source._current_index = 1
+        self.source._playing = True
+        self.source._paused = False
+
+        fake_reader = MagicMock()
+        fake_reader.read_into.return_value = 480
+        fake_reader.is_finished.return_value = False
+        fake_reader.position_samples = 480
+
+        self.source._active_audio = LoadedTrackAudio(
+            index=1,
+            path=items[1].path,
+            multi=np.zeros((0, 2), dtype=np.float32),
+            mono=np.zeros(0, dtype=np.float32),
+            duration_seconds=10.0,
+            num_samples=480000,
+            reader=fake_reader,
+        )
+
+        # Move track 0 to position 2: track 1 (currently playing) shifts to index 0
+        self.source.move_track(0, 2)
+        self.assertEqual(self.source.current_index, 0)
+        self.assertIsNotNone(self.source._active_audio)
+        self.assertEqual(self.source._active_audio.index, 0)
+
+        # Ensure pull_frame continues producing audio and does not cut off
+        buf = np.zeros((480, 2), dtype=np.float32)
+        has_audio = self.source.pull_frame(buf)
+        self.assertTrue(has_audio)
+
 
 if __name__ == "__main__":
     unittest.main()
