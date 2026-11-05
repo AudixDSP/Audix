@@ -339,7 +339,7 @@ All bus-specific configuration lives strictly and exclusively under the `buses.<
   * `engine.*_min/*_max/*_step`: Universal slider and gain boundary constraints.
   * `device.host_api_name`, `device.loopback_device_index`: Global driver interfaces.
   * `sidetone.*`: Sidetone configuration and device binding.
-  * `background_audio.*`: Media player volume, playlist, and target bus selection.
+  * `background_audio.*`: Auxiliary inputs mixer (`media_player` and `app_audio` source enables and volumes, master mix volume, monitor stream, ducking envelope parameters, and target bus selection).
   * `audio.*`: System audio engine constraints (`target_rate`, `frame_ms`, queue capacities).
   * `active_bus`: UI presentation focus selection only; it never alters audio processing, downmixing, or copies data between buses.
 
@@ -362,8 +362,12 @@ To preserve real-time predictability and prevent inter-bus cross-talk, configura
 * **Master Mute (`engine.mic_muted`):** Toggling master mute atomically zeroes microphone gain across all active buses simultaneously, without pausing background audio playback or interfering with sidetone pipelines.
 * **Bus-Local Gain Ramping:** Modifying `raw_input_gain`, `input_gain`, or `output_gain` on a bus applies a smooth linear ramp across canonical frames strictly within that bus's engine, leaving all other active buses untouched.
 
-### 8.5 Background-Audio Broadcast Ring with Multi-Clock Fractional Readers & Duckers
+### 8.5 Auxiliary Audio Mixer, Broadcast Ring with Multi-Clock Fractional Readers & Duckers
 
+* **Multi-Source Mixer Unit:** The background audio subsystem (`core/background_audio.py`) manages independent audio sources adhering to the `AudioSource` protocol (`core/audio_source.py`):
+  * **File Audio Source (`core/file_audio.py`):** File-based media player managing playlist items, chunked audio loading, seeking, repeat modes (`OFF`, `ALL`, `ONE`), and shuffle.
+  * **Live App Audio Source (`core/app_audio.py`):** Windows 10 (2004+) / Windows 11 WASAPI process loopback capture powered by `proc-tap` (capturing target process tree including Chromium/Electron child processes). Uses `pycaw` and `psutil` off-thread for session enumeration and resolves persisted executable names (e.g. `spotify.exe`) to active PIDs. Features bounded SPSC queuing, zero-allocation capture callbacks, underrun silence generation (never stalling the pipeline), rate-limited warning logging, and drop-to-half overflow backlog capping (>8 chunks).
+* **Zero-Allocation Summation & Linear Volume Ramping:** The mixer thread (`bg-audio-mixer`) pulls one canonical 480-sample frame from each enabled source, applies per-source linear volume ramping across the frame (`GainRamp`) to eliminate zipper artifacts, cleanses non-finite samples (`np.nan_to_num`), sums them into a pre-allocated scratch buffer, and pushes the mixed frame into `BroadcastRing`. Disabled sources cost zero CPU and release hardware capture streams lazily.
 * **Shared Broadcast Ring Buffer:** A single shared `BroadcastRing` (`core/broadcast_ring.py`) holds unscaled, raw decoded audio on a contiguous timeline addressed by monotonic absolute frame indices (`write_pos`). Only the producer thread (`bg-audio-mixer`) writes into the ring.
 * **Consumption-Paced Producer with Wall-Clock Fallback:** When targeted bus consumers are active (DEMAND mode), the producer keeps a fixed lead (`_TARGET_LAG_FRAMES + 1`) ahead of the fastest reader. When no bus is consuming (IDLE mode), the producer falls back to wall-clock pacing to advance the playlist playhead in real time.
 * **Atomic Epoch Swapping:** Track transitions and seek requests atomically swap an immutable `RingEpoch(generation, base_pos, track_origin)` reference on the ring. Readers detecting an epoch mismatch resynchronize their fractional read heads to the new epoch origin without gap or artifact.

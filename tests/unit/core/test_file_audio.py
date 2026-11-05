@@ -1,0 +1,89 @@
+"""Unit tests for FileAudioSource background playback engine."""
+from __future__ import annotations
+
+from pathlib import Path
+import unittest
+from unittest.mock import MagicMock
+
+import numpy as np
+
+from core.file_audio import FileAudioSource, PlaylistItem, RepeatMode
+
+
+class TestFileAudioSource(unittest.TestCase):
+    """Test suite for FileAudioSource playlist, seek, and playback logic."""
+
+    def setUp(self) -> None:
+        self.mock_epoch_cb = MagicMock()
+        self.source = FileAudioSource(
+            target_rate=48000,
+            channels=2,
+            frame_samples=480,
+            on_epoch_advance=self.mock_epoch_cb,
+        )
+
+    def tearDown(self) -> None:
+        self.source.close()
+
+    def test_initial_state(self) -> None:
+        self.assertEqual(self.source.name, "media_player")
+        self.assertTrue(self.source.is_enabled)
+        self.assertEqual(self.source.volume, 1.0)
+        self.assertEqual(len(self.source.playlist), 0)
+        self.assertEqual(self.source.current_index, -1)
+        self.assertFalse(self.source.is_playing)
+
+    def test_playlist_reordering_and_removal(self) -> None:
+        from unittest.mock import patch
+
+        p1 = Path("test1.wav")
+        p2 = Path("test2.wav")
+        p3 = Path("test3.wav")
+
+        with patch.object(Path, "exists", return_value=True), patch("core.file_audio.probe_audio_duration", return_value=10.0):
+            self.source.enqueue_file(p1, play_when_ready=False)
+            self.source.enqueue_file(p2, play_when_ready=False)
+            self.source.enqueue_file(p3, play_when_ready=False)
+
+        self.assertEqual(len(self.source.playlist), 3)
+        self.assertEqual(self.source.playlist[0].path, p1)
+
+        # Move track 0 to position 2
+        self.source.move_track(0, 2)
+        self.assertEqual(self.source.playlist[0].path, p2)
+        self.assertEqual(self.source.playlist[1].path, p3)
+        self.assertEqual(self.source.playlist[2].path, p1)
+
+        # Remove track at index 1
+        self.source.remove_track(1)
+        self.assertEqual(len(self.source.playlist), 2)
+        self.assertEqual(self.source.playlist[0].path, p2)
+        self.assertEqual(self.source.playlist[1].path, p1)
+
+        # Clear playlist
+        self.source.clear_playlist()
+        self.assertEqual(len(self.source.playlist), 0)
+
+    def test_repeat_mode_transitions(self) -> None:
+        self.assertEqual(self.source.repeat_mode, RepeatMode.OFF)
+        self.source.set_repeat_mode(RepeatMode.ALL)
+        self.assertEqual(self.source.repeat_mode, RepeatMode.ALL)
+        self.source.set_repeat_mode(RepeatMode.ONE)
+        self.assertEqual(self.source.repeat_mode, RepeatMode.ONE)
+
+    def test_seek_triggers_epoch_advance_callback(self) -> None:
+        item = PlaylistItem(path=Path("track.wav"), title="Track", duration_seconds=100.0)
+        self.source._playlist = [item]
+        self.source._current_index = 0
+        self.source.seek(5.0)
+        self.mock_epoch_cb.assert_called_once()
+
+    def test_read_frame_when_stopped_returns_silence(self) -> None:
+        buf = np.ones((480, 2), dtype=np.float32)
+        has_audio = self.source.pull_frame(buf)
+        self.assertFalse(has_audio)
+        np.testing.assert_allclose(buf, 0.0)
+
+
+if __name__ == "__main__":
+    unittest.main()

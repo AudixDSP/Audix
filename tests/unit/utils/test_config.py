@@ -112,3 +112,80 @@ class TestConfigPersistenceDebounce(unittest.TestCase):
             self.assertLessEqual(cfg.persist_write_count, 2)
         finally:
             cfg.close()
+
+
+class TestAuxiliaryAudioConfig(unittest.TestCase):
+    """Schema and validation tests for auxiliary audio configuration."""
+
+    def setUp(self) -> None:
+        self.temp_dir = Path(tempfile.mkdtemp())
+        self.config_path = self.temp_dir / "config.json"
+        self.preset_dir = self.temp_dir / "presets"
+        self.preset_mgr = PresetManager(self.preset_dir)
+
+        default_file = bundled_root() / "config-default.json"
+        with default_file.open("r", encoding="utf-8") as f:
+            self.defaults = json.load(f)
+
+        self.config = ConfigManager(self.defaults, self.config_path, preset_mgr=self.preset_mgr)
+
+    def tearDown(self) -> None:
+        self.config.close()
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def test_auxiliary_audio_defaults(self) -> None:
+        """Verify default values for media_player and app_audio config sections."""
+        self.assertTrue(self.config.get("background_audio.media_player.enabled"))
+        self.assertEqual(self.config.get("background_audio.media_player.volume"), 1.0)
+        self.assertFalse(self.config.get("background_audio.app_audio.enabled"))
+        self.assertEqual(self.config.get("background_audio.app_audio.volume"), 1.0)
+        self.assertEqual(self.config.get("background_audio.app_audio.process_name"), "")
+
+    def test_auxiliary_audio_validation(self) -> None:
+        """Verify type and range validation on auxiliary audio keys."""
+        import copy
+
+        # Media player volume bounds (0.0 to 2.0)
+        bad_settings = copy.deepcopy(self.defaults)
+        bad_settings["background_audio"]["media_player"]["volume"] = -0.1
+        with self.assertRaises(ValueError):
+            ConfigManager._validate(bad_settings)
+
+        bad_settings = copy.deepcopy(self.defaults)
+        bad_settings["background_audio"]["media_player"]["volume"] = 2.5
+        with self.assertRaises(ValueError):
+            ConfigManager._validate(bad_settings)
+
+        # App audio volume bounds
+        bad_settings = copy.deepcopy(self.defaults)
+        bad_settings["background_audio"]["app_audio"]["volume"] = 3.0
+        with self.assertRaises(ValueError):
+            ConfigManager._validate(bad_settings)
+
+        # Boolean type checks
+        bad_settings = copy.deepcopy(self.defaults)
+        bad_settings["background_audio"]["media_player"]["enabled"] = "not_a_bool"
+        with self.assertRaises(ValueError):
+            ConfigManager._validate(bad_settings)
+
+        bad_settings = copy.deepcopy(self.defaults)
+        bad_settings["background_audio"]["app_audio"]["enabled"] = 123
+        with self.assertRaises(ValueError):
+            ConfigManager._validate(bad_settings)
+
+        # String type check on process_name
+        bad_settings = copy.deepcopy(self.defaults)
+        bad_settings["background_audio"]["app_audio"]["process_name"] = 12345
+        with self.assertRaises(ValueError):
+            ConfigManager._validate(bad_settings)
+
+        # Valid assignments
+        self.config.set("background_audio.media_player.enabled", False)
+        self.assertFalse(self.config.get("background_audio.media_player.enabled"))
+
+        self.config.set("background_audio.app_audio.enabled", True)
+        self.assertTrue(self.config.get("background_audio.app_audio.enabled"))
+
+        self.config.set("background_audio.app_audio.process_name", "spotify.exe")
+        self.assertEqual(self.config.get("background_audio.app_audio.process_name"), "spotify.exe")
+

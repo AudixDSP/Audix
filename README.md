@@ -11,7 +11,7 @@ Audix is a high-performance, real-time audio processing engine and studio contro
 - **Studio DSP Pipeline & First-Class VST3/IR Nodes:** Extensible filter chain per bus including High-Pass Filter, WebRTC AEC (Acoustic Echo Cancellation with WASAPI loopback reference), Transient Removal, Smart Noise Gate, RNNoise AI Noise Suppression, DeepFilterNet, De-Esser, RMS Compressor, Auto Gain Control (AGC), Soft Limiter, and fully independent, first-class Impulse Response (IR) Convolution and VST3 Plugin Instances.
 - **Modern PyQt6 Graphical Interface:** Clean Dark and Light themes generated from tokenized QSS, collapsible navigation sidebar, accessible parameter cards, and high-DPI scaling support.
 - **Precision Parameter Sliders:** Precision controls with click-to-edit or Enter-key numeric entry, linear volume scaling, and keyboard arrow micro-navigation (unwanted double-click reset removed).
-- **Clocked Background Media Mixer:** Integrated media player with Playlist management, dedicated real-time mixer thread (`bg-audio-mixer`), monotonic multi-clock broadcast ring (`BroadcastRing`), per-bus lock-free queues, and independent Auto-Ducking envelope followers sidechained per bus.
+- **Clocked Auxiliary Inputs & Multi-Source Mixer:** Unified Auxiliary Inputs panel combining independent file-based **Media Player** (playlist, seeking, repeat/shuffle) and live **App Audio** (WASAPI process loopback capture via `proc-tap`, dynamic PID resolution via `pycaw`/`psutil`, process tree capture for Chromium/Electron apps). Dedicated real-time mixer thread (`bg-audio-mixer`), per-source linear volume ramping, monotonic multi-clock broadcast ring (`BroadcastRing`), per-bus lock-free queues, and independent Auto-Ducking envelope followers sidechained per bus.
 - **Native OS Global Hotkeys:** Zero-latency system-level shortcut triggers (Windows `RegisterHotKey` API) for microphone master mute and volume controls without third-party keyboard hooks.
 - **Dynamic Device Hotplug & Deterministic Reconnection:** Dedicated monitor daemon detects disconnects, stream errors, and hardware hotplug events (`device_list_updated`). Automatically attempts clean reconnection to the configured device without fallback hopping or backup device claims.
 - **AEC Reference Device Loopback Wiring:** WebRTC AEC captures render endpoint audio directly via WASAPI loopback streams for real-time acoustic echo cancellation.
@@ -30,6 +30,9 @@ Audix System Topology
 ├── main.py                # Sole Composition Root & Application Bootstrap
 ├── core/                  # Audio Hardware Callbacks & Transport Engine
 │   ├── app_context.py     # Central AppContext Dataclass & Dependency Injection
+│   ├── audio_source.py    # Runtime-Checkable AudioSource Protocol
+│   ├── app_audio.py       # Live WASAPI Process Loopback Capture & Session Enumeration
+│   ├── file_audio.py      # Background Media File Playback & Playlist Source
 │   ├── engine.py          # One AudioEngine per Bus, Processing Loop & Routing
 │   ├── engine_lifecycle.py# Async Lifecycle Serializer & State Machine
 │   ├── buffer.py          # Bounded Lock-Free SPSC Frame Queues
@@ -56,7 +59,7 @@ Audix System Topology
 │   ├── tray_manager.py    # System Tray Integration
 │   ├── theme.py           # Canonical Tokenized Dark & Light Theme QSS Engine
 │   ├── vst3_bridge.py     # Main-Thread Marshaled VST3 Parameter/UI Bridge
-│   └── widgets/           # Filter Cards, Device Panel, Media Player, Bus Switcher
+│   └── widgets/           # Filter Cards, Device Panel, Auxiliary Inputs, Bus Switcher
 └── utils/                 # Subsystem Infrastructure
     ├── config.py          # Multi-Bus Delta Config Manager & Persistence Worker
     ├── preset_mgr.py      # Per-Bus Preset Management System
@@ -100,7 +103,7 @@ The WebRTC Acoustic Echo Cancellation (AEC) module captures the far-end playback
 Global settings remain strictly system-wide:
 - `engine.mic_muted`: Global master mute affecting microphone capture across all buses simultaneously.
 - `engine.*_min/*_max/*_step`: Universal slider limits.
-- `background_audio.target_buses`: List of bus IDs receiving background media playback.
+- `background_audio.*`: Auxiliary inputs mixer (`media_player` and `app_audio` source enables and volumes, master mix volume, monitor stream, ducking envelope parameters, and target bus selection).
 - `sidetone.source_bus`: Bus ID tapped to feed the sidetone monitoring stream (default: `"bus_1"`).
 - `device.host_api_name`, `device.loopback_device_index`: Global driver interfaces.
 - `active_bus`: UI presentation focus selection only (never alters audio processing or copies audio).
