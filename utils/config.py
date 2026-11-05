@@ -140,6 +140,36 @@ _VALIDATION_RULES: tuple[_ValidationRule, ...] = (
         dynamic_min_path=("performance", "persist_debounce_ms"),
         error_msg="performance.persist_max_delay_ms must be an integer between persist_debounce_ms and 30000.",
     ),
+    _ValidationRule(
+        path=("background_audio", "media_player", "enabled"),
+        expected_type=bool,
+        error_msg="background_audio.media_player.enabled must be a boolean.",
+    ),
+    _ValidationRule(
+        path=("background_audio", "media_player", "volume"),
+        expected_type=(int, float),
+        min_val=0.0,
+        max_val=2.0,
+        error_msg="background_audio.media_player.volume must be a float between 0.0 and 2.0.",
+    ),
+    _ValidationRule(
+        path=("background_audio", "app_audio", "enabled"),
+        expected_type=bool,
+        error_msg="background_audio.app_audio.enabled must be a boolean.",
+    ),
+    _ValidationRule(
+        path=("background_audio", "app_audio", "volume"),
+        expected_type=(int, float),
+        min_val=0.0,
+        max_val=2.0,
+        error_msg="background_audio.app_audio.volume must be a float between 0.0 and 2.0.",
+    ),
+    _ValidationRule(
+        path=("background_audio", "app_audio", "process_name"),
+        expected_type=str,
+        allow_empty_str=True,
+        error_msg="background_audio.app_audio.process_name must be a string.",
+    ),
 )
 
 

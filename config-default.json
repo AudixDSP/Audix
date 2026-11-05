@@ -42,6 +42,15 @@
     "monitor_volume_min": 0.0,
     "monitor_volume_max": 2.0,
     "monitor_device_index": null,
+    "media_player": {
+      "enabled": true,
+      "volume": 1.0
+    },
+    "app_audio": {
+      "enabled": false,
+      "volume": 1.0,
+      "process_name": ""
+    },
     "ducking": {
       "enabled": false,
       "threshold_db": -35.0,

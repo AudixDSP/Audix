@@ -29,10 +29,27 @@ class ConfigBridge(QObject):
     preset_list_changed = pyqtSignal()
     bus_list_changed = pyqtSignal()
     device_list_updated = pyqtSignal()
+    app_audio_processes_updated = pyqtSignal(object)
 
     def notify_devices_changed(self) -> None:
         """Thread-safe notification for audio device list changes."""
         self.device_list_updated.emit()
+
+    def refresh_app_audio_processes(self) -> None:
+        """Enumerate running audio processes on a background worker thread."""
+        def _worker() -> None:
+            try:
+                from core.app_audio import enumerate_audio_processes
+                procs = enumerate_audio_processes()
+            except Exception as exc:
+                from utils.logger import get_logger
+                get_logger("ui.config_bridge").debug("Failed enumerating audio processes: %s", exc)
+                procs = []
+            self.app_audio_processes_updated.emit(procs)
+
+        import threading
+        t = threading.Thread(target=_worker, name="app-audio-enum-worker", daemon=True)
+        t.start()
 
     def __init__(self, config: ConfigManager, parent: QObject | None = None) -> None:
         super().__init__(parent)
