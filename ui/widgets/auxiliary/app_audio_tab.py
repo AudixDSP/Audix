@@ -1,216 +1,139 @@
 """App Audio tab for Auxiliary Inputs panel."""
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 from PyQt6.QtCore import QSize, Qt
 from PyQt6.QtWidgets import (
-    QComboBox,
     QFrame,
     QHBoxLayout,
     QLabel,
-    QPushButton,
     QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
 
+from core.app_audio import app_id_from_process_name
 from core.background_audio import BackgroundAudioController
 from ui.accessibility import FocusContainerMixin
 from ui.config_bridge import ConfigBridge
-from ui.theme import get_icon, get_theme_color
+from ui.theme import get_icon
+from ui.widgets.auxiliary.app_audio_widgets import AppAudioTable
 
 
 class AppAudioTab(QWidget, FocusContainerMixin):
-    """Tab for configuring live application audio capture (WASAPI Process Loopback)."""
+    """Tab for configuring live application audio capture (WASAPI Process Loopback).
+
+    Unified with Media Player layout:
+    - Middle: stretching focusable table of audio applications (running ∪ persisted)
+    - Bottom: slim status area displaying overall capture summary
+    """
 
     def __init__(
         self,
         bridge: ConfigBridge,
         controller: BackgroundAudioController,
         parent: QWidget | None = None,
+        watch_bridge: Any | None = None,
     ) -> None:
         super().__init__(parent)
         self._bridge = bridge
         self._controller = controller
-        self._known_processes: list[dict[str, Any]] = []
+        self._watch_bridge = watch_bridge or getattr(bridge, "watch_bridge", None)
+        self._known_processes: list[Any] = []
 
         self._setup_ui()
 
         # Connect signals
         self._bridge.config_changed.connect(self._on_config_changed)
-        self._bridge.app_audio_processes_updated.connect(self._on_processes_updated)
+        if self._watch_bridge is not None:
+            self._watch_bridge.sessions_changed.connect(self._on_sessions_changed)
+            if self._watch_bridge.sessions:
+                self._on_processes_updated(list(self._watch_bridge.sessions.values()))
 
-        # Initial population of running audio processes
-        if self._controller.app_source.is_supported:
-            self._bridge.refresh_app_audio_processes()
-        else:
+        if not self._controller.app_source.is_supported:
             self._set_unsupported_state()
 
     def _setup_ui(self) -> None:
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 8, 0, 0)
-        layout.setSpacing(12)
+        layout.setSpacing(10)
 
-        # ── Main Settings Card ─────────────────────────────────────────
-        card = QFrame()
-        card.setObjectName("FilterCard")
-        card_layout = QVBoxLayout(card)
-        card_layout.setContentsMargins(20, 16, 20, 16)
-        card_layout.setSpacing(14)
-
-        # Row 1: Target Application Selection
-        app_header = QLabel("TARGET APPLICATION")
-        app_header.setObjectName("SectionHeaderLabel")
-        card_layout.addWidget(app_header)
-
-        app_row = QHBoxLayout()
-        app_row.setSpacing(10)
-
-        self._app_combo = QComboBox()
-        self._app_combo.setObjectName("SettingsComboBox")
-        self._app_combo.setAccessibleName("Target Application")
-        self._app_combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self._app_combo.currentIndexChanged.connect(self._on_app_selected)
-        app_row.addWidget(self._app_combo, stretch=1)
-
-        self._refresh_btn = QPushButton(" Refresh")
-        self._refresh_btn.setObjectName("SettingsButton")
-        self._refresh_btn.setIcon(get_icon("fa5s.sync-alt"))
-        self._refresh_btn.setIconSize(QSize(13, 13))
-        self._refresh_btn.setAccessibleName("Refresh Applications")
-        self._refresh_btn.clicked.connect(self._on_refresh_clicked)
-        app_row.addWidget(self._refresh_btn)
-
-        card_layout.addLayout(app_row)
-
-        # Divider line
-        div1 = QFrame()
-        div1.setFrameShape(QFrame.Shape.HLine)
-        div1.setObjectName("SectionDivider")
-        card_layout.addWidget(div1)
-
-        # Row 2: Status Indicator
-        status_header = QLabel("CAPTURE STATUS")
-        status_header.setObjectName("SectionHeaderLabel")
-        card_layout.addWidget(status_header)
-
-        status_row = QHBoxLayout()
-        status_row.setSpacing(12)
-
-        self._status_badge = QLabel("Idle")
-        self._status_badge.setObjectName("StatusBadge")
-        self._status_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._status_badge.setMinimumSize(90, 26)
-        status_row.addWidget(self._status_badge)
-
-        self._status_detail = QLabel("No application selected")
-        self._status_detail.setObjectName("TrackMetaLabel")
-        self._status_detail.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        status_row.addWidget(self._status_detail, stretch=1)
-
-        card_layout.addLayout(status_row)
-
-        # Divider line
-        div2 = QFrame()
-        div2.setFrameShape(QFrame.Shape.HLine)
-        div2.setObjectName("SectionDivider")
-        card_layout.addWidget(div2)
-
-        # Row 3: Architectural Hint
-        hint_row = QHBoxLayout()
-        hint_row.setSpacing(8)
-
-        self._hint_icon = QLabel()
-        self._hint_icon.setPixmap(get_icon("fa5s.info-circle").pixmap(QSize(14, 14)))
-        hint_row.addWidget(self._hint_icon)
-
-        hint_lbl = QLabel(
-            "Captures entire process tree (Chromium and Electron applications like Discord, Chrome, and Spotify are supported)."
+        # ── 1. Middle: Stretching App Audio List ──────────────────────
+        self._table = AppAudioTable(
+            on_toggle_callback=self._on_app_toggle,
+            on_volume_callback=self._on_app_volume,
+            parent=self,
         )
-        hint_lbl.setObjectName("TrackMetaLabel")
-        hint_lbl.setWordWrap(True)
-        hint_row.addWidget(hint_lbl, stretch=1)
+        layout.addWidget(self._table, stretch=1)
 
-        card_layout.addLayout(hint_row)
+        # ── 2. Bottom: Slim Status Area ───────────────────────────────
+        self._status_bar = QFrame(self)
+        self._status_bar.setObjectName("AuxiliaryStatusBar")
+        status_layout = QHBoxLayout(self._status_bar)
+        status_layout.setContentsMargins(14, 8, 14, 8)
+        status_layout.setSpacing(10)
 
-        layout.addWidget(card)
-        layout.addStretch(1)
+        self._status_icon = QLabel(self)
+        self._status_icon.setPixmap(get_icon("fa5s.desktop").pixmap(QSize(14, 14)))
+        status_layout.addWidget(self._status_icon)
 
-        self._update_badge_style("idle")
+        self._status_summary = QLabel("Initializing application audio capture...", self)
+        self._status_summary.setObjectName("StatusSummaryLabel")
+        self._status_summary.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        status_layout.addWidget(self._status_summary, stretch=1)
+
+        layout.addWidget(self._status_bar)
+
         self.set_focus_root_layout(layout)
-        self._sync_tab_focus()
+        self.sync_dynamic_focus_chain(self._table)
 
-    def _sync_tab_focus(self) -> None:
-        """Chain Tab order across App Audio controls."""
-        self.sync_dynamic_focus_chain(
-            self._app_combo,
-            self._refresh_btn,
-        )
+    def _on_sessions_changed(self, changeset: Any) -> None:
+        """Triggered when running audio application sessions change."""
+        if hasattr(changeset, "current"):
+            current_apps = list(changeset.current.values())
+        elif isinstance(changeset, list):
+            current_apps = changeset
+        else:
+            current_apps = []
+        self._on_processes_updated(current_apps)
 
     def _set_unsupported_state(self) -> None:
-        """Disable controls and display diagnostic reason when platform loopback is unavailable."""
-        self._app_combo.clear()
-        self._app_combo.addItem("App Audio capture unsupported")
-        self._app_combo.setEnabled(False)
-        self._refresh_btn.setEnabled(False)
+        """Disable list and display diagnostic reason when platform loopback is unavailable."""
+        self._table.setEnabled(False)
         reason = self._controller.app_source.unsupported_reason
-        self._status_detail.setText(reason)
-        self._update_badge_style("unsupported")
+        self._status_summary.setText(f"App Audio capture unsupported: {reason}")
 
-    def _update_badge_style(self, status: str) -> None:
-        """Update badge appearance using active theme tokens."""
-        norm = status.lower().replace("_", " ").strip()
-        bg_col = get_theme_color("bg_button") or "#21262d"
-        text_col = get_theme_color("text_secondary") or "#8b949e"
-        border_col = get_theme_color("border") or "#30363d"
+    # ── User Interaction Handlers ─────────────────────────────────────
 
-        if norm == "capturing":
-            bg_col = get_theme_color("toggle_on") or "#2ea043"
-            text_col = "#ffffff"
-            border_col = bg_col
-            self._status_badge.setText("Capturing")
-        elif norm == "app closed":
-            bg_col = "#855800"
-            text_col = "#ffdf5d"
-            border_col = "#9e6a03"
-            self._status_badge.setText("App Closed")
-        elif norm in ("unsupported", "error"):
-            bg_col = get_theme_color("bg_stop_btn") or "#da3633"
-            text_col = "#ffffff"
-            border_col = bg_col
-            self._status_badge.setText("Unsupported" if norm == "unsupported" else "Error")
-        else:  # idle
-            self._status_badge.setText("Idle")
+    def _on_app_toggle(self, app_id: str, enabled: bool) -> None:
+        """Handle individual app toggle switch change."""
+        self._controller.set_app_enabled(app_id, enabled)
+        if enabled and not self._controller.app_audio_enabled:
+            self._bridge.set("background_audio.app_audio.enabled", True)
+            self._controller.set_app_audio_enabled(True)
+        self._update_status_summary()
 
-        self._status_badge.setStyleSheet(
-            f"""
-            QLabel#StatusBadge {{
-                background-color: {bg_col};
-                color: {text_col};
-                border: 1px solid {border_col};
-                border-radius: 4px;
-                font-weight: 600;
-                font-size: 11px;
-                padding: 3px 8px;
-            }}
-            """
-        )
+    def _on_app_volume(self, app_id: str, volume: float) -> None:
+        """Handle individual app volume slider change."""
+        self._controller.set_app_volume(app_id, volume)
+        self._update_status_summary()
 
-    # -- User Interactions -------------------------------------------------
+    def _find_process_name_for_app(self, app_id: str) -> str:
+        """Resolve executable name for an app ID from running apps or channel registry."""
+        for p in self._known_processes:
+            pname = str(getattr(p, "process_name", "") or (p.get("name") if isinstance(p, dict) else "") or "")
+            if app_id_from_process_name(pname) == app_id:
+                return pname
 
-    def _on_refresh_clicked(self) -> None:
-        self._bridge.refresh_app_audio_processes()
+        ch_status = self._controller.get_app_status(app_id)
+        if ch_status and "process_name" in ch_status:
+            return str(ch_status["process_name"])
 
-    def _on_app_selected(self, index: int) -> None:
-        if index < 0 or index >= self._app_combo.count():
-            return
-        proc_name = str(self._app_combo.itemData(index) or "").strip()
-        current_cfg = str(self._bridge.get("background_audio", "app_audio", "process_name") or "").strip()
-        if proc_name and proc_name != current_cfg:
-            self._bridge.set("background_audio.app_audio.process_name", proc_name)
+        return f"{app_id}.exe"
 
-    # -- Signal Handlers ---------------------------------------------------
+    # ── Signal & Config Updates ───────────────────────────────────────
 
     def _on_processes_updated(self, procs: Any) -> None:
         """Handle worker callback with fresh process enumeration list."""
@@ -218,59 +141,96 @@ class AppAudioTab(QWidget, FocusContainerMixin):
             return
 
         self._known_processes = procs
-        current_proc = str(self._bridge.get("background_audio", "app_audio", "process_name") or "").strip()
+        # Reconcile controller channels off audio thread
+        self._controller.reconcile_app_audio(procs)
+        self._sync_app_list()
+        self._update_status_summary()
 
-        self._app_combo.blockSignals(True)
-        self._app_combo.clear()
+    def _sync_app_list(self) -> None:
+        """Sync running audio applications into the table."""
+        merged_by_id: dict[str, dict[str, Any]] = {}
 
-        selected_idx = -1
-        if not procs:
-            self._app_combo.addItem("(No running audio applications detected)", "")
-        else:
-            for i, p in enumerate(procs):
-                name = p.get("name", "")
-                pid = p.get("pid", 0)
-                display_text = f"{name}  (PID {pid})"
-                self._app_combo.addItem(display_text, name)
-                if current_proc and name.lower() == current_proc.lower():
-                    selected_idx = i
+        # Only display currently running audio apps
+        for p in self._known_processes:
+            if isinstance(p, dict):
+                pname = str(p.get("process_name") or p.get("name") or "").lower().strip()
+                dname = str(p.get("display_name") or "")
+                exe_path = str(p.get("exe_path") or "")
+            else:
+                pname = str(getattr(p, "process_name", "")).lower().strip()
+                dname = str(getattr(p, "display_name", ""))
+                exe_path = str(getattr(p, "exe_path", ""))
 
-        if current_proc and selected_idx == -1 and procs:
-            # Configured process is not actively producing audio, but keep it in combo
-            self._app_combo.addItem(f"{current_proc}  (Not active)", current_proc)
-            selected_idx = self._app_combo.count() - 1
+            if not pname:
+                continue
 
-        if selected_idx >= 0:
-            self._app_combo.setCurrentIndex(selected_idx)
+            aid = app_id_from_process_name(pname)
+            if not dname:
+                stem = Path(pname).stem
+                dname = stem.capitalize() if stem.islower() else stem
 
-        self._app_combo.blockSignals(False)
+            # Live status and settings from controller
+            ch_status = self._controller.get_app_status(aid)
+            enabled = bool(ch_status.get("enabled", False)) if ch_status else False
+            volume = float(ch_status.get("volume", 1.0)) if ch_status else 1.0
+            status = str(ch_status.get("status", "idle")) if ch_status else "idle"
+            status_msg = str(ch_status.get("status_message", "Idle")) if ch_status else "Idle"
+
+            merged_by_id[aid] = {
+                "app_id": aid,
+                "process_name": pname,
+                "display_name": dname,
+                "exe_path": exe_path,
+                "is_running": True,
+                "enabled": enabled,
+                "volume": volume,
+                "status": status,
+                "status_message": status_msg,
+            }
+
+        self._table.sync_apps(list(merged_by_id.values()))
 
     def _on_config_changed(self, path: str, value: Any) -> None:
-        if path == "background_audio.app_audio.process_name":
-            target = str(value or "").strip().lower()
-            self._app_combo.blockSignals(True)
-            for i in range(self._app_combo.count()):
-                data = str(self._app_combo.itemData(i) or "").strip().lower()
-                if data == target:
-                    self._app_combo.setCurrentIndex(i)
-                    break
-            self._app_combo.blockSignals(False)
+        """Handle live configuration updates."""
+        if path in ("background_audio.app_audio.enabled", "background_audio.app_audio.volume", ""):
+            self._update_status_summary()
 
-    # -- UI Refresh & Timer Tick --------------------------------------------
+        elif path == "":
+            # Full snapshot / factory reset
+            self._sync_app_list()
+            self._update_status_summary()
 
-    def on_tick(self) -> None:
-        """Periodic tick updating status badge and detail message."""
+    # ── UI Telemetry & Timer Tick ─────────────────────────────────────
+
+    def _update_status_summary(self) -> None:
+        """Update slim status area text with overall capture telemetry."""
         if not self._controller.app_source.is_supported:
+            self._set_unsupported_state()
             return
 
-        status = self._controller.app_source.status
-        msg = self._controller.app_source.status_message
-        self._update_badge_style(status)
-        if self._status_detail.text() != msg:
-            self._status_detail.setText(msg)
+        master_enabled = self._controller.app_source.is_enabled
+        capturing = self._controller.app_source.capturing_count
+        enabled = self._controller.app_source.enabled_count
+
+        if enabled == 0:
+            summary_text = "No applications enabled for capture"
+        else:
+            app_word = "app" if enabled == 1 else "apps"
+            if not master_enabled:
+                summary_text = f"App Audio master disabled in footer ({enabled} {app_word} armed)"
+            else:
+                summary_text = f"Capturing {capturing} of {enabled} enabled {app_word}"
+
+        if self._status_summary.text() != summary_text:
+            self._status_summary.setText(summary_text)
+
+    def on_tick(self) -> None:
+        """Periodic tick (~12 fps) driving live status summary updates."""
+        if self._controller.app_source.is_supported:
+            self._update_status_summary()
 
     def update_theme(self, theme_mode: str | None = None) -> None:
-        """Refresh icons and theme styling."""
-        self._refresh_btn.setIcon(get_icon("fa5s.sync-alt", theme_mode=theme_mode))
-        self._hint_icon.setPixmap(get_icon("fa5s.info-circle", theme_mode=theme_mode).pixmap(QSize(14, 14)))
-        self._update_badge_style(self._controller.app_source.status)
+        """Refresh styling and icons across table and status bar."""
+        self._status_icon.setPixmap(get_icon("fa5s.desktop", theme_mode=theme_mode).pixmap(QSize(14, 14)))
+        self._table.update_theme(theme_mode=theme_mode)
+        self._update_status_summary()

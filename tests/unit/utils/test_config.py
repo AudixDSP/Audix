@@ -139,7 +139,6 @@ class TestAuxiliaryAudioConfig(unittest.TestCase):
         self.assertEqual(self.config.get("background_audio.media_player.volume"), 1.0)
         self.assertFalse(self.config.get("background_audio.app_audio.enabled"))
         self.assertEqual(self.config.get("background_audio.app_audio.volume"), 1.0)
-        self.assertEqual(self.config.get("background_audio.app_audio.process_name"), "")
 
     def test_auxiliary_audio_validation(self) -> None:
         """Verify type and range validation on auxiliary audio keys."""
@@ -173,19 +172,10 @@ class TestAuxiliaryAudioConfig(unittest.TestCase):
         with self.assertRaises(ValueError):
             ConfigManager._validate(bad_settings)
 
-        # String type check on process_name
-        bad_settings = copy.deepcopy(self.defaults)
-        bad_settings["background_audio"]["app_audio"]["process_name"] = 12345
-        with self.assertRaises(ValueError):
-            ConfigManager._validate(bad_settings)
-
         # Valid assignments
         self.config.set("background_audio.media_player.enabled", False)
         self.assertFalse(self.config.get("background_audio.media_player.enabled"))
 
         self.config.set("background_audio.app_audio.enabled", True)
         self.assertTrue(self.config.get("background_audio.app_audio.enabled"))
-
-        self.config.set("background_audio.app_audio.process_name", "spotify.exe")
-        self.assertEqual(self.config.get("background_audio.app_audio.process_name"), "spotify.exe")
 

@@ -48,8 +48,7 @@
     },
     "app_audio": {
       "enabled": false,
-      "volume": 1.0,
-      "process_name": ""
+      "volume": 1.0
     },
     "ducking": {
       "enabled": false,

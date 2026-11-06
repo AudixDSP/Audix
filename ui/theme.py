@@ -565,6 +565,72 @@ QHeaderView::section {
     padding: 6px 8px;
 }
 
+/* ── App Audio Table & Rows ────────────────────────────────────────────── */
+
+#AppAudioTable {
+    background-color: @bg_dark@;
+    color: @text_primary@;
+    border: 1px solid @border@;
+    border-radius: 8px;
+    gridline-color: transparent;
+    selection-background-color: @bg_selected@;
+    selection-color: #e94560;
+    outline: none;
+}
+
+#AppAudioTable:focus {
+    border: 1px solid @border_focus@;
+}
+
+#AppAudioTable::item {
+    padding: 0px;
+    border-bottom: 1px solid @bg_hover_subtle@;
+}
+
+#AppAudioTable::item:selected {
+    background-color: @bg_selected@;
+    border-left: 3px solid @accent@;
+}
+
+#AppAudioTable::item:hover:!selected {
+    background-color: @bg_button@;
+}
+
+#AppAudioRow {
+    background-color: transparent;
+}
+
+#AppAudioTitle {
+    color: @text_primary@;
+    font-weight: 600;
+    font-size: 13px;
+}
+
+#AppAudioTitle[running="false"] {
+    color: @text_muted@;
+}
+
+#AppAudioSubtitle {
+    color: @text_secondary@;
+    font-size: 11px;
+}
+
+#AppAudioSubtitle[running="false"] {
+    color: @text_muted@;
+}
+
+#AuxiliaryStatusBar {
+    background-color: @bg_master_bar@;
+    border: 1px solid @border@;
+    border-radius: 6px;
+}
+
+#StatusSummaryLabel {
+    color: @text_secondary@;
+    font-size: 12px;
+    font-weight: 500;
+}
+
 /* ── Sliders (44 px minimum touch target) ─────────────────────────────── */
 
 QSlider::groove:horizontal {

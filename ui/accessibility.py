@@ -41,14 +41,6 @@ def is_screen_reader_enabled() -> bool:
     if _screen_reader_enabled:
         return True
     try:
-        pv = wintypes.BOOL()
-        if ctypes.windll.user32.SystemParametersInfoW(70, 0, byref(pv), 0):
-            if bool(pv.value):
-                return True
-    except (AttributeError, OSError):
-        # Boundary: User32 SystemParametersInfoW not available on non-Windows platforms
-        pass
-    try:
         spk = _get_speaker()
         if spk is not None:
             for out in getattr(spk, "outputs", []):
@@ -90,7 +82,15 @@ def announce(text: str, widget: QWidget | None = None) -> None:
             pass
         spk = _get_speaker()
         if spk is not None:
-            spk.speak(text, interrupt=True)
+            active_out = None
+            for out in getattr(spk, "outputs", []):
+                if getattr(out, "name", "").lower() != "sapi5" and getattr(out, "is_active", lambda: False)():
+                    active_out = out
+                    break
+            if active_out is not None:
+                active_out.speak(text, interrupt=True)
+            elif _screen_reader_enabled:
+                spk.speak(text, interrupt=True)
     except Exception as exc:
         _logger.debug("Screen reader announcement error: %s", exc)
 

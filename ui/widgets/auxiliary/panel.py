@@ -234,6 +234,8 @@ class AuxiliaryInputsPanel(QWidget, FocusContainerMixin):
             self._tab_nav.viewport().update()
             self._stack.setCurrentIndex(row)
             self._sync_panel_focus()
+            if row == 1 and self._controller.app_source.is_supported:
+                self._bridge.refresh_app_audio_processes()
 
     def _on_tick(self) -> None:
         """Periodic tick driving media transport and app audio status updates."""

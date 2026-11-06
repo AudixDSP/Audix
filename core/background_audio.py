@@ -20,7 +20,7 @@ from typing import Any, Callable
 
 import numpy as np
 
-from core.app_audio import AppAudioSource, enumerate_audio_processes, is_app_audio_supported
+from core.app_audio import AppAudioSource, is_app_audio_supported
 from core.broadcast_ring import BroadcastRing, RingEpoch, RingReader
 from core.file_audio import FileAudioSource, LoadedTrackAudio, PlaylistItem, RepeatMode
 from utils.gain_ramp import GainRamp
@@ -205,11 +205,14 @@ class BackgroundAudioController:
         device_manager=None,
         start_producer: bool = True,
         frame_ms: int = 10,
+        watch_service=None,
     ) -> None:
         self._logger = get_logger(__name__)
         self._target_rate = target_rate
         self._channels = max(1, channels)
         self._target_frame_samples = int(self._target_rate * (frame_ms / 1000.0))
+        self._watch_service = watch_service
+        self._sessions_subscription: Any = None
 
         # Independent sources
         self._file_source = FileAudioSource(
@@ -255,9 +258,7 @@ class BackgroundAudioController:
                 if isinstance(app_cfg, dict):
                     app_enabled = bool(app_cfg.get("enabled", False))
                     app_vol = float(app_cfg.get("volume", 1.0))
-                    app_proc = str(app_cfg.get("process_name", ""))
                     self._app_source.set_volume(app_vol)
-                    self._app_source.set_process_name(app_proc)
                     if app_enabled:
                         self._app_source.set_enabled(True)
             except Exception:
@@ -332,6 +333,25 @@ class BackgroundAudioController:
         if self._config is not None:
             self._config.subscribe(self._apply_config_change)
 
+        if self._watch_service is not None:
+            try:
+                from core.system_watch.types import WATCHER_AUDIO_SESSIONS
+                self._sessions_subscription = self._watch_service.subscribe(
+                    WATCHER_AUDIO_SESSIONS,
+                    self._on_audio_sessions_changed,
+                    replay=True,
+                )
+            except Exception as exc:
+                self._logger.debug("Failed subscribing to audio_sessions watch: %s", exc)
+
+    def _on_audio_sessions_changed(self, changeset: Any) -> None:
+        """Triggered automatically when audio applications start, stop, or change audio sessions."""
+        try:
+            current_apps = list(changeset.current.values())
+            self._app_source.reconcile(current_apps)
+        except Exception as exc:
+            self._logger.warning("Error reconciling App Audio sessions: %s", exc)
+
     # ------------------------------------------------------------------
     # Source Accessors & Per-Source Control API
     # ------------------------------------------------------------------
@@ -372,15 +392,20 @@ class BackgroundAudioController:
     def set_app_audio_volume(self, volume: float) -> None:
         self._app_source.set_volume(volume)
 
-    @property
-    def app_audio_process_name(self) -> str:
-        return self._app_source.process_name
+    def set_app_enabled(self, app_id: str, enabled: bool) -> None:
+        self._app_source.set_app_enabled(app_id, enabled)
 
-    def set_app_audio_process_name(self, name: str) -> None:
-        self._app_source.set_process_name(name)
+    def set_app_volume(self, app_id: str, volume: float) -> None:
+        self._app_source.set_app_volume(app_id, volume)
 
-    def refresh_app_audio_processes(self) -> list[dict[str, Any]]:
-        return enumerate_audio_processes()
+    def get_app_status(self, app_id: str) -> dict[str, Any] | None:
+        return self._app_source.get_app_status(app_id)
+
+    def get_all_apps_status(self) -> dict[str, dict[str, Any]]:
+        return self._app_source.get_all_apps_status()
+
+    def reconcile_app_audio(self, running_apps: list[Any]) -> None:
+        self._app_source.reconcile(running_apps)
 
     def get_app_audio_status(self) -> dict[str, Any]:
         return self._app_source.get_status()
@@ -1025,8 +1050,6 @@ class BackgroundAudioController:
             self.set_app_audio_enabled(bool(value))
         elif path == "background_audio.app_audio.volume":
             self.set_app_audio_volume(float(value))
-        elif path == "background_audio.app_audio.process_name":
-            self.set_app_audio_process_name(str(value))
         elif path == "background_audio.monitor_volume":
             self.set_monitor_volume(float(value))
         elif path == "background_audio.monitor_enabled":
@@ -1084,8 +1107,9 @@ class BackgroundAudioController:
                             self.set_app_audio_enabled(bool(app["enabled"]))
                         if "volume" in app:
                             self.set_app_audio_volume(float(app["volume"]))
-                        if "process_name" in app:
-                            self.set_app_audio_process_name(str(app["process_name"]))
+                        apps_dict = app.get("apps", {})
+                        if isinstance(apps_dict, dict):
+                            self._app_source.reset_apps(apps_dict)
                     if "monitor_volume" in bg:
                         self.set_monitor_volume(float(bg["monitor_volume"]))
                     if "monitor_device_index" in bg:
@@ -1105,6 +1129,12 @@ class BackgroundAudioController:
         self._mixer_stop_event.set()
         if self._mixer_thread.is_alive():
             self._mixer_thread.join(timeout=2.0)
+        if self._sessions_subscription is not None:
+            try:
+                self._sessions_subscription.unsubscribe()
+            except Exception as exc:
+                self._logger.debug("Error unsubscribing from audio_sessions watch: %s", exc)
+            self._sessions_subscription = None
         if self._config is not None:
             self._config.unsubscribe(self._apply_config_change)
         if self._monitor is not None:

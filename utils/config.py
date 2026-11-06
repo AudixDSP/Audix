@@ -164,13 +164,12 @@ _VALIDATION_RULES: tuple[_ValidationRule, ...] = (
         max_val=2.0,
         error_msg="background_audio.app_audio.volume must be a float between 0.0 and 2.0.",
     ),
-    _ValidationRule(
-        path=("background_audio", "app_audio", "process_name"),
-        expected_type=str,
-        allow_empty_str=True,
-        error_msg="background_audio.app_audio.process_name must be a string.",
-    ),
 )
+
+
+def app_id_from_process_name(name: str) -> str:
+    """Generate a deterministic dot-free identifier from a normalized executable name."""
+    return name.strip().lower().replace(".", "_")
 
 
 def _merge(defaults: dict[str, Any], overrides: dict[str, Any]) -> dict[str, Any]:
@@ -343,6 +342,7 @@ class ConfigManager:
 
             if rule.max_val is not None and val > rule.max_val:
                 raise ValueError(rule.error_msg)
+
 
     def get(self, *path: str) -> Any:
         with self._lock:

@@ -43,7 +43,7 @@ class ConfigBridge(QObject):
                 procs = enumerate_audio_processes()
             except Exception as exc:
                 from utils.logger import get_logger
-                get_logger("ui.config_bridge").debug("Failed enumerating audio processes: %s", exc)
+                get_logger("ui.config_bridge").warning("Failed enumerating audio processes: %s", exc)
                 procs = []
             self.app_audio_processes_updated.emit(procs)
 
