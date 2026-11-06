@@ -29,12 +29,25 @@ def main() -> None:
     device_manager = AudioDeviceManager.get_instance(config)
     sidetone_monitor = SidetoneMonitor(device_manager, config)
 
+    from core.system_watch import (
+        AudioDevicesWatcher,
+        AudioSessionsWatcher,
+        SystemWatchService,
+        create_platform_wake_hint_provider,
+    )
+
+    system_watch = SystemWatchService(wake_hints=create_platform_wake_hint_provider())
+    system_watch.register_watcher(AudioDevicesWatcher(device_manager=device_manager))
+    system_watch.register_watcher(AudioSessionsWatcher())
+    system_watch.start()
+
     target_rate = config.get("audio", "target_rate") or 48000
     background_audio = BackgroundAudioController(
         target_rate=target_rate,
         channels=2,
         config=config,
         device_manager=device_manager,
+        watch_service=system_watch,
     )
     initial_bg_vol = float(config.get("background_audio", "volume") or 1.0)
     background_audio.set_volume(initial_bg_vol)
@@ -50,6 +63,7 @@ def main() -> None:
         device_manager=device_manager,
         background_audio=background_audio,
         sidetone_monitor=sidetone_monitor,
+        system_watch=system_watch,
     )
 
     # --- GUI mode ----------------------------------------------------------

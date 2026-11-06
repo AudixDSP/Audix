@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import enum
 import threading
-from typing import TYPE_CHECKING, Callable, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Callable
 
 try:
     import sounddevice as sd
@@ -16,14 +16,7 @@ from utils.logger import get_logger
 if TYPE_CHECKING:
     from core.device_mgr import AudioDeviceManager
     from core.engine import AudioEngine
-
-
-@runtime_checkable
-class DeviceChangeNotifier(Protocol):
-    """Protocol for device managers that notify listeners of hardware topology changes."""
-
-    def subscribe_device_changes(self, callback: Callable[[], None]) -> None: ...
-    def unsubscribe_device_changes(self, callback: Callable[[], None]) -> None: ...
+    from core.system_watch import SystemWatchService
 
 
 class DeviceState(enum.Enum):
@@ -57,6 +50,7 @@ class InputDeviceMonitor:
         poll_interval_ms: int = 1000,
         max_retries: int | None = None,
         in_use_provider: Callable[[], set[int]] | None = None,
+        watch_service: SystemWatchService | None = None,
     ) -> None:
         self._logger = get_logger(__name__)
         self._device_manager = device_manager
@@ -66,6 +60,8 @@ class InputDeviceMonitor:
         self._poll_interval_s = max(0.01, poll_interval_ms / 1000.0)
         self._max_retries = max_retries
         self._in_use_provider = in_use_provider
+        self._watch_service = watch_service
+        self._watch_subscription: Any = None
 
         # Query initial original device name
         try:
@@ -112,39 +108,59 @@ class InputDeviceMonitor:
         self._stream_failed.set()
         self._wake_event.set()
 
-    def _on_device_topology_changed(self) -> None:
-        """Triggered when AudioDeviceManager detects plugged/unplugged hardware."""
+    def _on_device_topology_changed(self, changeset: Any = None) -> None:
+        """Triggered when SystemWatchService detects audio device hardware changes."""
         self._wake_event.set()
 
     def start(self) -> None:
         if self._thread is None:
             self._stop_event.clear()
             self._wake_event.clear()
-            if isinstance(self._device_manager, DeviceChangeNotifier):
-                self._device_manager.subscribe_device_changes(self._on_device_topology_changed)
+            if self._watch_service is not None:
+                try:
+                    from core.system_watch.types import WATCHER_AUDIO_DEVICES
+                    self._watch_subscription = self._watch_service.subscribe(
+                        WATCHER_AUDIO_DEVICES,
+                        self._on_device_topology_changed,
+                        replay=False,
+                    )
+                except Exception as exc:
+                    self._logger.debug("Failed subscribing to audio_devices watch: %s", exc)
             self._thread = threading.Thread(target=self._monitor_loop, name="device-monitor", daemon=True)
             self._thread.start()
 
     def stop(self, timeout: float = 2.0) -> None:
         self._stop_event.set()
         self._wake_event.set()
-        if isinstance(self._device_manager, DeviceChangeNotifier):
-            self._device_manager.unsubscribe_device_changes(self._on_device_topology_changed)
+        if self._watch_subscription is not None:
+            try:
+                self._watch_subscription.unsubscribe()
+            except Exception as exc:
+                self._logger.debug("Failed unsubscribing from audio_devices watch: %s", exc)
+            self._watch_subscription = None
         if self._thread is not None and self._thread.is_alive():
             self._thread.join(timeout=timeout)
             self._thread = None
 
     def _monitor_loop(self) -> None:
         while not self._stop_event.is_set():
-            self._wake_event.wait(timeout=self._poll_interval_s)
+            # In CONNECTED state: wait purely on failure/topology events (no unnecessary polling loop).
+            # In LOST / RECONNECTING state: retry paced by poll_interval_s.
+            timeout = self._poll_interval_s if self._state in (DeviceState.LOST, DeviceState.RECONNECTING) else None
+            self._wake_event.wait(timeout=timeout)
             self._wake_event.clear()
             if self._stop_event.is_set():
                 break
 
-            stream = self._engine.input_stream
             is_failed = self._stream_failed.is_set()
-            if stream is not None and (stream.closed or (not stream.active and not self._stop_event.is_set())):
-                is_failed = True
+            if not is_failed and self._state == DeviceState.CONNECTED:
+                stream = self._engine.input_stream
+                if stream is not None:
+                    try:
+                        if stream.closed or not stream.active:
+                            is_failed = True
+                    except Exception:
+                        is_failed = True
 
             if is_failed or self._state in (DeviceState.LOST, DeviceState.RECONNECTING):
                 self._handle_stream_failure()

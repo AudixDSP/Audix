@@ -109,10 +109,12 @@ class AuxiliaryInputsPanel(QWidget, FocusContainerMixin):
         bridge: ConfigBridge,
         controller: BackgroundAudioController,
         parent: QWidget | None = None,
+        watch_bridge: Any | None = None,
     ) -> None:
         super().__init__(parent)
         self._bridge = bridge
         self._controller = controller
+        self._watch_bridge = watch_bridge or getattr(bridge, "watch_bridge", None)
         self._active_tab_index = 0
 
         self.setObjectName("AuxiliaryInputsPanel")
@@ -142,7 +144,7 @@ class AuxiliaryInputsPanel(QWidget, FocusContainerMixin):
         title_lbl.setObjectName("PageTitle")
         title_col.addWidget(title_lbl)
 
-        desc_lbl = QLabel("Route media player and application audio into mix buses")
+        desc_lbl = QLabel("Route media file and application audio into mix buses")
         desc_lbl.setObjectName("PageSubtitle")
         title_col.addWidget(desc_lbl)
         header_row.addLayout(title_col)
@@ -188,7 +190,7 @@ class AuxiliaryInputsPanel(QWidget, FocusContainerMixin):
         pane_layout.setSpacing(0)
 
         self._media_tab = MediaPlayerTab(self._bridge, self._controller, parent=self)
-        self._app_tab = AppAudioTab(self._bridge, self._controller, parent=self)
+        self._app_tab = AppAudioTab(self._bridge, self._controller, parent=self, watch_bridge=self._watch_bridge)
 
         self._stack = QStackedWidget()
         self._stack.addWidget(self._media_tab)
@@ -234,8 +236,6 @@ class AuxiliaryInputsPanel(QWidget, FocusContainerMixin):
             self._tab_nav.viewport().update()
             self._stack.setCurrentIndex(row)
             self._sync_panel_focus()
-            if row == 1 and self._controller.app_source.is_supported:
-                self._bridge.refresh_app_audio_processes()
 
     def _on_tick(self) -> None:
         """Periodic tick driving media transport and app audio status updates."""

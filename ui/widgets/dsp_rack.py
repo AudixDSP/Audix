@@ -89,6 +89,7 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
         vst3_manager: VST3Manager | None = None,
         on_open_vst3: Callable[[], None] | None = None,
         get_vst3_manager: Callable[[str], VST3Manager] | None = None,
+        watch_bridge: Any | None = None,
     ) -> None:
         super().__init__(parent)
         self.setObjectName("DSPCore")
@@ -99,6 +100,7 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
 
         self._bridge = bridge
+        self._watch_bridge = watch_bridge or getattr(bridge, "watch_bridge", None)
         self._bus_id = bridge.get_active_bus()
         self._dsp_prefix = f"buses.{self._bus_id}.dsp"
         self._get_vst3_manager = get_vst3_manager
@@ -114,7 +116,9 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
 
         # ── 1. Device Settings Cards Row ─────
         if device_manager is not None:
-            self._device_settings = DeviceSettingsPanel(device_manager, bridge, self, bus_id=self._bus_id)
+            self._device_settings = DeviceSettingsPanel(
+                device_manager, bridge, self, bus_id=self._bus_id, watch_bridge=self._watch_bridge
+            )
             self._device_settings.device_changed.connect(self.device_changed)
             layout.addWidget(self._device_settings)
         else:

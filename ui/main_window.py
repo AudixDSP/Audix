@@ -35,6 +35,7 @@ from ui.engine_controller import EngineController
 
 from ui.hotkey_manager import HotkeyManager
 from ui.protocols import SlideNavigable, Themable
+from ui.system_watch_bridge import SystemWatchBridge
 from ui.theme import THEME_AUTO, apply_theme, get_icon
 from ui.tray_manager import TrayManager
 from ui.widgets.animated_stack import AnimatedStackedWidget
@@ -61,12 +62,8 @@ class AudixMainWindow(QMainWindow):
         self._dm = app_context.device_manager
         self._bg_audio = app_context.background_audio
         self._sidetone_monitor = app_context.sidetone_monitor
-        self._bridge = ConfigBridge(self._config)
-        self._bridge.device_list_updated.connect(self._refresh_ui_device_lists)
-
-        # Background audio hotplug subscription
-        self._dm.subscribe_device_changes(self._on_devices_changed)
-        self._dm.start_monitoring(interval_s=1.0)
+        self._watch_bridge = SystemWatchBridge(app_context.system_watch, parent=self)
+        self._bridge = ConfigBridge(self._config, watch_bridge=self._watch_bridge)
 
         # Lifecycle & state flags
         self._is_quitting = False
@@ -82,6 +79,7 @@ class AudixMainWindow(QMainWindow):
             device_manager=self._dm,
             background_audio=self._bg_audio,
             sidetone_monitor=self._sidetone_monitor,
+            watch_service=getattr(app_context, "system_watch", None),
             parent=self,
         )
         self._engine_controller.started.connect(self._on_engine_started)
@@ -205,17 +203,22 @@ class AudixMainWindow(QMainWindow):
             self._bridge,
             self._dm,
             get_vst3_manager=self._get_vst3_manager,
+            watch_bridge=self._watch_bridge,
         )
         self._rack.setAccessibleName("DSP Core")
         self._rack.device_changed.connect(self._on_device_changed)
         self._stack.addWidget(self._rack)
 
         # Page 1: Auxiliary Inputs Panel
-        self._auxiliary_panel = AuxiliaryInputsPanel(self._bridge, self._bg_audio)
+        self._auxiliary_panel = AuxiliaryInputsPanel(
+            self._bridge, self._bg_audio, watch_bridge=self._watch_bridge
+        )
         self._stack.addWidget(self._auxiliary_panel)
 
         # Page 2: Settings Panel
-        self._settings_panel = SettingsPanel(self._bridge, self._dm)
+        self._settings_panel = SettingsPanel(
+            self._bridge, self._dm, watch_bridge=self._watch_bridge
+        )
         self._settings_panel.setAccessibleName("Settings")
         self._stack.addWidget(self._settings_panel)
 
@@ -575,25 +578,9 @@ class AudixMainWindow(QMainWindow):
             if app is not None:
                 app.quit()
 
-    def _on_devices_changed(self) -> None:
-        """Triggered from background device monitor thread when devices are plugged or unplugged."""
-        self._bridge.notify_devices_changed()
-
-    def _refresh_ui_device_lists(self) -> None:
-        """Refresh device selector dropdowns across active UI views dynamically on hotplug."""
-        if self._is_quitting:
-            return
-        if self._rack is not None:
-            self._rack.refresh_devices()
-        if self._settings_panel is not None:
-            self._settings_panel.refresh_devices()
-        if self._settings_dialog is not None and self._settings_dialog.isVisible():
-            self._settings_dialog.refresh_devices()
-
     def _cleanup_and_shutdown(self) -> None:
         """Perform orderly shutdown of background workers, audio threads, and config."""
-        self._dm.stop_monitoring()
-        self._dm.unsubscribe_device_changes(self._on_devices_changed)
+        self._watch_bridge.close()
         if self._hotkey_manager:
             self._hotkey_manager.close()
         shutdown_timeout_ms = self._config.get("persistence", "shutdown_timeout_ms")

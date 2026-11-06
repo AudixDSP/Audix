@@ -442,7 +442,7 @@ processing loop:
 
 * **Input Device Recovery (`core/device_monitor.py`):** Runs on a dedicated daemon monitor thread. Failure detection combines PortAudio's public `finished_callback` registration with secondary `stream.active`/`stream.closed` polling and immediate wake-ups triggered by `AudioDeviceManager` hotplug detection. Upon failure, the monitor enters `Lost` followed by `Reconnecting`, retrying the configured hardware endpoint without blocking Tier-1 callbacks or the Tier-2 processing loop. On reconnection, `engine.replace_input_stream()` activates the replacement stream and executes a coordinated accumulator and filter reset per §4.1, recovering engine state cleanly.
 * **Deterministic Reconnection (No Backup Device Claims):** Automatic device hopping or fallback claims to secondary devices have been strictly and completely eliminated from the architecture. If a configured audio interface is unplugged or enters an error state, the system preserves the user's explicit endpoint configuration and attempts clean reconnection exclusively to that endpoint, preventing unintended audio rerouting.
-* **Dynamic Hardware Hotplug Signals:** Hardware device arrivals and removals detected by `core/device_mgr.py` notify registered subscribers conforming to the `DeviceChangeNotifier` protocol. In the presentation layer, the `device_list_updated` signal dynamically repopulates device dropdowns without requiring application restarts.
+* **Dynamic System Watch Hotplug & Session Signals:** Hardware device arrivals, removals, default endpoint switches, and application audio session creations detected by `core/system_watch/` notify registered subscribers via immutable `ChangeSet` diffs. In the presentation layer, `SystemWatchBridge` translates background updates into queued Qt signals (`devices_changed`, `sessions_changed`) to dynamically repopulate UI dropdowns and reconcile capture channels without requiring application restarts or blocking real-time threads.
 * **AEC Reference Loopback Wiring:** For Acoustic Echo Cancellation (`webrtc_aec`), the far-end reference is captured directly from the designated render hardware via a dedicated Windows WASAPI loopback capture stream (`PyAudioWASAPILoopbackStream` / `create_loopback_stream`), avoiding virtual cable latency or routing contention.
 
 ---
@@ -459,6 +459,72 @@ processing loop:
 * **Single Source of Truth for Defaults:** Default configuration values are owned strictly and exclusively by `config-default.json`. Ad-hoc fallback defaults scattered across presentation (UI) modules or signal processing callers are strictly prohibited.
 * **Deterministic Configuration Resolution:** `ConfigManager.get()` and `ConfigBridge.get()` resolve configuration parameters from active runtime state, backed deterministically by `config-default.json`. Callers query keys directly without specifying local default fallbacks.
 * **Fail-Fast / Strict Schema Contract:** Querying undefined configuration keys that do not exist in `config-default.json` or active settings triggers a diagnostic warning to rapidly expose typos or schema discrepancies during development, preventing silent bug masking.
+
+---
+
+## 14. Centralized System Watch Architecture (`core/system_watch`)
+
+### 14.1 Architectural Design & Guarantees
+Audix consolidates all hardware endpoint and application audio session monitoring into a unified, Qt-free package (`core/system_watch/`). The service replaces fragmented per-feature polling threads with a single demand-driven monitoring engine:
+
+* **Observable Snapshot + Generic Diff:** Watchers implement `Watcher[T]` with a unique key and `snapshot() -> Mapping[str, T]` returning immutable mappings of stable string IDs to frozen dataclass items. A pure diffing engine computes `ChangeSet[T]` (added, removed, updated, current) on each snapshot.
+* **OS Wake Hints as Accelerators, Polling as Safety Net:** Platform-specific listeners capture OS events (Windows Core Audio `IMMNotificationClient` for hardware endpoints and `IAudioSessionNotification` for application sessions) on a dedicated Multi-Threaded Apartment (MTA) COM thread (`system-watch-windows-hints`). Wake hints call `service.request_refresh(key)` to trigger accelerated re-snapshots; system correctness never relies on hints alone, as demand-driven background polling serves as the resilient safety net.
+* **Burst Coalescing & Debouncing:** High-frequency OS notification bursts (e.g. multiple endpoint notifications when a USB headset is connected or default device is switched) are debounced and coalesced into a single scheduled refresh.
+* **Demand-Driven Polling:** A watcher is scheduled and polled if and only if it has at least one active subscriber. When the subscriber count drops to zero, polling pauses automatically.
+* **Fault Isolation & Exponential Backoff:** Watchers execute in isolation on the scheduler thread. If a watcher encounters an OS or hardware error, it backs off exponentially (doubling each failure up to 30.0s) with rate-limited warning logs, preventing CPU saturation while keeping other watchers unaffected.
+* **Subscriber Exception Isolation:** Exceptions thrown by individual subscriber callbacks are caught, logged, and isolated so they never prevent delivery to subsequent subscribers or disrupt the scheduler.
+* **Replay Support:** Calling `subscribe(key, callback, replay=True)` delivers the current cached snapshot immediately via a synthesised `ChangeSet`, allowing newly mounted UI widgets or domain controllers to sync immediately upon binding.
+
+### 14.2 PortAudio Caching & Device List Synchronization Policy
+PortAudio caches hardware endpoint configurations upon library initialization (`Pa_Initialize`). Calling `sd._terminate()` and `sd._initialize()` while audio streams are actively streaming crashes or terminates active streams with access violations. Audix resolves this constraint through a strict, decoupled policy:
+
+1. **Authoritative Out-of-Process Enumeration:** `AudioDevicesWatcher` queries Windows Core Audio (`IMMDeviceEnumerator.EnumAudioEndpoints`) directly via COM. This produces a live, authoritative view of hardware endpoints (including `Active`, `Disabled`, and `Unplugged` states, default endpoint flags, and permanent OS GUID strings) completely independent of PortAudio and without stream disruption.
+2. **PortAudio Index Resolution in `AudioDeviceManager`:** PortAudio stream index mapping is managed exclusively by `AudioDeviceManager.resolve_portaudio_index(device_name_or_id, kind)`. It queries the current PortAudio index table matching the configured Host API (e.g. WASAPI).
+3. **Safe Points for PortAudio Re-initialization:** If an endpoint is missing from PortAudio's cache and `not AudioDeviceManager.has_active_streams`, PortAudio is safely re-initialized (`reinitialize_portaudio_if_idle()`) to refresh its internal index map. If streams are running, PortAudio is left untouched to prevent audio glitching.
+4. **Deterministic UI State & Clean Default Selection:** If a configured device is unplugged or disappears from active endpoints, the UI automatically selects the system default active endpoint and keeps configuration synchronized without artificial placeholder items or failing stream initialization.
+
+### 14.3 How to Add a New Watcher in 4 Steps
+The system watch architecture is designed for trivial extensibility without modifying existing watchers:
+
+1. **Define the Frozen Dataclass Item:**
+   In `core/system_watch/types.py`, declare a frozen dataclass representing an observed entity:
+   ```python
+   @dataclass(frozen=True)
+   class NetworkInterfaceItem:
+       id: str
+       name: str
+       is_up: bool
+   ```
+
+2. **Implement the `Watcher` Subclass:**
+   Create a new module in `core/system_watch/watchers/` subclassing `Watcher[T]`:
+   ```python
+   class NetworkInterfacesWatcher(Watcher[NetworkInterfaceItem]):
+       @property
+       def key(self) -> str:
+           return "network_interfaces"
+
+       @property
+       def base_poll_interval(self) -> float:
+           return 5.0
+
+       def snapshot(self) -> Mapping[str, NetworkInterfaceItem]:
+           # Blocking OS queries permitted; runs off UI/audio threads
+           return {iface.id: iface for iface in query_interfaces()}
+   ```
+
+3. **Register in Composition Root (`main.py`):**
+   ```python
+   system_watch.register_watcher(NetworkInterfacesWatcher())
+   ```
+
+4. **(Optional) Add OS Wake Hints & UI Signals:**
+   If the OS provides event notifications for this domain, register a listener in `core/system_watch/platform/` calling `service.request_refresh("network_interfaces")`. In `ui/system_watch_bridge.py`, add a Qt signal and query helper if UI binding is needed:
+   ```python
+   # In SystemWatchBridge
+   interfaces_changed = pyqtSignal(object)
+   ```
+
 
 
 

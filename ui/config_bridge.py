@@ -7,11 +7,15 @@ preserving Qt's single-threaded widget-update invariant.
 """
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from PyQt6.QtCore import QObject, pyqtSignal
 
 from utils.config import ConfigManager
+
+
+if TYPE_CHECKING:
+    from ui.system_watch_bridge import SystemWatchBridge
 
 
 class ConfigBridge(QObject):
@@ -28,33 +32,25 @@ class ConfigBridge(QObject):
     config_changed = pyqtSignal(str, object)
     preset_list_changed = pyqtSignal()
     bus_list_changed = pyqtSignal()
-    device_list_updated = pyqtSignal()
-    app_audio_processes_updated = pyqtSignal(object)
 
-    def notify_devices_changed(self) -> None:
-        """Thread-safe notification for audio device list changes."""
-        self.device_list_updated.emit()
-
-    def refresh_app_audio_processes(self) -> None:
-        """Enumerate running audio processes on a background worker thread."""
-        def _worker() -> None:
-            try:
-                from core.app_audio import enumerate_audio_processes
-                procs = enumerate_audio_processes()
-            except Exception as exc:
-                from utils.logger import get_logger
-                get_logger("ui.config_bridge").warning("Failed enumerating audio processes: %s", exc)
-                procs = []
-            self.app_audio_processes_updated.emit(procs)
-
-        import threading
-        t = threading.Thread(target=_worker, name="app-audio-enum-worker", daemon=True)
-        t.start()
-
-    def __init__(self, config: ConfigManager, parent: QObject | None = None) -> None:
+    def __init__(
+        self,
+        config: ConfigManager,
+        parent: QObject | None = None,
+        watch_bridge: SystemWatchBridge | None = None,
+    ) -> None:
         super().__init__(parent)
         self._config = config
+        self._watch_bridge = watch_bridge
         config.subscribe(self._on_config_change)
+
+    @property
+    def watch_bridge(self) -> SystemWatchBridge | None:
+        return self._watch_bridge
+
+    @watch_bridge.setter
+    def watch_bridge(self, val: SystemWatchBridge | None) -> None:
+        self._watch_bridge = val
 
     @property
     def config(self) -> ConfigManager:

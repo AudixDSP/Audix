@@ -42,6 +42,7 @@ class WebRTCAECCard(BaseFilterCard):
         )
 
         self._dm = AudioDeviceManager.get_instance(bridge.config)
+        self._watch_bridge = getattr(bridge, "watch_bridge", None)
 
         # Warning banner if WebRTC APM native library is unavailable
         binding = get_webrtc_binding()
@@ -103,17 +104,34 @@ class WebRTCAECCard(BaseFilterCard):
 
         self._ref_combo.currentIndexChanged.connect(self._on_ref_device_changed)
         self._hp_toggle.toggled_signal.connect(self._on_hp_toggled)
-        self._bridge.device_list_updated.connect(self._populate_devices)
+        if self._watch_bridge is not None:
+            self._watch_bridge.devices_changed.connect(self._populate_devices)
         self.load_initial_state()
 
-    def _populate_devices(self) -> None:
+    def _populate_devices(self, changeset: Any = None) -> None:
+        current_selection = self._ref_combo.currentText()
+        if not current_selection:
+            current_selection = self._get("webrtc_aec.reference_device") or ""
+
         self._ref_combo.blockSignals(True)
         self._ref_combo.clear()
 
-        host_idx = self._dm.default_host_api_index()
-        _, outputs = self._dm.get_clean_device_list(host_idx)
+        outputs: dict[int, str] = {}
+        if self._watch_bridge is not None and self._watch_bridge.devices:
+            for d in self._watch_bridge.output_devices:
+                pa_idx = d.portaudio_index if d.portaudio_index is not None else self._dm.resolve_portaudio_index(d.name, kind="output")
+                if pa_idx is not None:
+                    outputs[pa_idx] = d.name
+        else:
+            host_idx = self._dm.default_host_api_index()
+            _, outputs = self._dm.get_clean_device_list(host_idx)
+
         for idx, name in outputs.items():
             self._ref_combo.addItem(name, idx)
+
+        if current_selection:
+            self._select_reference_device(current_selection)
+
         self._ref_combo.blockSignals(False)
 
     def _on_ref_device_changed(self) -> None:
@@ -136,13 +154,14 @@ class WebRTCAECCard(BaseFilterCard):
         if selected_idx >= 0:
             self._ref_combo.setCurrentIndex(selected_idx)
         else:
-            default_out_dev = self._dm.default_output_device_index()
-            if default_out_dev is not None:
-                idx = self._ref_combo.findData(default_out_dev)
-                if idx >= 0:
-                    self._ref_combo.setCurrentIndex(idx)
+            default_out_dev = self._dm.default_output_device_index() if self._dm else None
+            idx = self._ref_combo.findData(default_out_dev) if default_out_dev is not None else -1
+            if idx >= 0:
+                self._ref_combo.setCurrentIndex(idx)
             elif self._ref_combo.count() > 0:
                 self._ref_combo.setCurrentIndex(0)
+            if self._ref_combo.currentText():
+                self._set("webrtc_aec.reference_device", self._ref_combo.currentText())
 
         self._ref_combo.blockSignals(False)
 

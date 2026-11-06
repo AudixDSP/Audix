@@ -44,15 +44,15 @@ class AudioDevicesCard(BaseSettingsCard):
         bridge: ConfigBridge,
         parent: QWidget | None = None,
         bus_id: str | None = None,
+        watch_bridge: Any | None = None,
     ) -> None:
         super().__init__(parent)
         self.setObjectName("FilterCard")
         self.setAccessibleName("")
         self._dm = device_manager
         self._bridge = bridge
+        self._watch_bridge = watch_bridge or getattr(bridge, "watch_bridge", None)
         self._bus_id = bus_id or bridge.get_active_bus()
-        self._inputs: dict[int, str] = {}
-        self._outputs: dict[int, str] = {}
         self._is_populating = False
 
         card_lay = QVBoxLayout(self)
@@ -143,8 +143,12 @@ class AudioDevicesCard(BaseSettingsCard):
 
         self._populate()
         self._bridge.config_changed.connect(self._on_config_changed)
-        self._bridge.device_list_updated.connect(self.refresh_devices)
+        if self._watch_bridge is not None:
+            self._watch_bridge.devices_changed.connect(self._on_devices_changed)
         self.sync_tab_order()
+
+    def _on_devices_changed(self, changeset: Any = None) -> None:
+        self.refresh_devices()
 
     def refresh_devices(self) -> None:
         """Dynamically refresh available input and output devices on hotplug."""
@@ -152,13 +156,26 @@ class AudioDevicesCard(BaseSettingsCard):
 
     def _populate(self) -> None:
         self._is_populating = True
-        host_idx = self._dm.default_host_api_index()
-        self._inputs, self._outputs = self._dm.get_clean_device_list(host_idx)
+
+        if self._watch_bridge is not None and self._watch_bridge.devices:
+            input_items = [
+                (d.name, d.portaudio_index if d.portaudio_index is not None else self._dm.resolve_portaudio_index(d.name, kind="input"))
+                for d in self._watch_bridge.input_devices
+            ]
+            output_items = [
+                (d.name, d.portaudio_index if d.portaudio_index is not None else self._dm.resolve_portaudio_index(d.name, kind="output"))
+                for d in self._watch_bridge.output_devices
+            ]
+        else:
+            host_idx = self._dm.default_host_api_index()
+            clean_ins, clean_outs = self._dm.get_clean_device_list(host_idx)
+            input_items = [(name, idx) for idx, name in clean_ins.items()]
+            output_items = [(name, idx) for idx, name in clean_outs.items()]
 
         # Populate Inputs
         self._in_combo.blockSignals(True)
         self._in_combo.clear()
-        for idx, name in self._inputs.items():
+        for name, idx in input_items:
             self._in_combo.addItem(name, idx)
 
         saved_in_name = None
@@ -175,20 +192,21 @@ class AudioDevicesCard(BaseSettingsCard):
         if in_selected_idx >= 0:
             self._in_combo.setCurrentIndex(in_selected_idx)
         else:
-            default_in_dev = self._dm.default_input_device_index()
-            if default_in_dev is not None and default_in_dev in self._inputs:
-                idx = self._in_combo.findData(default_in_dev)
-                if idx >= 0:
-                    self._in_combo.setCurrentIndex(idx)
+            default_in_dev = self._dm.default_input_device_index() if self._dm else None
+            idx = self._in_combo.findData(default_in_dev) if default_in_dev is not None else -1
+            if idx >= 0:
+                self._in_combo.setCurrentIndex(idx)
             elif self._in_combo.count() > 0:
                 self._in_combo.setCurrentIndex(0)
+            if self._bus_id and self._in_combo.currentText():
+                self._bridge.set(f"buses.{self._bus_id}.device.saved_input_name", self._in_combo.currentText())
 
         self._in_combo.blockSignals(False)
 
         # Populate Outputs
         self._out_combo.blockSignals(True)
         self._out_combo.clear()
-        for idx, name in self._outputs.items():
+        for name, idx in output_items:
             self._out_combo.addItem(name, idx)
 
         saved_out_name = None
@@ -205,13 +223,14 @@ class AudioDevicesCard(BaseSettingsCard):
         if out_selected_idx >= 0:
             self._out_combo.setCurrentIndex(out_selected_idx)
         else:
-            default_out_dev = self._dm.default_output_device_index()
-            if default_out_dev is not None and default_out_dev in self._outputs:
-                idx = self._out_combo.findData(default_out_dev)
-                if idx >= 0:
-                    self._out_combo.setCurrentIndex(idx)
+            default_out_dev = self._dm.default_output_device_index() if self._dm else None
+            idx = self._out_combo.findData(default_out_dev) if default_out_dev is not None else -1
+            if idx >= 0:
+                self._out_combo.setCurrentIndex(idx)
             elif self._out_combo.count() > 0:
                 self._out_combo.setCurrentIndex(0)
+            if self._bus_id and self._out_combo.currentText():
+                self._bridge.set(f"buses.{self._bus_id}.device.saved_output_name", self._out_combo.currentText())
 
         self._out_combo.blockSignals(False)
 
@@ -295,10 +314,18 @@ class AudioDevicesCard(BaseSettingsCard):
 
 
     def selected_input_device(self) -> int | None:
-        return self._in_combo.currentData()
+        data = self._in_combo.currentData()
+        if isinstance(data, int):
+            return data
+        name = self._in_combo.currentText()
+        return self._dm.resolve_portaudio_index(name, kind="input") if self._dm else None
 
     def selected_output_device(self) -> int | None:
-        return self._out_combo.currentData()
+        data = self._out_combo.currentData()
+        if isinstance(data, int):
+            return data
+        name = self._out_combo.currentText()
+        return self._dm.resolve_portaudio_index(name, kind="output") if self._dm else None
 
     def update_theme(self, theme_mode: str | None = None) -> None:
         """Refresh icons for the active theme."""
@@ -314,12 +341,14 @@ class ControlsAndPresetsCard(BaseSettingsCard):
         device_manager: AudioDeviceManager | None = None,
         parent: QWidget | None = None,
         bus_id: str | None = None,
+        watch_bridge: Any | None = None,
     ) -> None:
         super().__init__(parent)
         self.setObjectName("FilterCard")
         self.setAccessibleName("")
         self._bridge = bridge
         self._dm = device_manager
+        self._watch_bridge = watch_bridge or getattr(bridge, "watch_bridge", None)
         self._bus_id = bus_id or bridge.get_active_bus()
         self._is_populating_sidetone = False
 
@@ -454,19 +483,28 @@ class ControlsAndPresetsCard(BaseSettingsCard):
         self.refresh_sidetone_devices()
         self._bridge.preset_list_changed.connect(self._populate_presets)
         self._bridge.config_changed.connect(self._on_config_changed)
-        self._bridge.device_list_updated.connect(self.refresh_sidetone_devices)
+        if self._watch_bridge is not None:
+            self._watch_bridge.devices_changed.connect(self.refresh_sidetone_devices)
 
-    def refresh_sidetone_devices(self) -> None:
+    def refresh_sidetone_devices(self, changeset: Any = None) -> None:
         """Populate available output devices for Sidetone and restore saved/default device."""
-        if self._dm is None:
+        if self._dm is None and self._watch_bridge is None:
             return
         self._is_populating_sidetone = True
-        host_idx = self._dm.default_host_api_index()
-        _, outputs = self._dm.get_clean_device_list(host_idx)
+
+        if self._watch_bridge is not None and self._watch_bridge.devices:
+            output_items = [
+                (d.name, d.portaudio_index if d.portaudio_index is not None else (self._dm.resolve_portaudio_index(d.name, kind="output") if self._dm else None))
+                for d in self._watch_bridge.output_devices
+            ]
+        else:
+            host_idx = self._dm.default_host_api_index() if self._dm else None
+            _, clean_outs = self._dm.get_clean_device_list(host_idx) if self._dm else ({}, {})
+            output_items = [(name, idx) for idx, name in clean_outs.items()]
 
         self._sidetone_combo.blockSignals(True)
         self._sidetone_combo.clear()
-        for idx, name in outputs.items():
+        for name, idx in output_items:
             self._sidetone_combo.addItem(name, idx)
 
         saved_name = self._bridge.get("sidetone", "saved_device_name")
@@ -480,20 +518,21 @@ class ControlsAndPresetsCard(BaseSettingsCard):
         if selected_idx >= 0:
             self._sidetone_combo.setCurrentIndex(selected_idx)
         else:
-            default_out = self._dm.default_output_device_index()
-            if default_out is not None and default_out in outputs:
-                idx = self._sidetone_combo.findData(default_out)
-                if idx >= 0:
-                    self._sidetone_combo.setCurrentIndex(idx)
+            default_out = self._dm.default_output_device_index() if self._dm else None
+            idx = self._sidetone_combo.findData(default_out) if default_out is not None else -1
+            if idx >= 0:
+                self._sidetone_combo.setCurrentIndex(idx)
             elif self._sidetone_combo.count() > 0:
                 self._sidetone_combo.setCurrentIndex(0)
+            if self._sidetone_combo.currentText():
+                self._bridge.set("sidetone.saved_device_name", self._sidetone_combo.currentText())
 
         # Sync detected active sidetone device into configuration
         current_dev_idx = self.selected_sidetone_device()
         current_dev_name = self._sidetone_combo.currentText()
         if current_dev_idx is not None:
             self._bridge.set("sidetone.device_index", current_dev_idx)
-            if not saved_name and current_dev_name:
+            if current_dev_name:
                 self._bridge.set("sidetone.saved_device_name", current_dev_name)
 
         self._sidetone_combo.blockSignals(False)
@@ -503,7 +542,10 @@ class ControlsAndPresetsCard(BaseSettingsCard):
         idx = self._sidetone_combo.currentIndex()
         if idx >= 0:
             data = self._sidetone_combo.itemData(idx)
-            return int(data) if data is not None else None
+            if isinstance(data, int):
+                return data
+            name = self._sidetone_combo.itemText(idx)
+            return self._dm.resolve_portaudio_index(name, kind="output") if self._dm else None
         return None
 
     def _on_sidetone_device_changed(self) -> None:
@@ -619,6 +661,7 @@ class DeviceSettingsPanel(QWidget):
         bridge: ConfigBridge,
         parent: QWidget | None = None,
         bus_id: str | None = None,
+        watch_bridge: Any | None = None,
     ) -> None:
         super().__init__(parent)
         self.setObjectName("DeviceSettingsPanel")
@@ -627,10 +670,15 @@ class DeviceSettingsPanel(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(12)
 
+        self._watch_bridge = watch_bridge or getattr(bridge, "watch_bridge", None)
         self._bus_id = bus_id or bridge.get_active_bus()
-        self.device_card = AudioDevicesCard(device_manager, bridge, self, bus_id=self._bus_id)
+        self.device_card = AudioDevicesCard(
+            device_manager, bridge, self, bus_id=self._bus_id, watch_bridge=self._watch_bridge
+        )
         self.device_card.device_changed.connect(self.device_changed)
-        self.controls_card = ControlsAndPresetsCard(bridge, device_manager, self, bus_id=self._bus_id)
+        self.controls_card = ControlsAndPresetsCard(
+            bridge, device_manager, self, bus_id=self._bus_id, watch_bridge=self._watch_bridge
+        )
 
         layout.addWidget(self.device_card, stretch=1)
         layout.addWidget(self.controls_card, stretch=1)

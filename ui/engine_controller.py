@@ -27,6 +27,7 @@ class EngineController(QObject):
         background_audio: Any = None,
         sidetone_monitor: Any = None,
         engine_factory: Callable[..., Any] = default_engine_factory,
+        watch_service: Any = None,
         parent: QObject | None = None,
     ) -> None:
         super().__init__(parent)
@@ -39,6 +40,7 @@ class EngineController(QObject):
             on_started=self.started.emit,
             on_failed=self.failed.emit,
             on_stopped=self.stopped.emit,
+            watch_service=watch_service,
         )
 
     @property

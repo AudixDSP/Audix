@@ -49,10 +49,12 @@ class SettingsPanel(QWidget):
         bridge: ConfigBridge,
         device_manager: AudioDeviceManager | None = None,
         parent: QWidget | None = None,
+        watch_bridge: Any | None = None,
     ) -> None:
         super().__init__(parent)
         self._bridge = bridge
         self._dm = device_manager
+        self._watch_bridge = watch_bridge or getattr(bridge, "watch_bridge", None)
         self._is_loading = False
         self._pending_changes: dict[str, Any] = {}
         self._save_btn: QPushButton | None = None
@@ -70,6 +72,8 @@ class SettingsPanel(QWidget):
         self._setup_ui()
         self._load_from_config()
         self._bridge.config_changed.connect(self._on_config_changed)
+        if self._watch_bridge is not None:
+            self._watch_bridge.devices_changed.connect(lambda _: self.refresh_devices())
 
     def _setup_ui(self) -> None:
         outer_layout = QVBoxLayout(self)

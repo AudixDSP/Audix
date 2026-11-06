@@ -9,6 +9,7 @@ if TYPE_CHECKING:
     from core.background_audio import BackgroundAudioController
     from core.device_mgr import AudioDeviceManager
     from core.sidetone import SidetoneMonitor
+    from core.system_watch import SystemWatchService
     from utils.config import ConfigManager
 
 _logger = get_logger(__name__)
@@ -22,6 +23,7 @@ class AppContext:
     device_manager: AudioDeviceManager
     background_audio: BackgroundAudioController
     sidetone_monitor: SidetoneMonitor
+    system_watch: SystemWatchService | None = None
     _closed: bool = False
 
     def close(self) -> None:
@@ -29,6 +31,11 @@ class AppContext:
             return
         self._closed = True
         """Tear down all managed root domain services in clean reverse order."""
+        try:
+            if self.system_watch is not None:
+                self.system_watch.stop()
+        except Exception as exc:
+            _logger.warning("Error stopping system watch service: %s", exc)
         try:
             self.background_audio.close()
         except Exception as exc:

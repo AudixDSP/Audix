@@ -72,6 +72,7 @@ class EngineLifecycle:
         on_started: Callable[[str], None] | None = None,
         on_failed: Callable[[str, str], None] | None = None,
         on_stopped: Callable[[str], None] | None = None,
+        watch_service: Any = None,
     ) -> None:
         self._logger = get_logger(__name__)
         self._config = config
@@ -82,6 +83,7 @@ class EngineLifecycle:
         self._on_started = on_started
         self._on_failed = on_failed
         self._on_stopped = on_stopped
+        self._watch_service = watch_service or getattr(background_audio, "_watch_service", None)
 
         # Registries guarded by lock
         self._lock = threading.Lock()
@@ -353,12 +355,14 @@ class EngineLifecycle:
             engine = self._engine_factory(bus_id, sc, self._config, **factory_kwargs)
             engine.prepare()
 
+            watch_service = self._watch_service or getattr(self._bg_audio, "_watch_service", None)
             monitor = InputDeviceMonitor(
                 self._dm,
                 input_dev,
                 sc,
                 engine,
                 poll_interval_ms=self._config.get("device", "failover_poll_ms"),
+                watch_service=watch_service,
             )
 
             in_stream, out_stream = self._dm.create_streams(
@@ -371,11 +375,11 @@ class EngineLifecycle:
             )
 
             engine.replace_input_stream(in_stream)
-            monitor.start()
 
             # Start output before input to avoid initial underflows.
             out_stream.start()
             in_stream.start()
+            monitor.start()
 
             if self._sidetone_monitor is not None and hasattr(self._sidetone_monitor, "ensure_active"):
                 self._sidetone_monitor.ensure_active()

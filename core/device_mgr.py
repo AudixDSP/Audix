@@ -92,16 +92,6 @@ class AudioDeviceManager:
         self._logger = get_logger(__name__)
         self._pa_lock = threading.RLock()
         self._active_streams: set[Any] = set()
-        self._device_listeners: list[Callable[[], None]] = []
-        self._monitor_thread: threading.Thread | None = None
-        self._monitor_stop = threading.Event()
-        self._monitor_interval_s = 1.0
-        self._last_device_snapshot: tuple | None = None
-        try:
-            self._last_device_snapshot = self._take_device_snapshot()
-        except Exception as exc:
-            self._logger.debug("Failed initial device snapshot: %s", exc)
-            self._last_device_snapshot = ()
 
         if AudioDeviceManager._instance is None:
             AudioDeviceManager._instance = self
@@ -133,93 +123,89 @@ class AudioDeviceManager:
             self._active_streams = active
             return len(self._active_streams) > 0
 
-    def _take_device_snapshot(self) -> tuple:
-        """Return a hashable snapshot of available devices."""
-        with self._pa_lock:
-            try:
-                devices = list(sd.query_devices())
-                return tuple(
-                    (
-                        int(d.get("index", idx)),
-                        str(d.get("name", "")),
-                        int(d.get("max_input_channels", 0)),
-                        int(d.get("max_output_channels", 0)),
-                        int(d.get("hostapi", 0)),
-                    )
-                    for idx, d in enumerate(devices)
-                )
-            except Exception as exc:
-                self._logger.warning("Failed to query devices for snapshot: %s", exc)
-                return ()
+    def reinitialize_portaudio_if_idle(self) -> bool:
+        """Safely re-enumerate PortAudio hardware endpoints if no streams are active.
 
-    def refresh_devices(self, force: bool = False) -> bool:
-        """Check for device list changes. Re-enumerates PortAudio if no active streams.
-
-        Returns True if a device topology change was detected.
+        Running audio streams are never disrupted.
         """
         with self._pa_lock:
             if not self.has_active_streams:
                 try:
                     sd._terminate()
                     sd._initialize()
+                    return True
                 except Exception as exc:
                     self._logger.warning("Error re-initializing sounddevice: %s", exc)
-
-            new_snapshot = self._take_device_snapshot()
-            if force or new_snapshot != self._last_device_snapshot:
-                self._last_device_snapshot = new_snapshot
-                self._notify_device_listeners()
-                return True
             return False
 
-    def subscribe_device_changes(self, callback: Callable[[], None]) -> None:
-        """Register a callback to be invoked when audio devices are plugged or unplugged."""
-        if callback not in self._device_listeners:
-            self._device_listeners.append(callback)
+    def resolve_portaudio_index(self, device_name_or_id: str | int, kind: str = "input") -> int | None:
+        """Resolve a friendly device name or index to the current PortAudio index.
 
-    def unsubscribe_device_changes(self, callback: Callable[[], None]) -> None:
-        """Unregister a device change listener callback."""
-        if callback in self._device_listeners:
-            self._device_listeners.remove(callback)
+        Checks the current PortAudio device list preferring the configured host API.
+        If not found and no streams are active, attempts safe re-initialization of PortAudio.
+        Returns the resolved integer device index, or None if the device is unavailable.
+        Never falls back to arbitrary devices.
+        """
+        if kind not in ("input", "output"):
+            raise ValueError(f"Invalid device kind: {kind}")
 
-    def _notify_device_listeners(self) -> None:
-        for cb in list(self._device_listeners):
-            try:
-                cb()
-            except Exception as exc:
-                self._logger.warning("Error in device change listener: %s", exc)
+        ch_key = "max_input_channels" if kind == "input" else "max_output_channels"
 
-    def start_monitoring(self, interval_s: float = 1.0) -> None:
-        """Start background device hotplug polling."""
-        if self._monitor_thread is not None and self._monitor_thread.is_alive():
-            return
-        self._monitor_interval_s = max(0.1, float(interval_s))
-        self._monitor_stop.clear()
-        self._monitor_thread = threading.Thread(
-            target=self._monitor_loop,
-            name="audio-device-monitor",
-            daemon=True,
-        )
-        self._monitor_thread.start()
+        with self._pa_lock:
+            # 1. Direct index check
+            if isinstance(device_name_or_id, int):
+                try:
+                    info = sd.query_devices(device_name_or_id)
+                    if info and int(info.get(ch_key, 0)) > 0:
+                        return device_name_or_id
+                except Exception:
+                    pass
+                return None
 
-    def stop_monitoring(self, timeout: float = 2.0) -> None:
-        """Stop background device hotplug polling."""
-        self._monitor_stop.set()
-        if self._monitor_thread is not None and self._monitor_thread.is_alive():
-            self._monitor_thread.join(timeout=timeout)
-            self._monitor_thread = None
+            # 2. String name matching
+            target = str(device_name_or_id).strip().lower()
+            if not target:
+                return None
+
+            host_api_idx = self.default_host_api_index()
+
+            def _find_in_devices() -> int | None:
+                try:
+                    all_devs = list(sd.query_devices())
+                except Exception as exc:
+                    self._logger.warning("Failed querying sounddevice devices: %s", exc)
+                    return None
+
+                # First pass: match within configured host API
+                if host_api_idx is not None:
+                    for idx, dev in enumerate(all_devs):
+                        if dev.get("hostapi") == host_api_idx and dev.get(ch_key, 0) > 0:
+                            dname = str(dev.get("name", "")).strip().lower()
+                            if target in dname or dname in target:
+                                return idx
+
+                # Second pass: match across all host APIs
+                for idx, dev in enumerate(all_devs):
+                    if dev.get(ch_key, 0) > 0:
+                        dname = str(dev.get("name", "")).strip().lower()
+                        if target in dname or dname in target:
+                            return idx
+                return None
+
+            found = _find_in_devices()
+            if found is not None:
+                return found
+
+            # If not found and idle, attempt safe re-initialization and retry once
+            if not self.has_active_streams and self.reinitialize_portaudio_if_idle():
+                return _find_in_devices()
+
+            return None
 
     def close(self) -> None:
-        """Tear down device monitoring and stop tracking active streams."""
-        self.stop_monitoring()
-        self._device_listeners.clear()
-        self._active_streams.clear()
-
-    def _monitor_loop(self) -> None:
-        while not self._monitor_stop.is_set():
-            if self._monitor_stop.wait(timeout=self._monitor_interval_s):
-                break
-            self.refresh_devices()
+        """Tear down active stream tracking."""
+        with self._pa_lock:
+            self._active_streams.clear()
 
     def list_host_apis(self) -> list[dict]:
         with self._pa_lock:

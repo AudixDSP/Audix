@@ -13,7 +13,7 @@ Audix is a high-performance, real-time audio processing engine and studio contro
 - **Precision Parameter Sliders:** Precision controls with click-to-edit or Enter-key numeric entry, linear volume scaling, and keyboard arrow micro-navigation (unwanted double-click reset removed).
 - **Clocked Auxiliary Inputs & Multi-Source Mixer:** Unified Auxiliary Inputs panel combining independent file-based **Media Player** (playlist, seeking, repeat/shuffle) and live **App Audio** (multi-application WASAPI process loopback capture via `proc-tap`, root PID process-tree capture for Chromium/Electron apps, per-app volume and toggles, Copy-On-Write channel registry, and lock-free summation). Dedicated real-time mixer thread (`bg-audio-mixer`), per-channel and per-source linear volume ramping, monotonic multi-clock broadcast ring (`BroadcastRing`), per-bus lock-free queues, and independent Auto-Ducking envelope followers sidechained per bus.
 - **Native OS Global Hotkeys:** Zero-latency system-level shortcut triggers (Windows `RegisterHotKey` API) for microphone master mute and volume controls without third-party keyboard hooks.
-- **Dynamic Device Hotplug & Deterministic Reconnection:** Dedicated monitor daemon detects disconnects, stream errors, and hardware hotplug events (`device_list_updated`). Automatically attempts clean reconnection to the configured device without fallback hopping or backup device claims.
+- **Centralized System Watch Service & Deterministic Reconnection:** Dedicated background monitoring service (`core/system_watch/`) combines authoritative Core Audio hardware endpoint observation (`IMMNotificationClient`), live WASAPI audio session detection (`IAudioSessionManager2`), and polling safety nets. Dispatches immutable snapshot diffs (`ChangeSet`) to consumers without disrupting active audio streams. Input device monitor actively reconnects to configured hardware upon return without fallback hopping or backup device claims.
 - **AEC Reference Device Loopback Wiring:** WebRTC AEC captures render endpoint audio directly via WASAPI loopback streams for real-time acoustic echo cancellation.
 - **Single Sidetone Monitoring Bus:** Lazy sidetone output stream tapped from a designated source bus (`sidetone.source_bus`), running on an isolated background worker thread.
 - **Delta Configuration & Presets:** Save and switch custom DSP presets per bus seamlessly while storing only user overrides (Delta Overrides) in `config.json`.
@@ -36,9 +36,15 @@ Audix System Topology
 │   ├── engine.py          # One AudioEngine per Bus, Processing Loop & Routing
 │   ├── engine_lifecycle.py# Async Lifecycle Serializer & State Machine
 │   ├── buffer.py          # Bounded Lock-Free SPSC Frame Queues
-│   ├── device_mgr.py      # Audio Hardware Driver Interface & WASAPI Loopback
+│   ├── device_mgr.py      # Audio Hardware Driver Interface & PortAudio Index Resolution
 │   ├── device_monitor.py  # Runtime Device Reconnection & Hotplug Detection
 │   ├── background_audio.py# Real-Time Mixer Thread, Per-Bus Queues & Duckers
+│   ├── system_watch/      # Centralized System Monitoring, Diffing & OS Event Hints
+│   │   ├── service.py     # SystemWatchService Demand-Driven Scheduler & Coalescing
+│   │   ├── types.py       # Frozen Records (AudioDeviceItem, AudioSessionItem, ChangeSet)
+│   │   ├── diff.py        # Generic Snapshot Diffing Engine
+│   │   ├── watchers/      # Authoritative Audio Devices & Running Audio Sessions Watchers
+│   │   └── platform/      # Dedicated MTA Thread OS Wake Hints (IMMNotificationClient, IAudioSessionManager2)
 │   ├── broadcast_ring.py  # Zero-Allocation Monotonic Multi-Clock Ring Buffer
 │   ├── media_monitor.py   # Local Media Monitor Stream
 │   ├── rt_sched.py        # Windows MMCSS, Timer Period, & Power Throttling API
@@ -53,6 +59,7 @@ Audix System Topology
 ├── ui/                    # Presentation Layer (PyQt6)
 │   ├── main_window.py     # Central Application Window & Header Controls
 │   ├── config_bridge.py   # Qt Signals & Scoped Config Event Bridge
+│   ├── system_watch_bridge.py # Queued Qt Signal Adapter for Background System Watch Events
 │   ├── protocols.py       # Explicit Protocols for Theming & Keyboard Navigation
 │   ├── accessibility.py   # Screen-Reader Announcements & Focus Management
 │   ├── hotkey_manager.py  # Native Windows RegisterHotKey Event Filter
@@ -94,7 +101,7 @@ Every bus-specific parameter is scoped strictly under `buses.<bus_id>.*`:
 Audix implements a strict, deterministic device binding policy:
 - **No Backup Device Fallback Hopping:** If an active microphone or output device disconnects, Audix will **not** silently hop to an arbitrary fallback or backup device.
 - **Explicit Lifecycle State Machine:** The monitor daemon (`core/device_monitor.py`) transitions the stream from `Connected` to `Lost` and actively retries reconnection to the user-configured hardware endpoint (`Reconnecting`).
-- **Dynamic Hotplug Events:** Audio device arrival/removal events automatically trigger hotplug notifications (`device_list_updated`), instantly updating device selection dropdowns across the UI without application restarts.
+- **Dynamic Hotplug & Session Events:** Hardware endpoint arrivals, removals, default device switches, and application audio session creation automatically trigger system watch notifications (`devices_changed`, `sessions_changed`), instantly updating device dropdowns and application audio capture channels across the UI and background workers without application restarts.
 
 ### AEC Reference Loopback Wiring
 The WebRTC Acoustic Echo Cancellation (AEC) module captures the far-end playback reference directly from Windows WASAPI loopback capture streams (`AudioDeviceManager.create_loopback_stream`). The loopback audio stream is buffered into a dedicated lock-free SPSC queue, aligned via fractional clock-drift compensation, and fed into WebRTC APM, eliminating speaker bleed into the microphone without requiring external virtual audio cables.
