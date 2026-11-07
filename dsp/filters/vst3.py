@@ -551,8 +551,6 @@ class VST3Manager:
             self._active_gui_event = close_event
 
         try:
-            name = getattr(canonical, "name", instance_id)
-            self._logger.info("Opening native GUI for VST3 plugin '%s'", name)
             canonical.show_editor(close_event)
             return True, "Window closed normally."
         except Exception as exc:

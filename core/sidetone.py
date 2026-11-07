@@ -1,6 +1,7 @@
 """Sidetone (monitoring) audio endpoint management and frame routing."""
 from __future__ import annotations
 
+import contextlib
 import queue
 import threading
 from typing import TYPE_CHECKING
@@ -13,6 +14,7 @@ except ImportError as exc:
     raise RuntimeError("sounddevice module missing. Please install requirements.txt.") from exc
 
 from core.buffer import BoundedFrameQueue, OutputQueueDrainer
+from core.device_mgr import AudioDeviceManager
 from utils.audio_streams import stop_and_close
 from utils.logger import get_logger
 from utils.resampler import StreamingResampler
@@ -254,7 +256,7 @@ class SidetoneMonitor:
             name_matches = False
             if device_index is not None:
                 try:
-                    info = sd.query_devices(device_index)
+                    info = self._device_manager.query_devices_safe(device_index)
                     if info.get("name") == saved_name and int(info.get("max_output_channels", 0)) > 0:
                         name_matches = True
                 except Exception:
@@ -279,7 +281,10 @@ class SidetoneMonitor:
             return
 
         try:
-            device_info = sd.query_devices(device_index)
+            if isinstance(self._device_manager, AudioDeviceManager):
+                device_info = self._device_manager.query_devices_safe(device_index)
+            else:
+                device_info = sd.query_devices(device_index)
             out_channels = int(device_info["max_output_channels"])
             if out_channels <= 0:
                 raise ValueError(f"Device {device_index} ({device_info.get('name')}) has no output channels.")
@@ -313,25 +318,29 @@ class SidetoneMonitor:
             self._pending_length = 0
             self._pending_offset = 0
 
-            stream = sd.OutputStream(
-                device=device_index,
-                samplerate=rate,
-                blocksize=blocksize,
-                dtype=dtype,
-                channels=channels,
-                callback=self._output_callback,
-                latency=latency,
+            gate_ctx = (
+                self._device_manager.shared_gate()
+                if isinstance(self._device_manager, AudioDeviceManager)
+                else contextlib.nullcontext()
             )
-            stream.start()
-            self._stream = stream
-            if self._device_manager is not None:
-                self._device_manager.register_stream(stream)
+            with gate_ctx:
+                stream = sd.OutputStream(
+                    device=device_index,
+                    samplerate=rate,
+                    blocksize=blocksize,
+                    dtype=dtype,
+                    channels=channels,
+                    callback=self._output_callback,
+                    latency=latency,
+                )
+                if self._device_manager is not None:
+                    self._device_manager.register_stream(stream)
+                stream.start()
+                self._stream = stream
+
             self._active_device_index = device_index
             self._active_device_name = str(device_info.get("name", f"Device {device_index}"))
             self._enabled = True
-            self._logger.info(
-                f"Sidetone monitor active on '{self._active_device_name}' (ID {device_index}, {rate:.0f}Hz, {channels}ch)"
-            )
         except Exception as exc:
             self._logger.warning(f"Failed to start sidetone monitor on device ID {device_index}: {exc}")
             self._close_stream()
@@ -342,9 +351,9 @@ class SidetoneMonitor:
         stream = self._stream
         self._stream = None
         if stream is not None:
+            stop_and_close(stream, name="sidetone output stream")
             if self._device_manager is not None:
                 self._device_manager.unregister_stream(stream)
-            stop_and_close(stream, name="sidetone output stream")
         if self._queue is not None:
             self._queue.clear()
         self._pending_output = None

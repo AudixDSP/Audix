@@ -476,12 +476,30 @@ Audix consolidates all hardware endpoint and application audio session monitorin
 * **Replay Support:** Calling `subscribe(key, callback, replay=True)` delivers the current cached snapshot immediately via a synthesised `ChangeSet`, allowing newly mounted UI widgets or domain controllers to sync immediately upon binding.
 
 ### 14.2 PortAudio Caching & Device List Synchronization Policy
-PortAudio caches hardware endpoint configurations upon library initialization (`Pa_Initialize`). Calling `sd._terminate()` and `sd._initialize()` while audio streams are actively streaming crashes or terminates active streams with access violations. Audix resolves this constraint through a strict, decoupled policy:
+PortAudio caches hardware endpoint configurations upon library initialization (`Pa_Initialize`). Calling `sd._terminate()` and `sd._initialize()` while audio streams are open crashes active streams. Furthermore, acquiring audio locks on the UI thread causes application freezes. Audix enforces a clean, decoupled synchronization policy:
 
-1. **Authoritative Out-of-Process Enumeration:** `AudioDevicesWatcher` queries Windows Core Audio (`IMMDeviceEnumerator.EnumAudioEndpoints`) directly via COM. This produces a live, authoritative view of hardware endpoints (including `Active`, `Disabled`, and `Unplugged` states, default endpoint flags, and permanent OS GUID strings) completely independent of PortAudio and without stream disruption.
-2. **PortAudio Index Resolution in `AudioDeviceManager`:** PortAudio stream index mapping is managed exclusively by `AudioDeviceManager.resolve_portaudio_index(device_name_or_id, kind)`. It queries the current PortAudio index table matching the configured Host API (e.g. WASAPI).
-3. **Safe Points for PortAudio Re-initialization:** If an endpoint is missing from PortAudio's cache and `not AudioDeviceManager.has_active_streams`, PortAudio is safely re-initialized (`reinitialize_portaudio_if_idle()`) to refresh its internal index map. If streams are running, PortAudio is left untouched to prevent audio glitching.
-4. **Deterministic UI State & Clean Default Selection:** If a configured device is unplugged or disappears from active endpoints, the UI automatically selects the system default active endpoint and keeps configuration synchronized without artificial placeholder items or failing stream initialization.
+1. **Strict Stream Ownership Model:**
+   - `AudioDeviceManager` maintains a registry of all open streams (`_open_streams`).
+   - Streams are registered upon creation before `start()`, and are unregistered strictly after `stop_and_close()` finishes.
+   - Re-initialization is refused whenever any stream is open (`open_streams_count > 0`).
+
+2. **Re-Initialization Policy:**
+   - Watcher snapshot polls **never** re-initialize PortAudio. Snapshot polls query Windows Core Audio directly via COM without touching PortAudio re-init, and skip resolving PortAudio indices for endpoints whose state != "active".
+   - Re-initialization is only allowed when zero streams are open and device re-scan is requested.
+
+3. **Immutable Device Catalog & Lock-Free UI:**
+   - `AudioDeviceManager` maintains an atomic, immutable `DeviceCatalog` (host APIs, device list, clean inputs/outputs, and default indices) refreshed in the background (`refresh_device_catalog()`).
+   - UI widgets read device metadata lock-free from `get_cached_catalog()` and never acquire audio locks or call `sd.*` directly on the UI thread.
+
+4. **COM Lifetime & Multi-Threaded Apartment (MTA):**
+   - COM is initialized once per thread as MTA (`comtypes.CoInitializeEx(COINIT_MULTITHREADED)`) via `core.system_watch.platform.com.init_mta_com()`.
+   - Idempotent and tolerates `RPC_E_CHANGED_MODE` without error.
+   - Never calls `CoUninitialize()` per poll, avoiding dangling pointer releases. `Pa_Initialize` is never executed on STA threads.
+
+5. **Process Loopback App Audio Lifecycle:**
+   - Single clean closure: never uses `stop_and_close()` on `proctap.ProcessAudioCapture` objects because `close()` already invokes `stop()`.
+   - Desired-state reconciliation per app: coalesces rapid toggles and serializes state transitions on a dedicated per-channel worker thread.
+   - SPSC Generation Counter: the lifecycle thread only advances `_generation`; the mixer thread consumer in `pull_and_mix()` alone resets the accumulator and drops stale generation frames, strictly preserving zero-allocation Tier-1 guarantees.
 
 ### 14.3 How to Add a New Watcher in 4 Steps
 The system watch architecture is designed for trivial extensibility without modifying existing watchers:

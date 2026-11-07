@@ -186,8 +186,6 @@ class WebRTCAPMBinding:
         self.wap_get_statistics.argtypes = [ctypes.c_void_p, ctypes.POINTER(WapStats)]
         self.wap_get_statistics.restype = ctypes.c_int32
 
-        _logger.info("WebRTC APM native library loaded successfully (version: %s)", self.get_version())
-
     def get_version(self) -> str:
         try:
             ver = self.wap_version()

@@ -142,7 +142,8 @@ class AppAudioTab(QWidget, FocusContainerMixin):
 
         self._known_processes = procs
         # Reconcile controller channels off audio thread
-        self._controller.reconcile_app_audio(procs)
+        # UI slot only updates the presentation table;
+        # BackgroundAudioController's system watch subscription is the sole reconcile entry point.
         self._sync_app_list()
         self._update_status_summary()
 

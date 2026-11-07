@@ -1,12 +1,14 @@
 """Centralized system watch service managing background monitoring, diffing, and subscriptions."""
 from __future__ import annotations
 
+import sys
 import threading
 import time
 from typing import Any, Callable, Generic, Mapping, TypeVar
 
 from core.system_watch.diff import compute_changeset
 from core.system_watch.platform.base import PlatformWakeHintProvider
+from core.system_watch.platform.com import init_mta_com
 from core.system_watch.types import ChangeSet, Subscription
 from core.system_watch.watcher import Watcher
 from utils.logger import get_logger
@@ -19,14 +21,13 @@ class SystemWatchService:
     """Application-wide background monitoring and change detection service.
 
     Invariants:
-    - Dedicated scheduler thread with a single wake event and per-watcher monotonic due times.
+    - Dedicated worker thread per registered watcher so slow watchers never delay others.
     - Demand-driven polling: a watcher is polled only while it has active subscribers.
     - Wake hints trigger immediate re-snapshots with debounced burst coalescing.
-    - Isolated watcher execution: failing/slow watchers never delay others.
-    - Per-watcher exponential backoff with rate-limited warning logs.
+    - Per-watcher exponential backoff on failure.
     - Isolated subscriber callbacks: one failing subscriber never breaks others.
     - Replay support: subscribers can immediately receive the current snapshot upon connect.
-    - Safe deterministic start/stop lifecycle.
+    - Safe deterministic start/stop lifecycle with bounded join timeouts.
     """
 
     MAX_BACKOFF_S: float = 30.0
@@ -42,9 +43,10 @@ class SystemWatchService:
         self._last_snapshot: dict[str, Mapping[str, Any]] = {}
 
         self._lock = threading.RLock()
-        self._wake_event = threading.Event()
         self._stop_event = threading.Event()
-        self._thread: threading.Thread | None = None
+        self._wake_events: dict[str, threading.Event] = {}
+        self._threads: dict[str, threading.Thread] = {}
+        self._started = False
 
     def register_watcher(self, watcher: Watcher[Any]) -> None:
         """Register a watcher implementation with the service."""
@@ -57,21 +59,33 @@ class SystemWatchService:
                 self._due_times[key] = 0.0
             if key not in self._consecutive_failures:
                 self._consecutive_failures[key] = 0
+            if key not in self._wake_events:
+                self._wake_events[key] = threading.Event()
+
+            if self._started and (key not in self._threads or not self._threads[key].is_alive()):
+                self._start_watcher_thread(key)
+
+    def _start_watcher_thread(self, key: str) -> None:
+        t = threading.Thread(
+            target=self._watcher_worker_loop,
+            args=(key,),
+            name=f"system-watch-worker-{key}",
+            daemon=True,
+        )
+        self._threads[key] = t
+        t.start()
 
     def start(self) -> None:
-        """Start the background scheduler thread and optional platform wake hints."""
+        """Start per-watcher background worker threads and platform wake hints."""
         with self._lock:
-            if self._thread is not None and self._thread.is_alive():
+            if self._started:
                 return
+            self._started = True
             self._stop_event.clear()
-            self._wake_event.clear()
 
-            self._thread = threading.Thread(
-                target=self._scheduler_loop,
-                name="system-watch-scheduler",
-                daemon=True,
-            )
-            self._thread.start()
+            for key in self._watchers:
+                if key not in self._threads or not self._threads[key].is_alive():
+                    self._start_watcher_thread(key)
 
             if self._wake_hints is not None:
                 try:
@@ -80,9 +94,12 @@ class SystemWatchService:
                     _logger.debug("Failed starting platform wake hint provider: %s", exc)
 
     def stop(self, timeout: float = 2.0) -> None:
-        """Stop platform wake hints and shut down the scheduler thread."""
-        self._stop_event.set()
-        self._wake_event.set()
+        """Stop platform wake hints and cleanly shut down all watcher worker threads."""
+        with self._lock:
+            self._started = False
+            self._stop_event.set()
+            for ev in self._wake_events.values():
+                ev.set()
 
         if self._wake_hints is not None:
             try:
@@ -90,9 +107,16 @@ class SystemWatchService:
             except Exception as exc:
                 _logger.debug("Error stopping platform wake hint provider: %s", exc)
 
-        if self._thread is not None and self._thread.is_alive():
-            self._thread.join(timeout=timeout)
-            self._thread = None
+        with self._lock:
+            threads = list(self._threads.values())
+            self._threads.clear()
+
+        # Bounded join across all worker threads
+        deadline = time.monotonic() + max(0.5, float(timeout))
+        for t in threads:
+            rem = max(0.01, deadline - time.monotonic())
+            if t.is_alive():
+                t.join(timeout=rem)
 
     def request_refresh(self, key: str, debounce_ms: float = 100.0) -> None:
         """Request an accelerated re-snapshot for a watcher with burst debouncing."""
@@ -104,7 +128,10 @@ class SystemWatchService:
             current_due = self._due_times.get(key, float("inf"))
             if target_due < current_due:
                 self._due_times[key] = target_due
-            self._wake_event.set()
+            wake_ev = self._wake_events.get(key)
+
+        if wake_ev is not None:
+            wake_ev.set()
 
     def subscribe(
         self,
@@ -129,9 +156,11 @@ class SystemWatchService:
             cached_snapshot = self._last_snapshot.get(key)
 
             if was_empty:
-                # First subscriber: schedule immediate poll
+                # First subscriber: schedule immediate poll and wake thread
                 self._due_times[key] = time.monotonic()
-                self._wake_event.set()
+                wake_ev = self._wake_events.get(key)
+                if wake_ev is not None:
+                    wake_ev.set()
 
         def _unsubscribe() -> None:
             with self._lock:
@@ -160,72 +189,69 @@ class SystemWatchService:
         with self._lock:
             return dict(self._last_snapshot.get(key, {}))
 
-    def _scheduler_loop(self) -> None:
-        """Main scheduler loop tracking monotonic due times across active watchers."""
-        while not self._stop_event.is_set():
-            now = time.monotonic()
-            with self._lock:
-                active_keys = [k for k in self._watchers if len(self._subscribers.get(k, [])) > 0]
-                if not active_keys:
-                    next_timeout = 1.0
-                else:
-                    min_due = min(self._due_times.get(k, now) for k in active_keys)
-                    next_timeout = max(0.0, min_due - now)
+    def _watcher_worker_loop(self, key: str) -> None:
+        """Dedicated background execution loop for a single watcher."""
+        init_mta_com()
 
-            # Wait for next due time or wake event
-            if self._wake_event.wait(timeout=next_timeout):
-                self._wake_event.clear()
+        while not self._stop_event.is_set():
+            with self._lock:
+                watcher = self._watchers.get(key)
+                if watcher is None:
+                    break
+                subs = list(self._subscribers.get(key, []))
+                wake_event = self._wake_events.get(key)
+                if not subs:
+                    timeout = 1.0
+                else:
+                    now = time.monotonic()
+                    due = self._due_times.get(key, 0.0)
+                    timeout = max(0.0, due - now)
+
+            if wake_event is not None:
+                if wake_event.wait(timeout=timeout):
+                    wake_event.clear()
 
             if self._stop_event.is_set():
                 break
 
-            now = time.monotonic()
-            due_watchers: list[Watcher[Any]] = []
             with self._lock:
-                for k, watcher in self._watchers.items():
-                    if len(self._subscribers.get(k, [])) > 0:
-                        if self._due_times.get(k, 0.0) <= now:
-                            due_watchers.append(watcher)
+                subs = list(self._subscribers.get(key, []))
+                if not subs:
+                    continue
+                if self._due_times.get(key, 0.0) > time.monotonic():
+                    continue
 
-            for watcher in due_watchers:
-                if self._stop_event.is_set():
-                    break
-                self._poll_watcher(watcher)
+            try:
+                new_snapshot = watcher.snapshot()
+            except Exception as exc:
+                self._handle_watcher_error(watcher, exc)
+                continue
 
-    def _poll_watcher(self, watcher: Watcher[Any]) -> None:
-        """Execute a single watcher snapshot with error isolation and backoff."""
-        key = watcher.key
-        try:
-            new_snapshot = watcher.snapshot()
-        except Exception as exc:
-            self._handle_watcher_error(watcher, exc)
-            return
+            with self._lock:
+                subs = list(self._subscribers.get(key, []))
+                if not subs:
+                    continue
 
-        with self._lock:
-            subs = list(self._subscribers.get(key, []))
-            if not subs:
-                return
+                had_failures = self._consecutive_failures.get(key, 0) > 0
+                self._consecutive_failures[key] = 0
+                next_due = time.monotonic() + watcher.base_poll_interval
+                current_due = self._due_times.get(key, 0.0)
+                if current_due <= time.monotonic() or current_due > next_due:
+                    self._due_times[key] = next_due
 
-            had_failures = self._consecutive_failures.get(key, 0) > 0
-            self._consecutive_failures[key] = 0
-            next_due = time.monotonic() + watcher.base_poll_interval
-            current_due = self._due_times.get(key, 0.0)
-            if current_due <= time.monotonic() or current_due > next_due:
-                self._due_times[key] = next_due
+                old_snapshot = self._last_snapshot.get(key, {})
+                changeset = compute_changeset(old_snapshot, new_snapshot)
+                self._last_snapshot[key] = new_snapshot
 
-            old_snapshot = self._last_snapshot.get(key, {})
-            changeset = compute_changeset(old_snapshot, new_snapshot)
-            self._last_snapshot[key] = new_snapshot
+            if had_failures:
+                _logger.info("Watcher '%s' recovered successfully.", key)
 
-        if had_failures:
-            _logger.info("Watcher '%s' recovered successfully.", key)
-
-        if changeset.has_changes:
-            for sub in subs:
-                try:
-                    sub(changeset)
-                except Exception as exc:
-                    _logger.error("Error in subscriber callback for watcher '%s': %s", key, exc)
+            if changeset.has_changes:
+                for sub in subs:
+                    try:
+                        sub(changeset)
+                    except Exception as exc:
+                        _logger.error("Error in subscriber callback for watcher '%s': %s", key, exc)
 
     def _handle_watcher_error(self, watcher: Watcher[Any], exc: Exception) -> None:
         """Handle watcher snapshot failure with exponential backoff and rate-limited logging."""

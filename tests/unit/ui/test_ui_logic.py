@@ -16,11 +16,11 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
-from PyQt6.QtCore import QCoreApplication
+from PyQt6.QtCore import QCoreApplication, QObject, pyqtSignal
 from PyQt6.QtWidgets import QApplication
 
 from ui.config_bridge import ConfigBridge
@@ -221,6 +221,11 @@ class TestDSPRackMultiInstance(unittest.TestCase):
         self.assertNotIn(ir_id, self.rack._cards_by_id)
         instances = self.bridge.get("buses.bus_1.dsp.instances")
         self.assertNotIn(ir_id, instances)
+
+
+if __name__ == "__main__":
+    unittest.main()
+
 
 
 

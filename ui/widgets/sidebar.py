@@ -237,10 +237,6 @@ class Sidebar(QWidget):
         self._bottom_nav.itemActivated.connect(self._on_bottom_item_activated)
         layout.addWidget(self._bottom_nav)
 
-        # Sequential Tab navigation order
-        QWidget.setTabOrder(self._hamburger_btn, self._primary_nav)
-        QWidget.setTabOrder(self._primary_nav, self._bottom_nav)
-
     # -- Qt property for smooth width animation ----------------------------
 
     @pyqtProperty(int)

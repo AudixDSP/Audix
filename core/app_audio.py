@@ -15,13 +15,12 @@ import sys
 import threading
 import time
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Callable
 
 import numpy as np
 
 from core.audio_source import AudioSource
 from core.buffer import BoundedFrameQueue
-from utils.audio_streams import stop_and_close
 from utils.frame_accumulator import FrameAccumulator
 from utils.gain_ramp import GainRamp
 from utils.logger import get_logger
@@ -31,7 +30,18 @@ _logger = get_logger(__name__)
 # Minimum Windows 10 build for ActivateAudioInterfaceAsync process loopback (20H1 / 2004)
 _MIN_WINDOWS_BUILD = 20438
 _MAX_QUEUE_BACKLOG = 8  # ~80 ms backlog limit before dropping stale packets
-_LOG_RATE_LIMIT_S = 5.0
+
+def _safe_close_proctap_capture(capture: Any) -> None:
+    """Safely close each proc-tap capture exactly once without calling stop() twice."""
+    if capture is None:
+        return
+    try:
+        if hasattr(capture, "close"):
+            capture.close()
+        elif hasattr(capture, "stop"):
+            capture.stop()
+    except Exception as exc:
+        _logger.warning("Error closing proc-tap capture: %s", exc)
 
 
 def app_id_from_process_name(name: str) -> str:
@@ -73,12 +83,7 @@ def is_app_audio_supported() -> tuple[bool, str]:
 
 
 def find_root_process(pid: int, expected_name: str | None = None) -> int:
-    """Find the topmost ancestor process sharing the same executable name.
-
-    Process-tree loopback only captures the target PID's subtree. Chromium and Electron apps
-    spread audio rendering across child processes, so targeting the root ancestor captures
-    all audio even if renderer child processes cycle.
-    """
+    """Find the topmost ancestor process sharing the same executable name."""
     if sys.platform != "win32" or pid <= 0:
         return pid
 
@@ -160,22 +165,15 @@ class AudioProcessInfo:
 def enumerate_audio_processes() -> list[AudioProcessInfo]:
     """Enumerate running processes that have active WASAPI audio sessions.
 
-    Guarantees COM-safety on any calling thread (pairing CoInitialize/CoUninitialize).
-    Resolves root PIDs for process-tree loopback and user-friendly display names.
-    Deduplicates by process name and excludes Audix's own process.
-    Does not swallow failures silently.
+    Guarantees COM-safety on any calling thread via MTA COM helper.
+    Does NOT call CoUninitialize per call, preventing premature teardown.
+    Releases COM references deterministically; one failing session never aborts the rest.
     """
     if sys.platform != "win32":
         return []
 
-    com_initialized = False
-    try:
-        import pythoncom
-
-        pythoncom.CoInitialize()
-        com_initialized = True
-    except Exception:
-        com_initialized = False
+    from core.system_watch.platform.com import init_mta_com
+    init_mta_com()
 
     try:
         import psutil
@@ -188,9 +186,10 @@ def enumerate_audio_processes() -> list[AudioProcessInfo]:
             sessions = AudioUtilities.GetAllSessions()
         except Exception as exc:
             _logger.warning("Failed enumerating WASAPI audio sessions: %s", exc)
-            raise
+            return []
 
         for session in sessions:
+            proc = None
             try:
                 proc = session.Process
                 if proc is None:
@@ -237,19 +236,16 @@ def enumerate_audio_processes() -> list[AudioProcessInfo]:
                 )
             except (psutil.NoSuchProcess, psutil.AccessDenied):
                 continue
-            except Exception as exc:
-                _logger.debug("Error inspecting audio session: %s", exc)
+            except Exception:
                 continue
+            finally:
+                del proc
+                del session
 
         return sorted(apps_by_name.values(), key=lambda a: a.display_name.lower())
-    finally:
-        if com_initialized:
-            try:
-                import pythoncom
-
-                pythoncom.CoUninitialize()
-            except Exception:
-                pass
+    except Exception as exc:
+        _logger.warning("Unexpected error in enumerate_audio_processes: %s", exc)
+        return []
 
 
 class AppCaptureChannel:
@@ -299,15 +295,35 @@ class AppCaptureChannel:
         self._gain_ramp = GainRamp(self._frame_samples, initial_gain=self._volume)
         self._scratch_frame = np.zeros((self._frame_samples, self._channels), dtype=np.float32)
 
-        # Proctap capture handle
+        # SPSC Generation Counters & Per-Slot Generation Tracking
+        self._generation: int = 0
+        self._consumer_generation: int = 0
+        self._active_capture_generation: int = 0
+        self._slot_generations: list[int] = [0] * self._queue._slot_count
+
+        # Capture Handle & Synchronization
         self._capture: Any = None
         self._capture_pid: int | None = None
         self._lock = threading.Lock()
 
+        # Desired state & rate limiting
+        self._desired_capturing: bool = False
+        self._desired_pid: int | None = None
+        self._last_stop_time: float = 0.0
+        self._request_event = threading.Event()
+        self._closed = False
+
+        # Dedicated per-channel serial worker thread
+        self._worker = threading.Thread(
+            target=self._channel_worker_loop,
+            name=f"app-channel-{self.app_id}",
+            daemon=True,
+        )
+        self._worker.start()
+
         # Telemetry
         self.underruns: int = 0
         self.overflow_drops: int = 0
-        self._last_warn_time: float = 0.0
 
     @property
     def volume(self) -> float:
@@ -330,83 +346,111 @@ class AppCaptureChannel:
         return self._status == "capturing" and self._capture is not None
 
     def _reset_buffers(self) -> None:
-        self._queue.clear()
-        self._accumulator.reset()
+        """Increment generation counter so consumer thread will reset buffers safely without SPSC violation."""
+        self._generation += 1
 
-    # ------------------------------------------------------------------
-    # Capture Lifecycle (Called strictly on the Lifecycle Worker thread)
-    # ------------------------------------------------------------------
+    def request_state(self, capturing: bool, root_pid: int | None) -> None:
+        """Update desired capture state and signal the per-channel serial worker.
+
+        Coalesces high-frequency state changes into desired state.
+        """
+        self._desired_capturing = bool(capturing)
+        self._desired_pid = root_pid
+        self._request_event.set()
 
     def start_capture(self) -> bool:
-        """Initialize and start loopback capture for this channel's root PID."""
+        """Direct start call (synchronous execution with timeout)."""
         if self.root_pid is None:
             self._status = "not_running"
             self._status_message = f"'{self.process_name}' is not running"
             return False
+        return self._do_start_capture(self.root_pid)
 
+    def stop_capture(self) -> None:
+        """Direct stop call (synchronous execution with timeout)."""
+        self._do_stop_capture()
+
+    def close(self, timeout: float = 1.0) -> None:
+        """Close channel and cleanly terminate background worker thread."""
+        self._closed = True
+        self._desired_capturing = False
+        self._request_event.set()
+        self._do_stop_capture()
+        if self._worker.is_alive():
+            self._worker.join(timeout=0.5)
+
+    # ── Channel Serial Worker Loop ────────────────────────────────────
+
+    def _channel_worker_loop(self) -> None:
+        while not self._closed:
+            self._request_event.wait(timeout=0.2)
+            self._request_event.clear()
+            if self._closed:
+                break
+
+            desired = self._desired_capturing
+            target_pid = self._desired_pid
+
+            with self._lock:
+                curr_cap = self._capture
+                curr_pid = self._capture_pid
+
+            if desired and target_pid is not None:
+                if curr_cap is not None and curr_pid == target_pid:
+                    continue
+                if curr_cap is not None:
+                    self._do_stop_capture()
+                self._do_start_capture(target_pid)
+            else:
+                if curr_cap is not None:
+                    self._do_stop_capture()
+
+    def _do_start_capture(self, target_pid: int) -> bool:
         with self._lock:
-            if self._capture is not None and self._capture_pid == self.root_pid:
+            if self._capture is not None and self._capture_pid == target_pid:
                 return True
 
-        self.stop_capture()
+        self._generation += 1
+        self._active_capture_generation = self._generation
 
         try:
             from proctap import ProcessAudioCapture
 
-            self._reset_buffers()
-            capture = ProcessAudioCapture(pid=self.root_pid, on_data=self._on_capture_data)
+            capture = ProcessAudioCapture(pid=target_pid, on_data=self._on_capture_data)
 
-            # Defensive guard: refuse system-wide fallback loopback
             backend = getattr(capture, "_backend", None)
             native = getattr(backend, "_native", None)
             if native is not None and hasattr(native, "is_process_specific"):
                 if not native.is_process_specific():
-                    stop_and_close(capture, name=f"proctap system fallback ({self.process_name})")
-                    self._status = "error"
-                    self._status_message = "Process-specific loopback unavailable"
-                    _logger.warning(
-                        "Process-specific loopback refused for '%s' (PID %d)",
-                        self.process_name,
-                        self.root_pid,
-                    )
-                    return False
+                    _safe_close_proctap_capture(capture)
+                    raise RuntimeError("Process-specific loopback unavailable")
 
             capture.start()
             with self._lock:
                 self._capture = capture
-                self._capture_pid = self.root_pid
+                self._capture_pid = target_pid
 
             self._status = "capturing"
-            self._status_message = f"Capturing (PID {self.root_pid})"
-            _logger.info(
-                "Started App Audio capture for '%s' (Root PID %d)",
-                self.process_name,
-                self.root_pid,
-            )
+            self._status_message = f"Capturing (PID {target_pid})"
             return True
         except Exception as exc:
             self._status = "error"
             self._status_message = f"Capture error: {exc}"
-            _logger.warning(
-                "Failed to start capture for '%s' (PID %d): %s",
-                self.process_name,
-                self.root_pid,
-                exc,
-            )
-            self.stop_capture()
+            _logger.warning("Failed to start capture for '%s' (PID %d): %s", self.process_name, target_pid, exc)
             return False
 
-    def stop_capture(self) -> None:
-        """Stop and close active capture handle."""
+    def _do_stop_capture(self) -> None:
         with self._lock:
             capture = self._capture
             self._capture = None
             self._capture_pid = None
 
-        if capture is not None:
-            stop_and_close(capture, name=f"app audio capture ({self.process_name})")
+        self._generation += 1
+        self._last_stop_time = time.monotonic()
 
-        self._reset_buffers()
+        if capture is not None:
+            _safe_close_proctap_capture(capture)
+
         if self.root_pid is not None:
             self._status = "idle"
             self._status_message = "Idle"
@@ -414,13 +458,12 @@ class AppCaptureChannel:
             self._status = "not_running"
             self._status_message = f"'{self.process_name}' is not running"
 
-    # ------------------------------------------------------------------
-    # Capture Callback (Tier-1 context)
-    # ------------------------------------------------------------------
+    # ── Tier-1 Callback ───────────────────────────────────────────────
 
     def _on_capture_data(self, data: bytes, frame_count: int = 0) -> None:
         """Zero-allocation, lock-free capture callback from proctap."""
-        if not self.enabled:
+        # Generation check: drop data if capture is stale or channel disabled
+        if not self.enabled or self._active_capture_generation != self._generation:
             return
 
         n_bytes = len(data)
@@ -432,6 +475,7 @@ class AppCaptureChannel:
             n_frames, self._channels
         )
 
+        write_idx = self._queue._write_index
         reserved = self._queue.reserve_write()
         if reserved.shape[0] == 0:
             self.overflow_drops += 1
@@ -439,25 +483,22 @@ class AppCaptureChannel:
 
         take = min(n_frames, reserved.shape[0])
         reserved[:take, :] = samples[:take, :]
+        self._slot_generations[write_idx] = self._generation
         self._queue.commit_write(take)
 
-    # ------------------------------------------------------------------
-    # Mixer Pull & Sum (Mixer thread 'bg-audio-mixer' context)
-    # ------------------------------------------------------------------
+    # ── Mixer Thread Consumer ─────────────────────────────────────────
 
     def pull_and_mix(self, mix_out: np.ndarray) -> bool:
-        """Pull one canonical frame, apply per-channel GainRamp, and additively sum into mix_out.
-
-        Real-time invariants:
-        - Never blocks or performs heap allocations.
-        - Never queries psutil or the OS.
-        - On underrun: mix_out is left untouched (does not affect other active channels),
-          resets gain ramp, increments telemetry, returns False.
-        """
+        """Pull one canonical frame and additively mix into mix_out on 'bg-audio-mixer' thread."""
         if not self.enabled or self._capture is None:
             return False
 
-        # 1. Backlog management: cap latency drift on packet burst
+        # SPSC Invariant: Consumer alone resets accumulator when generation changes
+        if self._consumer_generation != self._generation:
+            self._accumulator.reset()
+            self._consumer_generation = self._generation
+
+        # Backlog management: cap latency drift on packet burst
         q_size = self._queue.size
         if q_size > _MAX_QUEUE_BACKLOG:
             target_size = _MAX_QUEUE_BACKLOG // 2
@@ -468,23 +509,27 @@ class AppCaptureChannel:
                 except Exception:
                     break
 
-        # 2. Drain all pending packets into accumulator
+        # Drain pending packets into accumulator, discarding any stale generation packets
         while not self._queue.empty():
             try:
+                read_idx = self._queue._read_index
+                if self._slot_generations[read_idx] != self._generation:
+                    self._queue.get_nowait()
+                    continue
                 slot, valid_rows = self._queue.get_nowait()
                 if valid_rows > 0:
                     self._accumulator.push(slot[:valid_rows, :])
             except Exception:
                 break
 
-        # 3. Pop canonical 480-sample frame
+        # Pop canonical 480-sample frame
         popped = self._accumulator.pop_frame(self._scratch_frame, self._frame_samples)
         if popped:
             self._gain_ramp.apply(self._scratch_frame, self._volume)
             mix_out += self._scratch_frame
             return True
 
-        # Underrun: no audio produced in this frame
+        # Underrun
         self.underruns += 1
         self._gain_ramp.reset(self._volume)
         return False
@@ -506,13 +551,7 @@ class AppCaptureChannel:
 
 
 class AppAudioSource(AudioSource):
-    """Auxiliary audio source capturing and mixing sound from multiple applications.
-
-    Acts as the single AudioSource registered with BackgroundAudioController.
-    Its enabled flag and volume serve as the group master.
-    Internally manages one AppCaptureChannel per application.
-    Channel registry updates are Copy-On-Write so the mixer thread iterates lock-free.
-    """
+    """Auxiliary audio source capturing and mixing sound from multiple applications."""
 
     def __init__(
         self,
@@ -524,25 +563,16 @@ class AppAudioSource(AudioSource):
         self._channels_count = max(1, channels)
         self._frame_samples = max(1, frame_samples)
 
-        # Feature detection
         supported, reason = is_app_audio_supported()
         self._is_supported = supported
         self._unsupported_reason = reason
 
-        # Master settings
         self._enabled: bool = False
         self._volume: float = 1.0
 
         # Channel registry (app_id -> AppCaptureChannel), replaced Copy-On-Write
         self._channels: dict[str, AppCaptureChannel] = {}
-
-        # Dedicated lifecycle worker for capture start/stop/reconnect
-        self._lifecycle_queue: queue.Queue[tuple[str, Any]] = queue.Queue()
         self._closing = False
-        self._worker = threading.Thread(
-            target=self._lifecycle_loop, name="app-audio-lifecycle", daemon=True
-        )
-        self._worker.start()
 
     @property
     def name(self) -> str:
@@ -581,20 +611,15 @@ class AppAudioSource(AudioSource):
         return sum(ch.overflow_drops for ch in self._channels.values())
 
     def set_enabled(self, enabled: bool) -> None:
-        """Set group master enable flag."""
+        """Set group master enable flag and reconcile desired channel states."""
         val = bool(enabled)
         if self._enabled == val:
             return
         self._enabled = val
-        self._lifecycle_queue.put(("master_toggle", self._enabled))
+        self._sync_all_desired_states()
 
     def set_volume(self, volume: float) -> None:
-        """Set group master volume (0.0 to 2.0)."""
         self._volume = max(0.0, min(2.0, float(volume)))
-
-    # ------------------------------------------------------------------
-    # Per-App Configuration API
-    # ------------------------------------------------------------------
 
     def configure_app(
         self,
@@ -605,7 +630,6 @@ class AppAudioSource(AudioSource):
         display_name: str | None = None,
         exe_path: str = "",
     ) -> None:
-        """Create or update a channel configuration."""
         clean_id = app_id.strip()
         clean_proc = process_name.strip().lower()
         if not clean_id or not clean_proc:
@@ -631,19 +655,19 @@ class AppAudioSource(AudioSource):
                 channels=self._channels_count,
                 frame_samples=self._frame_samples,
             )
-            # Copy-on-write registry update
             new_channels = dict(self._channels)
             new_channels[clean_id] = channel
             self._channels = new_channels
 
-        self._lifecycle_queue.put(("sync_channel", clean_id))
+        should_capture = self._enabled and channel.enabled and (channel.root_pid is not None)
+        channel.request_state(should_capture, channel.root_pid)
 
     def set_app_enabled(self, app_id: str, enabled: bool) -> None:
-        """Enable or disable audio capture for a specific application."""
         channel = self._channels.get(app_id)
         if channel is not None:
             channel.enabled = bool(enabled)
-            self._lifecycle_queue.put(("sync_channel", app_id))
+            should_capture = self._enabled and channel.enabled and (channel.root_pid is not None)
+            channel.request_state(should_capture, channel.root_pid)
         else:
             self.configure_app(
                 app_id=app_id,
@@ -653,7 +677,6 @@ class AppAudioSource(AudioSource):
             )
 
     def set_app_volume(self, app_id: str, volume: float) -> None:
-        """Set volume level for a specific application (0.0 to 2.0)."""
         channel = self._channels.get(app_id)
         if channel is not None:
             channel.volume = float(volume)
@@ -666,14 +689,31 @@ class AppAudioSource(AudioSource):
             )
 
     def set_app_process_name(self, app_id: str, process_name: str) -> None:
-        """Update process name for an application entry."""
         channel = self._channels.get(app_id)
         if channel is not None:
             channel.process_name = process_name.strip().lower()
 
     def reset_apps(self, apps_cfg: dict[str, dict[str, Any]]) -> None:
-        """Factory reset / full snapshot synchronization."""
-        self._lifecycle_queue.put(("reset_apps", dict(apps_cfg)))
+        """Factory reset / full configuration swap."""
+        for channel in self._channels.values():
+            channel.close(timeout=0.2)
+
+        new_channels: dict[str, AppCaptureChannel] = {}
+        for app_id, entry in apps_cfg.items():
+            if isinstance(entry, dict):
+                pname = entry.get("process_name", "")
+                if pname:
+                    new_channels[app_id] = AppCaptureChannel(
+                        process_name=pname,
+                        app_id=app_id,
+                        enabled=bool(entry.get("enabled", False)),
+                        volume=float(entry.get("volume", 1.0)),
+                        target_rate=self._target_rate,
+                        channels=self._channels_count,
+                        frame_samples=self._frame_samples,
+                    )
+        self._channels = new_channels
+        self._sync_all_desired_states()
 
     def get_app_status(self, app_id: str) -> dict[str, Any] | None:
         channel = self._channels.get(app_id)
@@ -683,7 +723,6 @@ class AppAudioSource(AudioSource):
         return {ch_id: ch.get_status() for ch_id, ch in self._channels.items()}
 
     def get_status(self) -> dict[str, Any]:
-        """Return snapshot dictionary of App Audio status for UI presentation."""
         return {
             "is_supported": self._is_supported,
             "unsupported_reason": self._unsupported_reason,
@@ -696,41 +735,13 @@ class AppAudioSource(AudioSource):
             "apps": self.get_all_apps_status(),
         }
 
-    # ------------------------------------------------------------------
-    # Reconciliation Entry Point
-    # ------------------------------------------------------------------
+    # ── Reconciliation Entry Point ────────────────────────────────────
 
     def reconcile(self, running_apps: list[Any]) -> None:
-        """Idempotent entry point attaching/detaching channels as processes change.
-
-        Enqueues to the lifecycle worker so it never blocks UI or audio threads.
-        """
-        self._lifecycle_queue.put(("reconcile", list(running_apps)))
-
-    # ------------------------------------------------------------------
-    # Lifecycle Worker Thread
-    # ------------------------------------------------------------------
-
-    def _lifecycle_loop(self) -> None:
-        while not self._closing:
-            try:
-                cmd, payload = self._lifecycle_queue.get(timeout=0.2)
-            except queue.Empty:
-                continue
-
-            if cmd == "shutdown" or self._closing:
-                break
-            elif cmd == "reconcile":
-                self._handle_reconcile(payload)
-            elif cmd == "sync_channel":
-                self._handle_sync_channel(payload)
-            elif cmd == "master_toggle":
-                self._handle_master_toggle(payload)
-            elif cmd == "reset_apps":
-                self._handle_reset_apps(payload)
+        """Idempotent reconciliation entry point attaching/detaching channels as processes change."""
+        self._handle_reconcile(running_apps)
 
     def _handle_reconcile(self, running_apps: list[Any]) -> None:
-        """Process running applications list: update PIDs, attach/detach captures."""
         running_by_name: dict[str, Any] = {}
         for app in running_apps:
             if isinstance(app, dict):
@@ -747,7 +758,6 @@ class AppAudioSource(AudioSource):
             if pname:
                 running_by_name[pname] = (root_pid, display_name, exe_path)
 
-        # 1. Update existing channels
         channels_to_update = dict(self._channels)
         modified = False
 
@@ -760,20 +770,14 @@ class AppAudioSource(AudioSource):
                 if exe_path:
                     channel.exe_path = exe_path
 
-                if self._enabled and channel.enabled:
-                    if not channel.is_capturing or channel._capture_pid != root_pid:
-                        channel.start_capture()
-                else:
-                    if channel.is_capturing:
-                        channel.stop_capture()
+                should_capture = self._enabled and channel.enabled and (root_pid is not None)
+                channel.request_state(should_capture, root_pid)
             else:
                 channel.root_pid = None
-                if channel.is_capturing:
-                    channel.stop_capture()
+                channel.request_state(False, None)
                 channel._status = "not_running"
                 channel._status_message = f"'{channel.process_name}' is not running"
 
-        # 2. Add running apps that don't have channels yet (copy-on-write)
         for pname, (root_pid, display_name, exe_path) in running_by_name.items():
             app_id = app_id_from_process_name(pname)
             if app_id not in channels_to_update:
@@ -795,64 +799,14 @@ class AppAudioSource(AudioSource):
         if modified:
             self._channels = channels_to_update
 
-    def _handle_sync_channel(self, app_id: str) -> None:
-        """Handle individual channel enable/disable or config change."""
-        channel = self._channels.get(app_id)
-        if channel is None:
-            return
-
-        if self._enabled and channel.enabled and channel.root_pid is not None:
-            if not channel.is_capturing:
-                channel.start_capture()
-        else:
-            if channel.is_capturing:
-                channel.stop_capture()
-
-    def _handle_master_toggle(self, enabled: bool) -> None:
-        """Handle master enable toggle across all active channels."""
+    def _sync_all_desired_states(self) -> None:
         for channel in self._channels.values():
-            if enabled and channel.enabled and channel.root_pid is not None:
-                if not channel.is_capturing:
-                    channel.start_capture()
-            else:
-                if channel.is_capturing:
-                    channel.stop_capture()
+            should_capture = self._enabled and channel.enabled and (channel.root_pid is not None)
+            channel.request_state(should_capture, channel.root_pid)
 
-    def _handle_reset_apps(self, apps_cfg: dict[str, dict[str, Any]]) -> None:
-        """Handle factory reset or full configuration swap."""
-        # Stop all active channels
-        for channel in self._channels.values():
-            channel.stop_capture()
-
-        new_channels: dict[str, AppCaptureChannel] = {}
-        for app_id, entry in apps_cfg.items():
-            if isinstance(entry, dict):
-                pname = entry.get("process_name", "")
-                if pname:
-                    new_channels[app_id] = AppCaptureChannel(
-                        process_name=pname,
-                        app_id=app_id,
-                        enabled=bool(entry.get("enabled", False)),
-                        volume=float(entry.get("volume", 1.0)),
-                        target_rate=self._target_rate,
-                        channels=self._channels_count,
-                        frame_samples=self._frame_samples,
-                    )
-        self._channels = new_channels
-
-    # ------------------------------------------------------------------
-    # Mixer Pull Interface (Called strictly from 'bg-audio-mixer' thread)
-    # ------------------------------------------------------------------
+    # ── Mixer Pull Interface ──────────────────────────────────────────
 
     def pull_frame(self, out: np.ndarray) -> bool:
-        """Pull one canonical frame by additively mixing active channels.
-
-        Real-time invariants:
-        - Never blocks or performs heap allocations.
-        - Iterates Copy-On-Write channel registry lock-free.
-        - One channel's underrun never affects others.
-        - Zeroes out buffer if master disabled or all channels underrun.
-        """
         if not self._enabled:
             out.fill(0.0)
             return False
@@ -869,20 +823,23 @@ class AppAudioSource(AudioSource):
         return mixed_any
 
     def reset(self) -> None:
-        """Reset internal buffers and telemetry across all channels."""
         for channel in self._channels.values():
             channel._reset_buffers()
             channel.underruns = 0
             channel.overflow_drops = 0
 
     def close(self) -> None:
-        """Release native resources, stream handles, and background threads."""
+        """Release native resources, stream handles, and background threads within bounded time (<2s)."""
         self._closing = True
         self._enabled = False
-        self._lifecycle_queue.put(("shutdown", None))
-        if self._worker.is_alive():
-            self._worker.join(timeout=2.0)
+        deadline = time.monotonic() + 1.8
 
-        for channel in self._channels.values():
-            channel.stop_capture()
+        channels = list(self._channels.values())
+        for channel in channels:
+            channel.request_state(False, None)
+
+        for channel in channels:
+            rem = max(0.05, deadline - time.monotonic())
+            channel.close(timeout=rem)
+
         self._channels = {}

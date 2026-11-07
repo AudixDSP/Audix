@@ -65,6 +65,42 @@ class TestAudioDeviceManager(unittest.TestCase):
             self.mgr.create_streams(1, 2, self.stream_config, MagicMock(), MagicMock())
         mock_input.close.assert_called_once()
 
+    def test_reinit_refused_while_any_stream_open_and_not_pruned(self) -> None:
+        """Verify re-init is refused if any stream is registered and open (even if active=False)."""
+        mock_stream = MagicMock()
+        mock_stream.active = False
+        mock_stream.closed = False
+
+        self.mgr.register_stream(mock_stream)
+        self.assertTrue(self.mgr.has_active_streams)
+        self.assertEqual(self.mgr.open_streams_count, 1)
+
+        # Calling has_active_streams multiple times must never prune the stream
+        self.assertTrue(self.mgr.has_active_streams)
+        self.assertIn(mock_stream, self.mgr._open_streams)
+
+        # Re-initialization must be refused
+        with patch("core.device_mgr.sd._terminate") as mock_term:
+            reinit_res = self.mgr.reinitialize_portaudio_if_idle()
+            self.assertFalse(reinit_res)
+            mock_term.assert_not_called()
+
+        # Unregister after close allows re-init
+        self.mgr.unregister_stream(mock_stream)
+        self.assertFalse(self.mgr.has_active_streams)
+
+    def test_reinit_succeeds_when_idle(self) -> None:
+        """Verify reinitialize_portaudio_if_idle succeeds and re-enumerates when no streams are open."""
+        with (
+            patch("core.device_mgr.sd._terminate") as mock_term,
+            patch("core.device_mgr.sd._initialize") as mock_init,
+            patch.object(self.mgr, "refresh_device_catalog"),
+        ):
+            ok = self.mgr.reinitialize_portaudio_if_idle()
+            self.assertTrue(ok)
+            mock_term.assert_called_once()
+            mock_init.assert_called_once()
+
 
 class TestInputDeviceMonitorLifecycle(unittest.TestCase):
     """Device disconnect, fallback, and reconnect state machine."""

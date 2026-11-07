@@ -1,6 +1,7 @@
 """Local audio monitoring stream for background media playback."""
 from __future__ import annotations
 
+import contextlib
 import queue
 import threading
 import time
@@ -14,6 +15,7 @@ except ImportError as exc:
     raise RuntimeError("sounddevice module missing. Please install requirements.txt.") from exc
 
 from core.buffer import BoundedFrameQueue, OutputQueueDrainer
+from core.device_mgr import AudioDeviceManager
 from utils.audio_streams import stop_and_close
 from utils.logger import get_logger
 from utils.resampler import StreamingResampler
@@ -211,27 +213,20 @@ class MediaMonitor:
             device_index = self._device_manager.default_output_device_index()
         if device_index is None:
             try:
-                default_dev = sd.default.device
-                if (
-                    isinstance(default_dev, (list, tuple))
-                    and len(default_dev) > 1
-                    and default_dev[1] is not None
-                    and default_dev[1] >= 0
-                ):
-                    device_index = int(default_dev[1])
+                if self._device_manager is not None:
+                    cat = self._device_manager.get_cached_catalog()
+                    device_index = cat.default_output_index
+                else:
+                    default_dev = sd.default.device
+                    if (
+                        isinstance(default_dev, (list, tuple))
+                        and len(default_dev) > 1
+                        and default_dev[1] is not None
+                        and default_dev[1] >= 0
+                    ):
+                        device_index = int(default_dev[1])
             except Exception as exc:
-                self._logger.debug("Failed querying sounddevice default output device: %s", exc)
-        if device_index is None:
-            try:
-                device_info = sd.query_devices(kind="output")
-                if device_info:
-                    default_name = device_info.get("name", "")
-                    for idx, dev in enumerate(sd.query_devices()):
-                        if dev["name"] == default_name and dev["max_output_channels"] > 0:
-                            device_index = idx
-                            break
-            except Exception as exc:
-                self._logger.debug("Failed resolving default output device index: %s", exc)
+                self._logger.debug("Failed querying default output device: %s", exc)
 
         if device_index is None:
             self._logger.warning("No valid audio output device available for media monitoring.")
@@ -239,7 +234,10 @@ class MediaMonitor:
             return
 
         try:
-            device_info = sd.query_devices(device_index)
+            if isinstance(self._device_manager, AudioDeviceManager):
+                device_info = self._device_manager.query_devices_safe(device_index)
+            else:
+                device_info = sd.query_devices(device_index)
             out_channels = int(device_info["max_output_channels"])
             if out_channels <= 0:
                 raise ValueError(f"Device {device_index} ({device_info.get('name')}) has no output channels.")
@@ -275,25 +273,29 @@ class MediaMonitor:
             self._pending_length = 0
             self._pending_offset = 0
 
-            stream = sd.OutputStream(
-                device=device_index,
-                samplerate=rate,
-                blocksize=blocksize,
-                dtype=dtype,
-                channels=channels,
-                callback=self._output_callback,
-                latency=latency,
+            gate_ctx = (
+                self._device_manager.shared_gate()
+                if isinstance(self._device_manager, AudioDeviceManager)
+                else contextlib.nullcontext()
             )
-            stream.start()
-            self._stream = stream
-            if self._device_manager is not None:
-                self._device_manager.register_stream(stream)
+            with gate_ctx:
+                stream = sd.OutputStream(
+                    device=device_index,
+                    samplerate=rate,
+                    blocksize=blocksize,
+                    dtype=dtype,
+                    channels=channels,
+                    callback=self._output_callback,
+                    latency=latency,
+                )
+                if self._device_manager is not None:
+                    self._device_manager.register_stream(stream)
+                stream.start()
+                self._stream = stream
+
             self._active_device_index = device_index
             self._active_device_name = str(device_info.get("name", f"Device {device_index}"))
             self._enabled = True
-            self._logger.info(
-                f"Media monitor active on '{self._active_device_name}' (ID {device_index}, {rate:.0f}Hz, {channels}ch)"
-            )
         except Exception as exc:
             self._logger.warning(f"Failed to start media monitor on device ID {device_index}: {exc}")
             self._close_stream()
@@ -304,9 +306,9 @@ class MediaMonitor:
         stream = self._stream
         self._stream = None
         if stream is not None:
+            stop_and_close(stream, name="media monitor output stream")
             if self._device_manager is not None:
                 self._device_manager.unregister_stream(stream)
-            stop_and_close(stream, name="media monitor output stream")
         if self._queue is not None:
             self._queue.clear()
         self._pending_output = None

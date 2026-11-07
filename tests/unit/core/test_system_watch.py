@@ -5,7 +5,7 @@ import time
 import unittest
 from dataclasses import dataclass
 from typing import Mapping
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, call, patch
 
 from core.system_watch import (
     AudioDeviceItem,
@@ -272,3 +272,48 @@ class TestConcreteWatchers(unittest.TestCase):
             self.assertIsInstance(proc_name, str)
             self.assertIsInstance(item, AudioSessionItem)
             self.assertEqual(item.process_name, proc_name)
+
+    def test_audio_devices_watcher_never_reinits_and_skips_non_active(self) -> None:
+        """AudioDevicesWatcher must never call re-init and must skip index resolution for non-active endpoints."""
+        mock_dm = MagicMock()
+        watcher = AudioDevicesWatcher(device_manager=mock_dm)
+
+        dev_active = MagicMock()
+        dev_active.id = "{active-1}"
+        dev_active.FriendlyName = "Active Speakers"
+        dev_active.state.value = 1  # Active
+
+        dev_unplugged = MagicMock()
+        dev_unplugged.id = "{unplugged-2}"
+        dev_unplugged.FriendlyName = "Unplugged Headphones"
+        dev_unplugged.state.value = 8  # Unplugged
+
+        mock_dm.resolve_portaudio_index.return_value = 5
+
+        with (
+            patch("sys.platform", "win32"),
+            patch("core.system_watch.platform.com.init_mta_com"),
+            patch("pycaw.pycaw.AudioUtilities.GetDeviceEnumerator"),
+            patch("pycaw.pycaw.AudioUtilities.GetAllDevices", return_value=[dev_active, dev_unplugged]),
+            patch("pycaw.pycaw.AudioUtilities.GetEndpointDataFlow", return_value="eRender"),
+        ):
+            snap = watcher.snapshot()
+            mock_dm.reinitialize_portaudio_if_idle.assert_not_called()
+
+            self.assertIn("{active-1}", snap)
+            self.assertEqual(snap["{active-1}"].state, "active")
+            self.assertEqual(snap["{active-1}"].portaudio_index, 5)
+
+            self.assertIn("{unplugged-2}", snap)
+            self.assertEqual(snap["{unplugged-2}"].state, "unplugged")
+            self.assertIsNone(snap["{unplugged-2}"].portaudio_index)
+            calls = [call.args[0] for call in mock_dm.resolve_portaudio_index.call_args_list]
+            self.assertIn("Active Speakers", calls)
+            self.assertNotIn("Unplugged Headphones", calls)
+
+    def test_mta_com_helper_idempotent(self) -> None:
+        """Verify init_mta_com is idempotent and safely callable repeatedly."""
+        from core.system_watch.platform.com import init_mta_com
+        res1 = init_mta_com()
+        res2 = init_mta_com()
+        self.assertEqual(res1, res2)

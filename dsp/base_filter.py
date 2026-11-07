@@ -462,10 +462,6 @@ class BaseFilter(ABC):
                     self._lifecycle_state = FilterState.READY
                     self._last_error = None
                     self.last_prepare_ms = elapsed_ms
-                    self._logger.info(
-                        "%s prepared in %.1f ms (gen %d)",
-                        self.__class__.__name__, elapsed_ms, target_gen
-                    )
                     should_continue = False
 
             if is_released:

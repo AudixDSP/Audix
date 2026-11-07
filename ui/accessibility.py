@@ -130,14 +130,14 @@ class ComboBoxNavigationFilter(QObject):
                         if isinstance(card, KeyboardNavigable):
                             if card.navigate_option_down(combo):
                                 return True
-                        combo.focusNextChild()
+                        combo.focusNextPrevChild(True)
                         return True
                     elif event.key() == Qt.Key.Key_Up:
                         card = self._container or find_typed_ancestor(combo, KeyboardNavigable)
                         if isinstance(card, KeyboardNavigable):
                             if card.navigate_option_up(combo):
                                 return True
-                        combo.focusPreviousChild()
+                        combo.focusNextPrevChild(False)
                         return True
 
             return super().eventFilter(watched, event)
@@ -399,9 +399,6 @@ class DynamicFocusManager:
                 seen.add(w)
                 unique_widgets.append(w)
 
-        for i in range(len(unique_widgets) - 1):
-            QWidget.setTabOrder(unique_widgets[i], unique_widgets[i + 1])
-
         return unique_widgets
 
     @staticmethod
@@ -534,16 +531,8 @@ class FocusContainerMixin(DynamicFocusChainMixin):
         root_layout: QLayout | None = None,
         initial_previous: QWidget | None = None,
     ) -> None:
-        """Automatically chain Tab navigation order across all focusable controls in visual order."""
-        focusables = self.collect_focusables(root_layout)
-        if not focusables:
-            return
-
-        if initial_previous is not None:
-            QWidget.setTabOrder(initial_previous, focusables[0])
-
-        for i in range(len(focusables) - 1):
-            QWidget.setTabOrder(focusables[i], focusables[i + 1])
+        """No-op: Qt layout hierarchy naturally manages linear, unbroken Tab traversal."""
+        pass
 
     def get_focusable_options(self) -> list[QWidget]:
         """Return ordered list of form controls for arrow navigation, excluding tab-only actions."""

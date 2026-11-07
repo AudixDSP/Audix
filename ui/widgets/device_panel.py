@@ -159,11 +159,11 @@ class AudioDevicesCard(BaseSettingsCard):
 
         if self._watch_bridge is not None and self._watch_bridge.devices:
             input_items = [
-                (d.name, d.portaudio_index if d.portaudio_index is not None else self._dm.resolve_portaudio_index(d.name, kind="input"))
+                (d.name, d.portaudio_index if d.portaudio_index is not None else (self._dm.get_cached_catalog().name_to_input_index.get(d.name.lower()) if self._dm else None))
                 for d in self._watch_bridge.input_devices
             ]
             output_items = [
-                (d.name, d.portaudio_index if d.portaudio_index is not None else self._dm.resolve_portaudio_index(d.name, kind="output"))
+                (d.name, d.portaudio_index if d.portaudio_index is not None else (self._dm.get_cached_catalog().name_to_output_index.get(d.name.lower()) if self._dm else None))
                 for d in self._watch_bridge.output_devices
             ]
         else:
@@ -318,14 +318,14 @@ class AudioDevicesCard(BaseSettingsCard):
         if isinstance(data, int):
             return data
         name = self._in_combo.currentText()
-        return self._dm.resolve_portaudio_index(name, kind="input") if self._dm else None
+        return self._dm.get_cached_catalog().name_to_input_index.get(name.lower()) if self._dm else None
 
     def selected_output_device(self) -> int | None:
         data = self._out_combo.currentData()
         if isinstance(data, int):
             return data
         name = self._out_combo.currentText()
-        return self._dm.resolve_portaudio_index(name, kind="output") if self._dm else None
+        return self._dm.get_cached_catalog().name_to_output_index.get(name.lower()) if self._dm else None
 
     def update_theme(self, theme_mode: str | None = None) -> None:
         """Refresh icons for the active theme."""
@@ -494,7 +494,7 @@ class ControlsAndPresetsCard(BaseSettingsCard):
 
         if self._watch_bridge is not None and self._watch_bridge.devices:
             output_items = [
-                (d.name, d.portaudio_index if d.portaudio_index is not None else (self._dm.resolve_portaudio_index(d.name, kind="output") if self._dm else None))
+                (d.name, d.portaudio_index if d.portaudio_index is not None else (self._dm.get_cached_catalog().name_to_output_index.get(d.name.lower()) if self._dm else None))
                 for d in self._watch_bridge.output_devices
             ]
         else:
@@ -545,7 +545,7 @@ class ControlsAndPresetsCard(BaseSettingsCard):
             if isinstance(data, int):
                 return data
             name = self._sidetone_combo.itemText(idx)
-            return self._dm.resolve_portaudio_index(name, kind="output") if self._dm else None
+            return self._dm.get_cached_catalog().name_to_output_index.get(name.lower()) if self._dm else None
         return None
 
     def _on_sidetone_device_changed(self) -> None:
@@ -718,3 +718,6 @@ class DeviceSettingsPanel(QWidget):
         """Propagate theme update to both child cards."""
         self.device_card.update_theme(theme_mode)
         self.controls_card.update_theme(theme_mode)
+
+# Alias for backwards compatibility
+DevicePanel = DeviceSettingsPanel

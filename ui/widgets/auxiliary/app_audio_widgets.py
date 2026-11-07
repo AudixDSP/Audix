@@ -396,19 +396,6 @@ class AppAudioTable(QListWidget):
             event.accept()
             return
 
-        # 5. Tab / Shift+Tab: Leave list cleanly
-        elif key == Qt.Key.Key_Tab and not bool(modifiers & Qt.KeyboardModifier.ShiftModifier):
-            self.focusNextChild()
-            event.accept()
-            return
-
-        elif key == Qt.Key.Key_Backtab or (
-            key == Qt.Key.Key_Tab and bool(modifiers & Qt.KeyboardModifier.ShiftModifier)
-        ):
-            self.focusPreviousChild()
-            event.accept()
-            return
-
         super().keyPressEvent(event)
 
     def sync_apps(self, app_items: list[dict[str, Any]]) -> None:

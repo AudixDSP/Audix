@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import sys
+import time
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -11,6 +12,7 @@ from core.app_audio import (
     AppAudioSource,
     AppCaptureChannel,
     AudioProcessInfo,
+    _safe_close_proctap_capture,
     app_id_from_process_name,
     enumerate_audio_processes,
     find_root_process,
@@ -271,6 +273,84 @@ class TestAppAudio(unittest.TestCase):
             self.assertTrue(spotify_ch.enabled)
 
         src.close()
+
+    def test_safe_close_proctap_capture_single_close(self) -> None:
+        """Verify _safe_close_proctap_capture closes capture once cleanly."""
+        fake_cap = MagicMock()
+        _safe_close_proctap_capture(fake_cap)
+        fake_cap.close.assert_called_once()
+
+    def test_rapid_toggles_coalesce_to_last_desired_state(self) -> None:
+        """Verify rapid on/off toggles end in the last desired state without overlapping start/stop."""
+        ch = AppCaptureChannel("rapid.exe", root_pid=8888, enabled=True)
+        active_starts = 0
+        active_stops = 0
+        overlap_detected = False
+
+        def fake_start(pid: int) -> bool:
+            nonlocal active_starts, overlap_detected
+            active_starts += 1
+            if active_starts > 1 or active_stops > 0:
+                overlap_detected = True
+            time.sleep(0.001)
+            ch._capture = MagicMock()
+            ch._capture_pid = pid
+            ch._status = "capturing"
+            active_starts -= 1
+            return True
+
+        def fake_stop() -> None:
+            nonlocal active_stops, overlap_detected
+            active_stops += 1
+            if active_stops > 1 or active_starts > 0:
+                overlap_detected = True
+            time.sleep(0.001)
+            ch._capture = None
+            ch._capture_pid = None
+            ch._status = "idle"
+            active_stops -= 1
+
+        with patch.object(ch, "_do_start_capture", side_effect=fake_start), \
+             patch.object(ch, "_do_stop_capture", side_effect=fake_stop):
+            for i in range(50):
+                ch.request_state(capturing=(i % 2 == 1), root_pid=8888)
+            # End with capturing=True
+            ch.request_state(capturing=True, root_pid=8888)
+
+            # Wait for worker thread to process coalesced state
+            deadline = time.monotonic() + 2.0
+            while time.monotonic() < deadline:
+                if ch.is_capturing and not overlap_detected:
+                    break
+                time.sleep(0.01)
+
+            self.assertFalse(overlap_detected)
+            self.assertTrue(ch.is_capturing)
+
+        ch.close()
+
+    def test_generation_based_reset_isolation(self) -> None:
+        """Verify _reset_buffers increments generation without touching ring buffer/accumulator from caller thread."""
+        ch = AppCaptureChannel("gen.exe", root_pid=1234, enabled=True)
+        ch._capture = MagicMock()
+        initial_gen = ch._generation
+
+        # Push some mock data to accumulator & queue
+        ch._accumulator.push(np.ones((100, 2), dtype=np.float32))
+
+        # Reset buffers from lifecycle thread
+        ch._reset_buffers()
+        self.assertEqual(ch._generation, initial_gen + 1)
+        # Buffer still holds data from perspective of caller (not wiped on caller thread)
+        self.assertGreater(ch._accumulator.length, 0)
+
+        # Pull and mix on mixer thread must detect the generation change and safely reset
+        out_buf = np.zeros((480, 2), dtype=np.float32)
+        ch.pull_and_mix(out_buf)
+
+        self.assertEqual(ch._consumer_generation, ch._generation)
+        self.assertEqual(ch._accumulator.length, 0)
+        ch.close()
 
 
 if __name__ == "__main__":

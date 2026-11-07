@@ -140,16 +140,23 @@ class EngineLifecycle:
         input_dev: int,
         output_dev: int,
         vst3_manager: Any = None,
-    ) -> None:
-        """Enqueue an asynchronous start command for the given bus. Supersedes pending commands for bus_id."""
+        wait: bool = False,
+        timeout: float = 3.0,
+    ) -> bool:
+        """Enqueue a start command for the given bus. Supersedes pending commands for bus_id."""
+        event = threading.Event() if wait else None
         cmd = _Command(
             kind="start",
             bus_id=str(bus_id),
             input_dev=int(input_dev),
             output_dev=int(output_dev),
             vst3_manager=vst3_manager,
+            completion_event=event,
         )
         self._enqueue(cmd)
+        if wait and event is not None:
+            return event.wait(timeout=timeout)
+        return True
 
     def stop(
         self,
@@ -207,9 +214,6 @@ class EngineLifecycle:
     def _enqueue(self, cmd: _Command) -> None:
         with self._queue_lock:
             if cmd.kind in ("start", "stop") and cmd.bus_id:
-                # Coalescing: a newer command for the same bus supersedes older PENDING commands.
-                # If an older command had a completion_event (e.g. synchronous stop wait),
-                # pass it along to cmd or signal it to avoid hanging callers.
                 filtered: list[_Command] = []
                 for p in self._pending_commands:
                     if p.bus_id == cmd.bus_id:
@@ -234,7 +238,6 @@ class EngineLifecycle:
                     break
 
                 with self._queue_lock:
-                    # Check if this command was superseded while pending in queue
                     if cmd not in self._pending_commands:
                         if cmd.completion_event is not None:
                             cmd.completion_event.set()
@@ -248,7 +251,6 @@ class EngineLifecycle:
                 try:
                     self._queue.task_done()
                 except ValueError:
-                    # Boundary: task_done called more times than put items; no-op
                     pass
 
     def _process_command(self, cmd: _Command) -> None:
@@ -281,9 +283,13 @@ class EngineLifecycle:
 
         if out_stream is not None:
             stop_and_close(out_stream, name=f"bus '{bus_id}' output stream")
+            if self._dm is not None:
+                self._dm.unregister_stream(out_stream)
 
         if in_stream is not None:
             stop_and_close(in_stream, name=f"bus '{bus_id}' input stream")
+            if self._dm is not None:
+                self._dm.unregister_stream(in_stream)
 
         if engine is not None:
             try:
@@ -309,7 +315,7 @@ class EngineLifecycle:
         output_dev = cmd.output_dev
         vst3_manager = cmd.vst3_manager
 
-        # start implies stopping the existing engine for that bus first
+        # Start implies stopping the existing engine for that bus first
         self._execute_stop(bus_id)
 
         engine = None
@@ -319,13 +325,32 @@ class EngineLifecycle:
         started_successfully = False
 
         try:
+            # Re-resolve configured devices by NAME via resolve_portaudio_index at Start time
+            saved_in_name = self._config.get("buses", bus_id, "device", "saved_input_name")
+            target_in = saved_in_name if saved_in_name else input_dev
+            resolved_in = self._dm.resolve_portaudio_index(target_in, kind="input", allow_reinit=True)
+            if resolved_in is None:
+                raise RuntimeError(
+                    f"Configured input device '{target_in}' could not be resolved or opened. Device may be disconnected."
+                )
+            input_dev = resolved_in
+
+            saved_out_name = self._config.get("buses", bus_id, "device", "saved_output_name")
+            target_out = saved_out_name if saved_out_name else output_dev
+            resolved_out = self._dm.resolve_portaudio_index(target_out, kind="output", allow_reinit=True)
+            if resolved_out is None:
+                raise RuntimeError(
+                    f"Configured output device '{target_out}' could not be resolved or opened. Device may be disconnected."
+                )
+            output_dev = resolved_out
+
             frame_ms = self._config.get("audio", "frame_ms")
             sc = self._dm.get_stream_config(input_dev, output_dev, frame_ms)
 
             # Persist selected devices if bus has none saved yet
             try:
                 if not self._config.get("buses", bus_id, "device", "saved_input_name"):
-                    in_info = sd.query_devices(input_dev) if sd is not None else None
+                    in_info = self._dm.query_devices_safe(input_dev)
                     in_name = in_info.get("name") if in_info else None
                     if in_name:
                         self._config.set(f"buses.{bus_id}.device.saved_input_name", in_name)
@@ -334,7 +359,7 @@ class EngineLifecycle:
 
             try:
                 if not self._config.get("buses", bus_id, "device", "saved_output_name"):
-                    out_info = sd.query_devices(output_dev) if sd is not None else None
+                    out_info = self._dm.query_devices_safe(output_dev)
                     out_name = out_info.get("name") if out_info else None
                     if out_name:
                         self._config.set(f"buses.{bus_id}.device.saved_output_name", out_name)
@@ -365,20 +390,20 @@ class EngineLifecycle:
                 watch_service=watch_service,
             )
 
-            in_stream, out_stream = self._dm.create_streams(
-                input_dev,
-                output_dev,
-                sc,
-                engine.input_callback,
-                engine.output_callback,
-                input_finished_callback=monitor.on_stream_finished,
-            )
+            # Hold shared gate from creation through start() completion
+            with self._dm.shared_gate():
+                in_stream, out_stream = self._dm.create_streams(
+                    input_dev,
+                    output_dev,
+                    sc,
+                    engine.input_callback,
+                    engine.output_callback,
+                    input_finished_callback=monitor.on_stream_finished,
+                )
+                engine.replace_input_stream(in_stream)
+                out_stream.start()
+                in_stream.start()
 
-            engine.replace_input_stream(in_stream)
-
-            # Start output before input to avoid initial underflows.
-            out_stream.start()
-            in_stream.start()
             monitor.start()
 
             if self._sidetone_monitor is not None and hasattr(self._sidetone_monitor, "ensure_active"):
@@ -408,8 +433,12 @@ class EngineLifecycle:
                         self._logger.debug("Error stopping device monitor during rollback: %s", mon_exc)
                 if in_stream is not None:
                     stop_and_close(in_stream, name=f"bus '{bus_id}' failed input stream")
+                    if self._dm is not None:
+                        self._dm.unregister_stream(in_stream)
                 if out_stream is not None:
                     stop_and_close(out_stream, name=f"bus '{bus_id}' failed output stream")
+                    if self._dm is not None:
+                        self._dm.unregister_stream(out_stream)
                 if engine is not None:
                     try:
                         engine.stop()

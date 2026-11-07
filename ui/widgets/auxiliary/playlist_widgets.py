@@ -121,20 +121,6 @@ class PlaylistTable(QListWidget):
                 event.accept()
                 return
 
-        # Tab -> Exit list cleanly to next control
-        elif key == Qt.Key.Key_Tab and not bool(modifiers & Qt.KeyboardModifier.ShiftModifier):
-            self.focusNextChild()
-            event.accept()
-            return
-
-        # Shift+Tab or Backtab -> Exit list cleanly to previous control
-        elif key == Qt.Key.Key_Backtab or (
-            key == Qt.Key.Key_Tab and bool(modifiers & Qt.KeyboardModifier.ShiftModifier)
-        ):
-            self.focusPreviousChild()
-            event.accept()
-            return
-
         super().keyPressEvent(event)
 
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:  # noqa: N802

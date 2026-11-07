@@ -162,7 +162,6 @@ class HotkeyManager(QObject):
             if success:
                 self._is_registered = True
                 self._current_hotkey = normalized
-                self._logger.info(f"Registered native global hotkey: {normalized}")
                 return True
             else:
                 self._logger.error(f"RegisterHotKey returned 0 for '{hotkey_str}'. Key combination may already be reserved.")

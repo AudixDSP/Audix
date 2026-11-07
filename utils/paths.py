@@ -68,6 +68,11 @@ def user_presets_dir() -> Path:
     return app_data_dir() / "presets"
 
 
+def user_logs_dir() -> Path:
+    """Return the user-writable application logs directory (side-effect free)."""
+    return app_data_dir() / "logs"
+
+
 def bundled_ir_dir() -> Path:
     """Return the read-only bundled IR profiles directory (side-effect free)."""
     return bundled_root() / "assets" / "ir_profiles"
@@ -97,6 +102,11 @@ def ensure_user_ir_dir() -> Path:
 def ensure_user_vst3_dir() -> Path:
     """Explicitly create user VST3 directory."""
     return ensure_dir(user_vst3_dir())
+
+
+def ensure_user_logs_dir() -> Path:
+    """Explicitly create user logs directory."""
+    return ensure_dir(user_logs_dir())
 
 
 def ensure_numba_cache_dir() -> Path:

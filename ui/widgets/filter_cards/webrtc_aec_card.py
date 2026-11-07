@@ -119,7 +119,7 @@ class WebRTCAECCard(BaseFilterCard):
         outputs: dict[int, str] = {}
         if self._watch_bridge is not None and self._watch_bridge.devices:
             for d in self._watch_bridge.output_devices:
-                pa_idx = d.portaudio_index if d.portaudio_index is not None else self._dm.resolve_portaudio_index(d.name, kind="output")
+                pa_idx = d.portaudio_index if d.portaudio_index is not None else (self._dm.get_cached_catalog().name_to_output_index.get(d.name.lower()) if self._dm else None)
                 if pa_idx is not None:
                     outputs[pa_idx] = d.name
         else:

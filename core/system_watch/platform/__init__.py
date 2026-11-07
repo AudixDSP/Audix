@@ -5,6 +5,7 @@ import sys
 from utils.logger import get_logger
 
 from core.system_watch.platform.base import PlatformWakeHintProvider
+from core.system_watch.platform.com import init_mta_com
 from core.system_watch.platform.null import NullWakeHintProvider
 
 _logger = get_logger(__name__)
@@ -25,4 +26,5 @@ __all__ = [
     "PlatformWakeHintProvider",
     "NullWakeHintProvider",
     "create_platform_wake_hint_provider",
+    "init_mta_com",
 ]

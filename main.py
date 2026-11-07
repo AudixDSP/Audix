@@ -1,9 +1,16 @@
 """Application bootstrap: composition root and GUI launcher."""
+from __future__ import annotations
+
 import os
 import sys
 
 # Force Qt to eagerly initialize its Windows accessibility/UIA bridge on startup
 os.environ["QT_ACCESSIBILITY"] = "1"
+
+from utils.logger import setup_logging
+
+# Setup logging immediately before any component initialization
+setup_logging()
 
 from core.app_context import AppContext
 from core.background_audio import BackgroundAudioController
@@ -18,6 +25,8 @@ def main() -> None:
     except Exception as exc:
         print(f"Configuration Error: {exc}")
         sys.exit(1)
+
+    setup_logging(config)
 
     from core import rt_sched
     rt_sched.apply_process_settings(config.get("performance"))
@@ -85,6 +94,7 @@ def main() -> None:
     app.setApplicationDisplayName(f"{app_name} \u2014 Real-Time Audio DSP")
     app.setFont(QFont("Segoe UI", 10))
     app.setQuitOnLastWindowClosed(False)
+
     app.aboutToQuit.connect(app_context.close)
 
     window = AudixMainWindow(app_context)
@@ -106,4 +116,3 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-

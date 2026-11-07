@@ -824,10 +824,6 @@ class AudioEngine:
                 self._loopback_failed = True
                 return
             ref.stream.start()
-            self._logger.info(
-                "WASAPI Loopback reference stream started (rate=%d, ch=%d, block=%d)",
-                int(ref.rate), ref.channels, ref.block,
-            )
             with self._loopback_lock:
                 if token == self._loopback_token and not self._stopped and self._loopback_ref is None:
                     self._loopback_ref = ref

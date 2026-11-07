@@ -397,7 +397,6 @@ def apply_process_settings(perf_cfg: dict[str, Any] | None = None) -> Scheduling
     with _state_lock:
         _last_report = report
 
-    _logger.info("Real-time scheduling settings evaluated: %s", report.describe())
     return report
 
 
