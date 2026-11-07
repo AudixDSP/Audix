@@ -290,6 +290,7 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
         header_layout.addWidget(self._remove_btn, alignment=Qt.AlignmentFlag.AlignVCenter)
 
         for btn in (self._up_btn, self._down_btn, self._remove_btn):
+            btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             self.exclude_from_arrow_nav(btn)
 
         # Toggle Switch (visual indicator / mouse click target; keyboard interaction handled by _header)
@@ -413,12 +414,11 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
 
     def get_all_tab_widgets(self) -> list[QWidget]:
         """Return all focusable widgets for this card in visual reading order:
-        [Header, Move Up, Move Down, Remove, ...body controls...].
+        [Header, ...body controls...]. Action buttons (Move Up, Move Down, Remove)
+        are accessible via keyboard shortcuts (Alt+Up, Alt+Down, Delete) and have
+        NoFocus policy to prevent Tab stops, matching AppAudioTable.
         """
         widgets: list[QWidget] = [self._header]
-        for btn in (self._up_btn, self._down_btn, self._remove_btn):
-            if btn is not None:
-                widgets.append(btn)
         widgets.extend(self.collect_focusables(self._body_layout, include_hidden=True))
         return widgets
 

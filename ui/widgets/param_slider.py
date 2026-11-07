@@ -52,6 +52,10 @@ class ValueBox(QStackedWidget):
 
         self._edit.editingFinished.connect(self._on_edit_finished)
 
+    def set_focus_proxy_target(self, target: QWidget | None) -> None:
+        """Configure focus proxy on the readout label so focus automatically routes to target on hide."""
+        self._label.setFocusProxy(target)
+
     def text(self) -> str:
         """Return the current displayed text."""
         if self.currentIndex() == 1:
@@ -78,22 +82,20 @@ class ValueBox(QStackedWidget):
         self._edit.selectAll()
 
     def finish_edit(self) -> None:
-        """Switch back to display label mode and emit editingFinished."""
+        """Switch back to display label mode and emit editingFinished.
+        Focus naturally returns to the slider widget via focusProxy when closing.
+        """
         if self.currentIndex() == 1:
             self.editingFinished.emit()
             self.setCurrentIndex(0)
-            parent = self.parentWidget()
-            if isinstance(parent, ParamSlider):
-                parent.slider_widget.setFocus(Qt.FocusReason.OtherFocusReason)
 
     def cancel_edit(self) -> None:
-        """Cancel editing, revert text back to label text, and switch back to view mode."""
+        """Cancel editing, revert text back to label text, and switch back to view mode.
+        Focus naturally returns to the slider widget via focusProxy when closing.
+        """
         if self.currentIndex() == 1:
             self._edit.setText(self._label.text())
             self.setCurrentIndex(0)
-            parent = self.parentWidget()
-            if isinstance(parent, ParamSlider):
-                parent.slider_widget.setFocus(Qt.FocusReason.OtherFocusReason)
 
     def _on_edit_finished(self) -> None:
         if self.currentIndex() == 1:
@@ -284,6 +286,8 @@ class ParamSlider(QWidget):
         val_row.addWidget(self._unit_label)
 
         layout.addLayout(val_row)
+
+        self._value_box.set_focus_proxy_target(self._slider)
 
         self._update_readout(initial)
         self._slider.valueChanged.connect(self._on_slider_changed)

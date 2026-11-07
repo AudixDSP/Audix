@@ -683,6 +683,22 @@ class DeviceSettingsPanel(QWidget):
         layout.addWidget(self.device_card, stretch=1)
         layout.addWidget(self.controls_card, stretch=1)
 
+        self.sync_tab_order()
+
+    def get_all_tab_widgets(self) -> list[QWidget]:
+        """Return all focusable widgets across both child cards in visual reading order."""
+        widgets: list[QWidget] = []
+        if hasattr(self, "device_card") and self.device_card is not None:
+            widgets.extend(self.device_card.collect_focusables())
+        if hasattr(self, "controls_card") and self.controls_card is not None:
+            widgets.extend(self.controls_card.collect_focusables())
+        return widgets
+
+    def sync_tab_order(self) -> None:
+        """Chain Tab order across both device settings cards."""
+        from ui.accessibility import DynamicFocusManager
+        DynamicFocusManager.sync_tab_order(self.get_all_tab_widgets())
+
     def set_bus_id(self, bus_id: str) -> None:
         self._bus_id = bus_id
         self.device_card.set_bus_id(bus_id)
