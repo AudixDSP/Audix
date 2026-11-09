@@ -222,21 +222,29 @@ class WebRTCAPMRuntime:
 
         self.stream_cfg = WapStreamConfig(sample_rate, channels)
 
-        # Pre-allocated capture buffers and pointer arrays (Tier-2 zero heap allocations)
-        self.in_buf = np.zeros(frame_samples, dtype=np.float32)
-        self.out_buf = np.zeros(frame_samples, dtype=np.float32)
-        self.in_ptr = self.in_buf.ctypes.data_as(ctypes.POINTER(ctypes.c_float))
-        self.out_ptr = self.out_buf.ctypes.data_as(ctypes.POINTER(ctypes.c_float))
-        self.in_ptrs = (ctypes.POINTER(ctypes.c_float) * 1)(self.in_ptr)
-        self.out_ptrs = (ctypes.POINTER(ctypes.c_float) * 1)(self.out_ptr)
+        # Planar capture buffers (channels, frame_samples) and pointer arrays (Tier-2 zero heap allocations)
+        self.in_buf = np.zeros((channels, frame_samples), dtype=np.float32)
+        self.out_buf = np.zeros((channels, frame_samples), dtype=np.float32)
+        self.in_ptrs = (ctypes.POINTER(ctypes.c_float) * channels)(
+            *[self.in_buf[ch].ctypes.data_as(ctypes.POINTER(ctypes.c_float)) for ch in range(channels)]
+        )
+        self.out_ptrs = (ctypes.POINTER(ctypes.c_float) * channels)(
+            *[self.out_buf[ch].ctypes.data_as(ctypes.POINTER(ctypes.c_float)) for ch in range(channels)]
+        )
 
-        # Pre-allocated reverse (speaker loopback reference) buffers and pointer arrays
-        self.rev_in_buf = np.zeros(frame_samples, dtype=np.float32)
-        self.rev_out_buf = np.zeros(frame_samples, dtype=np.float32)
-        self.rev_in_ptr = self.rev_in_buf.ctypes.data_as(ctypes.POINTER(ctypes.c_float))
-        self.rev_out_ptr = self.rev_out_buf.ctypes.data_as(ctypes.POINTER(ctypes.c_float))
-        self.rev_in_ptrs = (ctypes.POINTER(ctypes.c_float) * 1)(self.rev_in_ptr)
-        self.rev_out_ptrs = (ctypes.POINTER(ctypes.c_float) * 1)(self.rev_out_ptr)
+        # Planar reverse (speaker loopback reference) buffers and pointer arrays
+        self.rev_in_buf = np.zeros((channels, frame_samples), dtype=np.float32)
+        self.rev_out_buf = np.zeros((channels, frame_samples), dtype=np.float32)
+        self.rev_in_ptrs = (ctypes.POINTER(ctypes.c_float) * channels)(
+            *[self.rev_in_buf[ch].ctypes.data_as(ctypes.POINTER(ctypes.c_float)) for ch in range(channels)]
+        )
+        self.rev_out_ptrs = (ctypes.POINTER(ctypes.c_float) * channels)(
+            *[self.rev_out_buf[ch].ctypes.data_as(ctypes.POINTER(ctypes.c_float)) for ch in range(channels)]
+        )
+
+        # Preallocated return buffers matching 1D and 2D frame shapes
+        self._ret_buf_1d = np.zeros(frame_samples, dtype=np.float32)
+        self._ret_buf_2d = np.zeros((frame_samples, channels), dtype=np.float32)
 
         self._closed = False
 
@@ -248,7 +256,16 @@ class WebRTCAPMRuntime:
         """
         if self._closed or not self.handle:
             return frame, WapError.NullPointer
-        np.copyto(self.in_buf, frame.reshape(-1))
+
+        if frame.ndim == 1:
+            for ch in range(self.channels):
+                np.copyto(self.in_buf[ch], frame)
+        else:
+            in_cols = frame.shape[1]
+            for ch in range(self.channels):
+                col = ch if ch < in_cols else 0
+                np.copyto(self.in_buf[ch], frame[:, col])
+
         err = int(self._lib.wap_process_stream_f32(
             self.handle,
             self.in_ptrs,
@@ -258,8 +275,16 @@ class WebRTCAPMRuntime:
         ))
         if err != 0:
             return frame, err
+
         np.nan_to_num(self.out_buf, copy=False, nan=0.0, posinf=0.0, neginf=0.0)
-        return self.out_buf.reshape(frame.shape), 0
+
+        if frame.ndim == 1:
+            np.copyto(self._ret_buf_1d, self.out_buf[0])
+            return self._ret_buf_1d, 0
+        else:
+            for ch in range(min(self.channels, frame.shape[1])):
+                np.copyto(self._ret_buf_2d[:, ch], self.out_buf[ch])
+            return self._ret_buf_2d, 0
 
     def process_reverse_stream(self, ref_frame: np.ndarray) -> int:
         """Process reverse (render reference) frame in-place with zero memory allocation.
@@ -269,7 +294,16 @@ class WebRTCAPMRuntime:
         """
         if self._closed or not self.handle:
             return WapError.NullPointer
-        np.copyto(self.rev_in_buf, ref_frame.reshape(-1))
+
+        if ref_frame.ndim == 1:
+            for ch in range(self.channels):
+                np.copyto(self.rev_in_buf[ch], ref_frame)
+        else:
+            ref_cols = ref_frame.shape[1]
+            for ch in range(self.channels):
+                col = ch if ch < ref_cols else 0
+                np.copyto(self.rev_in_buf[ch], ref_frame[:, col])
+
         err = int(self._lib.wap_process_reverse_stream_f32(
             self.handle,
             self.rev_in_ptrs,
@@ -355,6 +389,8 @@ class WebRTCAPMFilter(SpareRuntimeFilter):
             rt.out_buf.fill(0.0)
             rt.rev_in_buf.fill(0.0)
             rt.rev_out_buf.fill(0.0)
+            rt._ret_buf_1d.fill(0.0)
+            rt._ret_buf_2d.fill(0.0)
 
     def _free_runtime(self, rt: Any) -> None:
         if isinstance(rt, WebRTCAPMRuntime):
