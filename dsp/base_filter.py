@@ -679,6 +679,10 @@ class BaseFilter(ABC):
         if params:
             self._apply_parameters(params)
 
+    def apply_config(self, settings: dict[str, Any]) -> None:
+        """Apply a complete configuration dictionary section to this filter."""
+        self.apply_settings(settings)
+
     def apply_setting(self, name: str, value: Any) -> None:
         """Apply a single named parameter update."""
         if name == "enabled":

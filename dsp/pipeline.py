@@ -338,14 +338,34 @@ class DSPPipeline:
             if wait:
                 audio_filter.wait_until_ready()
 
+    def get_filter(self, filter_id: str) -> BaseFilter | None:
+        """Retrieve a registered filter instance by ID or filter key."""
+        flt = self._filters_by_id.get(filter_id)
+        if flt is not None:
+            return flt
+        for f in self._filters_by_id.values():
+            if f.filter_key == filter_id:
+                return f
+        return None
+
+    def apply_vad_gate_config(self, settings: dict[str, Any]) -> None:
+        """Apply VAD gate configuration dictionary without real-time allocations."""
+        if not isinstance(settings, dict):
+            return
+        if "enabled" in settings:
+            self.vad_gate_enabled = bool(settings["enabled"])
+        elif "vad_gate_enabled" in settings:
+            self.vad_gate_enabled = bool(settings["vad_gate_enabled"])
+        if "threshold" in settings:
+            self.vad_threshold = float(settings["threshold"])
+        elif "vad_threshold" in settings:
+            self.vad_threshold = float(settings["vad_threshold"])
+
     def apply_dsp_snapshot(self, snapshot: dict[str, Any]) -> None:
         """Apply a complete DSP configuration dictionary snapshot."""
         if not isinstance(snapshot, dict):
             return
-        if "vad_gate_enabled" in snapshot:
-            self.vad_gate_enabled = bool(snapshot["vad_gate_enabled"])
-        if "vad_threshold" in snapshot:
-            self.vad_threshold = float(snapshot["vad_threshold"])
+        self.apply_vad_gate_config(snapshot)
         for fid, flt in list(self._filters_by_id.items()):
             key = flt.filter_key or fid
             if key in snapshot and isinstance(snapshot[key], dict):

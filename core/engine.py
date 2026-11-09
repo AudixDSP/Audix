@@ -10,6 +10,7 @@ import numpy as np
 
 from core.buffer import BoundedFrameQueue
 from core.background_audio import BackgroundAudioController
+from core.config_router import ConfigRouter
 from core.device_mgr import AudioDeviceManager
 from core.loopback import LoopbackReference, _LoopbackReference
 from core.sidetone import SidetoneMonitor
@@ -175,6 +176,7 @@ class AudioEngine:
         self._dropped_frames: int = 0
         self._max_process_ms: float = 0.0
         self._xruns: int = 0
+        self._config_router = ConfigRouter(self, bus_id=self._bus_id, config=self._config)
         self.prepare()
         self._sync_loopback()
 
@@ -215,114 +217,53 @@ class AudioEngine:
                 tuple(r[1] for r in results),
             )
 
-    def _apply_config_change(self, path: str, value) -> None:
-        """Copy UI mutations into callback/DSP-owned scalar state without I/O."""
-        if path == "":
-            if not isinstance(value, dict):
-                return
-            buses = value.get("buses")
-            if not isinstance(buses, dict) or self._bus_id not in buses:
-                return
-            bus_data = buses[self._bus_id]
-            if not isinstance(bus_data, dict):
-                return
+    @property
+    def pipelines(self) -> tuple[DSPPipeline, ...]:
+        """All channel DSP pipelines owned by this engine."""
+        return tuple(self._pipelines)
 
-            engine_conf = bus_data.get("engine")
-            if isinstance(engine_conf, dict):
-                if "raw_input_gain" in engine_conf:
-                    self.raw_input_gain = float(engine_conf["raw_input_gain"])
-                if "input_gain" in engine_conf:
-                    self.input_gain = float(engine_conf["input_gain"])
-                if "output_gain" in engine_conf:
-                    self.output_gain = float(engine_conf["output_gain"])
-                if "force_mono" in engine_conf:
-                    self.force_mono = bool(engine_conf["force_mono"])
+    @property
+    def config_router(self) -> ConfigRouter:
+        """Configuration router coordinating configuration events for this engine."""
+        return self._config_router
 
-            global_engine = value.get("engine")
-            if isinstance(global_engine, dict) and "mic_muted" in global_engine:
-                self.mic_muted = bool(global_engine["mic_muted"])
+    def set_chain_order(self, chain: list[str]) -> None:
+        """Atomically stage a new DSP chain order across all pipelines."""
+        self._apply_chain(chain)
 
-            dev_conf = value.get("device")
-            if isinstance(dev_conf, dict) and "loopback_device_index" in dev_conf:
-                self._loopback_device_index = dev_conf["loopback_device_index"]
-                self._loopback_failed = False
-                self._loopback_token += 1
-                if self._loopback_ref is not None:
-                    self._stop_loopback_stream()
-                self._sync_loopback()
+    def sync_loopback_reference_state(self, force_restart: bool = False) -> None:
+        """Synchronize WASAPI loopback reference capture stream lifecycle with AEC requirements."""
+        self._sync_loopback(force_restart=force_restart)
 
-            st_conf = value.get("sidetone")
-            if isinstance(st_conf, dict) and "source_bus" in st_conf:
-                self._sidetone_source_bus = str(st_conf["source_bus"])
+    _sync_loopback_reference_state = sync_loopback_reference_state
 
-            dsp_dict = bus_data.get("dsp")
-            if isinstance(dsp_dict, dict):
-                if "chain" in dsp_dict and isinstance(dsp_dict["chain"], list):
-                    self._apply_chain(dsp_dict["chain"])
-                for pipeline in self._pipelines:
-                    pipeline.apply_dsp_snapshot(dsp_dict)
+    def apply_filter_config(self, filter_id: str, settings: dict[str, Any]) -> None:
+        """Apply filter configuration across all pipelines and sync reference state if needed."""
+        self._config_router.apply_filter_node(filter_id, settings)
 
-            self._sync_loopback()
-            self.reset_state()
-            return
+    @property
+    def loopback_device_index(self) -> int | None:
+        return self._loopback_device_index
 
-        bus_prefix = f"buses.{self._bus_id}."
-        if path.startswith(bus_prefix):
-            sub = path[len(bus_prefix):]
-            if sub == "dsp.chain":
-                if isinstance(value, list):
-                    self._apply_chain(value)
-                self._sync_loopback()
-            elif sub == "dsp":
-                if isinstance(value, dict) and "chain" in value and isinstance(value["chain"], list):
-                    self._apply_chain(value["chain"])
-                for pipeline in self._pipelines:
-                    pipeline.apply_dsp_snapshot(value)
-                self._sync_loopback()
-            elif sub.startswith("dsp."):
-                rel = sub[len("dsp."):]
-                for pipeline in self._pipelines:
-                    pipeline.apply_dsp_path(rel, value)
-                self._sync_loopback()
-            elif sub == "engine":
-                if isinstance(value, dict):
-                    if "raw_input_gain" in value:
-                        self.raw_input_gain = float(value["raw_input_gain"])
-                    if "input_gain" in value:
-                        self.input_gain = float(value["input_gain"])
-                    if "output_gain" in value:
-                        self.output_gain = float(value["output_gain"])
-                    if "force_mono" in value:
-                        prev_force_mono = self.force_mono
-                        self.force_mono = bool(value["force_mono"])
-                        if self.force_mono != prev_force_mono:
-                            self.reset_state()
-            elif sub.startswith("engine."):
-                eng_key = sub[len("engine."):]
-                if eng_key == "raw_input_gain":
-                    self.raw_input_gain = float(value)
-                elif eng_key == "input_gain":
-                    self.input_gain = float(value)
-                elif eng_key == "output_gain":
-                    self.output_gain = float(value)
-                elif eng_key == "force_mono":
-                    prev_force_mono = self.force_mono
-                    self.force_mono = bool(value)
-                    if self.force_mono != prev_force_mono:
-                        self.reset_state()
-            elif sub == "device.saved_output_name":
-                self.output_device = value
-                self._sync_loopback(force_restart=True)
-            elif sub == "device" and isinstance(value, dict) and "saved_output_name" in value:
-                self.output_device = value["saved_output_name"]
-                self._sync_loopback(force_restart=True)
-            # everything else under the bus (name, device, active_preset) is ignored
-            return
+    @loopback_device_index.setter
+    def loopback_device_index(self, value: int | None) -> None:
+        self._loopback_device_index = value
+        self._loopback_failed = False
+        self._loopback_token += 1
+        if self._loopback_ref is not None:
+            self._stop_loopback_stream()
+        self._sync_loopback()
 
-        if path.startswith("buses."):
-            # any other buses.* path: ignore
-            return
+    @property
+    def sidetone_source_bus(self) -> str | None:
+        return self._sidetone_source_bus
 
+    @sidetone_source_bus.setter
+    def sidetone_source_bus(self, value: str | None) -> None:
+        self._sidetone_source_bus = str(value) if value is not None else None
+
+    def update_audio_setting(self, path: str, value: Any) -> None:
+        """Update adaptive buffering / backlog settings without leaking internal fields."""
         if path == "audio.adaptive_buffering":
             self._adaptive_buffering = bool(value)
             if not self._adaptive_buffering:
@@ -347,20 +288,10 @@ class AudioEngine:
             self._out_quiet_threshold = max(
                 1, int(round(self._adapt_down_after_s * (self.output_rate / self.output_block)))
             )
-        elif path == "performance.prepare_workers":
-            if value is not None:
-                PrepareExecutor.configure(int(value))
-        elif path == "engine.mic_muted":
-            self.mic_muted = bool(value)
-        elif path == "device.loopback_device_index":
-            self._loopback_device_index = value
-            self._loopback_failed = False
-            self._loopback_token += 1
-            if self._loopback_ref is not None:
-                self._stop_loopback_stream()
-            self._sync_loopback()
-        elif path == "sidetone.source_bus":
-            self._sidetone_source_bus = str(value)
+
+    def _apply_config_change(self, path: str, value: Any) -> None:
+        """Copy UI mutations into callback/DSP-owned scalar state without I/O."""
+        self._config_router.route_change(path, value)
 
     # The callbacks only transfer audio to/from bounded queues; they never run DSP.
     def input_callback(self, indata, frames, time, status) -> None:
