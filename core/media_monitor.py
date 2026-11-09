@@ -381,7 +381,7 @@ class MediaMonitor:
             if reserved.shape[0] >= rows:
                 reserved[:rows, :target_channels] = native[:rows, :target_channels]
                 self._queue.commit_write(rows)
-        except Exception:
+        except (ValueError, RuntimeError, IndexError):
             # Real-time audio boundary: drop frame on backpressure/format mismatch without interrupting audio thread
             pass
 

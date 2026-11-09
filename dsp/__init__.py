@@ -8,6 +8,6 @@ if getattr(sys, "frozen", False) and "NUMBA_CACHE_DIR" not in os.environ:
     try:
         cache_dir = ensure_numba_cache_dir()
         os.environ["NUMBA_CACHE_DIR"] = str(cache_dir)
-    except Exception:
+    except OSError:
         # Boundary: If numba cache dir setup fails, numba falls back to its internal temp cache location
         pass

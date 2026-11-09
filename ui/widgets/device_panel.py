@@ -695,9 +695,8 @@ class DeviceSettingsPanel(QWidget):
         return widgets
 
     def sync_tab_order(self) -> None:
-        """Chain Tab order across both device settings cards."""
-        from ui.accessibility import DynamicFocusManager
-        DynamicFocusManager.sync_tab_order(self.get_all_tab_widgets())
+        """No-op: Qt layout hierarchy naturally manages linear, unbroken Tab traversal."""
+        pass
 
     def set_bus_id(self, bus_id: str) -> None:
         self._bus_id = bus_id

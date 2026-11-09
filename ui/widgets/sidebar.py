@@ -58,15 +58,7 @@ class NavItemDelegate(QStyledItemDelegate):
 
         is_active = False
         if self._sidebar is not None:
-            model = index.model()
-            if model == self._sidebar._primary_nav.model():
-                row = index.row()
-                if 0 <= row < len(self._sidebar._primary_items):
-                    is_active = (self._sidebar._active_page == self._sidebar._primary_items[row].page_index)
-            elif model == self._sidebar._bottom_nav.model():
-                row = index.row()
-                if 0 <= row < len(self._sidebar._bottom_items):
-                    is_active = (self._sidebar._active_page == self._sidebar._bottom_items[row].page_index)
+            is_active = self._sidebar.is_item_active(index)
 
         # Dynamically resolve background colors based on current active theme
         from ui.theme import _CURRENT_THEME, THEME_DARK
@@ -236,6 +228,19 @@ class Sidebar(QWidget):
         self._bottom_nav.itemClicked.connect(self._on_bottom_item_activated)
         self._bottom_nav.itemActivated.connect(self._on_bottom_item_activated)
         layout.addWidget(self._bottom_nav)
+
+    def is_item_active(self, index: Any) -> bool:
+        """Return True if the item at index corresponds to the currently active page."""
+        model = index.model()
+        if model == self._primary_nav.model():
+            row = index.row()
+            if 0 <= row < len(self._primary_items):
+                return self._active_page == self._primary_items[row].page_index
+        elif model == self._bottom_nav.model():
+            row = index.row()
+            if 0 <= row < len(self._bottom_items):
+                return self._active_page == self._bottom_items[row].page_index
+        return False
 
     # -- Qt property for smooth width animation ----------------------------
 

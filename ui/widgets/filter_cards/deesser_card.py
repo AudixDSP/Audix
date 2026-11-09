@@ -37,13 +37,13 @@ class DeEsserCard(BaseFilterCard):
     def _on_low_freq_changed(self, low_val: float) -> None:
         high_val = self._high_slider.value()
         if low_val > high_val - self._MIN_GAP_HZ:
-            new_high = min(self._high_slider._max, low_val + self._MIN_GAP_HZ)
+            new_high = min(self._high_slider.maximum, low_val + self._MIN_GAP_HZ)
             self._high_slider.set_value(new_high)
             self._set("deesser.high_hz", new_high)
 
     def _on_high_freq_changed(self, high_val: float) -> None:
         low_val = self._low_slider.value()
         if high_val < low_val + self._MIN_GAP_HZ:
-            new_low = max(self._low_slider._min, high_val - self._MIN_GAP_HZ)
+            new_low = max(self._low_slider.minimum, high_val - self._MIN_GAP_HZ)
             self._low_slider.set_value(new_low)
             self._set("deesser.low_hz", new_low)

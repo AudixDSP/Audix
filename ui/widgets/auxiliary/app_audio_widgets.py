@@ -135,7 +135,7 @@ class AppAudioRowWidget(QWidget):
             display_as_percent=True,
             parent=self,
         )
-        self._slider._label.setVisible(False)
+        self._slider.set_label_visible(False)
         self._slider.setAccessibleName(f"{self.display_name} Volume")
         self._slider.setFixedWidth(240)
         self._slider.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
@@ -228,6 +228,26 @@ class AppAudioRowWidget(QWidget):
             self._slider.set_value(volume)
 
         # Update toggle without firing redundant signals
+        if self._toggle.isChecked() != enabled:
+            self._toggle.set_checked_no_signal(enabled)
+
+    @property
+    def slider(self) -> ParamSlider:
+        return self._slider
+
+    def start_value_edit(self) -> None:
+        """Open direct numeric value edit on this row's volume slider."""
+        self._slider.value_box_widget.start_edit()
+
+    def set_volume_no_signal(self, volume: float) -> None:
+        """Set volume slider value without firing redundant signals."""
+        self.volume = volume
+        if abs(self._slider.value() - volume) > 0.005:
+            self._slider.set_value(volume)
+
+    def set_enabled_no_signal(self, enabled: bool) -> None:
+        """Set toggle switch state without firing redundant signals."""
+        self.enabled = enabled
         if self._toggle.isChecked() != enabled:
             self._toggle.set_checked_no_signal(enabled)
 
@@ -392,7 +412,7 @@ class AppAudioTable(QListWidget):
         elif key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             row_w = self._get_current_row_widget()
             if row_w is not None:
-                row_w._slider.value_box_widget.start_edit()
+                row_w.start_value_edit()
             event.accept()
             return
 
@@ -512,9 +532,7 @@ class AppAudioTable(QListWidget):
             if it is not None and it.data(Qt.ItemDataRole.UserRole) == app_id:
                 w = self.itemWidget(it)
                 if isinstance(w, AppAudioRowWidget):
-                    w.volume = volume
-                    if abs(w._slider.value() - volume) > 0.005:
-                        w._slider.set_value(volume)
+                    w.set_volume_no_signal(volume)
                 break
 
     def update_row_enabled(self, app_id: str, enabled: bool) -> None:
@@ -525,9 +543,7 @@ class AppAudioTable(QListWidget):
                 it.setCheckState(Qt.CheckState.Checked if enabled else Qt.CheckState.Unchecked)
                 w = self.itemWidget(it)
                 if isinstance(w, AppAudioRowWidget):
-                    w.enabled = enabled
-                    if w._toggle.isChecked() != enabled:
-                        w._toggle.set_checked_no_signal(enabled)
+                    w.set_enabled_no_signal(enabled)
                 break
 
     def update_theme(self, theme_mode: str | None = None) -> None:

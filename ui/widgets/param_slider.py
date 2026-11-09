@@ -129,6 +129,11 @@ class AccessibleSlider(QSlider):
         super().__init__(orientation, parent)
         self._nav_container = nav_container
 
+    @property
+    def nav_container(self) -> KeyboardNavigable | None:
+        """Resolve the navigation container for this slider."""
+        return self._nav_container
+
     def set_nav_container(self, container: KeyboardNavigable | None) -> None:
         """Explicitly set the keyboard navigation container to avoid parent hierarchy crawling."""
         self._nav_container = container
@@ -139,8 +144,8 @@ class AccessibleSlider(QSlider):
         if self._nav_container is not None:
             return self._nav_container
         parent = self.parentWidget()
-        if isinstance(parent, ParamSlider) and parent._nav_container is not None:
-            return parent._nav_container
+        if isinstance(parent, ParamSlider) and parent.nav_container is not None:
+            return parent.nav_container
         return find_typed_ancestor(self, KeyboardNavigable)
 
     def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802
@@ -308,6 +313,24 @@ class ParamSlider(QWidget):
         return self._slider.accessibleDescription()
 
     @property
+    def minimum(self) -> float:
+        """Minimum allowable parameter value."""
+        return self._min
+
+    @property
+    def maximum(self) -> float:
+        """Maximum allowable parameter value."""
+        return self._max
+
+    @property
+    def label_widget(self) -> QLabel:
+        return self._label
+
+    def set_label_visible(self, visible: bool) -> None:
+        """Show or hide the leading parameter label."""
+        self._label.setVisible(bool(visible))
+
+    @property
     def slider_widget(self) -> QSlider:
         return self._slider
 
@@ -403,6 +426,11 @@ class ParamSlider(QWidget):
     def value(self) -> float:
         """Return the current slider position as a float."""
         return self._slider.value() / self._scale
+
+    @property
+    def nav_container(self) -> KeyboardNavigable | None:
+        """Resolve the navigation container for this slider."""
+        return self._nav_container
 
     def set_nav_container(self, container: KeyboardNavigable | None) -> None:
         """Set the arrow-key micro-navigation container directly."""

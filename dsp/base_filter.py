@@ -264,8 +264,8 @@ class PrepareExecutor:
             if not fut.done():
                 try:
                     fut.result(timeout=2.0 if wait else 0.05)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    self._logger.debug("Pending retirement future exception during shutdown: %s", exc)
 
         # Shut down retirement pool
         if self._retire_pool is not None:
@@ -394,6 +394,17 @@ class BaseFilter(ABC):
 
     def _request_prepare(self, force: bool = False) -> None:
         self.request_prepare(force=force)
+
+    def swap_active_runtime(self, new_rt: Any, old_rt: Any | None = None) -> None:
+        """Atomically update active runtime and enqueue retired runtime to graveyard."""
+        self._rt = new_rt
+        self._pending_rt = new_rt
+        if old_rt is not None:
+            self._graveyard.put_nowait(old_rt)
+
+    def destroy_runtime(self, rt: Any) -> None:
+        """Public hook for destroying a runtime off the audio thread."""
+        self._destroy_runtime(rt)
 
     def _destroy_runtime(self, rt: Any) -> None:
         self._free_runtime(rt)
@@ -851,7 +862,7 @@ class BaseFilter(ABC):
         if isinstance(rt, ResettableRuntime):
             try:
                 rt.reset()
-            except Exception:
+            except (RuntimeError, ValueError, OSError):
                 # Real-time audio boundary: do not interrupt audio processing on runtime reset failure
                 pass
 
@@ -939,7 +950,18 @@ class SpareRuntimeFilter(PreallocatedFrameFilter):
 
     @property
     def _spare_rt(self) -> Any:
-        return self._spare_mgr._spare_rt
+        return self._spare_mgr.spare_runtime
+
+    def swap_active_runtime(self, new_rt: Any, old_rt: Any | None = None) -> None:
+        """Atomically update active runtime and enqueue retired runtime to graveyard."""
+        self._rt = new_rt
+        self._pending_rt = new_rt
+        if old_rt is not None:
+            self._graveyard.put_nowait(old_rt)
+
+    def destroy_runtime(self, rt: Any) -> None:
+        """Public hook for destroying a runtime off the audio thread."""
+        self._destroy_runtime(rt)
 
     def _destroy_runtime(self, rt: Any) -> None:
         """Destroy runtime instance off audio thread."""
@@ -1002,7 +1024,7 @@ class SpareRuntimeFilter(PreallocatedFrameFilter):
         if rt is not None and hasattr(rt, "reset"):
             try:
                 rt.reset()
-            except Exception:
+            except (RuntimeError, ValueError, OSError):
                 pass
 
     def release(self) -> None:

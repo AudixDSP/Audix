@@ -247,6 +247,15 @@ class WebRTCAPMRuntime:
 
         self._closed = False
 
+    def reset(self) -> None:
+        """Zero out pre-allocated planar scratch buffers and return arrays."""
+        self.in_buf.fill(0.0)
+        self.out_buf.fill(0.0)
+        self.rev_in_buf.fill(0.0)
+        self.rev_out_buf.fill(0.0)
+        self._ret_buf_1d.fill(0.0)
+        self._ret_buf_2d.fill(0.0)
+
     def process_stream(self, frame: np.ndarray) -> tuple[np.ndarray, int]:
         """Process forward capture frame in-place with zero memory allocation.
 
@@ -384,12 +393,7 @@ class WebRTCAPMFilter(SpareRuntimeFilter):
 
     def _reset_in_place(self, rt: Any) -> None:
         if isinstance(rt, WebRTCAPMRuntime):
-            rt.in_buf.fill(0.0)
-            rt.out_buf.fill(0.0)
-            rt.rev_in_buf.fill(0.0)
-            rt.rev_out_buf.fill(0.0)
-            rt._ret_buf_1d.fill(0.0)
-            rt._ret_buf_2d.fill(0.0)
+            rt.reset()
 
     def _free_runtime(self, rt: Any) -> None:
         if isinstance(rt, WebRTCAPMRuntime):

@@ -211,6 +211,8 @@ class DuckingProcessor:
 
         return start_gain, self._duck_envelope
 
+    process = process_frame
+
 
 # Backward-compatible alias
 AutoDucker = DuckingProcessor

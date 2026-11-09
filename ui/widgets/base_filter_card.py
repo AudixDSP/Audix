@@ -169,7 +169,7 @@ class CardHeaderWidget(QAbstractButton):
             if parent and parent.layout() is not None:
                 cards = [w for w in (parent.layout().itemAt(i).widget() for i in range(parent.layout().count())) if isinstance(w, BaseFilterCard)]
                 if cards:
-                    cards[0]._header.setFocus(Qt.FocusReason.TabFocusReason)
+                    cards[0].header.setFocus(Qt.FocusReason.TabFocusReason)
                     event.accept()
                     return
         elif event.key() == Qt.Key.Key_End:
@@ -177,7 +177,7 @@ class CardHeaderWidget(QAbstractButton):
             if parent and parent.layout() is not None:
                 cards = [w for w in (parent.layout().itemAt(i).widget() for i in range(parent.layout().count())) if isinstance(w, BaseFilterCard)]
                 if cards:
-                    cards[-1]._header.setFocus(Qt.FocusReason.TabFocusReason)
+                    cards[-1].header.setFocus(Qt.FocusReason.TabFocusReason)
                     event.accept()
                     return
         super().keyPressEvent(event)
@@ -425,10 +425,9 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
             self._remove_btn.setIcon(qta.icon("fa5s.trash-alt", color="#e94560"))
 
     def sync_tab_order(self) -> None:
-        """Automatically chain Tab navigation order across all focusable body controls."""
+        """Automatically configure navigation container for child sliders."""
         for slider in self._sliders.values():
             slider.set_nav_container(self)
-        super().sync_tab_order(root_layout=self._body_layout, initial_previous=self._toggle)
 
     def get_all_tab_widgets(self) -> list[QWidget]:
         """Return all focusable widgets for this card in visual reading order:
@@ -437,7 +436,8 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
         NoFocus policy to prevent Tab stops, matching AppAudioTable.
         """
         widgets: list[QWidget] = [self._header]
-        widgets.extend(self.collect_focusables(self._body_layout, include_hidden=True))
+        if self._is_expanded:
+            widgets.extend(self.collect_focusables(self._body_layout, include_hidden=False))
         return widgets
 
     def focus_first_option(self) -> bool:
@@ -495,8 +495,7 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
     def toggle_filter(self) -> None:
         """Toggle the filter bypass/enable switch (triggered by Space on header)."""
         new_state = not self._toggle.isChecked()
-        self._toggle.setChecked(new_state)
-        self._toggle._animate(new_state)
+        self._toggle.set_checked_animated(new_state)
         self._on_toggle(new_state)
 
     @property
@@ -662,6 +661,10 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
             if parent.height() != target_h:
                 parent.resize(parent.width(), target_h)
                 parent.layout().activate()
+
+    @property
+    def header(self) -> CardHeaderWidget:
+        return self._header
 
     @property
     def header_widget(self) -> QWidget:

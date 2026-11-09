@@ -517,7 +517,7 @@ class AudioEngine:
 
     @_mono_accum_head.setter
     def _mono_accum_head(self, val: int) -> None:
-        self._mono_accum._head = val
+        self._mono_accum.head = val
 
     @property
     def _mono_accum_length(self) -> int:
@@ -525,7 +525,7 @@ class AudioEngine:
 
     @_mono_accum_length.setter
     def _mono_accum_length(self, val: int) -> None:
-        self._mono_accum._length = val
+        self._mono_accum.length = val
 
     @property
     def _multi_accum_head(self) -> int:
@@ -533,7 +533,7 @@ class AudioEngine:
 
     @_multi_accum_head.setter
     def _multi_accum_head(self, val: int) -> None:
-        self._multi_accum._head = val
+        self._multi_accum.head = val
 
     @property
     def _multi_accum_length(self) -> int:
@@ -541,7 +541,7 @@ class AudioEngine:
 
     @_multi_accum_length.setter
     def _multi_accum_length(self, val: int) -> None:
-        self._multi_accum._length = val
+        self._multi_accum.length = val
 
     def _apply_raw_input_gain(self, frame: np.ndarray, mono: bool = True) -> None:
         self._raw_input_gain_ramp.apply(frame, self.raw_input_gain)

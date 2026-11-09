@@ -448,7 +448,7 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
         self._sync_chain_layout()
         card = self._cards_by_id.get(inst_id)
         if card is not None:
-            card._header.setFocus(Qt.FocusReason.ShortcutFocusReason)
+            card.header.setFocus(Qt.FocusReason.ShortcutFocusReason)
         announce(f"Added IR filter {p.stem}")
 
     def _browse_vst3_file(self) -> None:
@@ -542,7 +542,7 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
         self._sync_chain_layout()
         card = self._cards_by_id.get(inst_id)
         if card is not None:
-            card._header.setFocus(Qt.FocusReason.ShortcutFocusReason)
+            card.header.setFocus(Qt.FocusReason.ShortcutFocusReason)
         announce(f"Loaded {resolved.stem}")
 
     def _add_filter(self, filter_id: str) -> None:
@@ -560,8 +560,8 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
 
         card = self._cards_by_id.get(filter_id)
         if card is not None:
-            card._header.setFocus(Qt.FocusReason.ShortcutFocusReason)
-            announce(f"Added {card.short_title}", card._header)
+            card.header.setFocus(Qt.FocusReason.ShortcutFocusReason)
+            announce(f"Added {card.short_title}", card.header)
 
     def _add_all_filters(self) -> None:
         """Append all remaining registered standard filters to the chain."""
@@ -603,8 +603,8 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
         self._sync_chain_layout()
         card = self._cards_by_id.get(card_id)
         if card is not None:
-            card._header.setFocus(Qt.FocusReason.ShortcutFocusReason)
-            announce(f"Moved {card.short_title} to position {new_idx + 1}", card._header)
+            card.header.setFocus(Qt.FocusReason.ShortcutFocusReason)
+            announce(f"Moved {card.short_title} to position {new_idx + 1}", card.header)
 
     def _remove_card(self, card_id: str) -> None:
         """Remove a filter card from the chain."""
@@ -645,8 +645,8 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
 
         adj_card = self._cards_by_id.get(adj_cid) if adj_cid else None
         if adj_card is not None and not adj_card.isHidden():
-            adj_card._header.setFocus(Qt.FocusReason.ShortcutFocusReason)
-            announce(f"Removed {title}", adj_card._header)
+            adj_card.header.setFocus(Qt.FocusReason.ShortcutFocusReason)
+            announce(f"Removed {title}", adj_card.header)
         else:
             self._add_btn.setFocus(Qt.FocusReason.ShortcutFocusReason)
             announce(f"Removed {title}", self._add_btn)

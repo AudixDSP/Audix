@@ -107,8 +107,8 @@ class AudioDevicesWatcher(Watcher[AudioDeviceItem]):
             flow = "eAll"
             try:
                 flow = AudioUtilities.GetEndpointDataFlow(dev_id)
-            except Exception:
-                pass
+            except (OSError, RuntimeError) as exc:
+                _logger.debug("Failed getting endpoint data flow for %s: %s", dev_id, exc)
 
             is_in = flow == "eCapture"
             is_out = flow == "eRender"
@@ -180,8 +180,8 @@ class AudioDevicesWatcher(Watcher[AudioDeviceItem]):
                 if isinstance(def_dev, (list, tuple)) and len(def_dev) >= 2:
                     default_in = def_dev[0]
                     default_out = def_dev[1]
-            except Exception:
-                pass
+            except (sd.PortAudioError, OSError, ValueError) as exc:
+                _logger.debug("Failed querying sounddevice default devices in AudioDevicesWatcher: %s", exc)
 
         for idx, dev in enumerate(devices):
             name = str(dev.get("name", f"Device {idx}"))

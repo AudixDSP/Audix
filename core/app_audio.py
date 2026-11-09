@@ -309,7 +309,7 @@ class AppCaptureChannel:
         self._generation: int = 0
         self._consumer_generation: int = 0
         self._active_capture_generation: int = 0
-        self._slot_generations: list[int] = [0] * self._queue._slot_count
+        self._slot_generations: list[int] = [0] * self._queue.slot_count
 
         # Capture Handle & Synchronization
         self._capture: Any = None
@@ -355,9 +355,16 @@ class AppCaptureChannel:
     def is_capturing(self) -> bool:
         return self._status == "capturing" and self._capture is not None
 
-    def _reset_buffers(self) -> None:
+    def mark_not_running(self, message: str | None = None) -> None:
+        self._status = "not_running"
+        self._status_message = message or f"'{self.process_name}' is not running"
+
+    def reset(self) -> None:
         """Increment generation counter so consumer thread will reset buffers safely without SPSC violation."""
         self._generation += 1
+
+    def _reset_buffers(self) -> None:
+        self.reset()
 
     def request_state(self, capturing: bool, root_pid: int | None) -> None:
         """Update desired capture state and signal the per-channel serial worker.
@@ -485,7 +492,7 @@ class AppCaptureChannel:
             n_frames, self._channels
         )
 
-        write_idx = self._queue._write_index
+        write_idx = self._queue.write_index
         reserved = self._queue.reserve_write()
         if reserved.shape[0] == 0:
             self.overflow_drops += 1
@@ -524,7 +531,7 @@ class AppCaptureChannel:
         # Drain pending packets into accumulator, discarding any stale generation packets
         while not self._queue.empty():
             try:
-                read_idx = self._queue._read_index
+                read_idx = self._queue.read_index
                 if self._slot_generations[read_idx] != self._generation:
                     self._queue.get_nowait()
                     continue
@@ -795,8 +802,7 @@ class AppAudioSource(AudioSource):
             else:
                 channel.root_pid = None
                 channel.request_state(False, None)
-                channel._status = "not_running"
-                channel._status_message = f"'{channel.process_name}' is not running"
+                channel.mark_not_running()
 
         for pname, (root_pid, display_name, exe_path) in running_by_name.items():
             app_id = app_id_from_process_name(pname)
@@ -844,7 +850,7 @@ class AppAudioSource(AudioSource):
 
     def reset(self) -> None:
         for channel in self._channels.values():
-            channel._reset_buffers()
+            channel.reset()
             channel.underruns = 0
             channel.overflow_drops = 0
 

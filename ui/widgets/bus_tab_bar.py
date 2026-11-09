@@ -91,19 +91,19 @@ class BusTabItem(QFrame):
         self._status_lbl.setVisible(is_running)
         lay.addWidget(self._status_lbl)
 
-        self._update_style()
+        self.update_style()
 
     def set_active(self, is_active: bool) -> None:
         if self._is_active != is_active:
             self._is_active = is_active
             self.setAccessibleName(self._name)
-            self._update_style()
+            self.update_style()
 
     def set_running(self, is_running: bool) -> None:
         if self._is_running != is_running:
             self._is_running = is_running
             self._status_lbl.setVisible(is_running)
-            self._update_style()
+            self.update_style()
 
     def set_can_delete(self, can_delete: bool) -> None:
         self._can_delete = can_delete
@@ -153,7 +153,7 @@ class BusTabItem(QFrame):
             return
         super().keyPressEvent(event)
 
-    def _update_style(self, theme_mode: str | None = None) -> None:
+    def update_style(self, theme_mode: str | None = None) -> None:
         accent = get_theme_color("accent", theme_mode=theme_mode)
         border = accent if self._is_active else get_theme_color("border", theme_mode=theme_mode)
         bg = get_theme_color("bg_card", theme_mode=theme_mode) if self._is_active else get_theme_color("bg_dark", theme_mode=theme_mode)
@@ -213,7 +213,7 @@ class AddBusTabItem(QFrame):
         self._title_lbl.setAccessibleName("")
         lay.addWidget(self._title_lbl)
 
-        self._update_style()
+        self.update_style()
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
@@ -237,7 +237,7 @@ class AddBusTabItem(QFrame):
             return
         super().keyPressEvent(event)
 
-    def _update_style(self, theme_mode: str | None = None) -> None:
+    def update_style(self, theme_mode: str | None = None) -> None:
         border = get_theme_color("border", theme_mode=theme_mode)
         border_hover = get_theme_color("border_hover", theme_mode=theme_mode)
         bg = get_theme_color("bg_dark", theme_mode=theme_mode)
@@ -366,7 +366,7 @@ class BusTabBar(QFrame, FocusContainerMixin):
             tab_item.close_requested.connect(self._on_tab_close_requested)
             tab_item.rename_requested.connect(self._on_tab_rename_requested)
             if self._theme_mode is not None:
-                tab_item._update_style(self._theme_mode)
+                tab_item.update_style(self._theme_mode)
             self._tabs_box.addWidget(tab_item)
             self._tab_items[b_id] = tab_item
 
@@ -374,7 +374,6 @@ class BusTabBar(QFrame, FocusContainerMixin):
         self._add_tab.setParent(self._tabs_container)
         self._tabs_box.addWidget(self._add_tab)
         self._update_add_tab_visibility()
-        self.sync_tab_order(self._tabs_box)
 
     def _on_tab_selected(self, bus_id: str) -> None:
         if bus_id == self._bridge.get_active_bus():
@@ -461,6 +460,6 @@ class BusTabBar(QFrame, FocusContainerMixin):
 
     def update_theme(self, theme_mode: str | None = None) -> None:
         self._theme_mode = theme_mode
-        self._add_tab._update_style(theme_mode)
+        self._add_tab.update_style(theme_mode)
         for item in self._tab_items.values():
-            item._update_style(theme_mode)
+            item.update_style(theme_mode)

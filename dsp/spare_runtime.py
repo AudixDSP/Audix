@@ -31,6 +31,11 @@ class SpareRuntimeManager:
         self._spare_consumed_gen: int = -1
 
     @property
+    def spare_runtime(self) -> Any:
+        """Read-only access to current spare runtime object."""
+        return self._spare_rt
+
+    @property
     def has_spare(self) -> bool:
         """True if a pre-allocated spare runtime is ready for swapping."""
         return self._spare_rt is not None and self._spare_gen != self._spare_consumed_gen
@@ -83,11 +88,7 @@ class SpareRuntimeManager:
             self._spare_consumed_gen = self._spare_gen
             self._spare_rt = None
 
-            filter_instance._rt = spare
-            filter_instance._pending_rt = spare
-
-            if active_rt is not None:
-                filter_instance._graveyard.put_nowait(active_rt)
+            filter_instance.swap_active_runtime(spare, active_rt)
 
             from dsp.base_filter import PrepareExecutor
             PrepareExecutor.shared().submit_spare_replenish(filter_instance)
@@ -120,7 +121,7 @@ class SpareRuntimeManager:
             if filter_instance.state == FilterState.RELEASED or self.has_spare:
                 return
             generation = filter_instance.prepare_generation
-            destroy_fn = filter_instance._destroy_runtime
+            destroy_fn = filter_instance.destroy_runtime
             if hasattr(destroy_or_logger, "warning"):
                 logger = destroy_or_logger
 

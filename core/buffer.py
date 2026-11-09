@@ -36,6 +36,18 @@ class BoundedFrameQueue:
             self._wake = None
             self._event = threading.Event()
 
+    @property
+    def slot_count(self) -> int:
+        return self._slot_count
+
+    @property
+    def write_index(self) -> int:
+        return self._write_index
+
+    @property
+    def read_index(self) -> int:
+        return self._read_index
+
     def _signal(self) -> None:
         if self._wake is not None and self._wake.locked():
             try:

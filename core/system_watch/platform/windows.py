@@ -69,8 +69,8 @@ class WindowsWakeHintProvider(PlatformWakeHintProvider):
         if service is None:
             try:
                 comtypes.CoUninitialize()
-            except Exception:
-                pass
+            except (OSError, RuntimeError) as exc:
+                _logger.debug("Error during CoUninitialize: %s", exc)
             return
 
         dev_enum = None

@@ -425,7 +425,7 @@ class SidetoneMonitor:
                         for ch in range(ch_count, self._stream_channels):
                             reserved[:rows, ch] = reserved[:rows, 0]
                     self._queue.commit_write(rows)
-        except Exception:
+        except (ValueError, RuntimeError, IndexError):
             # Real-time audio boundary: drop frame on backpressure/format mismatch without interrupting Tier-2 audio thread
             pass
 

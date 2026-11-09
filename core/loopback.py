@@ -215,7 +215,7 @@ class LoopbackReference:
 
     @_accum_head.setter
     def _accum_head(self, val: int) -> None:
-        self._accum._head = val
+        self._accum.head = val
 
     @property
     def _accum_length(self) -> int:
@@ -223,7 +223,7 @@ class LoopbackReference:
 
     @_accum_length.setter
     def _accum_length(self, val: int) -> None:
-        self._accum._length = val
+        self._accum.length = val
 
     def on_audio(self, indata: Any, frames: int, time: Any, status: Any) -> None:
         """Lock-free, zero-allocation Tier-1 callback for speaker loopback frames."""
@@ -335,8 +335,8 @@ class LoopbackReference:
         if self._pa_instance is not None:
             try:
                 self._pa_instance.terminate()
-            except Exception:
-                pass
+            except (RuntimeError, OSError) as exc:
+                _logger.debug("Error terminating PyAudio instance in LoopbackReference: %s", exc)
             self._pa_instance = None
 
 

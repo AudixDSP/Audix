@@ -385,9 +385,10 @@ class DynamicFocusManager:
 
     @staticmethod
     def sync_tab_order(*groups_or_widgets: Any, include_hidden: bool = False) -> list[QWidget]:
-        """Flatten and dynamically link all focusable controls sequentially via QWidget.setTabOrder.
+        """Flatten and dynamically return all focusable controls in visual order.
 
-        Preserves 1:1 synchronization between current visual order and Tab traversal ring.
+        Preserves 1:1 synchronization between current visual layout order and Tab traversal
+        without artificially manipulating Qt's native focus ring.
         """
         flat_widgets: list[QWidget] = []
         for grp in groups_or_widgets:
@@ -465,8 +466,8 @@ class FocusContainerMixin(DynamicFocusChainMixin):
     """Reusable mixin for composite UI containers (cards, panels, dialog sections).
 
     Provides unified, two-tier keyboard accessibility:
-    - Sequential Tab Order (Macro navigation): Automatically traverses the container's
-      layout tree in visual order and links all interactive controls via QWidget.setTabOrder.
+    - Sequential Tab Order (Macro navigation): Naturally traversed through the container's
+      layout tree in visual order without disrupting Qt layout focus hierarchy.
     - Directional Arrow Navigation (Micro navigation): Returns form/value controls in
       order, while allowing action/utility buttons to be explicitly excluded via `exclude_from_arrow_nav`.
     """

@@ -170,9 +170,58 @@ class FileAudioSource(AudioSource):
         with self._lock:
             return self._position
 
+    @position.setter
+    def position(self, val: int) -> None:
+        with self._lock:
+            self._position = int(val)
+
     @property
     def current_index(self) -> int:
         with self._lock:
+            return self._current_index
+
+    @current_index.setter
+    def current_index(self, val: int) -> None:
+        with self._lock:
+            self._current_index = int(val)
+
+    @property
+    def playing(self) -> bool:
+        with self._lock:
+            return self._playing
+
+    @playing.setter
+    def playing(self, val: bool) -> None:
+        with self._lock:
+            self._playing = bool(val)
+
+    @property
+    def paused(self) -> bool:
+        with self._lock:
+            return self._paused
+
+    @paused.setter
+    def paused(self, val: bool) -> None:
+        with self._lock:
+            self._paused = bool(val)
+
+    @property
+    def active_audio(self) -> LoadedTrackAudio | None:
+        with self._lock:
+            return self._active_audio
+
+    @active_audio.setter
+    def active_audio(self, val: LoadedTrackAudio | None) -> None:
+        with self._lock:
+            self._active_audio = val
+
+    @property
+    def seek_event(self) -> threading.Event:
+        return self._seek_requested
+
+    def set_playlist(self, items: list[PlaylistItem]) -> None:
+        with self._lock:
+            self._playlist = list(items)
             return self._current_index
 
     @property
@@ -335,6 +384,14 @@ class FileAudioSource(AudioSource):
             self._current_index = -1
             self._shuffle_order = []
         self._notify_playlist_changed()
+
+    @property
+    def is_seek_requested(self) -> bool:
+        return self._seek_requested.is_set()
+
+    def clear_active_audio_memory(self) -> None:
+        """Immediately release loaded audio arrays and close background stream readers to free RAM."""
+        self._clear_active_audio_memory()
 
     def _clear_active_audio_memory(self) -> None:
         """Immediately release loaded audio arrays and close background stream readers to free RAM."""

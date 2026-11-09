@@ -270,55 +270,55 @@ class BackgroundAudioController:
 
     @property
     def _playlist(self) -> list[PlaylistItem]:
-        return self._file_source._playlist
+        return self._file_source.playlist
 
     @_playlist.setter
     def _playlist(self, val: list[PlaylistItem]) -> None:
-        self._file_source._playlist = val
+        self._file_source.set_playlist(val)
 
     @property
     def _active_audio(self) -> LoadedTrackAudio | None:
-        return self._file_source._active_audio
+        return self._file_source.active_audio
 
     @_active_audio.setter
     def _active_audio(self, val: LoadedTrackAudio | None) -> None:
-        self._file_source._active_audio = val
+        self._file_source.active_audio = val
 
     @property
     def _current_index(self) -> int:
-        return self._file_source._current_index
+        return self._file_source.current_index
 
     @_current_index.setter
     def _current_index(self, val: int) -> None:
-        self._file_source._current_index = val
+        self._file_source.current_index = val
 
     @property
     def _playing(self) -> bool:
-        return self._file_source._playing
+        return self._file_source.playing
 
     @_playing.setter
     def _playing(self, val: bool) -> None:
-        self._file_source._playing = val
+        self._file_source.playing = val
 
     @property
     def _paused(self) -> bool:
-        return self._file_source._paused
+        return self._file_source.paused
 
     @_paused.setter
     def _paused(self, val: bool) -> None:
-        self._file_source._paused = val
+        self._file_source.paused = val
 
     @property
     def _position(self) -> int:
-        return self._file_source._position
+        return self._file_source.position
 
     @_position.setter
     def _position(self, val: int) -> None:
-        self._file_source._position = val
+        self._file_source.position = val
 
     @property
     def _seek_requested(self) -> threading.Event:
-        return self._file_source._seek_requested
+        return self._file_source.seek_event
 
     @property
     def playlist(self) -> list[PlaylistItem]:
@@ -371,7 +371,7 @@ class BackgroundAudioController:
         self._file_source.clear_playlist()
 
     def _clear_active_audio_memory(self) -> None:
-        self._file_source._clear_active_audio_memory()
+        self._file_source.clear_active_audio_memory()
 
     def play(self, index: int | None = None) -> None:
         self._file_source.play(index)
@@ -610,7 +610,7 @@ class BackgroundAudioController:
                 self._tick_once()
 
     def _tick_once(self) -> None:
-        if self._file_source._seek_requested.is_set():
+        if self._file_source.is_seek_requested:
             self._render_into_ring()
 
         ring = self._ring

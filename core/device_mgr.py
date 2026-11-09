@@ -201,8 +201,8 @@ class AudioDeviceManager:
                         def_in_idx = int(def_dev[0])
                     if def_out_idx is None and def_dev[1] is not None and def_dev[1] >= 0:
                         def_out_idx = int(def_dev[1])
-            except Exception:
-                pass
+            except (sd.PortAudioError, OSError, ValueError) as exc:
+                self._logger.debug("Could not query sounddevice default devices: %s", exc)
 
         if def_in_idx is None and inputs:
             def_in_idx = next(iter(inputs.keys()))
@@ -336,8 +336,8 @@ class AudioDeviceManager:
                             info = sd.query_devices(idx)
                             if info and int(info.get(ch_key, 0)) > 0:
                                 return idx
-                    except Exception:
-                        pass
+                    except (sd.PortAudioError, OSError, ValueError) as exc:
+                        self._logger.debug("Failed querying device index %s: %s", idx, exc)
             return None
 
         # 2. String name matching

@@ -31,9 +31,17 @@ class FrameAccumulator:
     def length(self) -> int:
         return self._length
 
+    @length.setter
+    def length(self, val: int) -> None:
+        self._length = int(val)
+
     @property
     def head(self) -> int:
         return self._head
+
+    @head.setter
+    def head(self, val: int) -> None:
+        self._head = int(val)
 
     @property
     def buffer(self) -> np.ndarray:
