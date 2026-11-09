@@ -593,4 +593,6 @@ class AudixMainWindow(QMainWindow):
         if self._tray_manager:
             self._tray_manager.close()
         self._context.close()
+        from dsp.base_filter import shutdown_prepare_executor
+        shutdown_prepare_executor(wait=True)
 

@@ -111,7 +111,13 @@ def main() -> None:
     else:
         window.start_in_tray()
 
-    sys.exit(app.exec())
+    try:
+        exit_code = app.exec()
+    finally:
+        from dsp.base_filter import shutdown_prepare_executor
+        shutdown_prepare_executor(wait=True)
+
+    sys.exit(exit_code)
 
 
 if __name__ == "__main__":

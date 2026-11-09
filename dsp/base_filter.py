@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+import concurrent.futures
 from enum import Enum
 import queue
 import threading
@@ -66,7 +67,7 @@ class PrepareExecutor:
     """
 
     _instance: Optional["PrepareExecutor"] = None
-    _lock = threading.Lock()
+    _lock = threading.RLock()
     _configured_workers: int = 1
 
     @classmethod
@@ -100,7 +101,62 @@ class PrepareExecutor:
         self._workers_lock = threading.Lock()
         self._workers: list[threading.Thread] = []
         self._target_workers = max(1, int(workers))
+
+        self._retire_pool = concurrent.futures.ThreadPoolExecutor(
+            max_workers=1,
+            thread_name_prefix="PrepareExecutor-retire",
+        )
+        self._retire_futures: set[concurrent.futures.Future[Any]] = set()
+        self._retire_lock = threading.Lock()
+
         self._set_worker_count(self._target_workers)
+
+    def submit_retire(self, flt: BaseFilter, rt: Any) -> concurrent.futures.Future[Any]:
+        """Submit a retired runtime destruction task to _retire_pool off the audio thread."""
+        filter_id = flt.filter_id if hasattr(flt, "filter_id") else flt.__class__.__name__
+        with self._reg_lock:
+            self._registered_filters.add(flt)
+
+        def _destroy() -> None:
+            flt._free_runtime(rt)
+
+        future = self._retire_pool.submit(_destroy)
+        with self._retire_lock:
+            self._retire_futures.add(future)
+        future.add_done_callback(lambda f: self._retire_done(f, filter_id))
+        return future
+
+    def _retire_done(self, future_or_id: Any, filter_id: str = "") -> None:
+        if isinstance(future_or_id, str):
+            filter_id = future_or_id
+            self._logger.error(
+                "Failed to destroy retired DSP runtime for %s",
+                filter_id,
+                exc_info=True,
+            )
+            return
+        with self._retire_lock:
+            self._retire_futures.discard(future_or_id)
+        self._on_done(future_or_id, filter_id)
+
+    def _on_done(self, future_or_id: Any, filter_id: str = "") -> None:
+        if isinstance(future_or_id, str):
+            filter_id = future_or_id
+            self._logger.error(
+                "Failed to destroy retired DSP runtime for %s",
+                filter_id,
+                exc_info=True,
+            )
+            return
+        try:
+            if hasattr(future_or_id, "result"):
+                future_or_id.result()
+        except Exception:
+            self._logger.error(
+                "Failed to destroy retired DSP runtime for %s",
+                filter_id,
+                exc_info=True,
+            )
 
     def _set_worker_count(self, count: int) -> None:
         with self._workers_lock:
@@ -154,10 +210,65 @@ class PrepareExecutor:
             for flt in filters:
                 try:
                     flt._drain_graveyard()
-                except Exception as exc:
-                    self._logger.debug("Failed draining graveyard for filter %s: %s", flt.__class__.__name__, exc)
+                except Exception:
+                    self._logger.error(
+                        "Failed to destroy retired DSP runtime for %s",
+                        flt.filter_id,
+                        exc_info=True,
+                    )
         finally:
             self._drain_lock.release()
+
+    def shutdown(self, wait: bool = True) -> None:
+        """Gracefully shut down the executor and deterministically release all native handles.
+
+        1. Signals and stops prepare worker threads.
+        2. Drains all filter graveyards across registered filters.
+        3. Awaits completion of all pending retirement callbacks in _retire_pool.
+        4. Shuts down _retire_pool deterministically.
+        """
+        self._running = False
+        with self._workers_lock:
+            for _ in self._workers:
+                self._queue.put((None, _STOP_SENTINEL))
+            if wait:
+                for worker in self._workers:
+                    if worker.is_alive() and worker is not threading.current_thread():
+                        worker.join(timeout=2.0)
+            self._workers.clear()
+
+        # Drain graveyards for all registered filters
+        with self._drain_lock:
+            with self._reg_lock:
+                filters = list(self._registered_filters)
+            for flt in filters:
+                try:
+                    flt._drain_graveyard()
+                except Exception:
+                    self._logger.error(
+                        "Failed to destroy retired DSP runtime for %s",
+                        flt.filter_id,
+                        exc_info=True,
+                    )
+
+        # Drain pending retirement callbacks
+        with self._retire_lock:
+            pending_futures = list(self._retire_futures)
+        for fut in pending_futures:
+            if not fut.done():
+                try:
+                    fut.result(timeout=2.0 if wait else 0.05)
+                except Exception:
+                    pass
+
+        # Shut down retirement pool
+        if self._retire_pool is not None:
+            self._retire_pool.shutdown(wait=wait, cancel_futures=False)
+
+        # Clear singleton instance if this is the shared instance
+        with PrepareExecutor._lock:
+            if PrepareExecutor._instance is self:
+                PrepareExecutor._instance = None
 
     def _run_loop(self) -> None:
         while self._running:
@@ -193,6 +304,15 @@ class PrepareExecutor:
             finally:
                 self._queue.task_done()
                 self._drain_all_graveyards()
+
+
+def shutdown_prepare_executor(wait: bool = True) -> None:
+    """Deterministically shut down the shared PrepareExecutor during application teardown."""
+    with PrepareExecutor._lock:
+        inst = PrepareExecutor._instance
+        PrepareExecutor._instance = None
+    if inst is not None:
+        inst.shutdown(wait=wait)
 
 
 class BaseFilter(ABC):
@@ -432,10 +552,17 @@ class BaseFilter(ABC):
             while not self._graveyard.empty():
                 try:
                     dead_rt = self._graveyard.get_nowait()
-                    if dead_rt is not None:
-                        self._free_runtime(dead_rt)
                 except queue.Empty:
                     break
+                if dead_rt is not None:
+                    try:
+                        self._free_runtime(dead_rt)
+                    except Exception:
+                        self._logger.error(
+                            "Failed to destroy retired DSP runtime for %s",
+                            self.filter_id,
+                            exc_info=True,
+                        )
 
     def _after_ready(self, gen: int) -> None:
         """Hook called on PrepareExecutor after runtime is published and state is READY."""

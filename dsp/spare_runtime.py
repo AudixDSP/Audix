@@ -58,7 +58,7 @@ class SpareRuntimeManager:
                 destroy_fn(spare)
             except Exception as exc:
                 logger = logging.getLogger("dsp.spare_runtime")
-                logger.debug("Error releasing invalidated spare runtime: %s", exc)
+                logger.error("Failed to destroy retired DSP runtime for %s", self.filter_id or "SpareRuntimeManager", exc_info=True)
 
     def clear(self) -> Any:
         """Clear and return the spare runtime for off-thread teardown."""
@@ -138,7 +138,7 @@ class SpareRuntimeManager:
                 try:
                     destroy_fn(old_spare)
                 except Exception as exc:
-                    logger.debug("Error releasing previous spare: %s", exc)
+                    logger.error("Failed to destroy retired DSP runtime for %s", self.filter_id or "SpareRuntimeManager", exc_info=True)
 
         try:
             spare = factory_fn()
