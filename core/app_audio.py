@@ -40,8 +40,20 @@ def _safe_close_proctap_capture(capture: Any) -> None:
             capture.close()
         elif hasattr(capture, "stop"):
             capture.stop()
-    except Exception as exc:
+    except (OSError, RuntimeError) as exc:
         _logger.warning("Error closing proc-tap capture: %s", exc)
+
+
+def _get_process_creation_time(pid: int) -> float:
+    """Retrieve process creation timestamp safely."""
+    if sys.platform != "win32" or pid <= 0:
+        return 0.0
+    try:
+        import psutil
+
+        return float(psutil.Process(pid).create_time())
+    except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, OSError):
+        return 0.0
 
 
 def app_id_from_process_name(name: str) -> str:
@@ -61,7 +73,7 @@ def is_app_audio_supported() -> tuple[bool, str]:
                 False,
                 f"Windows 10 Build {_MIN_WINDOWS_BUILD}+ required (current build: {win_ver.build}).",
             )
-    except Exception as exc:
+    except (OSError, AttributeError) as exc:
         return False, f"Failed detecting Windows version: {exc}"
 
     try:
@@ -104,11 +116,11 @@ def find_root_process(pid: int, expected_name: str | None = None) -> int:
                     root_proc = parent
                 else:
                     break
-            except (psutil.NoSuchProcess, psutil.AccessDenied):
+            except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, OSError):
                 break
 
         return root_proc.pid
-    except Exception:
+    except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, OSError):
         return pid
 
 
@@ -126,8 +138,8 @@ def get_exe_file_description(exe_path: str) -> str | None:
             desc = win32api.GetFileVersionInfo(exe_path, sub_block)
             if desc and str(desc).strip():
                 return str(desc).strip()
-    except Exception:
-        pass
+    except (OSError, RuntimeError, ValueError) as exc:
+        _logger.debug("Failed querying exe file description for %s: %s", exe_path, exc)
     return None
 
 
@@ -184,7 +196,7 @@ def enumerate_audio_processes() -> list[AudioProcessInfo]:
 
         try:
             sessions = AudioUtilities.GetAllSessions()
-        except Exception as exc:
+        except (OSError, RuntimeError) as exc:
             _logger.warning("Failed enumerating WASAPI audio sessions: %s", exc)
             return []
 
@@ -209,10 +221,10 @@ def enumerate_audio_processes() -> list[AudioProcessInfo]:
                 exe_path = ""
                 try:
                     exe_path = psutil.Process(root_pid).exe()
-                except Exception:
+                except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, OSError):
                     try:
                         exe_path = proc.exe()
-                    except Exception:
+                    except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, OSError, AttributeError):
                         pass
 
                 display_name = ""
@@ -234,16 +246,14 @@ def enumerate_audio_processes() -> list[AudioProcessInfo]:
                     root_pid=root_pid,
                     exe_path=exe_path,
                 )
-            except (psutil.NoSuchProcess, psutil.AccessDenied):
-                continue
-            except Exception:
+            except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, OSError):
                 continue
             finally:
                 del proc
                 del session
 
         return sorted(apps_by_name.values(), key=lambda a: a.display_name.lower())
-    except Exception as exc:
+    except (OSError, RuntimeError) as exc:
         _logger.warning("Unexpected error in enumerate_audio_processes: %s", exc)
         return []
 
@@ -433,7 +443,7 @@ class AppCaptureChannel:
             self._status = "capturing"
             self._status_message = f"Capturing (PID {target_pid})"
             return True
-        except Exception as exc:
+        except (OSError, RuntimeError, ImportError) as exc:
             self._status = "error"
             self._status_message = f"Capture error: {exc}"
             _logger.warning("Failed to start capture for '%s' (PID %d): %s", self.process_name, target_pid, exc)
@@ -488,10 +498,12 @@ class AppCaptureChannel:
 
     # ── Mixer Thread Consumer ─────────────────────────────────────────
 
-    def pull_and_mix(self, mix_out: np.ndarray) -> bool:
-        """Pull one canonical frame and additively mix into mix_out on 'bg-audio-mixer' thread."""
+    def read_into(self, out: np.ndarray, frame_samples: int | None = None) -> int:
+        """Lock-free and zero-allocation read of up to frame_samples into out array."""
+        n = frame_samples if frame_samples is not None else out.shape[0]
         if not self.enabled or self._capture is None:
-            return False
+            out[:n].fill(0.0)
+            return 0
 
         # SPSC Invariant: Consumer alone resets accumulator when generation changes
         if self._consumer_generation != self._generation:
@@ -506,7 +518,7 @@ class AppCaptureChannel:
                 try:
                     self._queue.get_nowait()
                     self.overflow_drops += 1
-                except Exception:
+                except (queue.Empty, RuntimeError):
                     break
 
         # Drain pending packets into accumulator, discarding any stale generation packets
@@ -519,19 +531,27 @@ class AppCaptureChannel:
                 slot, valid_rows = self._queue.get_nowait()
                 if valid_rows > 0:
                     self._accumulator.push(slot[:valid_rows, :])
-            except Exception:
+            except (queue.Empty, RuntimeError):
                 break
 
-        # Pop canonical 480-sample frame
-        popped = self._accumulator.pop_frame(self._scratch_frame, self._frame_samples)
+        # Pop canonical frame
+        popped = self._accumulator.pop_frame(out[:n], n)
         if popped:
-            self._gain_ramp.apply(self._scratch_frame, self._volume)
-            mix_out += self._scratch_frame
-            return True
+            self._gain_ramp.apply(out[:n], self._volume)
+            return n
 
         # Underrun
+        out[:n].fill(0.0)
         self.underruns += 1
         self._gain_ramp.reset(self._volume)
+        return 0
+
+    def pull_and_mix(self, mix_out: np.ndarray) -> bool:
+        """Pull one canonical frame and additively mix into mix_out on 'bg-audio-mixer' thread."""
+        n = self.read_into(self._scratch_frame, self._frame_samples)
+        if n > 0:
+            mix_out[:n] += self._scratch_frame[:n]
+            return True
         return False
 
     def get_status(self) -> dict[str, Any]:
