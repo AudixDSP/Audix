@@ -688,9 +688,9 @@ class DeviceSettingsPanel(QWidget):
     def get_all_tab_widgets(self) -> list[QWidget]:
         """Return all focusable widgets across both child cards in visual reading order."""
         widgets: list[QWidget] = []
-        if hasattr(self, "device_card") and self.device_card is not None:
+        if self.device_card is not None:
             widgets.extend(self.device_card.collect_focusables())
-        if hasattr(self, "controls_card") and self.controls_card is not None:
+        if self.controls_card is not None:
             widgets.extend(self.controls_card.collect_focusables())
         return widgets
 

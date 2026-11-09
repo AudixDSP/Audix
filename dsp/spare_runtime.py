@@ -119,8 +119,8 @@ class SpareRuntimeManager:
             from dsp.base_filter import FilterState
             if filter_instance.state == FilterState.RELEASED or self.has_spare:
                 return
-            generation = getattr(filter_instance, "_prepare_generation", getattr(filter_instance, "_cfg_gen", 0))
-            destroy_fn = getattr(filter_instance, "_destroy_runtime", getattr(filter_instance, "_free_runtime", None))
+            generation = filter_instance.prepare_generation
+            destroy_fn = filter_instance._destroy_runtime
             if hasattr(destroy_or_logger, "warning"):
                 logger = destroy_or_logger
 

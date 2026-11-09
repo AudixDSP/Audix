@@ -672,17 +672,17 @@ class SettingsPanel(QWidget):
         )
         if reply == QMessageBox.StandardButton.Yes:
             self._pending_changes.clear()
-            self._bridge._config.factory_reset()
+            self._bridge.factory_reset()
             self._load_from_config()
             announce("Settings restored to factory defaults", self)
 
     def _on_open_config_dir(self) -> None:
-        cfg_path = self._bridge._config.path.parent
+        cfg_path = self._bridge.config_path.parent
         cfg_path.mkdir(parents=True, exist_ok=True)
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(cfg_path)))
 
     def _on_open_presets_dir(self) -> None:
-        presets_path = self._bridge._config.path.parent / "presets"
+        presets_path = self._bridge.config_path.parent / "presets"
         presets_path.mkdir(parents=True, exist_ok=True)
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(presets_path)))
 

@@ -24,6 +24,15 @@ class VST3Bridge(QObject):
         self._manager = manager
         manager.set_main_thread_runner(lambda fn: self.execute_on_main.emit(fn))
 
+    @property
+    def vst3_manager(self) -> VST3Manager | None:
+        """Return the underlying VST3Manager instance."""
+        return self._manager
+
+    @property
+    def manager(self) -> VST3Manager | None:
+        return self._manager
+
     def _run_on_main(self, fn: Any) -> None:
         try:
             fn()

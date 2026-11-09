@@ -14,7 +14,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from core.app_audio import app_id_from_process_name
+from core.app_audio import AudioProcessInfo, app_id_from_process_name
 from core.background_audio import BackgroundAudioController
 from ui.accessibility import FocusContainerMixin
 from ui.config_bridge import ConfigBridge
@@ -123,7 +123,12 @@ class AppAudioTab(QWidget, FocusContainerMixin):
     def _find_process_name_for_app(self, app_id: str) -> str:
         """Resolve executable name for an app ID from running apps or channel registry."""
         for p in self._known_processes:
-            pname = str(getattr(p, "process_name", "") or (p.get("name") if isinstance(p, dict) else "") or "")
+            if isinstance(p, AudioProcessInfo):
+                pname = p.process_name
+            elif isinstance(p, dict):
+                pname = str(p.get("process_name") or p.get("name") or "")
+            else:
+                pname = str(getattr(p, "process_name", "") or "")
             if app_id_from_process_name(pname) == app_id:
                 return pname
 
@@ -153,7 +158,11 @@ class AppAudioTab(QWidget, FocusContainerMixin):
 
         # Only display currently running audio apps
         for p in self._known_processes:
-            if isinstance(p, dict):
+            if isinstance(p, AudioProcessInfo):
+                pname = p.process_name.lower().strip()
+                dname = p.display_name
+                exe_path = p.exe_path
+            elif isinstance(p, dict):
                 pname = str(p.get("process_name") or p.get("name") or "").lower().strip()
                 dname = str(p.get("display_name") or "")
                 exe_path = str(p.get("exe_path") or "")

@@ -236,7 +236,7 @@ class StandardButtonNavigationFilter(QObject):
 
         if event.type() == QEvent.Type.KeyPress:
             # Accordion and card headers implement their own complete keyboard navigation.
-            if getattr(watched, "objectName", lambda: "")() == "CardHeader" or hasattr(watched, "_card"):
+            if watched.objectName() == "CardHeader" or isinstance(watched, KeyboardNavigable):
                 return super().eventFilter(watched, event)
 
             if isinstance(watched, QAbstractButton):

@@ -57,6 +57,15 @@ class ConfigBridge(QObject):
         """Return the underlying ConfigManager instance."""
         return self._config
 
+    @property
+    def config_path(self) -> Path:
+        """Return the configuration file path."""
+        return self._config.path
+
+    def factory_reset(self) -> None:
+        """Reset configuration back to default state."""
+        self._config.factory_reset()
+
     # -- listener (may fire from ANY thread) --------------------------------
 
     def _on_config_change(self, path: str, value: Any) -> None:

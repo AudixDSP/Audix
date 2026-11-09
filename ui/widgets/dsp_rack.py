@@ -676,7 +676,20 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
 
     @property
     def cards_by_id(self) -> dict[str, BaseFilterCard]:
-        return self._cards_by_id
+        return dict(self._cards_by_id)
+
+    def get_card(self, filter_id: str) -> BaseFilterCard | None:
+        """Retrieve a filter card by filter_id."""
+        return self._cards_by_id.get(filter_id)
+
+    @property
+    def vst3_manager(self) -> VST3Manager | None:
+        """Return the current VST3Manager instance."""
+        return self._vst3_manager
+
+    @property
+    def bridge(self) -> ConfigBridge:
+        return self._bridge
 
     @property
     def active_bus_id(self) -> str:

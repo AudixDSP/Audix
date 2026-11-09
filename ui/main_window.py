@@ -596,3 +596,21 @@ class AudixMainWindow(QMainWindow):
         from dsp.base_filter import shutdown_prepare_executor
         shutdown_prepare_executor(wait=True)
 
+    @property
+    def core(self) -> DSPCore:
+        """Return the main DSP rack container."""
+        return self._rack
+
+    @property
+    def rack(self) -> DSPCore:
+        """Return the main DSP rack container."""
+        return self._rack
+
+    @property
+    def engine_controller(self) -> EngineController:
+        return self._engine_controller
+
+    @property
+    def config_bridge(self) -> ConfigBridge:
+        return self._bridge
+

@@ -349,6 +349,21 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
         return self._title
 
     @property
+    def toggle(self) -> ToggleSwitch:
+        """Expose header toggle switch widget."""
+        return self._toggle
+
+    @property
+    def is_filter_enabled(self) -> bool:
+        """Return True if filter toggle switch is checked."""
+        return self._toggle.isChecked()
+
+    def set_filter_enabled(self, enabled: bool) -> None:
+        """Set filter enabled state updating header and toggle without feedback signal."""
+        self._toggle.set_checked_no_signal(bool(enabled))
+        self._header.setChecked(bool(enabled))
+
+    @property
     def short_title(self) -> str:
         """Concise filter name without subtitles or extra tags (e.g. 'RNNoise' instead of 'RNNoise — AI Denoiser')."""
         return self._title.split(" — ")[0].split(" – ")[0].split(" (")[0].strip()

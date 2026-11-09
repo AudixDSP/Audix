@@ -340,6 +340,7 @@ class BaseFilter(ABC):
     filter_key: str = ""
     latency_samples: int = 0
     is_prewarm: bool = False
+    reference_device: str | None = None
 
     def __init__(self, frame_samples: int = 480, channels: int = 1) -> None:
         self._state_lock = threading.Lock()
@@ -421,6 +422,10 @@ class BaseFilter(ABC):
     @property
     def error_code(self) -> int:
         return self._error_code
+
+    @property
+    def prepare_generation(self) -> int:
+        return self._prepare_generation
 
     @property
     def _error_code_val(self) -> int:

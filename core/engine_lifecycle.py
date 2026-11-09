@@ -432,7 +432,7 @@ class EngineLifecycle:
 
             monitor.start()
 
-            if self._sidetone_monitor is not None and hasattr(self._sidetone_monitor, "ensure_active"):
+            if self._sidetone_monitor is not None:
                 self._sidetone_monitor.ensure_active()
 
             with self._lock:
