@@ -230,6 +230,7 @@ class BackgroundAudioController:
         self._volume: float = 1.0
         self._last_volume: float = 1.0
         self._config = config
+        self._target_buses_lock = threading.Lock()
 
         if config is not None:
             tb = config.get("background_audio", "target_buses")
@@ -582,13 +583,15 @@ class BackgroundAudioController:
 
     @property
     def target_buses(self) -> list[str]:
-        return list(self._target_buses)
+        with self._target_buses_lock:
+            return list(self._target_buses)
 
     def set_target_buses(self, buses: list[str]) -> None:
         target_list = list(buses)
-        old_targets = set(self._target_buses)
-        self._target_buses = target_list
-        new_targets = set(target_list)
+        with self._target_buses_lock:
+            old_targets = set(self._target_buses)
+            self._target_buses = target_list
+            new_targets = set(target_list)
         changed = old_targets ^ new_targets
         for bus_id in changed:
             voice = self._bus_voices.get(bus_id)
@@ -596,7 +599,9 @@ class BackgroundAudioController:
                 voice.flush_gen += 1
 
     def is_bus_targeted(self, bus_id: str) -> bool:
-        return bus_id in self._target_buses
+        """Thread-safe check whether a given audio bus is targeted for background audio mixing."""
+        with self._target_buses_lock:
+            return bus_id in self._target_buses
 
     # ------------------------------------------------------------------
     # Auto-Ducking API

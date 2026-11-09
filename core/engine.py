@@ -162,6 +162,7 @@ class AudioEngine:
         self._loopback_opening = False
         self._loopback_token = 0
         self._loopback_lock = threading.Lock()
+        self._ref_in_use: bool = False
         self._stopped = False
 
         # Thread-safe reset coordination flags (per ARCHITECTURE.md "Strict Unidirectional
@@ -293,81 +294,115 @@ class AudioEngine:
         """Copy UI mutations into callback/DSP-owned scalar state without I/O."""
         self._config_router.route_change(path, value)
 
+    def get_status_snapshot(self) -> dict[str, Any]:
+        """Return a thread-safe snapshot of engine state and metrics."""
+        bg_targeted = (
+            self.background_audio.is_bus_targeted(self.bus_id)
+            if self.background_audio is not None
+            else False
+        )
+        return {
+            "bus_id": self.bus_id,
+            "running": self.running.is_set(),
+            "mic_muted": self.mic_muted,
+            "force_mono": self.force_mono,
+            "raw_input_gain": self.raw_input_gain,
+            "input_gain": self.input_gain,
+            "output_gain": self.output_gain,
+            "dropped_frames": self.dropped_frames,
+            "max_process_ms": self.max_process_ms,
+            "xruns": self.xruns,
+            "background_audio_targeted": bg_targeted,
+            "loopback_active": self.loopback_stream is not None,
+            "vad_gate_enabled": self.vad_gate_enabled,
+            "vad_threshold": self.vad_threshold,
+        }
+
     # The callbacks only transfer audio to/from bounded queues; they never run DSP.
     def input_callback(self, indata, frames, time, status) -> None:
-        if status:
-            self._xruns += 1
-        reserved = self.input_queue.reserve_write()
-        valid_frames = min(frames, reserved.shape[0])
-        if valid_frames > 0 and indata.shape[1] == reserved.shape[1]:
-            reserved[:valid_frames, :] = indata[:valid_frames, :]
-            self.input_queue.commit_write(valid_frames)
-        else:
-            self._dropped_frames += 1
+        try:
+            if status:
+                self._xruns += 1
+            reserved = self.input_queue.reserve_write()
+            valid_frames = min(frames, reserved.shape[0])
+            if valid_frames > 0 and indata.shape[1] == reserved.shape[1]:
+                reserved[:valid_frames, :] = indata[:valid_frames, :]
+                self.input_queue.commit_write(valid_frames)
+            else:
+                self._dropped_frames += 1
+        except Exception as exc:
+            self._logger.error("Unexpected error in input_callback: %s", exc, exc_info=True)
 
     def output_callback(self, outdata, frames, time, status) -> None:
-        if status:
-            self._xruns += 1
-        if self._reset_output_requested.is_set():
-            # Drain all pending frames from the queue to maintain consistency.
-            self.output_queue.clear()
-            self._pending_output = None
-            self._pending_length = 0
-            self._pending_offset = 0
-            self._out_primed = False
-            self._out_quiet_callbacks = 0
-            # Preserves learned self._out_target per task specification
-            self._reset_output_requested.clear()
-
-        high_watermark = self._out_target + self._output_trim_headroom_frames
-        if self.output_queue.size > high_watermark:
-            trim_target = self._out_target + 1
-            while self.output_queue.size > trim_target:
-                try:
-                    self.output_queue.get_nowait()
-                except queue.Empty:
-                    break
-                self._dropped_frames += 1
-                self._output_trim_drops += 1
-
-        if not self._out_primed:
-            if self.output_queue.size >= self._out_target:
-                self._out_primed = True
-            else:
-                outdata.fill(0.0)
-                return
-
-        offset = 0
-        underrun_occurred = False
-        while offset < frames:
-            if self._pending_output is None or self._pending_offset >= self._pending_length:
-                if self.output_queue.empty():
-                    underrun_occurred = True
-                    break
-                self._pending_output, self._pending_length = self.output_queue.reserve_read()
-                self.output_queue.commit_read()
+        try:
+            if status:
+                self._xruns += 1
+            if self._reset_output_requested.is_set():
+                # Drain all pending frames from the queue to maintain consistency.
+                self.output_queue.clear()
+                self._pending_output = None
+                self._pending_length = 0
                 self._pending_offset = 0
-            available = self._pending_length - self._pending_offset
-            needed = frames - offset
-            count = min(available, needed)
-            outdata[offset:offset + count] = self._pending_output[self._pending_offset:self._pending_offset + count]
-            self._pending_offset += count
-            offset += count
+                self._out_primed = False
+                self._out_quiet_callbacks = 0
+                # Preserves learned self._out_target per task specification
+                self._reset_output_requested.clear()
 
-        if underrun_occurred:
-            self._output_underruns += 1
-            self._out_primed = False
-            self._out_quiet_callbacks = 0
-            if self._adaptive_buffering:
-                self._out_target = min(self._output_prefill_max_frames, self._out_target + 1)
-        else:
-            if self._adaptive_buffering:
-                self._out_quiet_callbacks += 1
-                if self._out_quiet_callbacks >= self._out_quiet_threshold:
-                    self._out_target = max(self._output_prefill_min_frames, self._out_target - 1)
-                    self._out_quiet_callbacks = 0
+            high_watermark = self._out_target + self._output_trim_headroom_frames
+            if self.output_queue.size > high_watermark:
+                trim_target = self._out_target + 1
+                while self.output_queue.size > trim_target:
+                    try:
+                        self.output_queue.get_nowait()
+                    except queue.Empty:
+                        break
+                    except Exception as q_exc:
+                        self._logger.error("Unexpected error trimming output backlog queue: %s", q_exc, exc_info=True)
+                        break
+                    self._dropped_frames += 1
+                    self._output_trim_drops += 1
 
-        np.clip(outdata, self._clip_min, self._clip_max, out=outdata)
+            if not self._out_primed:
+                if self.output_queue.size >= self._out_target:
+                    self._out_primed = True
+                else:
+                    outdata.fill(0.0)
+                    return
+
+            offset = 0
+            underrun_occurred = False
+            while offset < frames:
+                if self._pending_output is None or self._pending_offset >= self._pending_length:
+                    if self.output_queue.empty():
+                        underrun_occurred = True
+                        break
+                    self._pending_output, self._pending_length = self.output_queue.reserve_read()
+                    self.output_queue.commit_read()
+                    self._pending_offset = 0
+                available = self._pending_length - self._pending_offset
+                needed = frames - offset
+                count = min(available, needed)
+                outdata[offset:offset + count] = self._pending_output[self._pending_offset:self._pending_offset + count]
+                self._pending_offset += count
+                offset += count
+
+            if underrun_occurred:
+                self._output_underruns += 1
+                self._out_primed = False
+                self._out_quiet_callbacks = 0
+                if self._adaptive_buffering:
+                    self._out_target = min(self._output_prefill_max_frames, self._out_target + 1)
+            else:
+                if self._adaptive_buffering:
+                    self._out_quiet_callbacks += 1
+                    if self._out_quiet_callbacks >= self._out_quiet_threshold:
+                        self._out_target = max(self._output_prefill_min_frames, self._out_target - 1)
+                        self._out_quiet_callbacks = 0
+
+            np.clip(outdata, self._clip_min, self._clip_max, out=outdata)
+        except Exception as exc:
+            self._logger.error("Unexpected error in output_callback: %s", exc, exc_info=True)
+            outdata.fill(0.0)
 
     def _processing_loop(self) -> None:
         from core import rt_sched
@@ -398,9 +433,13 @@ class AudioEngine:
                         self._output_resampler.reset()
                         self._mono_input_resampler.reset()
                         self._mono_output_resampler.reset()
-                        ref = self._loopback_ref
-                        if ref is not None:
-                            ref.reset()
+                        self._ref_in_use = True
+                        try:
+                            ref = self._loopback_ref
+                            if ref is not None:
+                                ref.reset()
+                        finally:
+                            self._ref_in_use = False
                         # Reset all pipeline filter state (delay lines, history arrays,
                         # etc.) on the Tier-2 thread that owns them, per §4.1.
                         for pipeline in self._pipelines:
@@ -617,27 +656,53 @@ class AudioEngine:
                 ref.close()
             self._loopback_opening = False
 
+    def _retire_loopback_reference(self, ref: _LoopbackReference) -> None:
+        """Asynchronously retire and close a loopback reference off the Tier-2 thread."""
+        def _teardown() -> None:
+            # Wait for any in-flight Tier-2 frame cycle to finish accessing ref
+            while self._ref_in_use and self.running.is_set():
+                if not self.worker.is_alive():
+                    break
+                time.sleep(0.001)
+            ref.close()
+
+        try:
+            PrepareExecutor.shared().submit_retire(_teardown)
+        except Exception as exc:
+            self._logger.error("Error submitting loopback reference retirement: %s", exc, exc_info=True)
+            try:
+                _teardown()
+            except Exception as close_exc:
+                self._logger.error("Error closing loopback reference during teardown fallback: %s", close_exc, exc_info=True)
+
     def _stop_loopback_stream(self) -> None:
         with self._loopback_lock:
             ref, self._loopback_ref = self._loopback_ref, None
             self._active_loopback_device = None
         if ref is not None:
-            ref.close()
+            if self._ref_in_use and self.running.is_set() and self.worker.is_alive():
+                self._retire_loopback_reference(ref)
+            else:
+                ref.close()
 
     def _fetch_reference_frame(self) -> np.ndarray:
-        ref = self._loopback_ref
-        if ref is None:
-            return self._zero_ref_frame
+        self._ref_in_use = True
         try:
-            frame = ref.fetch_frame()
-            return frame if frame is not None else self._zero_ref_frame
-        except Exception as exc:
-            self._logger.warning("Error fetching loopback reference frame: %s", exc)
+            ref = self._loopback_ref
+            if ref is None:
+                return self._zero_ref_frame
             try:
-                ref.reset()
-            except Exception:
-                pass
-            return self._zero_ref_frame
+                frame = ref.fetch_frame()
+                return frame if frame is not None else self._zero_ref_frame
+            except Exception as exc:
+                self._logger.warning("Error fetching loopback reference frame: %s", exc)
+                try:
+                    ref.reset()
+                except Exception as reset_exc:
+                    self._logger.error("Error resetting loopback reference frame: %s", reset_exc, exc_info=True)
+                return self._zero_ref_frame
+        finally:
+            self._ref_in_use = False
 
     def _process_frame_stream(self, chunk: np.ndarray, chunk_rows: int, mono: bool) -> None:
         if mono:
@@ -799,16 +864,34 @@ class AudioEngine:
         self._loopback_token += 1
         self.running.clear()
         self.input_queue.wake()
-        self._config.unsubscribe(self._apply_config_change)
-        self.worker.join(timeout=2.0)
-        self._stop_loopback_stream()
+        try:
+            self._config.unsubscribe(self._apply_config_change)
+        except Exception as exc:
+            self._logger.error("Error unsubscribing from config updates in stop(): %s", exc, exc_info=True)
+        try:
+            self.worker.join(timeout=2.0)
+        except Exception as exc:
+            self._logger.error("Error joining worker thread in stop(): %s", exc, exc_info=True)
+        try:
+            self._stop_loopback_stream()
+        except Exception as exc:
+            self._logger.error("Error stopping loopback stream in stop(): %s", exc, exc_info=True)
         if self._background_audio is not None:
-            self._background_audio.unregister_bus(self._bus_id)
+            try:
+                self._background_audio.unregister_bus(self._bus_id)
+            except Exception as exc:
+                self._logger.error("Error unregistering background audio bus in stop(): %s", exc, exc_info=True)
         if self._input_stream is not None:
-            stop_and_close(self._input_stream, name="engine input stream")
+            try:
+                stop_and_close(self._input_stream, name="engine input stream")
+            except Exception as exc:
+                self._logger.error("Error stopping input stream in stop(): %s", exc, exc_info=True)
             self._input_stream = None
         for pipeline in self._pipelines:
-            pipeline.release()
+            try:
+                pipeline.release()
+            except Exception as exc:
+                self._logger.error("Error releasing pipeline in stop(): %s", exc, exc_info=True)
 
     @property
     def background_audio(self) -> BackgroundAudioController | None:

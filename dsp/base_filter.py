@@ -111,14 +111,20 @@ class PrepareExecutor:
 
         self._set_worker_count(self._target_workers)
 
-    def submit_retire(self, flt: BaseFilter, rt: Any) -> concurrent.futures.Future[Any]:
+    def submit_retire(self, flt: Any, rt: Any = None) -> concurrent.futures.Future[Any]:
         """Submit a retired runtime destruction task to _retire_pool off the audio thread."""
-        filter_id = flt.filter_id if hasattr(flt, "filter_id") else flt.__class__.__name__
+        filter_id = getattr(flt, "filter_id", flt.__class__.__name__ if hasattr(flt, "__class__") else str(flt))
         with self._reg_lock:
-            self._registered_filters.add(flt)
+            if isinstance(flt, BaseFilter):
+                self._registered_filters.add(flt)
 
         def _destroy() -> None:
-            flt._free_runtime(rt)
+            if hasattr(flt, "_free_runtime"):
+                flt._free_runtime(rt)
+            elif callable(flt):
+                flt()
+            elif hasattr(flt, "close"):
+                flt.close()
 
         future = self._retire_pool.submit(_destroy)
         with self._retire_lock:
