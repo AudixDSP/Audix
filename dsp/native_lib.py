@@ -4,30 +4,23 @@ from __future__ import annotations
 import ctypes
 import os
 from pathlib import Path
-import platform
-from typing import Dict
 
 from utils.paths import bundled_root
 
-# Canonical library mapping: (lib_name) -> (win_file, mac_file, linux_file)
-_LIBRARY_TABLE: Dict[str, tuple[str, str, str]] = {
-    "rnnoise": ("rnnoise.dll", "librnnoise.dylib", "librnnoise.so"),
-    "df": ("df.dll", "libdf.dylib", "libdf.so"),
-    "deepfilter": ("df.dll", "libdf.dylib", "libdf.so"),
-    "webrtc_audio_processing": (
-        "webrtc_audio_processing.dll",
-        "libwebrtc_audio_processing.dylib",
-        "libwebrtc_audio_processing.so",
-    ),
+# Canonical Windows library mapping: lib_name -> dll_filename
+_LIBRARY_TABLE: dict[str, str] = {
+    "rnnoise": "rnnoise.dll",
+    "df": "df.dll",
+    "deepfilter": "df.dll",
+    "webrtc_audio_processing": "webrtc_audio_processing.dll",
 }
 
 
 def get_native_library_path(name: str) -> Path:
-    """Resolve the platform-specific filesystem path for a canonical native library.
+    """Resolve the Windows x64 filesystem path for a canonical native library.
 
     Raises:
         ValueError: If the library name is unrecognized.
-        RuntimeError: If the operating system is unsupported.
     """
     key = name.lower()
     if key not in _LIBRARY_TABLE:
@@ -35,21 +28,8 @@ def get_native_library_path(name: str) -> Path:
             f"Unknown native library '{name}'. Known libraries: {list(_LIBRARY_TABLE.keys())}"
         )
 
-    win_file, mac_file, linux_file = _LIBRARY_TABLE[key]
-    system = platform.system().lower()
-    arch = platform.machine().lower()
-
-    if system == "windows":
-        rel_path = Path("bin") / "win_x64" / win_file
-    elif system == "darwin":
-        rel_path = Path("bin") / "mac" / mac_file
-    elif system == "linux":
-        is_arm = arch in ("aarch64", "arm64", "armv8l") or "arm" in arch
-        arch_dir = "arm64" if is_arm else "x64"
-        rel_path = Path("bin") / "linux" / arch_dir / linux_file
-    else:
-        raise RuntimeError(f"Unsupported operating system '{system}' for native library '{name}'.")
-
+    win_file = _LIBRARY_TABLE[key]
+    rel_path = Path("bin") / "win_x64" / win_file
     return bundled_root() / rel_path
 
 

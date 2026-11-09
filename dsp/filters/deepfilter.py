@@ -5,7 +5,6 @@ import ctypes
 from dataclasses import dataclass
 import os
 from pathlib import Path
-import platform
 from typing import Any, Optional
 
 import numpy as np

@@ -4,7 +4,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 import os
 from pathlib import Path
-import platform
 import shutil
 import threading
 import time
@@ -116,32 +115,20 @@ def is_user_vst3(path_or_name: str | Path | None) -> bool:
 
 
 def get_vst3_search_paths() -> list[Path]:
-    """Return search paths for VST3 plugins across user storage, bundled assets, and OS locations."""
+    """Return standard search directories for VST3 plugins on Windows."""
     search_dirs: list[Path] = [
         get_user_vst3_dir(create=False),
         get_bundled_vst3_dir(),
     ]
-    os_name = platform.system().lower()
+    prog_files = os.environ.get("ProgramFiles", r"C:\Program Files")
+    prog_files_x86 = os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")
+    local_appdata = os.environ.get("LOCALAPPDATA", "")
 
-    if os_name == "windows":
-        prog_files = os.environ.get("ProgramFiles", r"C:\Program Files")
-        prog_files_x86 = os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")
-        local_appdata = os.environ.get("LOCALAPPDATA", "")
-
-        search_dirs.append(Path(prog_files) / "Common Files" / "VST3")
-        if prog_files_x86:
-            search_dirs.append(Path(prog_files_x86) / "Common Files" / "VST3")
-        if local_appdata:
-            search_dirs.append(Path(local_appdata) / "Programs" / "Common" / "VST3")
-
-    elif os_name == "darwin":
-        search_dirs.append(Path("/Library/Audio/Plug-Ins/VST3"))
-        search_dirs.append(Path.home() / "Library/Audio/Plug-Ins/VST3")
-
-    elif os_name == "linux":
-        search_dirs.append(Path.home() / ".vst3")
-        search_dirs.append(Path("/usr/lib/vst3"))
-        search_dirs.append(Path("/usr/local/lib/vst3"))
+    search_dirs.append(Path(prog_files) / "Common Files" / "VST3")
+    if prog_files_x86:
+        search_dirs.append(Path(prog_files_x86) / "Common Files" / "VST3")
+    if local_appdata:
+        search_dirs.append(Path(local_appdata) / "Programs" / "Common" / "VST3")
 
     return search_dirs
 

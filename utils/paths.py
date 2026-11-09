@@ -24,26 +24,16 @@ def get_application_name() -> str:
 
 
 def app_data_dir() -> Path:
-    """Return the platform-specific user application data directory (side-effect free)."""
+    """Return the Windows user application data directory (side-effect free)."""
     app_name = get_application_name()
-    if sys.platform == "win32":
-        base = Path(os.environ.get("APPDATA", Path.home() / "AppData" / "Roaming"))
-    elif sys.platform == "darwin":
-        base = Path.home() / "Library" / "Application Support"
-    else:
-        base = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
+    base = Path(os.environ.get("APPDATA") or (Path.home() / "AppData" / "Roaming"))
     return base / app_name
 
 
 def user_config_path(application_name: str | None = None) -> Path:
-    """Resolve the writable platform-specific configuration file location (side-effect free)."""
+    """Resolve the writable Windows configuration file location (side-effect free)."""
     if application_name is not None:
-        if sys.platform == "win32":
-            base = Path(os.environ.get("APPDATA", Path.home() / "AppData" / "Roaming"))
-        elif sys.platform == "darwin":
-            base = Path.home() / "Library" / "Application Support"
-        else:
-            base = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
+        base = Path(os.environ.get("APPDATA") or (Path.home() / "AppData" / "Roaming"))
         return base / application_name / "config.json"
     return app_data_dir() / "config.json"
 
