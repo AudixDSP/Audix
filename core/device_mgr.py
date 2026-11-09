@@ -14,6 +14,7 @@ except ImportError as exc:
 
 from utils.audio_streams import stop_and_close
 from utils.logger import get_logger
+from core.loopback import PyAudioWASAPILoopbackStream, open_wasapi_loopback
 
 _logger = get_logger(__name__)
 
@@ -47,53 +48,6 @@ class DeviceCatalog:
     default_host_api_index: int | None = None
     name_to_input_index: dict[str, int] = field(default_factory=dict)
     name_to_output_index: dict[str, int] = field(default_factory=dict)
-
-
-class PyAudioWASAPILoopbackStream:
-    """Wrapper around pyaudiowpatch WASAPI loopback input stream conforming to sounddevice Stream interface."""
-
-    def __init__(self, pa, stream, samplerate: float, channels: int, blocksize: int) -> None:
-        self._pa = pa
-        self._stream = stream
-        self.samplerate = float(samplerate)
-        self.channels = int(channels)
-        self.blocksize = int(blocksize)
-        self._closed = False
-
-    @property
-    def active(self) -> bool:
-        return not self._closed and self._stream is not None and getattr(self._stream, "is_active", lambda: True)()
-
-    @property
-    def closed(self) -> bool:
-        return self._closed
-
-    def start(self) -> None:
-        if not self._closed and self._stream:
-            try:
-                self._stream.start_stream()
-            except Exception as exc:
-                _logger.warning("Error starting WASAPI loopback stream: %s", exc)
-
-    def stop(self) -> None:
-        if not self._closed and self._stream:
-            try:
-                self._stream.stop_stream()
-            except Exception as exc:
-                _logger.warning("Error stopping WASAPI loopback stream: %s", exc)
-
-    def close(self) -> None:
-        if not self._closed:
-            self._closed = True
-            if self._stream:
-                stop_and_close(self._stream, name="WASAPI loopback stream")
-                self._stream = None
-            if self._pa:
-                try:
-                    self._pa.terminate()
-                except Exception as exc:
-                    _logger.warning("Error terminating PyAudio WASAPI loopback: %s", exc)
-                self._pa = None
 
 
 class AudioDeviceManager:
@@ -681,97 +635,11 @@ class AudioDeviceManager:
         with self._pa_gate.shared_access():
             # 1. Try pyaudiowpatch for native Windows WASAPI loopback capture
             try:
-                import pyaudiowpatch as pyaudio
-                import numpy as np
-
-                p = pyaudio.PyAudio()
-                try:
-                    wasapi_info = p.get_host_api_info_by_type(pyaudio.paWASAPI)
-                except Exception as exc:
-                    self._logger.debug("Could not query paWASAPI info: %s", exc)
-                    wasapi_info = None
-
-                loopback_devices = [dev for dev in p.get_loopback_device_info_generator()]
-                target_lb = None
-
-                if device_index is not None:
-                    for lb in loopback_devices:
-                        if lb["index"] == device_index:
-                            target_lb = lb
-                            break
-
-                if target_lb is None:
-                    target_name = None
-                    if device_index is not None:
-                        if isinstance(device_index, str):
-                            target_name = device_index.strip().lower()
-                        else:
-                            try:
-                                dev_info = sd.query_devices(device_index)
-                                target_name = dev_info.get("name", "").strip().lower()
-                            except Exception as exc:
-                                self._logger.debug("Failed querying device info for %s: %s", device_index, exc)
-
-                    if not target_name:
-                        out_idx = self.default_output_device_index()
-                        if out_idx is not None:
-                            try:
-                                dev_info = sd.query_devices(out_idx)
-                                target_name = dev_info.get("name", "").strip().lower()
-                            except Exception as exc:
-                                self._logger.debug("Failed querying device info for default out %s: %s", out_idx, exc)
-
-                    if target_name:
-                        for lb in loopback_devices:
-                            lb_name = lb.get("name", "").strip().lower()
-                            if target_name in lb_name or lb_name.startswith(target_name) or lb_name in target_name:
-                                target_lb = lb
-                                break
-
-                if target_lb is None and wasapi_info is not None:
-                    def_out_idx = wasapi_info.get("defaultOutputDevice")
-                    if def_out_idx is not None:
-                        try:
-                            def_out = p.get_device_info_by_index(def_out_idx)
-                            def_name = def_out.get("name", "").strip().lower()
-                            for lb in loopback_devices:
-                                if def_name in lb.get("name", "").strip().lower():
-                                    target_lb = lb
-                                    break
-                        except Exception as exc:
-                            self._logger.debug("Failed getting device info for def_out_idx %s: %s", def_out_idx, exc)
-
-                if target_lb is None and loopback_devices:
-                    target_lb = loopback_devices[0]
-
-                if target_lb is not None:
-                    rate = int(target_lb["defaultSampleRate"])
-                    channels = max(1, min(2, target_lb["maxInputChannels"]))
-                    blocksize = int(round(rate * 0.01))
-
-                    def _pa_callback(in_data, frame_count, time_info, status):
-                        if in_data:
-                            arr = np.frombuffer(in_data, dtype=np.float32)
-                            if arr.size == frame_count * channels:
-                                callback(arr.reshape(frame_count, channels), frame_count, time_info, status)
-                        return (None, pyaudio.paContinue)
-
-                    pa_stream = p.open(
-                        format=pyaudio.paFloat32,
-                        channels=channels,
-                        rate=rate,
-                        input=True,
-                        input_device_index=target_lb["index"],
-                        frames_per_buffer=blocksize,
-                        stream_callback=_pa_callback,
-                    )
-                    loopback_s = PyAudioWASAPILoopbackStream(p, pa_stream, rate, channels, blocksize)
-                    self.register_stream(loopback_s)
-                    return loopback_s
-                else:
-                    p.terminate()
-            except ImportError:
-                pass
+                loopback_s = open_wasapi_loopback(device_index=device_index, callback=callback)
+                self.register_stream(loopback_s)
+                return loopback_s
+            except (ImportError, RuntimeError) as exc:
+                self._logger.debug("pyaudiowpatch loopback unavailable: %s", exc)
             except Exception as exc:
                 self._logger.debug("pyaudiowpatch loopback stream creation failed: %s", exc)
 

@@ -11,6 +11,7 @@ import numpy as np
 from core.buffer import BoundedFrameQueue
 from core.background_audio import BackgroundAudioController
 from core.device_mgr import AudioDeviceManager
+from core.loopback import LoopbackReference, _LoopbackReference
 from core.sidetone import SidetoneMonitor
 from dsp.base_filter import PrepareExecutor
 from dsp.pipeline import DSPPipeline
@@ -25,160 +26,6 @@ from utils.resampler import StreamingResampler
 class _ChainPlan:
     transitional: tuple
     final: tuple
-
-
-class _LoopbackReference:
-    """Encapsulates hardware loopback stream and Tier-2 reference accumulation state."""
-
-    def __init__(
-        self,
-        target_rate: int,
-        frame_samples: int,
-        converter: str,
-        capacity: int = 8,
-        stream=None,
-    ) -> None:
-        self.target_rate = int(target_rate)
-        self.frame_samples = int(frame_samples)
-        self.converter = converter or "sinc_fastest"
-        self.capacity = int(capacity)
-        self.resampler = StreamingResampler(1, self.converter)
-        self.frame = np.zeros((self.frame_samples,), dtype=np.float32)
-        self._stream = None
-        if stream is not None:
-            self.stream = stream
-        else:
-            self.rate: float = float(target_rate)
-            self.channels: int = 1
-            self.block: int = int(frame_samples)
-            self._init_buffers()
-
-    @property
-    def stream(self):
-        return self._stream
-
-    @stream.setter
-    def stream(self, val) -> None:
-        self._stream = val
-        if val is not None:
-            self.rate = float(val.samplerate)
-            self.channels = int(val.channels)
-            self.block = int(val.blocksize)
-            self._init_buffers()
-
-    def _init_buffers(self) -> None:
-        self.queue = BoundedFrameQueue(self.capacity, (self.block, self.channels))
-        max_resampled_ref = int(np.ceil(self.block * max(self.target_rate / max(self.rate, 1.0), 1.0)))
-        self._accum_capacity = max(
-            self.frame_samples * (self.capacity + 2),
-            (self.capacity + 2) * max_resampled_ref + 128,
-        )
-        self._accum = FrameAccumulator(self._accum_capacity, channels=1)
-        max_ref_sz = max(self.block, self.frame_samples, 2048)
-        self._mono_convert = np.zeros((max_ref_sz,), dtype=np.float32)
-        self._resampler_input = np.zeros((max_ref_sz, 1), dtype=np.float32)
-        resampler_output_cap = int(np.ceil(max_ref_sz * max(self.target_rate / max(self.rate, 1.0), 1.0))) + 32
-        self._resampler_output = np.zeros((resampler_output_cap, 1), dtype=np.float32)
-
-    @property
-    def _accum_head(self) -> int:
-        return self._accum.head
-
-    @_accum_head.setter
-    def _accum_head(self, val: int) -> None:
-        self._accum._head = val
-
-    @property
-    def _accum_length(self) -> int:
-        return self._accum.length
-
-    @_accum_length.setter
-    def _accum_length(self, val: int) -> None:
-        self._accum._length = val
-
-    def on_audio(self, indata, frames, time, status) -> None:
-        """Lock-free, zero-allocation Tier-1 callback for speaker loopback frames."""
-        reserved = self.queue.reserve_write()
-        valid_frames = min(frames, reserved.shape[0])
-        if valid_frames > 0 and indata.shape[1] == reserved.shape[1]:
-            reserved[:valid_frames, :] = indata[:valid_frames, :]
-            self.queue.commit_write(valid_frames)
-        elif valid_frames > 0 and reserved.shape[1] == 1 and indata.shape[1] >= 1:
-            reserved[:valid_frames, 0] = indata[:valid_frames, 0]
-            self.queue.commit_write(valid_frames)
-
-    def reset(self) -> None:
-        """Clear queue, accumulator head/length, and reset resampler.
-
-        Called only from the Tier-2 thread.
-        """
-        self.queue.clear()
-        self._accum.reset()
-        self.resampler.reset()
-
-    def fetch_frame(self) -> np.ndarray | None:
-        """Fetch next canonical reference frame from loopback queue.
-
-        Non-blocking. Returns canonical frame or None when not enough data.
-        Discards older backlog to keep time-alignment fresh.
-        """
-        while self.queue.size > 2:
-            try:
-                self.queue.get_nowait()
-            except queue.Empty:
-                break
-
-        while not self.queue.empty():
-            try:
-                chunk, chunk_rows = self.queue.get_nowait()
-            except queue.Empty:
-                break
-            if chunk_rows <= 0:
-                continue
-
-            if self.channels == 1 or chunk.shape[1] == 1:
-                ref_mono = chunk[:chunk_rows, 0]
-            else:
-                self._mono_convert[:chunk_rows] = chunk[:chunk_rows, 0]
-                for ch in range(1, min(self.channels, chunk.shape[1])):
-                    np.add(self._mono_convert[:chunk_rows], chunk[:chunk_rows, ch], out=self._mono_convert[:chunk_rows])
-                self._mono_convert[:chunk_rows] /= float(self.channels)
-                ref_mono = self._mono_convert[:chunk_rows]
-
-            if self.rate != self.target_rate:
-                self._resampler_input[:chunk_rows, 0] = ref_mono
-                ratio = self.target_rate / self.rate
-                resampled = self.resampler.process(
-                    self._resampler_input[:chunk_rows, :],
-                    ratio,
-                    out=self._resampler_output,
-                )
-                resampled_rows = resampled.shape[0]
-                samples = self._resampler_output[:resampled_rows, 0]
-            else:
-                samples = ref_mono
-
-            if samples.shape[0] >= self._accum_capacity:
-                samples = samples[-self._accum_capacity:]
-                self._accum.reset()
-
-            # Discard oldest reference frames if accumulator would overflow
-            while self._accum.length + samples.shape[0] > self._accum_capacity:
-                if not self._accum.pop_frame(self.frame, self.frame_samples):
-                    self._accum.reset()
-                    break
-
-            self._accum.push(samples)
-
-        # Keep backlog bounded to maintain fresh time-alignment
-        while self._accum.length > 2 * self.frame_samples:
-            self._accum.pop_frame(self.frame, self.frame_samples)
-
-        if self._accum.pop_frame(self.frame, self.frame_samples):
-            np.nan_to_num(self.frame, copy=False, nan=0.0, posinf=0.0, neginf=0.0)
-            return self.frame
-
-        return None
 
 
 class AudioEngine:
@@ -835,16 +682,16 @@ class AudioEngine:
             self._logger.warning("Could not start WASAPI loopback reference stream: %s", exc)
             self._loopback_failed = True
         finally:
-            if ref is not None and ref.stream is not None:
-                stop_and_close(ref.stream, name="candidate WASAPI loopback stream")
+            if ref is not None:
+                ref.close()
             self._loopback_opening = False
 
     def _stop_loopback_stream(self) -> None:
         with self._loopback_lock:
             ref, self._loopback_ref = self._loopback_ref, None
             self._active_loopback_device = None
-        if ref is not None and ref.stream is not None:
-            stop_and_close(ref.stream, name="WASAPI loopback stream")
+        if ref is not None:
+            ref.close()
 
     def _fetch_reference_frame(self) -> np.ndarray:
         ref = self._loopback_ref
