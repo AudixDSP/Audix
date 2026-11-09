@@ -22,6 +22,7 @@ import numpy as np
 
 from core.app_audio import AppAudioSource, is_app_audio_supported
 from core.broadcast_ring import BroadcastRing, RingEpoch, RingReader
+from core.ducking import AutoDucker, DuckingProcessor
 from core.file_audio import FileAudioSource, LoadedTrackAudio, PlaylistItem, RepeatMode
 from utils.gain_ramp import GainRamp
 from utils.logger import get_logger
@@ -34,153 +35,13 @@ _DRIFT_MAX_ADJ = 0.002
 _PRODUCER_POLL_S = 0.005
 
 
-class AutoDucker:
-    """Studio-grade Auto-Ducking envelope processor for background audio.
-
-    Implements a 3-stage temporal envelope (Attack, Hold, Release) driven by
-    a sidechain RMS energy detector on the incoming microphone frame.
-    Guarantees Zero-Allocation during real-time frame processing on Tier-2.
-    """
-
-    def __init__(
-        self,
-        sample_rate: int = 48000,
-        frame_samples: int = 480,
-        enabled: bool = False,
-        threshold_db: float = -35.0,
-        attenuation_db: float = 12.0,
-        attack_ms: float = 25.0,
-        hold_ms: float = 400.0,
-        release_ms: float = 500.0,
-    ) -> None:
-        self.sample_rate = sample_rate
-        self.frame_samples = frame_samples
-        self.enabled = enabled
-        self.threshold_db = threshold_db
-        self.attenuation_db = max(0.0, float(attenuation_db))
-        self.attack_ms = max(0.1, float(attack_ms))
-        self.hold_ms = max(0.0, float(hold_ms))
-        self.release_ms = max(1.0, float(release_ms))
-
-        self._target_duck_gain: float = 10.0 ** (-self.attenuation_db / 20.0)
-        self._alpha_attack: float = 0.0
-        self._alpha_release: float = 0.0
-        self._hold_frames: int = 0
-        self._recalculate_coefficients()
-
-        # State machine variables (Tier-2 owned in steady-state)
-        self._current_gain: float = 1.0
-        self._hold_counter: int = 0
-        self._state: str = "idle"
-
-    def _recalculate_coefficients(self) -> None:
-        frame_sec = self.frame_samples / float(max(1, self.sample_rate))
-        att_sec = max(0.001, self.attack_ms / 1000.0)
-        self._alpha_attack = 1.0 - math.exp(-frame_sec / att_sec)
-        rel_sec = max(0.001, self.release_ms / 1000.0)
-        self._alpha_release = 1.0 - math.exp(-frame_sec / rel_sec)
-        self._hold_frames = max(0, int(round(self.hold_ms / (frame_sec * 1000.0))))
-
-    @property
-    def current_gain(self) -> float:
-        return self._current_gain
-
-    @property
-    def state(self) -> str:
-        return self._state
-
-    def set_threshold_db(self, value: float) -> None:
-        self.threshold_db = float(value)
-
-    def set_attenuation_db(self, value: float) -> None:
-        self.attenuation_db = max(0.0, float(value))
-        self._target_duck_gain = 10.0 ** (-self.attenuation_db / 20.0)
-
-    def set_attack_ms(self, value: float) -> None:
-        self.attack_ms = max(0.1, float(value))
-        self._recalculate_coefficients()
-
-    def set_hold_ms(self, value: float) -> None:
-        self.hold_ms = max(0.0, float(value))
-        self._recalculate_coefficients()
-
-    def set_release_ms(self, value: float) -> None:
-        self.release_ms = max(1.0, float(value))
-        self._recalculate_coefficients()
-
-    def configure(self, settings: dict) -> None:
-        if "enabled" in settings:
-            self.enabled = bool(settings["enabled"])
-        if "threshold_db" in settings:
-            self.threshold_db = float(settings["threshold_db"])
-        if "attenuation_db" in settings:
-            self.set_attenuation_db(float(settings["attenuation_db"]))
-        if "attack_ms" in settings:
-            self.attack_ms = max(0.1, float(settings["attack_ms"]))
-        if "hold_ms" in settings:
-            self.hold_ms = max(0.0, float(settings["hold_ms"]))
-        if "release_ms" in settings:
-            self.release_ms = max(1.0, float(settings["release_ms"]))
-        self._recalculate_coefficients()
-
-    def reset(self) -> None:
-        self._current_gain = 1.0
-        self._hold_counter = 0
-        self._state = "idle"
-
-    @staticmethod
-    def compute_rms_db(mic_frame: np.ndarray | None) -> float:
-        """Compute RMS level in dBFS for an audio frame."""
-        if mic_frame is None or mic_frame.size == 0:
-            return -100.0
-        if mic_frame.ndim == 1:
-            mean_sq = float(np.dot(mic_frame, mic_frame)) / mic_frame.shape[0]
-        else:
-            mean_sq = float(np.sum(mic_frame * mic_frame)) / mic_frame.size
-        if mean_sq <= 1e-10:
-            return -100.0
-        return 10.0 * math.log10(mean_sq)
-
-    def process_frame(self, mic_frame: np.ndarray | None, frame_samples: int = 480) -> tuple[float, float]:
-        """Update envelope state and return (start_gain, end_gain)."""
-        start_gain = self._current_gain
-
-        if not self.enabled or mic_frame is None or mic_frame.size == 0:
-            self._current_gain = 1.0
-            self._hold_counter = 0
-            self._state = "idle"
-            return 1.0, 1.0
-
-        level_db = self.compute_rms_db(mic_frame)
-
-        if level_db >= self.threshold_db:
-            self._state = "attack"
-            self._hold_counter = self._hold_frames
-            target = self._target_duck_gain
-            self._current_gain += self._alpha_attack * (target - self._current_gain)
-            if self._current_gain <= target or abs(self._current_gain - target) < 1e-3:
-                self._current_gain = target
-        elif self._hold_counter > 0:
-            self._state = "hold"
-            self._hold_counter -= 1
-        else:
-            self._state = "release"
-            target = 1.0
-            self._current_gain += self._alpha_release * (target - self._current_gain)
-            if self._current_gain >= 0.999:
-                self._current_gain = 1.0
-                self._state = "idle"
-
-        return start_gain, self._current_gain
-
-
 @dataclass
 class _BusVoice:
     """Per-bus audio playback voice holding fractional reader, ducker, and scratch buffers."""
 
     reader: RingReader
     frame: np.ndarray
-    ducker: AutoDucker
+    ducker: DuckingProcessor
     last_duck_gain: float
     mono_scratch: np.ndarray
     ramp_scratch: np.ndarray
@@ -1133,10 +994,22 @@ class BackgroundAudioController:
                 self._logger.debug("Error unsubscribing from audio_sessions watch: %s", exc)
             self._sessions_subscription = None
         if self._config is not None:
-            self._config.unsubscribe(self._apply_config_change)
+            try:
+                self._config.unsubscribe(self._apply_config_change)
+            except Exception as exc:
+                self._logger.debug("Error unsubscribing from config changes: %s", exc)
         if self._monitor is not None:
-            self._monitor.close()
+            try:
+                self._monitor.close()
+            except Exception as exc:
+                self._logger.error("Error closing media monitor: %s", exc, exc_info=True)
             self._monitor = None
-        self._file_source.close()
-        self._app_source.close()
+        try:
+            self._file_source.close()
+        except Exception as exc:
+            self._logger.error("Error closing file audio source: %s", exc, exc_info=True)
+        try:
+            self._app_source.close()
+        except Exception as exc:
+            self._logger.error("Error closing app audio source: %s", exc, exc_info=True)
         self._bus_voices = {}
