@@ -1,23 +1,18 @@
 """WebRTC Acoustic Echo Cancellation (AEC) filter node conforming to unified lifecycle."""
 from __future__ import annotations
 
+import ctypes
 from typing import Any, Optional
 
-import numpy as np
-
-from dsp.base_filter import BaseFilter, FilterState, PrepareExecutor
-from dsp.spare_runtime import SpareRuntimeManager
 from dsp.filters.webrtc_apm import (
-    WapStreamConfig,
+    WapConfig,
     WebRTCAPMBinding,
-    WebRTCAPMError,
+    WebRTCAPMFilter,
     WebRTCAPMRuntime,
-    get_webrtc_binding,
 )
-from utils.logger import get_logger
 
 
-class WebRTCAECFilter(BaseFilter):
+class WebRTCAECFilter(WebRTCAPMFilter):
     """WebRTC Acoustic Echo Canceller (AEC3) filter.
 
     Operates in canonical 48000 Hz 10 ms frames (480 samples).
@@ -26,8 +21,6 @@ class WebRTCAECFilter(BaseFilter):
     """
 
     filter_key: str = "webrtc_aec"
-    reports_vad: bool = False
-    is_prewarm: bool = False
 
     def __init__(
         self,
@@ -36,14 +29,16 @@ class WebRTCAECFilter(BaseFilter):
         sample_rate: int = 48000,
         settings: dict[str, Any] | None = None,
     ) -> None:
-        super().__init__(frame_samples=frame_samples, channels=channels)
-        self.sample_rate = sample_rate
-        self.enabled = bool(settings["enabled"])
+        settings = settings or {}
+        super().__init__(
+            frame_samples=frame_samples,
+            channels=channels,
+            sample_rate=sample_rate,
+            settings=settings,
+        )
         self._enforce_high_pass = bool(settings["enforce_high_pass"])
         self._stream_delay_ms = int(settings["stream_delay_ms"])
         self._reference_device = str(settings["reference_device"])
-
-        self._spare_mgr = SpareRuntimeManager()
 
         if self.enabled:
             self.request_prepare()
@@ -60,54 +55,15 @@ class WebRTCAECFilter(BaseFilter):
     def reference_device(self) -> str:
         return self._reference_device
 
-    def _create_runtime_instance(self, binding: WebRTCAPMBinding) -> WebRTCAPMRuntime:
+    def _build_wap_config(self, binding: WebRTCAPMBinding) -> WapConfig:
         cfg = binding.wap_config_default()
         cfg.echo_canceller_enabled = True
         cfg.echo_canceller_enforce_high_pass_filtering = self._enforce_high_pass
+        return cfg
 
-        handle = binding.wap_create_with_config(cfg)
-        if not handle:
-            raise WebRTCAPMError("Failed to create WebRTC APM instance for AEC.")
-
-        scfg = WapStreamConfig(self.sample_rate, self.channels)
-        err = binding.wap_initialize(handle, scfg, scfg, scfg, scfg)
-        if err != 0:
-            binding.wap_destroy(handle)
-            raise WebRTCAPMError(f"Failed to initialize WebRTC APM stream for AEC (err: {err}).")
-
+    def _init_runtime_instance(self, binding: WebRTCAPMBinding, handle: ctypes.c_void_p) -> None:
         if self._stream_delay_ms > 0:
             binding.wap_set_stream_delay_ms(handle, self._stream_delay_ms)
-
-        return WebRTCAPMRuntime(
-            binding=binding,
-            handle=handle,
-            frame_samples=self.frame_samples,
-            channels=self.channels,
-            sample_rate=self.sample_rate,
-        )
-
-    def _build_runtime(self, gen: int) -> WebRTCAPMRuntime:
-        binding = get_webrtc_binding()
-        if binding is None:
-            raise WebRTCAPMError("WebRTC APM native library not available.")
-
-        rt = self._create_runtime_instance(binding)
-        self._spare_mgr.replenish(self, lambda: self._create_runtime_instance(binding), self._logger)
-        return rt
-
-    def _replenish_spare(self) -> None:
-        binding = get_webrtc_binding()
-        if binding is not None:
-            self._spare_mgr.replenish(self, lambda: self._create_runtime_instance(binding), self._logger)
-
-    def _handle_active_reset(self, rt: Any) -> None:
-        """Swap to pre-built spare runtime on Tier-2 without RT allocation."""
-        new_rt, swapped = self._spare_mgr.swap_on_reset(self, rt)
-        if not swapped and isinstance(rt, WebRTCAPMRuntime):
-            rt.in_buf.fill(0.0)
-            rt.out_buf.fill(0.0)
-            rt.rev_in_buf.fill(0.0)
-            rt.rev_out_buf.fill(0.0)
 
     def _apply_parameters(self, params: dict[str, Any]) -> None:
         needs_reprepare = False
@@ -127,30 +83,3 @@ class WebRTCAECFilter(BaseFilter):
 
         if needs_reprepare:
             self.request_prepare(force=True)
-
-    def _process_active(
-        self,
-        rt: WebRTCAPMRuntime,
-        frame: np.ndarray,
-        far_end_ref: Optional[np.ndarray] = None,
-    ) -> tuple[np.ndarray, Optional[float]]:
-        if far_end_ref is not None:
-            err = rt.process_reverse_stream(far_end_ref)
-            if err != 0:
-                self._enter_error_state(err)
-                return frame, None
-        out, err = rt.process_stream(frame)
-        if err != 0:
-            self._enter_error_state(err)
-            return frame, None
-        return out, None
-
-    def _free_runtime(self, rt: Any) -> None:
-        if isinstance(rt, WebRTCAPMRuntime):
-            rt.close()
-
-    def release(self) -> None:
-        super().release()
-        spare = self._spare_mgr.clear()
-        if spare is not None:
-            self._free_runtime(spare)

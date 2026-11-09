@@ -10,6 +10,7 @@ from typing import Any, Optional, Protocol, runtime_checkable
 
 import numpy as np
 
+from dsp.spare_runtime import SpareRuntimeManager
 from utils.logger import get_logger
 
 
@@ -251,6 +252,24 @@ class BaseFilter(ABC):
         self._prepare_dirty: bool = False
         self._prepare_thread_id: Optional[int] = None
         self.last_prepare_ms: float = 0.0
+
+    @property
+    def filter_id(self) -> str:
+        return self.filter_key or self.__class__.__name__
+
+    @property
+    def _prepare_generation(self) -> int:
+        return self._cfg_gen
+
+    def _request_prepare(self, force: bool = False) -> None:
+        self.request_prepare(force=force)
+
+    def _destroy_runtime(self, rt: Any) -> None:
+        self._free_runtime(rt)
+
+    def _on_disable(self) -> None:
+        """Hook called when filter is disabled."""
+        pass
 
     @property
     def state(self) -> FilterState:
@@ -510,6 +529,8 @@ class BaseFilter(ABC):
         if new_enabled != self.enabled:
             if new_enabled:
                 self.request_reset()
+            else:
+                self._on_disable()
             self.enabled = new_enabled
             if new_enabled and not self.is_ready:
                 if self._lifecycle_state == FilterState.FAILED:
@@ -752,3 +773,93 @@ class PreallocatedFrameFilter(BaseFilter):
         matrix, mono = self._matrix(frame)
         np.copyto(self._output, matrix)
         return self._result(mono, sanitize=False), None
+
+
+class SpareRuntimeFilter(PreallocatedFrameFilter):
+    """Base class for native DSP filters managing a pre-allocated spare runtime."""
+
+    def __init__(
+        self,
+        frame_samples: int = 480,
+        channels: int = 1,
+        sample_rate: int = 48000,
+        settings: Optional[dict[str, Any]] = None,
+    ) -> None:
+        super().__init__(frame_samples=frame_samples, channels=channels)
+        self.sample_rate = sample_rate
+        self._spare_mgr = SpareRuntimeManager(self.filter_id)
+        if settings is not None and "enabled" in settings:
+            self.enabled = bool(settings["enabled"])
+
+    @property
+    def _spare_rt(self) -> Any:
+        return self._spare_mgr._spare_rt
+
+    def _destroy_runtime(self, rt: Any) -> None:
+        """Destroy runtime instance off audio thread."""
+        self._free_runtime(rt)
+
+    def _retire_runtime(self, rt: Any) -> None:
+        """Delegate retirement of runtime to graveyard."""
+        if rt is not None:
+            self._graveyard.put_nowait(rt)
+
+    def _after_ready(self, gen: int | None = None) -> None:
+        """Trigger asynchronous spare replenishment once filter is READY."""
+        self._spare_mgr.replenish(
+            self._prepare_generation,
+            lambda: self._build_runtime(self.sample_rate, self.channels),
+            self._destroy_runtime,
+        )
+
+    def _replenish_spare(self) -> None:
+        """PrepareExecutor worker callback to replenish spare."""
+        if self.state == FilterState.RELEASED or self._spare_mgr.has_spare:
+            return
+        self._spare_mgr.replenish(
+            self._prepare_generation,
+            lambda: self._build_runtime(self.sample_rate, self.channels),
+            self._destroy_runtime,
+        )
+
+    def _on_disable(self) -> None:
+        """Invalidate the spare manager when filter is disabled."""
+        self._spare_mgr.invalidate(self._destroy_runtime)
+
+    def reset(self) -> None:
+        """Reset filter accumulated state.
+
+        Attempts to take a valid spare runtime for atomic swap;
+        otherwise schedules request_prepare and replenishes in background.
+        """
+        super().reset()
+        spare = self._spare_mgr.take_spare(self._prepare_generation)
+        if spare is not None:
+            old_rt = self._rt
+            self._rt = spare
+            self._pending_rt = spare
+            if old_rt is not None:
+                self._retire_runtime(old_rt)
+            PrepareExecutor.shared().submit_spare_replenish(self)
+        else:
+            self._request_prepare()
+            PrepareExecutor.shared().submit_spare_replenish(self)
+
+    def _handle_active_reset(self, rt: Any) -> None:
+        """Swap to pre-built spare runtime on Tier-2 without RT allocation."""
+        new_rt, swapped = self._spare_mgr.swap_on_reset(self, rt)
+        if not swapped:
+            self._reset_in_place(rt)
+
+    def _reset_in_place(self, rt: Any) -> None:
+        """Fallback in-place state zeroing when spare is not yet available."""
+        if rt is not None and hasattr(rt, "reset"):
+            try:
+                rt.reset()
+            except Exception:
+                pass
+
+    def release(self) -> None:
+        """Release filter and invalidate stale spares."""
+        super().release()
+        self._spare_mgr.invalidate(self._destroy_runtime)

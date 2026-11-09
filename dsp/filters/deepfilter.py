@@ -10,9 +10,8 @@ from typing import Any, Optional
 
 import numpy as np
 
-from dsp.base_filter import BaseFilter, PrepareExecutor, FilterState
+from dsp.base_filter import SpareRuntimeFilter
 from dsp.native_lib import load_native_library
-from dsp.spare_runtime import SpareRuntimeManager
 from utils.config import bundled_root
 from utils.logger import get_logger
 
@@ -117,7 +116,7 @@ class DeepFilterRuntime:
             self._closed = True
 
 
-class DeepFilterNet(BaseFilter):
+class DeepFilterNet(SpareRuntimeFilter):
     """Wrapper for native DeepFilterNet library (df.dll) via unified lifecycle."""
 
     filter_key: str = "deepfilter"
@@ -130,10 +129,13 @@ class DeepFilterNet(BaseFilter):
         channels: int = 1,
         sample_rate: int = 48000,
     ) -> None:
-        super().__init__(frame_samples=frame_samples, channels=1)
+        super().__init__(
+            frame_samples=frame_samples,
+            channels=1,
+            sample_rate=sample_rate,
+            settings=settings,
+        )
         self._frame_samples = frame_samples
-        self.sample_rate = sample_rate
-        self.enabled = bool(settings["enabled"])
         self._model_name = str(settings["model_name"])
 
         self._pending_params = DeepFilterParams(
@@ -142,7 +144,6 @@ class DeepFilterNet(BaseFilter):
         )
 
         self._lib: Any = None
-        self._spare_mgr = SpareRuntimeManager()
 
         if self.enabled:
             self.request_prepare()
@@ -150,10 +151,6 @@ class DeepFilterNet(BaseFilter):
     @property
     def model_name(self) -> str:
         return self._model_name
-
-    @property
-    def _spare_rt(self) -> Optional[DeepFilterRuntime]:
-        return self._spare_mgr._spare_rt
 
     def _load_library(self) -> None:
         if self._lib is not None:
@@ -211,31 +208,11 @@ class DeepFilterNet(BaseFilter):
             params=self._pending_params,
         )
 
-    def _build_runtime(self, gen: int) -> DeepFilterRuntime:
+    def _build_runtime(self, *args: Any, **kwargs: Any) -> DeepFilterRuntime:
         """Executed on PrepareExecutor worker thread."""
         self._load_library()
         target_model = self._model_name
         return self._create_runtime_instance(target_model)
-
-    def _after_ready(self, gen: int) -> None:
-        PrepareExecutor.shared().submit_spare_replenish(self)
-
-    def warm_up(self) -> None:
-        super().warm_up()
-        if self.state != FilterState.RELEASED and not self._spare_mgr.has_spare:
-            if self._lib is not None:
-                self._spare_mgr.replenish(
-                    self, lambda: self._create_runtime_instance(self._model_name), self._logger
-                )
-
-    def _replenish_spare(self) -> None:
-        """Executed on PrepareExecutor worker thread to build next spare."""
-        if self.state == FilterState.RELEASED or self._spare_mgr.has_spare:
-            return
-        if self._lib is not None:
-            self._spare_mgr.replenish(
-                self, lambda: self._create_runtime_instance(self._model_name), self._logger
-            )
 
     def _apply_parameters(self, params: dict[str, Any]) -> None:
         new_model = str(params.get("model_name", self._model_name))
@@ -249,14 +226,12 @@ class DeepFilterNet(BaseFilter):
 
         if new_model != self._model_name:
             self._model_name = new_model
-            self._spare_mgr.clear()
+            self._spare_mgr.invalidate(self._destroy_runtime)
             # Re-prepare with make-before-break (old runtime remains active on audio thread)
             self.request_prepare(force=True)
 
-    def _handle_active_reset(self, rt: Any) -> None:
-        """Swap to pre-built spare runtime without audio-thread allocation."""
-        new_rt, swapped = self._spare_mgr.swap_on_reset(self, rt)
-        if not swapped and isinstance(rt, DeepFilterRuntime):
+    def _reset_in_place(self, rt: Any) -> None:
+        if isinstance(rt, DeepFilterRuntime):
             rt.pcm_in.fill(0.0)
             rt.pcm_out.fill(0.0)
 
@@ -271,8 +246,5 @@ class DeepFilterNet(BaseFilter):
         if isinstance(rt, DeepFilterRuntime):
             rt.close()
 
-    def release(self) -> None:
-        super().release()
-        spare = self._spare_mgr.clear()
-        if spare is not None:
-            self._free_runtime(spare)
+
+DeepFilter = DeepFilterNet

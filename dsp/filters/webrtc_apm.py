@@ -10,6 +10,7 @@ from typing import Any, Optional
 
 import numpy as np
 
+from dsp.base_filter import SpareRuntimeFilter
 from dsp.native_lib import load_native_library
 from utils.logger import get_logger
 
@@ -292,3 +293,89 @@ class WebRTCAPMRuntime:
                 logger.debug("wap_destroy error on close: %s", exc)
             self.handle = None
             self._closed = True
+
+
+class WebRTCAPMFilter(SpareRuntimeFilter):
+    """Shared base class for native WebRTC APM filter nodes."""
+
+    reports_vad: bool = False
+    is_prewarm: bool = False
+
+    def __init__(
+        self,
+        frame_samples: int = 480,
+        channels: int = 1,
+        sample_rate: int = 48000,
+        settings: Optional[dict[str, Any]] = None,
+    ) -> None:
+        super().__init__(
+            frame_samples=frame_samples,
+            channels=channels,
+            sample_rate=sample_rate,
+            settings=settings,
+        )
+
+    def _build_wap_config(self, binding: WebRTCAPMBinding) -> WapConfig:
+        raise NotImplementedError
+
+    def _init_runtime_instance(self, binding: WebRTCAPMBinding, handle: ctypes.c_void_p) -> None:
+        pass
+
+    def _create_runtime_instance(self, binding: WebRTCAPMBinding) -> WebRTCAPMRuntime:
+        cfg = self._build_wap_config(binding)
+        handle = binding.wap_create_with_config(cfg)
+        if not handle:
+            raise WebRTCAPMError(f"Failed to create WebRTC APM instance for {self.__class__.__name__}.")
+
+        scfg = WapStreamConfig(self.sample_rate, self.channels)
+        err = binding.wap_initialize(handle, scfg, scfg, scfg, scfg)
+        if err != 0:
+            binding.wap_destroy(handle)
+            raise WebRTCAPMError(f"Failed to initialize WebRTC APM stream for {self.__class__.__name__} (err: {err}).")
+
+        self._init_runtime_instance(binding, handle)
+
+        return WebRTCAPMRuntime(
+            binding=binding,
+            handle=handle,
+            frame_samples=self.frame_samples,
+            channels=self.channels,
+            sample_rate=self.sample_rate,
+        )
+
+    def _build_runtime(self, *args: Any, **kwargs: Any) -> WebRTCAPMRuntime:
+        binding = get_webrtc_binding()
+        if binding is None:
+            raise WebRTCAPMError("WebRTC APM native library not available.")
+        return self._create_runtime_instance(binding)
+
+    def _reset_in_place(self, rt: Any) -> None:
+        if isinstance(rt, WebRTCAPMRuntime):
+            rt.in_buf.fill(0.0)
+            rt.out_buf.fill(0.0)
+            rt.rev_in_buf.fill(0.0)
+            rt.rev_out_buf.fill(0.0)
+
+    def _free_runtime(self, rt: Any) -> None:
+        if isinstance(rt, WebRTCAPMRuntime):
+            rt.close()
+
+    def _destroy_runtime(self, rt: Any) -> None:
+        self._free_runtime(rt)
+
+    def _process_active(
+        self,
+        rt: WebRTCAPMRuntime,
+        frame: np.ndarray,
+        far_end_ref: Optional[np.ndarray] = None,
+    ) -> tuple[np.ndarray, Optional[float]]:
+        if far_end_ref is not None:
+            err = rt.process_reverse_stream(far_end_ref)
+            if err != 0:
+                self._enter_error_state(err)
+                return frame, None
+        out, err = rt.process_stream(frame)
+        if err != 0:
+            self._enter_error_state(err)
+            return frame, None
+        return out, None

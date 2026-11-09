@@ -2,16 +2,12 @@
 from __future__ import annotations
 
 import ctypes
-import os
-from pathlib import Path
-import platform
 from typing import Any, Optional
 
 import numpy as np
 
-from dsp.base_filter import BaseFilter, PrepareExecutor, FilterState
+from dsp.base_filter import SpareRuntimeFilter
 from dsp.native_lib import load_native_library
-from dsp.spare_runtime import SpareRuntimeManager
 from utils.logger import get_logger
 
 
@@ -60,7 +56,7 @@ class RNNoiseRuntime:
             self._closed = True
 
 
-class RNNoiseFilter(BaseFilter):
+class RNNoiseFilter(SpareRuntimeFilter):
     """Wrapper for native RNNoise library conforming to unified filter lifecycle."""
 
     reports_vad: bool = True
@@ -69,36 +65,37 @@ class RNNoiseFilter(BaseFilter):
 
     def __init__(
         self,
-        frame_samples: int,
-        settings: dict[str, Any],
+        frame_samples: int = 480,
+        settings: dict[str, Any] | None = None,
         channels: int = 1,
         sample_rate: int = 48000,
     ) -> None:
-        super().__init__(frame_samples=frame_samples, channels=1)
+        settings = settings or {}
+        super().__init__(
+            frame_samples=frame_samples,
+            channels=1,
+            sample_rate=sample_rate,
+            settings=settings,
+        )
         self._frame_samples = frame_samples
-        self.sample_rate = sample_rate
-        self.enabled = bool(settings["enabled"])
-
         self._fn_create = None
         self._fn_process = None
         self._fn_destroy = None
-        self._spare_mgr = SpareRuntimeManager()
 
         if self.enabled:
             self.request_prepare()
-
-    @property
-    def _spare_rt(self) -> Optional[RNNoiseRuntime]:
-        return self._spare_mgr._spare_rt
 
     def _load_library(self) -> None:
         if self._fn_create and self._fn_process:
             return
 
         library = load_native_library("rnnoise")
-        self._fn_create = getattr(library, "rnnoise_create", getattr(library, "_rnnoise_create", None))
-        self._fn_process = getattr(library, "rnnoise_process_frame", getattr(library, "_rnnoise_process_frame", None))
-        self._fn_destroy = getattr(library, "rnnoise_destroy", getattr(library, "_rnnoise_destroy", None))
+        try:
+            self._fn_create = library.rnnoise_create
+            self._fn_process = library.rnnoise_process_frame
+            self._fn_destroy = getattr(library, "rnnoise_destroy", None)
+        except AttributeError as exc:
+            raise RuntimeError(f"Required RNNoise C-API symbol missing: {exc}") from exc
 
         if not self._fn_create or not self._fn_process:
             raise RuntimeError("Required RNNoise C-API functions not found.")
@@ -115,29 +112,12 @@ class RNNoiseFilter(BaseFilter):
             raise RuntimeError("RNNoise init failed.")
         return RNNoiseRuntime(state, self._frame_samples, self._fn_process, self._fn_destroy)
 
-    def _build_runtime(self, gen: int) -> RNNoiseRuntime:
+    def _build_runtime(self, *args: Any, **kwargs: Any) -> RNNoiseRuntime:
         self._load_library()
         return self._create_runtime_instance()
 
-    def _after_ready(self, gen: int) -> None:
-        PrepareExecutor.shared().submit_spare_replenish(self)
-
-    def warm_up(self) -> None:
-        super().warm_up()
-        if self.state != FilterState.RELEASED and not self._spare_mgr.has_spare:
-            if self._fn_create:
-                self._spare_mgr.replenish(self, self._create_runtime_instance, self._logger)
-
-    def _replenish_spare(self) -> None:
-        if self.state == FilterState.RELEASED or self._spare_mgr.has_spare:
-            return
-        if self._fn_create:
-            self._spare_mgr.replenish(self, self._create_runtime_instance, self._logger)
-
-    def _handle_active_reset(self, rt: Any) -> None:
-        """Swap to pre-built spare runtime on Tier-2 without RT allocation."""
-        new_rt, swapped = self._spare_mgr.swap_on_reset(self, rt)
-        if not swapped and isinstance(rt, RNNoiseRuntime):
+    def _reset_in_place(self, rt: Any) -> None:
+        if isinstance(rt, RNNoiseRuntime):
             rt.pcm_in.fill(0.0)
             rt.pcm_out.fill(0.0)
 
@@ -152,9 +132,3 @@ class RNNoiseFilter(BaseFilter):
     def _free_runtime(self, rt: Any) -> None:
         if isinstance(rt, RNNoiseRuntime):
             rt.close()
-
-    def release(self) -> None:
-        super().release()
-        spare = self._spare_mgr.clear()
-        if spare is not None:
-            self._free_runtime(spare)
