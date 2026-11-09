@@ -79,7 +79,7 @@ class AudixMainWindow(QMainWindow):
             device_manager=self._dm,
             background_audio=self._bg_audio,
             sidetone_monitor=self._sidetone_monitor,
-            watch_service=getattr(app_context, "system_watch", None),
+            watch_service=app_context.system_watch,
             parent=self,
         )
         self._engine_controller.started.connect(self._on_engine_started)

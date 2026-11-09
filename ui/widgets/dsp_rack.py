@@ -100,7 +100,7 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
 
         self._bridge = bridge
-        self._watch_bridge = watch_bridge or getattr(bridge, "watch_bridge", None)
+        self._watch_bridge = watch_bridge or bridge.watch_bridge
         self._bus_id = bridge.get_active_bus()
         self._dsp_prefix = f"buses.{self._bus_id}.dsp"
         self._get_vst3_manager = get_vst3_manager

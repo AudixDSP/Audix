@@ -40,7 +40,7 @@ class AppAudioTab(QWidget, FocusContainerMixin):
         super().__init__(parent)
         self._bridge = bridge
         self._controller = controller
-        self._watch_bridge = watch_bridge or getattr(bridge, "watch_bridge", None)
+        self._watch_bridge = watch_bridge or bridge.watch_bridge
         self._known_processes: list[Any] = []
 
         self._setup_ui()

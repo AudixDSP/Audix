@@ -99,21 +99,7 @@ class WapStats(ctypes.Structure):
 
 
 class WebRTCAPMBinding:
-    """Singleton C-ABI binding loader for webrtc_audio_processing dynamic library."""
-
-    _instance: Optional["WebRTCAPMBinding"] = None
-    _init_lock = threading.Lock()
-
-    @classmethod
-    def get_instance(cls) -> Optional["WebRTCAPMBinding"]:
-        with cls._init_lock:
-            if cls._instance is None:
-                try:
-                    cls._instance = WebRTCAPMBinding()
-                except Exception as exc:
-                    _logger.warning("Failed to load WebRTC APM native library: %s", exc)
-                    cls._instance = None
-            return cls._instance
+    """C-ABI binding loader for webrtc_audio_processing dynamic library."""
 
     def __init__(self) -> None:
         self._lib = load_native_library("webrtc_audio_processing")
@@ -194,9 +180,21 @@ class WebRTCAPMBinding:
             return "unknown"
 
 
+_binding: Optional[WebRTCAPMBinding] = None
+_binding_lock = threading.Lock()
+
+
 def get_webrtc_binding() -> Optional[WebRTCAPMBinding]:
-    """Retrieve the singleton WebRTC APM native binding, or None if unavailable."""
-    return WebRTCAPMBinding.get_instance()
+    """Retrieve the shared WebRTC APM native binding, or None if unavailable."""
+    global _binding
+    with _binding_lock:
+        if _binding is None:
+            try:
+                _binding = WebRTCAPMBinding()
+            except Exception as exc:
+                _logger.warning("Failed to load WebRTC APM native library: %s", exc)
+                _binding = None
+        return _binding
 
 
 class WebRTCAPMRuntime:

@@ -70,7 +70,9 @@ class TestAuxiliaryMixer(unittest.TestCase):
         )
 
         ctrl._file_source = MagicMock()
-        ctrl._file_source._test_force_active = True
+        ctrl._file_source.is_playing = True
+        ctrl._file_source.is_paused = False
+        ctrl._file_source.playlist = [MagicMock()]
         ctrl._file_source.is_enabled = True
         ctrl._file_source.volume = 1.0
 
@@ -120,7 +122,9 @@ class TestAuxiliaryMixer(unittest.TestCase):
         )
 
         ctrl._file_source = MagicMock()
-        ctrl._file_source._test_force_active = True
+        ctrl._file_source.is_playing = True
+        ctrl._file_source.is_paused = False
+        ctrl._file_source.playlist = [MagicMock()]
         ctrl._file_source.is_enabled = True
         ctrl._file_source.volume = 1.0
 
@@ -148,7 +152,9 @@ class TestAuxiliaryMixer(unittest.TestCase):
         )
 
         ctrl._file_source = MagicMock()
-        ctrl._file_source._test_force_active = True
+        ctrl._file_source.is_playing = True
+        ctrl._file_source.is_paused = False
+        ctrl._file_source.playlist = [MagicMock()]
         ctrl._file_source.is_enabled = True
         ctrl._file_source.volume = 1.0
 

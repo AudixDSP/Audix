@@ -51,7 +51,7 @@ class AudioDevicesCard(BaseSettingsCard):
         self.setAccessibleName("")
         self._dm = device_manager
         self._bridge = bridge
-        self._watch_bridge = watch_bridge or getattr(bridge, "watch_bridge", None)
+        self._watch_bridge = watch_bridge or bridge.watch_bridge
         self._bus_id = bus_id or bridge.get_active_bus()
         self._is_populating = False
 
@@ -348,7 +348,7 @@ class ControlsAndPresetsCard(BaseSettingsCard):
         self.setAccessibleName("")
         self._bridge = bridge
         self._dm = device_manager
-        self._watch_bridge = watch_bridge or getattr(bridge, "watch_bridge", None)
+        self._watch_bridge = watch_bridge or bridge.watch_bridge
         self._bus_id = bus_id or bridge.get_active_bus()
         self._is_populating_sidetone = False
 
@@ -670,7 +670,7 @@ class DeviceSettingsPanel(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(12)
 
-        self._watch_bridge = watch_bridge or getattr(bridge, "watch_bridge", None)
+        self._watch_bridge = watch_bridge or bridge.watch_bridge
         self._bus_id = bus_id or bridge.get_active_bus()
         self.device_card = AudioDevicesCard(
             device_manager, bridge, self, bus_id=self._bus_id, watch_bridge=self._watch_bridge

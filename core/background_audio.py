@@ -534,18 +534,13 @@ class BackgroundAudioController:
                 self._ring.start_new_epoch(track_origin=new_origin)
 
     def _mix_sources(self, num_samples: int | None = None) -> np.ndarray:
-        """Mix enabled sources into rendered scratch frame (used by tests and rendering)."""
+        """Mix enabled sources into rendered scratch frame."""
         self._rendered_frame.fill(0.0)
         file_active = (
             self._file_source.is_enabled
-            and (
-                getattr(self._file_source, "_test_force_active", False)
-                or (
-                    self._file_source.is_playing
-                    and not self._file_source.is_paused
-                    and bool(self._file_source.playlist)
-                )
-            )
+            and self._file_source.is_playing
+            and not self._file_source.is_paused
+            and bool(self._file_source.playlist)
         )
         app_active = self._app_source.is_enabled
 
@@ -865,8 +860,13 @@ class BackgroundAudioController:
 
         return True
 
+    @property
+    def watch_service(self) -> Any:
+        """Expose injected SystemWatchService instance."""
+        return self._watch_service
+
     def _render_next_frame(self) -> np.ndarray | None:
-        """Compatibility wrapper for tests and external callers."""
+        """Render the next audio frame into the internal broadcast ring buffer."""
         if self._render_into_ring():
             return self._rendered_frame
         return None

@@ -317,7 +317,7 @@ class BaseFilter(ABC):
         self._reset_gen += 1
 
     def wait_until_ready(self, timeout: float = 5.0) -> bool:
-        """Wait for background preparation to finish (for tests / synchronization)."""
+        """Wait for background preparation to reach a terminal or ready state."""
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             if self._lifecycle_state in (FilterState.READY, FilterState.FAILED, FilterState.RELEASED):

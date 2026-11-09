@@ -77,7 +77,11 @@ class EngineLifecycle:
         self._on_started = on_started
         self._on_failed = on_failed
         self._on_stopped = on_stopped
-        self._watch_service = watch_service or getattr(background_audio, "_watch_service", None)
+        self._watch_service = (
+            watch_service
+            if watch_service is not None
+            else (background_audio.watch_service if background_audio is not None else None)
+        )
 
         # Registries guarded by lock
         self._lock = threading.Lock()
@@ -364,7 +368,7 @@ class EngineLifecycle:
             engine = self._engine_factory(bus_id, sc, self._config, **factory_kwargs)
             engine.prepare()
 
-            watch_service = self._watch_service or getattr(self._bg_audio, "_watch_service", None)
+            watch_service = self._watch_service
             monitor = InputDeviceMonitor(
                 self._dm,
                 input_dev,

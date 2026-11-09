@@ -44,7 +44,7 @@ class WebRTCAECCard(BaseFilterCard):
         )
 
         self._dm = device_manager
-        self._watch_bridge = watch_bridge or getattr(bridge, "watch_bridge", None)
+        self._watch_bridge = watch_bridge or bridge.watch_bridge
 
         # Warning banner if WebRTC APM native library is unavailable
         binding = get_webrtc_binding()

@@ -54,7 +54,7 @@ class SettingsPanel(QWidget):
         super().__init__(parent)
         self._bridge = bridge
         self._dm = device_manager
-        self._watch_bridge = watch_bridge or getattr(bridge, "watch_bridge", None)
+        self._watch_bridge = watch_bridge or bridge.watch_bridge
         self._is_loading = False
         self._pending_changes: dict[str, Any] = {}
         self._save_btn: QPushButton | None = None

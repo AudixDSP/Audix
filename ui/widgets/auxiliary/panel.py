@@ -40,7 +40,7 @@ class TabItemDelegate(QStyledItemDelegate):
         rect = option.rect.toRectF()
         is_selected = bool(option.state & QStyle.StateFlag.State_Selected)
         is_hover = bool(option.state & QStyle.StateFlag.State_MouseOver)
-        is_active = (self._panel is not None and index.row() == getattr(self._panel, "_active_tab_index", 0))
+        is_active = self._panel is not None and index.row() == self._panel.active_tab_index
 
         # Dynamic theme colors
         accent = QColor(get_theme_color("accent") or "#e94560")
@@ -114,7 +114,7 @@ class AuxiliaryInputsPanel(QWidget, FocusContainerMixin):
         super().__init__(parent)
         self._bridge = bridge
         self._controller = controller
-        self._watch_bridge = watch_bridge or getattr(bridge, "watch_bridge", None)
+        self._watch_bridge = watch_bridge or bridge.watch_bridge
         self._active_tab_index = 0
 
         self.setObjectName("AuxiliaryInputsPanel")
@@ -128,6 +128,11 @@ class AuxiliaryInputsPanel(QWidget, FocusContainerMixin):
         self._timer.setInterval(80)
         self._timer.timeout.connect(self._on_tick)
         self._timer.start()
+
+    @property
+    def active_tab_index(self) -> int:
+        """Currently active tab index."""
+        return self._active_tab_index
 
     def _setup_ui(self) -> None:
         main_layout = QVBoxLayout(self)
