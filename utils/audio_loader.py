@@ -12,7 +12,7 @@ from utils.logger import get_logger
 _logger = get_logger(__name__)
 
 
-def load_audio_file(path: Path, target_rate: int, channels: int, converter: str = "sinc_fastest") -> tuple[np.ndarray, np.ndarray]:
+def load_audio_file(path: Path, target_rate: int, channels: int, converter: str = "sinc_fastest") -> np.ndarray:
     """Decode `path` fully into memory and resample it to the canonical rate.
 
     This performs blocking disk I/O and must only be called from a dedicated
@@ -22,9 +22,6 @@ def load_audio_file(path: Path, target_rate: int, channels: int, converter: str 
     Returns:
         multi: shape (num_samples, channels), float32, resampled to
             `target_rate` and channel-matched to `channels`.
-        mono:  shape (num_samples,), float32, the average of `multi` across
-            channels, precomputed here so the real-time mixer never has to
-            perform a channel-mixdown itself.
     """
     if not path.exists():
         raise FileNotFoundError(f"Background audio file not found: {path}")
@@ -51,8 +48,7 @@ def load_audio_file(path: Path, target_rate: int, channels: int, converter: str 
         multi = np.repeat(mono_mix, channels, axis=1)
 
     multi = np.ascontiguousarray(multi, dtype=np.float32)
-    mono = np.ascontiguousarray(multi.mean(axis=1), dtype=np.float32)
-    return multi, mono
+    return multi
 
 
 def probe_audio_duration(path: Path) -> float:
@@ -62,7 +58,8 @@ def probe_audio_duration(path: Path) -> float:
     try:
         info = sf.info(str(path))
         return float(info.duration)
-    except Exception:
+    except (OSError, RuntimeError, ValueError) as exc:
+        _logger.warning("Failed probing audio duration for %s: %s", path, exc)
         return 0.0
 
 
@@ -98,7 +95,6 @@ class AudioStreamReader:
 
         # Pre-allocated ring buffer for decoded frames
         self._multi_buf = np.zeros((self.capacity, self.channels), dtype=np.float32)
-        self._mono_buf = np.zeros(self.capacity, dtype=np.float32)
         self._read_pos = 0
         self._write_pos = 0
         self._size = 0
@@ -123,7 +119,10 @@ class AudioStreamReader:
 
         try:
             sfile = sf_worker.SoundFile(str(self.path))
-        except Exception:
+        except (OSError, RuntimeError, ValueError) as exc:
+            _logger.warning("Failed opening audio stream file %s: %s", self.path, exc)
+            with self._cv:
+                self._eof = True
             return
 
         src_rate = sfile.samplerate
@@ -141,8 +140,8 @@ class AudioStreamReader:
                     src_seek = max(0, min(src_seek, sfile.frames))
                     try:
                         sfile.seek(src_seek)
-                    except Exception as exc:
-                        _logger.debug("Failed seeking audio stream file: %s", exc)
+                    except (OSError, RuntimeError, ValueError) as exc:
+                        _logger.warning("Failed seeking audio stream file %s: %s", self.path, exc)
                     if resampler is not None:
                         resampler.reset()
                     self._read_pos = 0
@@ -157,7 +156,8 @@ class AudioStreamReader:
 
             try:
                 raw = sfile.read(self.chunk_size, dtype="float32", always_2d=True)
-            except Exception:
+            except (OSError, RuntimeError, ValueError) as exc:
+                _logger.warning("Failed reading audio chunk from %s: %s", self.path, exc)
                 raw = np.empty((0, src_channels), dtype=np.float32)
 
             if len(raw) == 0:
@@ -182,7 +182,6 @@ class AudioStreamReader:
                 multi = np.repeat(mono_mix, self.channels, axis=1)
 
             multi = np.ascontiguousarray(multi, dtype=np.float32)
-            mono = np.ascontiguousarray(multi.mean(axis=1), dtype=np.float32)
 
             to_write = multi.shape[0]
             written = 0
@@ -200,10 +199,8 @@ class AudioStreamReader:
                     p2 = chunk_write - p1
 
                     self._multi_buf[self._write_pos : self._write_pos + p1] = multi[written : written + p1]
-                    self._mono_buf[self._write_pos : self._write_pos + p1] = mono[written : written + p1]
                     if p2 > 0:
                         self._multi_buf[:p2] = multi[written + p1 : written + chunk_write]
-                        self._mono_buf[:p2] = mono[written + p1 : written + chunk_write]
 
                     self._write_pos = (self._write_pos + chunk_write) % self.capacity
                     self._size += chunk_write
@@ -212,47 +209,52 @@ class AudioStreamReader:
 
         try:
             sfile.close()
-        except Exception as exc:
-            _logger.debug("Failed closing audio stream file: %s", exc)
+        except (OSError, RuntimeError, ValueError) as exc:
+            _logger.warning("Failed closing audio stream file %s: %s", self.path, exc)
 
     def read_into(
         self,
         out_multi: np.ndarray | None,
-        out_mono: np.ndarray | None,
         n_samples: int,
     ) -> int:
-        """Read up to `n_samples` from the ring buffer into output arrays without allocating memory."""
-        with self._lock:
-            to_read = min(n_samples, self._size)
-            if to_read <= 0:
-                return 0
+        """Read up to `n_samples` from the ring buffer into output array without allocating memory."""
+        try:
+            with self._lock:
+                to_read = min(n_samples, self._size)
+                if to_read <= 0:
+                    return 0
 
-            p1 = min(to_read, self.capacity - self._read_pos)
-            p2 = to_read - p1
+                p1 = min(to_read, self.capacity - self._read_pos)
+                p2 = to_read - p1
 
-            if out_multi is not None:
-                out_multi[:p1] = self._multi_buf[self._read_pos : self._read_pos + p1]
-                if p2 > 0:
-                    out_multi[p1 : p1 + p2] = self._multi_buf[:p2]
+                if out_multi is not None:
+                    out_multi[:p1] = self._multi_buf[self._read_pos : self._read_pos + p1]
+                    if p2 > 0:
+                        out_multi[p1 : p1 + p2] = self._multi_buf[:p2]
 
-            if out_mono is not None:
-                out_mono[:p1] = self._mono_buf[self._read_pos : self._read_pos + p1]
-                if p2 > 0:
-                    out_mono[p1 : p1 + p2] = self._mono_buf[:p2]
-
-            self._read_pos = (self._read_pos + to_read) % self.capacity
-            self._size -= to_read
-            self._current_sample_pos += to_read
-            self._cv.notify()
-            return to_read
+                self._read_pos = (self._read_pos + to_read) % self.capacity
+                self._size -= to_read
+                self._current_sample_pos += to_read
+                self._cv.notify()
+                return to_read
+        except (OSError, RuntimeError, ValueError) as exc:
+            _logger.warning("Error reading from audio stream %s: %s", self.path, exc)
+            with self._lock:
+                self._eof = True
+            return 0
 
     def seek(self, sample_pos: int) -> None:
         """Request a seek to `sample_pos` in target_rate frame units."""
-        with self._cv:
-            clamped = max(0, min(int(sample_pos), self.num_samples))
-            self._pending_seek = clamped
-            self._current_sample_pos = clamped
-            self._cv.notify()
+        try:
+            with self._cv:
+                clamped = max(0, min(int(sample_pos), self.num_samples))
+                self._pending_seek = clamped
+                self._current_sample_pos = clamped
+                self._cv.notify()
+        except (OSError, RuntimeError, ValueError) as exc:
+            _logger.warning("Error seeking in audio stream %s: %s", self.path, exc)
+            with self._cv:
+                self._eof = True
 
     @property
     def position_samples(self) -> int:
@@ -265,8 +267,11 @@ class AudioStreamReader:
 
     def close(self) -> None:
         """Stop worker thread and free resources."""
-        with self._cv:
+        try:
+            with self._cv:
+                self._closing = True
+                self._cv.notify()
+            self._thread.join(timeout=1.0)
+        except (OSError, RuntimeError, ValueError) as exc:
+            _logger.warning("Error closing audio stream reader for %s: %s", self.path, exc)
             self._closing = True
-            self._cv.notify()
-        self._thread.join(timeout=1.0)
-

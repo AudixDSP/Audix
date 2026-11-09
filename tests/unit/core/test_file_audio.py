@@ -125,6 +125,42 @@ class TestFileAudioSource(unittest.TestCase):
         has_audio = self.source.pull_frame(buf)
         self.assertTrue(has_audio)
 
+    def test_pull_frame_lock_contention_non_blocking(self) -> None:
+        """When UI thread holds the lock, pull_frame must immediately return False and zero out."""
+        import threading
+        buf = np.ones((480, 2), dtype=np.float32)
+        lock_held = threading.Event()
+        release_lock = threading.Event()
+
+        def hold_lock():
+            with self.source._lock:
+                lock_held.set()
+                release_lock.wait(timeout=2.0)
+
+        t = threading.Thread(target=hold_lock)
+        t.start()
+        lock_held.wait(timeout=1.0)
+        try:
+            has_audio = self.source.pull_frame(buf)
+            self.assertFalse(has_audio)
+            np.testing.assert_allclose(buf, 0.0)
+        finally:
+            release_lock.set()
+            t.join(timeout=1.0)
+
+    def test_loaded_track_audio_no_mono_field(self) -> None:
+        from core.file_audio import LoadedTrackAudio
+        loaded = LoadedTrackAudio(
+            index=0,
+            path=Path("track.wav"),
+            multi=np.zeros((100, 2), dtype=np.float32),
+            duration_seconds=1.0,
+            num_samples=100,
+            sample_rate=48000,
+        )
+        self.assertEqual(loaded.sample_rate, 48000)
+        self.assertFalse(hasattr(loaded, "mono"))
+
 
 if __name__ == "__main__":
     unittest.main()
