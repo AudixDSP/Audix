@@ -77,9 +77,9 @@ def announce(text: str, widget: QWidget | None = None) -> None:
         try:
             import pythoncom
             pythoncom.CoInitialize()
-        except Exception:
+        except (ImportError, OSError, RuntimeError) as exc:
             # Boundary: pythoncom already initialized on thread or not installed
-            pass
+            _logger.debug("pythoncom CoInitialize bypassed: %s", exc)
         spk = _get_speaker()
         if spk is not None:
             active_out = None
@@ -141,7 +141,8 @@ class ComboBoxNavigationFilter(QObject):
                         return True
 
             return super().eventFilter(watched, event)
-        except Exception:
+        except Exception as exc:
+            _logger.debug("Error in combo event filter: %s", exc)
             return False
 
     @staticmethod

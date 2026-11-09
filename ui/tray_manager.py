@@ -8,6 +8,9 @@ from PyQt6.QtGui import QAction, QBrush, QColor, QIcon, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import QMenu, QSystemTrayIcon
 
 from ui.theme import get_icon
+from utils.logger import get_logger
+
+_logger = get_logger(__name__)
 
 
 def create_tray_icon(is_muted: bool = False, size: int = 64) -> QIcon:
@@ -122,17 +125,17 @@ class TrayManager(QObject):
         try:
             if not sip.isdeleted(self._tray_icon):
                 self._tray_icon.show()
-        except RuntimeError:
+        except RuntimeError as exc:
             # Qt boundary: underlying C++ QSystemTrayIcon deleted during shutdown
-            pass
+            _logger.debug("Tray icon deleted during show: %s", exc)
 
     def hide(self) -> None:
         try:
             if not sip.isdeleted(self._tray_icon):
                 self._tray_icon.hide()
-        except RuntimeError:
+        except RuntimeError as exc:
             # Qt boundary: underlying C++ QSystemTrayIcon deleted during shutdown
-            pass
+            _logger.debug("Tray icon deleted during hide: %s", exc)
 
     def is_visible(self) -> bool:
         if self._is_closed:
@@ -140,9 +143,9 @@ class TrayManager(QObject):
         try:
             if not sip.isdeleted(self._tray_icon):
                 return self._tray_icon.isVisible()
-        except RuntimeError:
+        except RuntimeError as exc:
             # Qt boundary: underlying C++ QSystemTrayIcon deleted during shutdown
-            pass
+            _logger.debug("Tray icon deleted during is_visible check: %s", exc)
         return False
 
     def update_mute_state(self, is_muted: bool) -> None:
@@ -155,9 +158,9 @@ class TrayManager(QObject):
             if not sip.isdeleted(self._tray_icon):
                 self._tray_icon.setIcon(create_tray_icon(is_muted=is_muted))
                 self._tray_icon.setToolTip(f"{self._app_name} — Mic Muted" if is_muted else f"{self._app_name} — Real-Time Audio DSP")
-        except RuntimeError:
+        except RuntimeError as exc:
             # Qt boundary: underlying C++ QSystemTrayIcon deleted during shutdown
-            pass
+            _logger.debug("Tray icon deleted during update_mute_state: %s", exc)
 
         if self._mute_action is not None:
             try:
@@ -223,9 +226,9 @@ class TrayManager(QObject):
         try:
             if not sip.isdeleted(self._tray_icon) and self._tray_icon.isVisible():
                 self._tray_icon.showMessage(title, message, icon, timeout_ms)
-        except RuntimeError:
+        except RuntimeError as exc:
             # Qt boundary: underlying C++ QSystemTrayIcon deleted during shutdown
-            pass
+            _logger.debug("Tray icon deleted during showMessage: %s", exc)
 
     def close(self) -> None:
         """Hide and cleanly tear down tray icon and context menu."""
@@ -233,16 +236,16 @@ class TrayManager(QObject):
         try:
             if not sip.isdeleted(self._tray_icon):
                 self._tray_icon.hide()
-        except RuntimeError:
+        except RuntimeError as exc:
             # Qt boundary: underlying C++ QSystemTrayIcon deleted during shutdown
-            pass
+            _logger.debug("Tray icon deleted during close: %s", exc)
 
         try:
             if not sip.isdeleted(self._menu):
                 self._menu.clear()
-        except RuntimeError:
+        except RuntimeError as exc:
             # Qt boundary: underlying C++ QMenu deleted during shutdown
-            pass
+            _logger.debug("Tray menu deleted during close: %s", exc)
 
         self._show_hide_action = None
         self._mute_action = None

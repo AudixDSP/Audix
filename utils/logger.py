@@ -27,7 +27,7 @@ def _sys_excepthook(exc_type: type[BaseException], exc_value: BaseException, exc
     for h in logging.root.handlers:
         try:
             h.flush()
-        except Exception:
+        except OSError:
             pass
 
 
@@ -41,7 +41,7 @@ def _thread_excepthook(args: Any) -> None:
     for h in logging.root.handlers:
         try:
             h.flush()
-        except Exception:
+        except OSError:
             pass
 
 
@@ -148,5 +148,5 @@ def _install_qt_message_handler() -> None:
                 qt_logger.debug("%s", message)
 
         qInstallMessageHandler(_handler)
-    except Exception:
-        pass
+    except (ImportError, RuntimeError) as exc:
+        _logger.debug("Qt message handler installation bypassed: %s", exc)

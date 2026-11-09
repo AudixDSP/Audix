@@ -45,6 +45,9 @@ from ui.accessibility import DynamicFocusManager, FocusContainerMixin, announce
 from ui.config_bridge import ConfigBridge
 from ui.protocols import DSPRackProtocol, find_typed_ancestor
 from ui.theme import get_icon, get_theme_color
+from utils.logger import get_logger
+
+_logger = get_logger(__name__)
 from ui.widgets.param_slider import ParamSlider
 from ui.widgets.toggle_switch import ToggleSwitch
 
@@ -748,6 +751,6 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
                 val = self._bridge.get(f"{self._config_prefix}.{param_name}")
                 if val is not None:
                     slider.set_value(float(val))
-        except (KeyError, TypeError):
+        except (KeyError, TypeError) as exc:
             # Boundary: config key not yet initialized; retain card defaults
-            pass
+            _logger.debug("Config key not yet initialized in %s: %s", self._config_prefix, exc)

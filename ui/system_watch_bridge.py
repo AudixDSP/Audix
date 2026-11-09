@@ -136,12 +136,12 @@ class SystemWatchBridge(QObject):
         if self._device_sub is not None:
             try:
                 self._device_sub.unsubscribe()
-            except Exception:
-                pass
+            except (OSError, RuntimeError) as exc:
+                _logger.debug("Error unsubscribing device watch: %s", exc)
             self._device_sub = None
         if self._session_sub is not None:
             try:
                 self._session_sub.unsubscribe()
-            except Exception:
-                pass
+            except (OSError, RuntimeError) as exc:
+                _logger.debug("Error unsubscribing session watch: %s", exc)
             self._session_sub = None

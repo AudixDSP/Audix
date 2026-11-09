@@ -19,6 +19,9 @@ from ui.accessibility import FocusContainerMixin
 from ui.config_bridge import ConfigBridge
 from ui.widgets.param_slider import ParamSlider
 from ui.widgets.toggle_switch import ToggleSwitch
+from utils.logger import get_logger
+
+_logger = get_logger(__name__)
 
 
 class AuxiliaryFooter(QWidget, FocusContainerMixin):
@@ -475,8 +478,8 @@ class AuxiliaryFooter(QWidget, FocusContainerMixin):
                         d_atten = float(duck["attenuation_db"])
                         self._duck_attenuation_slider.set_value(d_atten)
                         self._controller.set_ducking_attenuation(d_atten)
-            except (KeyError, TypeError):
-                pass
+            except (KeyError, TypeError) as exc:
+                _logger.debug("Config error restoring ducking config: %s", exc)
 
     def update_theme(self, theme_mode: str | None = None) -> None:
         """Theme update notification hook."""
