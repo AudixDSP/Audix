@@ -106,8 +106,7 @@ class AudioDeviceManager:
         """Resolve the shared application-wide AudioDeviceManager instance."""
         if cls._instance is None:
             if config is None:
-                from utils.config import ConfigManager
-                config = ConfigManager.load()
+                raise ValueError("AudioDeviceManager requires a valid ConfigManager instance.")
             cls._instance = cls(config)
         elif config is not None:
             cls._instance._config = config

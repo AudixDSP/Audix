@@ -11,6 +11,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+from utils.config import _merge
 from utils.logger import get_logger
 from utils.paths import atomic_replace, bundled_root, ensure_dir
 
@@ -22,14 +23,22 @@ def _get_default_bus_template() -> dict[str, Any]:
     return data["buses"]["bus_1"]
 
 
-def _deep_merge(base: dict[str, Any], delta: dict[str, Any]) -> dict[str, Any]:
-    res = copy.deepcopy(base)
-    for k, v in delta.items():
-        if isinstance(v, dict) and isinstance(res.get(k), dict):
-            res[k] = _deep_merge(res[k], v)
-        else:
-            res[k] = copy.deepcopy(v)
-    return res
+def extract_bus_preset(bus_cfg: dict[str, Any], name: str = "", description: str = "") -> dict[str, Any]:
+    """Extract preset payload containing dsp and engine settings from a bus configuration dict."""
+    dsp = copy.deepcopy(bus_cfg.get("dsp", {}))
+    engine_cfg = bus_cfg.get("engine", {})
+    engine = {
+        "raw_input_gain": float(engine_cfg.get("raw_input_gain", 1.0)),
+        "input_gain": float(engine_cfg.get("input_gain", 1.0)),
+        "output_gain": float(engine_cfg.get("output_gain", 1.0)),
+        "force_mono": bool(engine_cfg.get("force_mono", False)),
+    }
+    return {
+        "name": name,
+        "description": description,
+        "dsp": dsp,
+        "engine": engine,
+    }
 
 
 # Minimal delta overrides applied on top of the canonical bus template from config-default.json
@@ -105,16 +114,12 @@ def _build_default_presets() -> dict[str, dict[str, Any]]:
     template = _get_default_bus_template()
     presets: dict[str, dict[str, Any]] = {}
     for name, spec in _PRESET_DELTAS.items():
-        bus_cfg = _deep_merge(template, spec["delta"])
-        presets[name] = {
-            "name": name,
-            "description": spec["description"],
-            "dsp": copy.deepcopy(bus_cfg["dsp"]),
-            "engine": {
-                "force_mono": bool(bus_cfg["engine"]["force_mono"]),
-                "input_gain": float(bus_cfg["engine"]["input_gain"]),
-            },
-        }
+        bus_cfg = _merge(template, spec["delta"])
+        presets[name] = extract_bus_preset(
+            bus_cfg,
+            name=name,
+            description=spec["description"],
+        )
     return presets
 
 
@@ -130,6 +135,8 @@ def sanitize_preset_name(name: str) -> str:
 
 class PresetManager:
     """Manages reading, writing, and lifecycle of dynamic preset profile JSON files."""
+
+    extract_bus_preset = staticmethod(extract_bus_preset)
 
     def __init__(self, presets_dir: Path) -> None:
         self._logger = get_logger(__name__)
@@ -201,11 +208,23 @@ class PresetManager:
         elif dsp_data is None:
             dsp_data = {}
 
+        engine_fallback = {
+            "raw_input_gain": 1.0,
+            "input_gain": 1.0,
+            "output_gain": 1.0,
+            "force_mono": False,
+        }
+        engine_in = settings.get("engine", {})
+        if isinstance(engine_in, dict):
+            engine_payload = {**engine_fallback, **copy.deepcopy(engine_in)}
+        else:
+            engine_payload = copy.deepcopy(engine_fallback)
+
         payload = {
             "name": clean_name,
             "description": description or settings.get("description", f"Custom preset: {clean_name}"),
             "dsp": copy.deepcopy(dsp_data),
-            "engine": copy.deepcopy(settings.get("engine", {"force_mono": False, "input_gain": 1.0})),
+            "engine": engine_payload,
         }
 
         ensure_dir(self._dir)

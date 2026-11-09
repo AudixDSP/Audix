@@ -9,11 +9,42 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 from utils.logger import get_logger
 from utils.paths import atomic_replace, bundled_root, user_config_path
-from utils.preset_mgr import PresetManager
+
+if TYPE_CHECKING:
+    from utils.preset_mgr import PresetManager
+
+
+def _merge(defaults: dict[str, Any], overrides: dict[str, Any]) -> dict[str, Any]:
+    result = copy.deepcopy(defaults)
+    for key, value in overrides.items():
+        if isinstance(value, dict) and isinstance(result.get(key), dict):
+            result[key] = _merge(result[key], value)
+        else:
+            result[key] = copy.deepcopy(value)
+    return result
+
+
+def _diff(defaults: dict[str, Any], current: dict[str, Any]) -> dict[str, Any]:
+    """Recursively compute delta overrides between baseline defaults and current settings.
+
+    Only keys with modified values or new keys not present in defaults are returned.
+    """
+    delta: dict[str, Any] = {}
+    for key, val in current.items():
+        if key not in defaults:
+            delta[key] = copy.deepcopy(val)
+        elif isinstance(val, dict) and isinstance(defaults.get(key), dict):
+            sub_diff = _diff(defaults[key], val)
+            if sub_diff:
+                delta[key] = sub_diff
+        elif val != defaults[key]:
+            delta[key] = copy.deepcopy(val)
+    return delta
+
 
 _PersistCommand = tuple[str, dict[str, Any] | None]
 MAX_BUSES: int = 5
@@ -172,34 +203,6 @@ def app_id_from_process_name(name: str) -> str:
     return name.strip().lower().replace(".", "_")
 
 
-def _merge(defaults: dict[str, Any], overrides: dict[str, Any]) -> dict[str, Any]:
-    result = copy.deepcopy(defaults)
-    for key, value in overrides.items():
-        if isinstance(value, dict) and isinstance(result.get(key), dict):
-            result[key] = _merge(result[key], value)
-        else:
-            result[key] = copy.deepcopy(value)
-    return result
-
-
-def _diff(defaults: dict[str, Any], current: dict[str, Any]) -> dict[str, Any]:
-    """Recursively compute delta overrides between baseline defaults and current settings.
-
-    Only keys with modified values or new keys not present in defaults are returned.
-    """
-    delta: dict[str, Any] = {}
-    for key, val in current.items():
-        if key not in defaults:
-            delta[key] = copy.deepcopy(val)
-        elif isinstance(val, dict) and isinstance(defaults.get(key), dict):
-            sub_diff = _diff(defaults[key], val)
-            if sub_diff:
-                delta[key] = sub_diff
-        elif val != defaults[key]:
-            delta[key] = copy.deepcopy(val)
-    return delta
-
-
 class ConfigManager:
     """Owns configuration outside real-time threads.
 
@@ -216,20 +219,28 @@ class ConfigManager:
     ) -> None:
         self._logger = get_logger(__name__)
         self._defaults = copy.deepcopy(defaults)
+        self._default_bus_template: dict[str, Any] = copy.deepcopy(
+            self._defaults.get("buses", {}).get("bus_1", {})
+        )
         if initial_settings is not None:
             base = copy.deepcopy(defaults)
             if "buses" in initial_settings:
                 del base["buses"]
-                template = defaults.get("buses", {}).get("bus_1", {})
+                template = self._default_bus_template
                 base["buses"] = {
-                    bus_id: _merge(template, bus_data) if isinstance(bus_data, dict) else bus_data
+                    bus_id: _merge(template, bus_data) if isinstance(bus_data, dict) else copy.deepcopy(template)
                     for bus_id, bus_data in initial_settings["buses"].items()
                 }
             self._settings = _merge(base, initial_settings)
+            if "buses" in initial_settings:
+                self._settings["buses"] = base["buses"]
         else:
             self._settings = copy.deepcopy(defaults)
         self.path = path
-        self._preset_mgr = preset_mgr or PresetManager(path.parent / "presets")
+        if preset_mgr is None:
+            from utils.preset_mgr import PresetManager
+            preset_mgr = PresetManager(path.parent / "presets")
+        self._preset_mgr = preset_mgr
         self._listeners: list[Callable[[str, Any], None]] = []
         self._lock = threading.Lock()
         self._persist_lock = threading.Lock()
@@ -242,22 +253,35 @@ class ConfigManager:
         self._worker = threading.Thread(target=self._persist_loop, name="config-persist", daemon=True)
         self._worker.start()
 
+    @property
+    def default_bus_template(self) -> dict[str, Any]:
+        """Return a copy of the canonical default bus configuration template."""
+        return copy.deepcopy(self._default_bus_template)
+
     @classmethod
-    def load(cls, path: Path | None = None, preset_mgr: PresetManager | None = None) -> "ConfigManager":
+    def load(
+        cls,
+        config_path: Path | None = None,
+        preset_mgr: PresetManager | None = None,
+        *,
+        path: Path | None = None,
+    ) -> ConfigManager:
+        target_path = config_path if config_path is not None else path
         default_path = bundled_root() / "config-default.json"
         with default_path.open("r", encoding="utf-8") as source:
             defaults = json.load(source)
-        if path is None:
+        if target_path is None:
             application_name = defaults["application"]["name"]
-            path = user_config_path(application_name)
+            target_path = user_config_path(application_name)
         if preset_mgr is None:
-            preset_mgr = PresetManager(path.parent / "presets")
+            from utils.preset_mgr import PresetManager
+            preset_mgr = PresetManager(target_path.parent / "presets")
         overrides: dict[str, Any] = {}
-        if path.exists():
-            with path.open("r", encoding="utf-8") as source:
+        if target_path.exists():
+            with target_path.open("r", encoding="utf-8") as source:
                 candidate = json.load(source)
             if not isinstance(candidate, dict):
-                raise ValueError(f"User configuration must be an object: {path}")
+                raise ValueError(f"User configuration must be an object: {target_path}")
             overrides = candidate
 
         template = defaults["buses"]["bus_1"]
@@ -267,7 +291,7 @@ class ConfigManager:
         overrides_buses = overrides.get("buses")
         if isinstance(overrides_buses, dict) and overrides_buses:
             settings["buses"] = {
-                bus_id: _merge(template, bus_override)
+                bus_id: _merge(template, bus_override) if isinstance(bus_override, dict) else copy.deepcopy(template)
                 for bus_id, bus_override in overrides_buses.items()
             }
         else:
@@ -285,10 +309,10 @@ class ConfigManager:
             settings["active_bus"] = next(iter(settings["buses"].keys()))
 
         cls._validate(settings)
-        instance = cls(defaults, path, preset_mgr=preset_mgr, initial_settings=settings)
+        instance = cls(defaults, target_path, preset_mgr=preset_mgr, initial_settings=settings)
 
         # Ensure initial config file exists on disk if not already present
-        if not path.exists():
+        if not target_path.exists():
             instance._enqueue_persist(("write", copy.deepcopy(settings)))
 
         return instance
@@ -380,6 +404,41 @@ class ConfigManager:
                 full_path = ".".join(keys)
                 raise KeyError(f"Default configuration key '{full_path}' not found in config-default.json.")
 
+    def _notify(self, key: str, value: Any) -> None:
+        for callback in tuple(self._listeners):
+            try:
+                callback(key, value)
+            except Exception:
+                self._logger.error(
+                    "Config subscriber %r failed for key %r",
+                    callback,
+                    key,
+                    exc_info=True,
+                )
+
+    def _notify_bus_change(
+        self,
+        bus_id_or_key: str,
+        dsp_or_value: Any = None,
+        engine: dict[str, Any] | None = None,
+        active_preset: str | None = None,
+        **kwargs: Any,
+    ) -> None:
+        if engine is not None or active_preset is not None or kwargs:
+            bus_id = bus_id_or_key
+            if dsp_or_value is not None:
+                self._notify(f"buses.{bus_id}.dsp", dsp_or_value)
+            if engine is not None:
+                self._notify(f"buses.{bus_id}.engine", engine)
+            if active_preset is not None:
+                self._notify(f"buses.{bus_id}.active_preset", active_preset)
+            for subkey, val in kwargs.items():
+                self._notify(f"buses.{bus_id}.{subkey}", val)
+        elif bus_id_or_key.startswith("buses.") or "." in bus_id_or_key:
+            self._notify(bus_id_or_key, dsp_or_value)
+        else:
+            self._notify(f"buses.{bus_id_or_key}.dsp", dsp_or_value)
+
     def subscribe(self, listener: Callable[[str, Any], None]) -> None:
         self._listeners.append(listener)
 
@@ -401,11 +460,7 @@ class ConfigManager:
                 target = target[key]
             target[keys[-1]] = value
 
-        for listener in tuple(self._listeners):
-            try:
-                listener(path, value)
-            except Exception as exc:
-                self._logger.exception(f"Config listener failed for {path}: {exc}")
+        self._notify(path, value)
         self._enqueue_persist(("write", None))
 
     @property
@@ -456,13 +511,7 @@ class ConfigManager:
             target_engine = copy.deepcopy(buses[target].get("engine", {}))
 
         if notify:
-            for listener in tuple(self._listeners):
-                try:
-                    listener(f"buses.{target}.dsp", target_dsp)
-                    listener(f"buses.{target}.engine", target_engine)
-                    listener(f"buses.{target}.active_preset", name)
-                except Exception as exc:
-                    self._logger.exception(f"Config listener failed on preset change: {exc}")
+            self._notify_bus_change(target, target_dsp, target_engine, name)
         self._enqueue_persist(("write", None))
 
     def apply_preset(self, name: str, bus_id: str | None = None) -> None:
@@ -478,29 +527,15 @@ class ConfigManager:
             if target_bus not in buses:
                 raise KeyError(f"Bus '{target_bus}' does not exist.")
             bus_cfg = buses[target_bus]
-            bus_dsp = copy.deepcopy(bus_cfg.get("dsp", {}))
-            bus_engine = {
-                k: copy.deepcopy(bus_cfg.get("engine", {}).get(k))
-                for k in ("raw_input_gain", "input_gain", "output_gain", "force_mono")
-                if k in bus_cfg.get("engine", {})
-            }
-            payload = {
-                "name": target_name,
-                "description": description,
-                "dsp": bus_dsp,
-                "engine": bus_engine,
-            }
+            from utils.preset_mgr import extract_bus_preset
+            payload = extract_bus_preset(bus_cfg, name=target_name, description=description)
 
         saved_name = self._preset_mgr.save_preset(target_name, payload, description=description)
         with self._lock:
             self._settings["buses"][target_bus]["active_preset"] = saved_name
 
-        for listener in tuple(self._listeners):
-            try:
-                listener(f"buses.{target_bus}.active_preset", saved_name)
-                listener("preset.saved", saved_name)
-            except Exception as exc:
-                self._logger.exception(f"Config listener failed on preset.saved: {exc}")
+        self._notify(f"buses.{target_bus}.active_preset", saved_name)
+        self._notify("preset.saved", saved_name)
         self._enqueue_persist(("write", None))
         return saved_name
 
@@ -512,29 +547,15 @@ class ConfigManager:
             if target_bus not in buses:
                 raise KeyError(f"Bus '{target_bus}' does not exist.")
             bus_cfg = buses[target_bus]
-            bus_dsp = copy.deepcopy(bus_cfg.get("dsp", {}))
-            bus_engine = {
-                k: copy.deepcopy(bus_cfg.get("engine", {}).get(k))
-                for k in ("raw_input_gain", "input_gain", "output_gain", "force_mono")
-                if k in bus_cfg.get("engine", {})
-            }
-            payload = {
-                "name": name,
-                "description": description,
-                "dsp": bus_dsp,
-                "engine": bus_engine,
-            }
+            from utils.preset_mgr import extract_bus_preset
+            payload = extract_bus_preset(bus_cfg, name=name, description=description)
 
         created_name = self._preset_mgr.create_preset(name, payload, description=description)
         with self._lock:
             self._settings["buses"][target_bus]["active_preset"] = created_name
 
-        for listener in tuple(self._listeners):
-            try:
-                listener(f"buses.{target_bus}.active_preset", created_name)
-                listener("preset.created", created_name)
-            except Exception as exc:
-                self._logger.exception(f"Config listener failed on preset.created: {exc}")
+        self._notify(f"buses.{target_bus}.active_preset", created_name)
+        self._notify("preset.created", created_name)
         self._enqueue_persist(("write", None))
         return created_name
 
@@ -551,11 +572,7 @@ class ConfigManager:
         for bus_id in affected_buses:
             self._apply_preset_internal(fallback_name, notify=True, bus_id=bus_id)
 
-        for listener in tuple(self._listeners):
-            try:
-                listener("preset.deleted", name)
-            except Exception as exc:
-                self._logger.exception(f"Config listener failed on preset.deleted: {exc}")
+        self._notify("preset.deleted", name)
         return fallback_name
 
     def rename_preset(self, old_name: str, new_name: str) -> str:
@@ -568,13 +585,9 @@ class ConfigManager:
                 if b_cfg.get("active_preset") == old_name:
                     b_cfg["active_preset"] = renamed
                     affected_buses.append(bid)
-        for listener in tuple(self._listeners):
-            try:
-                for bid in affected_buses:
-                    listener(f"buses.{bid}.active_preset", renamed)
-                listener("preset.renamed", (old_name, renamed))
-            except Exception as exc:
-                self._logger.exception(f"Config listener failed on preset.renamed: {exc}")
+        for bid in affected_buses:
+            self._notify(f"buses.{bid}.active_preset", renamed)
+        self._notify("preset.renamed", (old_name, renamed))
         if affected_buses:
             self._enqueue_persist(("write", None))
         return renamed
@@ -594,11 +607,7 @@ class ConfigManager:
                 raise KeyError(f"Bus '{bus_id}' does not exist.")
             self._settings["active_bus"] = bus_id
 
-        for listener in tuple(self._listeners):
-            try:
-                listener("active_bus", bus_id)
-            except Exception as exc:
-                self._logger.exception(f"Config listener failed on active_bus change: {exc}")
+        self._notify("active_bus", bus_id)
         self._enqueue_persist(("write", None))
 
     def get_buses(self) -> dict[str, dict[str, Any]]:
@@ -630,7 +639,7 @@ class ConfigManager:
 
             display_name = name or f"Bus {idx}"
 
-            template = self._defaults["buses"]["bus_1"]
+            template = self._default_bus_template
             bus_cfg = copy.deepcopy(template)
             bus_cfg["name"] = display_name
 
@@ -647,11 +656,7 @@ class ConfigManager:
 
             self._settings.setdefault("buses", {})[new_id] = bus_cfg
 
-        for listener in tuple(self._listeners):
-            try:
-                listener("bus.added", new_id)
-            except Exception as exc:
-                self._logger.exception(f"Config listener failed on add_bus: {exc}")
+        self._notify("bus.added", new_id)
         self._enqueue_persist(("write", None))
         return new_id
 
@@ -686,17 +691,13 @@ class ConfigManager:
                 self._settings.setdefault("sidetone", {})["source_bus"] = fallback_active
                 st_source_changed = True
 
-        for listener in tuple(self._listeners):
-            try:
-                listener("bus.deleted", bus_id)
-                if bg_target_modified:
-                    listener("background_audio.target_buses", list(new_target_buses))
-                if fallback_active != current_active:
-                    listener("active_bus", fallback_active)
-                if st_source_changed:
-                    listener("sidetone.source_bus", fallback_active)
-            except Exception as exc:
-                self._logger.exception(f"Config listener failed on delete_bus: {exc}")
+        self._notify("bus.deleted", bus_id)
+        if bg_target_modified:
+            self._notify("background_audio.target_buses", list(new_target_buses))
+        if fallback_active != current_active:
+            self._notify("active_bus", fallback_active)
+        if st_source_changed:
+            self._notify("sidetone.source_bus", fallback_active)
         self._enqueue_persist(("write", None))
         return fallback_active
 
@@ -710,11 +711,7 @@ class ConfigManager:
                 raise KeyError(f"Bus '{bus_id}' not found.")
             self._settings["buses"][bus_id]["name"] = clean_name
 
-        for listener in tuple(self._listeners):
-            try:
-                listener(f"buses.{bus_id}.name", clean_name)
-            except Exception as exc:
-                self._logger.exception(f"Config listener failed on rename_bus: {exc}")
+        self._notify(f"buses.{bus_id}.name", clean_name)
         self._enqueue_persist(("write", None))
 
     # ── Reset and Persistence ─────────────────────────────────────────
@@ -725,12 +722,7 @@ class ConfigManager:
             self._settings = copy.deepcopy(self._defaults)
             self._settings["active_bus"] = "bus_1"
             snapshot = copy.deepcopy(self._settings)
-        listeners = tuple(self._listeners)
-        for listener in listeners:
-            try:
-                listener("", copy.deepcopy(snapshot))
-            except Exception as exc:
-                self._logger.exception(f"Config listener failed for full reset: {exc}")
+        self._notify("", copy.deepcopy(snapshot))
         self._enqueue_persist(("reset", None))
 
     def _enqueue_persist(self, command: _PersistCommand) -> None:
@@ -797,7 +789,10 @@ class ConfigManager:
                             snapshot = copy.deepcopy(self._settings)
 
                     delta = _diff(self._defaults, snapshot)
-                    delta["buses"] = copy.deepcopy(snapshot["buses"])
+                    buses_delta: dict[str, Any] = {}
+                    for bus_id, bus_cfg in snapshot.get("buses", {}).items():
+                        buses_delta[bus_id] = _diff(self._default_bus_template, bus_cfg)
+                    delta["buses"] = buses_delta
                     temporary = self.path.with_suffix(".tmp")
                     with temporary.open("w", encoding="utf-8") as destination:
                         json.dump(delta, destination, indent=2, sort_keys=True)
