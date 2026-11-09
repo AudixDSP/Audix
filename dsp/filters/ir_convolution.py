@@ -198,10 +198,25 @@ def resolve_ir_path(path_or_name: str | Path | None) -> Path | None:
 
 @dataclass(frozen=True)
 class IRRuntime:
-    """Immutable runtime representation of prepared IR convolution."""
-    conv: Any = None
-    wet_gain: float = 1.0
-    ir_file: str = ""
+    """Runtime representation of prepared IR convolution."""
+
+    def __init__(
+        self,
+        conv: Any = None,
+        wet_gain: float = 1.0,
+        ir_file: str = "",
+        sample_rate: float = 48000.0,
+        channels: int = 2,
+        frame_samples: int = 480,
+    ) -> None:
+        self.conv = conv
+        self.wet_gain = wet_gain
+        self.ir_file = ir_file
+        self.sample_rate = sample_rate
+        self.channels = channels
+        self.frame_samples = frame_samples
+        self._plugin_input = np.empty((channels, frame_samples), dtype=np.float32)
+        self._conv_output = np.empty((frame_samples, channels), dtype=np.float32)
 
     def reset(self) -> None:
         if self.conv is not None and hasattr(self.conv, "reset"):
@@ -218,6 +233,28 @@ class IRRuntime:
             except Exception as exc:
                 logger = get_logger("dsp.ir_convolution")
                 logger.debug("Convolution close error: %s", exc)
+
+    def process(self, frame: np.ndarray, out: np.ndarray | None = None) -> np.ndarray:
+        """Convolve frame and write into out buffer (or return internal preallocated buffer)."""
+        target = out if out is not None else self._conv_output
+        if self.conv is None:
+            np.copyto(target, frame)
+            return target
+
+        if frame.ndim == 1 or frame.shape[1] == 1:
+            val = frame[:, 0] if frame.ndim == 2 else frame
+            for ch in range(self.channels):
+                self._plugin_input[ch, :] = val
+        else:
+            np.copyto(self._plugin_input, frame.T)
+
+        proc = self.conv.process(self._plugin_input, self.sample_rate, reset=False)
+
+        if self.channels == 1:
+            np.copyto(target[:, 0], proc[0, :])
+        else:
+            np.copyto(target, proc.T)
+        return target
 
 
 class IRConvolutionFilter(PreallocatedFrameFilter):
@@ -313,7 +350,14 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
 
     def _build_runtime(self, gen: int) -> IRRuntime:
         if not self.ir_file:
-            return IRRuntime(conv=None, wet_gain=1.0, ir_file="")
+            return IRRuntime(
+                conv=None,
+                wet_gain=1.0,
+                ir_file="",
+                sample_rate=float(self.sample_rate),
+                channels=self.channels,
+                frame_samples=self.frame_samples,
+            )
 
         resolved = resolve_ir_path(self.ir_file)
         if resolved is None or not resolved.is_file():
@@ -325,7 +369,26 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
 
         conv = pedalboard.Convolution(os.fspath(resolved), sample_rate=self.sample_rate)
         wet_gain = self._measure_wet_gain(os.fspath(resolved))
-        return IRRuntime(conv=conv, wet_gain=wet_gain, ir_file=self.ir_file)
+
+        # Validate IR and buffer shapes during _build_runtime instead of on Tier-2
+        test_buf = np.zeros((self.channels, self.frame_samples), dtype=np.float32)
+        test_out = conv.process(test_buf, float(self.sample_rate), reset=False)
+        if test_out is None or test_out.shape[1] != self.frame_samples:
+            raise ValueError(
+                f"Pedalboard convolution output shape mismatch: expected (*, {self.frame_samples}), "
+                f"got {getattr(test_out, 'shape', None)}"
+            )
+        if hasattr(conv, "reset"):
+            conv.reset()
+
+        return IRRuntime(
+            conv=conv,
+            wet_gain=wet_gain,
+            ir_file=self.ir_file,
+            sample_rate=float(self.sample_rate),
+            channels=self.channels,
+            frame_samples=self.frame_samples,
+        )
 
     def _free_runtime(self, rt: Any) -> None:
         if isinstance(rt, IRRuntime):
@@ -356,35 +419,13 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
             return self._result(mono, sanitize=False), None
 
         np.copyto(self._dry_buffer, matrix)
-        np.copyto(self._plugin_input, matrix.T)
-
-        try:
-            proc = rt.conv.process(self._plugin_input, self.sample_rate, reset=False)
-        except Exception as exc:
-            now = time.monotonic()
-            if now - self._last_log_time >= 5.0:
-                self._last_log_time = now
-                self._logger.warning("IR convolution process error: %s", exc)
-            np.copyto(self._output, self._dry_buffer)
-            return self._result(mono, sanitize=False), None
-
-        if proc is None or proc.shape[1] != self.frame_samples:
-            np.copyto(self._output, self._dry_buffer)
-            return self._result(mono, sanitize=False), None
-
-        if proc.shape == self._plugin_input.shape:
-            np.copyto(self._conv_output, proc.T)
-        elif self.channels == 1 and proc.ndim == 2:
-            np.copyto(self._conv_output[:, 0], proc[0, :])
-        else:
-            np.copyto(self._output, self._dry_buffer)
-            return self._result(mono, sanitize=False), None
+        conv_out = rt.process(matrix, self._conv_output)
 
         if self.mix >= 1.0:
-            np.multiply(self._conv_output, rt.wet_gain, out=self._output)
+            np.multiply(conv_out, rt.wet_gain, out=self._output)
         else:
             wet_coeff = self.mix * rt.wet_gain
-            np.multiply(self._conv_output, wet_coeff, out=self._blend_scratch)
+            np.multiply(conv_out, wet_coeff, out=self._blend_scratch)
             np.multiply(self._dry_buffer, 1.0 - self.mix, out=self._output)
             np.add(self._output, self._blend_scratch, out=self._output)
 

@@ -11,7 +11,7 @@ import time
 from typing import Any, Callable
 import numpy as np
 
-from dsp.base_filter import PreallocatedFrameFilter
+from dsp.base_filter import FilterState, PreallocatedFrameFilter
 from utils.logger import get_logger
 
 _pedalboard = None
@@ -608,11 +608,26 @@ class VST3Manager:
 
 # --- VST3 DSP Node ---
 
-@dataclass(frozen=True)
+_AUTO_MUTE_PEAK_LINEAR: float = 10.0
+
+
 class VST3Runtime:
-    """Immutable runtime representation of an active VST3 plugin instance."""
-    plugin: Any = None
-    latency_samples: int = 0
+    """Runtime representation of an active VST3 plugin instance."""
+
+    def __init__(
+        self,
+        plugin: Any = None,
+        latency_samples: int = 0,
+        sample_rate: float = 48000.0,
+        channels: int = 2,
+        frame_samples: int = 480,
+    ) -> None:
+        self.plugin = plugin
+        self.latency_samples = latency_samples
+        self.sample_rate = sample_rate
+        self.channels = channels
+        self.frame_samples = frame_samples
+        self._plugin_input = np.empty((channels, frame_samples), dtype=np.float32)
 
     def reset(self) -> None:
         if self.plugin is not None and hasattr(self.plugin, "reset"):
@@ -625,6 +640,66 @@ class VST3Runtime:
     def close(self) -> None:
         if self.plugin is not None:
             release_plugin(self.plugin)
+
+    def process(self, frame: np.ndarray, out: np.ndarray) -> bool:
+        """Process frame via plugin into out buffer with zero real-time heap allocations.
+
+        Returns True on success, False if processing fails or output shape mismatches.
+        """
+        if self.plugin is None:
+            return False
+
+        if frame.ndim == 1:
+            frame_in = frame[:, np.newaxis]
+        else:
+            frame_in = frame
+
+        if frame_in.shape[0] != self.frame_samples:
+            return False
+
+        if self._plugin_input.shape != (self.channels, self.frame_samples):
+            self._plugin_input = np.empty((self.channels, self.frame_samples), dtype=np.float32)
+
+        if frame_in.shape[1] == self.channels:
+            np.copyto(self._plugin_input, frame_in.T)
+        elif self.channels == 2 and frame_in.shape[1] == 1:
+            np.copyto(self._plugin_input[0], frame_in[:, 0])
+            np.copyto(self._plugin_input[1], frame_in[:, 0])
+        elif self.channels == 1 and frame_in.shape[1] > 1:
+            np.copyto(self._plugin_input[0], frame_in[:, 0])
+        else:
+            return False
+
+        try:
+            wet = self.plugin.process(
+                self._plugin_input,
+                self.sample_rate,
+                reset=False,
+            )
+        except Exception:
+            return False
+
+        if wet is None:
+            return False
+
+        if wet.ndim == 1:
+            wet = wet[np.newaxis, :]
+        wet_out = wet.T
+
+        if wet_out.shape[0] != out.shape[0]:
+            return False
+
+        if wet_out.shape == out.shape:
+            np.copyto(out, wet_out)
+        elif out.shape[1] == 1 and wet_out.shape[1] >= 1:
+            np.copyto(out[:, 0], wet_out[:, 0])
+        elif out.shape[1] == 2 and wet_out.shape[1] == 1:
+            np.copyto(out[:, 0], wet_out[:, 0])
+            np.copyto(out[:, 1], wet_out[:, 0])
+        else:
+            return False
+
+        return True
 
 
 class VST3Filter(PreallocatedFrameFilter):
@@ -727,7 +802,13 @@ class VST3Filter(PreallocatedFrameFilter):
                 self._logger.debug("Plugin prime warning: %s", exc)
 
         latency = getattr(plugin, "reported_latency_samples", 0) if plugin else 0
-        return VST3Runtime(plugin=plugin, latency_samples=latency)
+        return VST3Runtime(
+            plugin=plugin,
+            latency_samples=latency,
+            sample_rate=float(self.sample_rate),
+            channels=self.channels,
+            frame_samples=self.frame_samples,
+        )
 
     def _free_runtime(self, rt: Any) -> None:
         if isinstance(rt, VST3Runtime):
@@ -745,56 +826,38 @@ class VST3Filter(PreallocatedFrameFilter):
 
     def _process_active(
         self,
-        frame: np.ndarray,
         rt: Any,
-        reference: np.ndarray | None = None,
+        frame: np.ndarray,
+        far_end_ref: np.ndarray | None = None,
     ) -> tuple[np.ndarray, float | None]:
-        if not isinstance(rt, VST3Runtime) or rt.plugin is None:
+        if not rt.process(frame, self._output):
+            self._state = FilterState.ERROR
+            self._error_code = -1
             return frame, None
 
-        in_shape = frame.shape
-        if frame.ndim == 1:
-            frame_in = frame[:, np.newaxis]
-        else:
-            frame_in = frame
+        max_val = float(np.max(self._output))
+        min_val = float(np.min(self._output))
+        if (
+            max_val > _AUTO_MUTE_PEAK_LINEAR
+            or min_val < -_AUTO_MUTE_PEAK_LINEAR
+            or not (np.isfinite(max_val) and np.isfinite(min_val))
+        ):
+            self._output.fill(0.0)
+            self._state = FilterState.ERROR
+            self._error_code = -2
+            return frame, None
 
-        np.copyto(self._dry_buffer, frame_in)
-
-        # Transpose to pedalboard layout: (channels, frame_samples)
-        np.copyto(self._plugin_input, self._dry_buffer.T)
-
-        try:
-            wet = rt.plugin.process(
-                self._plugin_input,
-                float(self.sample_rate),
-                reset=False,
+        if self.dry_wet < 1.0:
+            frame_in = frame[:, np.newaxis] if frame.ndim == 1 else frame
+            blend_dry_wet(
+                frame_in,
+                self._output,
+                self.dry_wet,
+                self._output,
+                self._blend_scratch,
             )
-        except Exception as exc:
-            now = time.monotonic()
-            if now - self._last_log_time >= 5.0:
-                self._last_log_time = now
-                self._logger.warning("Tier-2 VST3 exception (engaging identity pass-through): %s", exc)
-            return frame, None
 
-        if wet.ndim == 1:
-            wet = wet[np.newaxis, :]
-        wet_out = wet.T
-
-        if wet_out.shape != self._dry_buffer.shape:
-            # Layout mismatch; safe fall-back to dry
-            return frame, None
-
-        out = blend_dry_wet(
-            self._dry_buffer,
-            wet_out,
-            self.dry_wet,
-            self._output,
-            self._blend_scratch,
-        )
-
-        peak_sq = float(np.max(np.square(out)))
-        activity = peak_sq if np.isfinite(peak_sq) else 0.0
-
-        if len(in_shape) == 1 and out.ndim == 2:
-            return out[:, 0], activity
-        return out, activity
+        activity = max(abs(max_val), abs(min_val))
+        if frame.ndim == 1 and self._output.ndim == 2:
+            return self._output[:, 0], activity
+        return self._output, activity

@@ -48,6 +48,7 @@ class FilterState(Enum):
     READY = "READY"
     FAILED = "FAILED"
     RELEASED = "RELEASED"
+    ERROR = "ERROR"
 
 
 _STOP_SENTINEL = object()
@@ -238,6 +239,7 @@ class BaseFilter(ABC):
         self._reset_seen: int = 0    # Written only by Tier-2 audio thread
 
         self._lifecycle_state: FilterState = FilterState.UNPREPARED
+        self._error_code: int = 0
         self._last_error: Optional[str] = None
 
         # Graveyard queue for non-realtime destruction off audio thread
@@ -258,6 +260,22 @@ class BaseFilter(ABC):
     @state.setter
     def state(self, value: FilterState) -> None:
         self._lifecycle_state = value
+
+    @property
+    def _state(self) -> FilterState:
+        return self._lifecycle_state
+
+    @_state.setter
+    def _state(self, value: FilterState) -> None:
+        self._lifecycle_state = value
+
+    @property
+    def error_code(self) -> int:
+        return self._error_code
+
+    @property
+    def _error_code_val(self) -> int:
+        return self._error_code
 
     @property
     def last_error(self) -> Optional[str]:
@@ -581,7 +599,8 @@ class BaseFilter(ABC):
             if is_active:
                 self._was_active = True
                 try:
-                    return self._process_active(self._rt, frame, far_end_ref)
+                    res = self._process_active(self._rt, frame, far_end_ref)
+                    return res if isinstance(res, tuple) else (res, None)
                 except Exception as exc:
                     self._logger.warning("Error during active frame processing: %s", exc)
                     self._was_active = False
@@ -597,7 +616,8 @@ class BaseFilter(ABC):
         # 4. Steady-state active processing
         if is_active and self._was_active:
             try:
-                return self._process_active(self._rt, frame, far_end_ref)
+                res = self._process_active(self._rt, frame, far_end_ref)
+                return res if isinstance(res, tuple) else (res, None)
             except Exception as exc:
                 self._logger.warning("Error during active frame processing: %s", exc)
                 self._was_active = False
@@ -606,7 +626,8 @@ class BaseFilter(ABC):
         # 5. Transition: Bypass -> Active (1-frame crossfade dry -> wet)
         if is_active and not self._was_active:
             try:
-                wet, prob = self._process_active(self._rt, frame, far_end_ref)
+                res = self._process_active(self._rt, frame, far_end_ref)
+                wet, prob = res if isinstance(res, tuple) else (res, None)
                 self._was_active = True
                 out = self._crossfade_frames(dry=frame, wet=wet, fade_in=True)
                 return out, prob
