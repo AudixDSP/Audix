@@ -87,7 +87,7 @@ class AudixMainWindow(QMainWindow):
         self._engine_controller.stopped.connect(self._on_engine_stopped)
         self._settings_dialog: SettingsDialog | None = None
 
-        app_name = self._config.get("application", "name") or "Audix"
+        app_name = str(self._config.get("application", "name"))
         self.setWindowTitle(f"{app_name} \u2014 Real-Time Audio DSP")
         self.setMinimumSize(QSize(860, 560))
         self.resize(1280, 800)
@@ -114,7 +114,7 @@ class AudixMainWindow(QMainWindow):
         header_lay.setSpacing(14)
 
         # 1. Left: AUDIX Logo
-        app_name = self._config.get("application", "name") or "Audix"
+        app_name = str(self._config.get("application", "name"))
         app_title = QLabel(app_name.upper())
         app_title.setObjectName("AppTitle")
         header_lay.addWidget(app_title)
@@ -362,7 +362,7 @@ class AudixMainWindow(QMainWindow):
         current_muted = bool(self._bridge.get("engine", "mic_muted"))
         new_muted = not current_muted
         self._bridge.set("engine.mic_muted", new_muted)
-        app_name = self._config.get("application", "name") or "Audix"
+        app_name = str(self._config.get("application", "name"))
         if new_muted:
             announce("Microphone Turned Off", self)
             if self._bridge.get("ui", "notifications", "mic_mute_toggle"):
@@ -565,7 +565,7 @@ class AudixMainWindow(QMainWindow):
             if not self._has_shown_tray_hint:
                 self._has_shown_tray_hint = True
                 if self._bridge.get("ui", "notifications", "tray_minimize"):
-                    app_name = self._config.get("application", "name") or "Audix"
+                    app_name = str(self._config.get("application", "name"))
                     self._tray_manager.show_message(
                         app_name,
                         f"{app_name} is running in the background. Click the tray icon to open.",

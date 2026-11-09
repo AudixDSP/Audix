@@ -48,7 +48,7 @@ class PresetManagerDialog(BaseModalDialog):
         self._save_btn: QPushButton | None = None
         self._new_btn: QPushButton | None = None
         self._rename_btn: QPushButton | None = None
-        app_name = bridge.get("application", "name") or "Audix"
+        app_name = str(bridge.get("application", "name"))
         self.setWindowTitle(f"Manage Presets — {app_name}")
         self.setObjectName("PresetManagerDialog")
         self.setAccessibleName("Preset Manager Dialog")

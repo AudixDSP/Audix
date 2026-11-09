@@ -44,7 +44,7 @@ class VST3Card(BaseFilterCard):
         self._param_widgets: dict[str, Any] = {}
         self._gui_btn: QPushButton | None = None
 
-        path = bridge.get(dsp_prefix, "instances", instance_id, "path") or ""
+        path = str(bridge.get(dsp_prefix, "instances", instance_id, "path"))
         file_name = Path(path).stem if path else "Plugin"
         card_title = f"[VST3] {file_name}"
 
@@ -57,7 +57,7 @@ class VST3Card(BaseFilterCard):
         if latency > 0:
             sub_text += f" • {latency} smp latency"
 
-        dry_wet = float(bridge.get(dsp_prefix, "instances", instance_id, "dry_wet") or 1.0)
+        dry_wet = float(bridge.get(dsp_prefix, "instances", instance_id, "dry_wet"))
 
         super().__init__(
             bridge,
@@ -115,7 +115,7 @@ class VST3Card(BaseFilterCard):
         if not isinstance(params, dict):
             return
 
-        saved_params = self._bridge.get(self._dsp_prefix, "instances", self.instance_id, "parameters") or {}
+        saved_params = dict(self._bridge.get(self._dsp_prefix, "instances", self.instance_id, "parameters"))
         max_inline_params = 8
         count = 0
 

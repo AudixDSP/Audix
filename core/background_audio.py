@@ -244,25 +244,17 @@ class BackgroundAudioController:
             ducker_hold_ms = float(ducking_cfg["hold_ms"])
             ducker_release_ms = float(ducking_cfg["release_ms"])
 
-            # Load per-source configs if present
-            try:
-                mp_cfg = config.get("background_audio", "media_player")
-                if isinstance(mp_cfg, dict):
-                    self._file_source.set_enabled(bool(mp_cfg.get("enabled", True)))
-                    self._file_source.set_volume(float(mp_cfg.get("volume", 1.0)))
-            except Exception:
-                pass
+            # Load per-source configs
+            mp_cfg = config.get("background_audio", "media_player")
+            self._file_source.set_enabled(bool(mp_cfg["enabled"]))
+            self._file_source.set_volume(float(mp_cfg["volume"]))
 
-            try:
-                app_cfg = config.get("background_audio", "app_audio")
-                if isinstance(app_cfg, dict):
-                    app_enabled = bool(app_cfg.get("enabled", False))
-                    app_vol = float(app_cfg.get("volume", 1.0))
-                    self._app_source.set_volume(app_vol)
-                    if app_enabled:
-                        self._app_source.set_enabled(True)
-            except Exception:
-                pass
+            app_cfg = config.get("background_audio", "app_audio")
+            app_enabled = bool(app_cfg["enabled"])
+            app_vol = float(app_cfg["volume"])
+            self._app_source.set_volume(app_vol)
+            if app_enabled:
+                self._app_source.set_enabled(True)
         else:
             self._target_buses: list[str] = ["bus_1"]
             self._volume = 1.0

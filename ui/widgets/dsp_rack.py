@@ -421,7 +421,7 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
         inst_id = make_instance_id("ir_convolution")
 
         # 1. Write instance config first (§3.5)
-        instances = dict(self._bridge.get(self._dsp_prefix, "instances") or {})
+        instances = dict(self._bridge.get(self._dsp_prefix, "instances"))
         instances[inst_id] = {
             "type": "ir_convolution",
             "ir_file": str(p.resolve()),
@@ -515,7 +515,7 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
         inst_id = make_instance_id("vst3")
 
         # 1. Write instance config first (§3.5)
-        instances = dict(self._bridge.get(self._dsp_prefix, "instances") or {})
+        instances = dict(self._bridge.get(self._dsp_prefix, "instances"))
         instances[inst_id] = {
             "type": "vst3",
             "path": str(resolved),
@@ -620,7 +620,7 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
 
         # 2. Clean up instance config or disable static filter
         if is_instance_id(card_id):
-            instances = dict(self._bridge.get(self._dsp_prefix, "instances") or {})
+            instances = dict(self._bridge.get(self._dsp_prefix, "instances"))
             if card_id in instances:
                 del instances[card_id]
                 self._bridge.set(f"{self._dsp_prefix}.instances", instances)

@@ -31,14 +31,14 @@ class IRConvolutionCard(BaseFilterCard):
     ) -> None:
         self.instance_id = instance_id
 
-        ir_file = str(bridge.get(dsp_prefix, "instances", instance_id, "ir_file") or "")
+        ir_file = str(bridge.get(dsp_prefix, "instances", instance_id, "ir_file"))
         file_name = Path(ir_file).name if ir_file else ""
         stem = Path(ir_file).stem if ir_file else "IR Filter"
         card_title = f"[IR] {stem}"
         description = file_name if file_name else "Impulse response simulation"
 
-        mix = float(bridge.get(dsp_prefix, "instances", instance_id, "mix") or 0.25)
-        gain_db = float(bridge.get(dsp_prefix, "instances", instance_id, "gain_db") or 0.0)
+        mix = float(bridge.get(dsp_prefix, "instances", instance_id, "mix"))
+        gain_db = float(bridge.get(dsp_prefix, "instances", instance_id, "gain_db"))
 
         super().__init__(
             bridge,

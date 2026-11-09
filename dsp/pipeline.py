@@ -319,7 +319,7 @@ class DSPPipeline:
         else:
             initial_chain = sanitize_chain(raw_chain)
 
-        instances = config.get(dsp_prefix, "instances") or {}
+        instances = dict(config.get(dsp_prefix, "instances"))
         for fid in initial_chain:
             if is_instance_id(fid):
                 spec = get_filter_spec(fid)

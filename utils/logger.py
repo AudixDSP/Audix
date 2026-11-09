@@ -69,9 +69,9 @@ def setup_logging(
         level = logging.DEBUG
     elif config is not None:
         try:
-            if bool(config.get("debug") or config.get("logging", "debug")):
+            if bool(config.get("logging", "debug")):
                 level = logging.DEBUG
-        except Exception:
+        except KeyError:
             pass
 
     from utils.paths import ensure_user_logs_dir

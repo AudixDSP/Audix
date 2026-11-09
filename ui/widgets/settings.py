@@ -331,7 +331,7 @@ class SettingsPanel(QWidget):
         self._close_to_tray_cb.toggled.connect(self._on_close_to_tray_toggled)
         tray_lay.addWidget(self._close_to_tray_cb)
 
-        app_name = self._bridge.get("application", "name") or "Audix"
+        app_name = str(self._bridge.get("application", "name"))
         self._start_minimized_cb = QCheckBox(f"Start {app_name} minimized to system tray on launch")
         self._start_minimized_cb.setAccessibleName("Start Minimized")
         self._start_minimized_cb.toggled.connect(self._on_start_minimized_toggled)
@@ -756,7 +756,7 @@ class SettingsDialog(QDialog):
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
-        app_name = bridge.get("application", "name") or "Audix"
+        app_name = str(bridge.get("application", "name"))
         self.setWindowTitle(f"Settings — {app_name}")
         self.setMinimumSize(QSize(640, 520))
         self.setAccessibleName("Settings Dialog")

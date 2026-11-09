@@ -659,7 +659,7 @@ class VST3Filter(PreallocatedFrameFilter):
         self._last_log_time = 0.0
 
         settings = settings or {}
-        self.path: str = str(settings.get("path", "") or "")
+        self.path: str = str(settings.get("path", ""))
         self.dry_wet: float = float(np.clip(float(settings.get("dry_wet", 1.0)), 0.0, 1.0))
         params = settings.get("parameters")
         self.parameters: dict[str, Any] = dict(params) if isinstance(params, dict) else {}
@@ -688,7 +688,7 @@ class VST3Filter(PreallocatedFrameFilter):
         if "parameters" in params and isinstance(params["parameters"], dict):
             self.parameters = dict(params["parameters"])
         if "path" in params:
-            new_path = str(params["path"] or "")
+            new_path = str(params["path"]) if params["path"] is not None else ""
             if new_path != self.path:
                 self.path = new_path
                 needs_prep = True

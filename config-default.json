@@ -1,6 +1,9 @@
 {
   "active_bus": "bus_1",
   "application": {"name": "Audix"},
+  "logging": {
+    "debug": false
+  },
   "audio": {
     "target_rate": 48000,
     "frame_ms": 10,
@@ -94,7 +97,17 @@
         "webrtc_ns": {"enabled": false, "level": "high", "analyze_linear_aec": false},
         "deesser": {"enabled": false, "low_hz": 5000.0, "high_hz": 8000.0, "threshold_db": -15.0, "ratio": 4.0, "attack_ms": 1.0, "release_ms": 20.0},
         "compressor": {"enabled": false, "threshold_db": -20.0, "ratio": 3.0, "knee_width_db": 6.0, "makeup_gain_db": 0.0, "attack_ms": 10.0, "release_ms": 100.0, "rms_window_ms": 10.0},
-        "agc": {"enabled": false, "target_db": -12.0, "max_gain_db": 12.0, "attack_ms": 10.0, "release_ms": 200.0},
+        "agc": {
+          "enabled": false,
+          "target_db": -12.0,
+          "max_gain_db": 12.0,
+          "attack_ms": 10.0,
+          "release_ms": 200.0,
+          "freeze_floor_db": -65.0,
+          "freeze_floor_db_min": -90.0,
+          "freeze_floor_db_max": -20.0,
+          "freeze_floor_db_step": 1.0
+        },
         "webrtc_agc": {"enabled": false, "fixed_gain_db": 0.0, "adaptive_digital": true, "headroom_db": 5.0, "max_gain_db": 30.0, "initial_gain_db": 15.0, "max_gain_change_db_per_sec": 6.0, "max_output_noise_dbfs": -50.0},
         "limiter": {"enabled": false, "threshold": 0.95, "release_ms": 50.0},
         "instances": {}

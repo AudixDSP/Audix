@@ -50,7 +50,7 @@ def main() -> None:
     system_watch.register_watcher(AudioSessionsWatcher())
     system_watch.start()
 
-    target_rate = config.get("audio", "target_rate") or 48000
+    target_rate = int(config.get("audio", "target_rate"))
     background_audio = BackgroundAudioController(
         target_rate=target_rate,
         channels=2,
@@ -58,9 +58,9 @@ def main() -> None:
         device_manager=device_manager,
         watch_service=system_watch,
     )
-    initial_bg_vol = float(config.get("background_audio", "volume") or 1.0)
+    initial_bg_vol = float(config.get("background_audio", "volume"))
     background_audio.set_volume(initial_bg_vol)
-    initial_mon_vol = float(config.get("background_audio", "monitor_volume") or 1.0)
+    initial_mon_vol = float(config.get("background_audio", "monitor_volume"))
     background_audio.set_monitor_volume(initial_mon_vol)
     if config.get("background_audio", "monitor_enabled"):
         background_audio.set_monitor_enabled(
@@ -89,7 +89,7 @@ def main() -> None:
         )
 
     app = QApplication(sys.argv)
-    app_name = config.get("application", "name") or "Audix"
+    app_name = str(config.get("application", "name"))
     app.setApplicationName(app_name)
     app.setApplicationDisplayName(f"{app_name} \u2014 Real-Time Audio DSP")
     app.setFont(QFont("Segoe UI", 10))

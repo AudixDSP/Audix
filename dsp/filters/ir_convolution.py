@@ -246,7 +246,7 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
         self._last_log_time = 0.0
 
         settings = settings or {}
-        self.ir_file: str = str(settings.get("ir_file", "") or "")
+        self.ir_file: str = str(settings.get("ir_file", ""))
         self.mix: float = float(np.clip(float(settings.get("mix", 0.25)), 0.0, 1.0))
         self.gain_db: float = float(np.clip(float(settings.get("gain_db", 0.0)), -12.0, 12.0))
         self._linear_gain: float = float(10.0 ** (self.gain_db / 20.0))
@@ -263,7 +263,7 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
     def _apply_parameters(self, params: dict[str, Any]) -> None:
         needs_prep = False
         if "ir_file" in params:
-            new_file = str(params["ir_file"] or "")
+            new_file = str(params["ir_file"]) if params["ir_file"] is not None else ""
             if new_file != self.ir_file:
                 self.ir_file = new_file
                 needs_prep = True

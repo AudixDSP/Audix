@@ -368,41 +368,51 @@ class ConfigManager:
                 raise ValueError(rule.error_msg)
 
 
-    def get(self, *path: str) -> Any:
+    def get(self, section: str, key: str | None = None, *extra: str) -> Any:
         with self._lock:
             keys: list[str] = []
-            for part in path:
+            for part in (section, key, *extra):
+                if part is None:
+                    continue
                 if isinstance(part, str) and "." in part:
                     keys.extend(part.split("."))
                 else:
                     keys.append(str(part))
+
+            if not keys:
+                raise KeyError("Missing configuration key: empty path")
 
             value: Any = self._settings
             try:
-                for key in keys:
-                    value = value[key]
+                for k in keys:
+                    value = value[k]
                 return copy.deepcopy(value) if isinstance(value, (dict, list)) else value
-            except (KeyError, TypeError, IndexError):
+            except (KeyError, TypeError, IndexError) as exc:
                 full_path = ".".join(keys)
-                raise KeyError(f"Configuration key '{full_path}' not found.")
+                raise KeyError(f"Missing configuration key: {full_path}") from exc
 
-    def get_default(self, *path: str) -> Any:
+    def get_default(self, section: str, key: str | None = None, *extra: str) -> Any:
         with self._lock:
             keys: list[str] = []
-            for part in path:
+            for part in (section, key, *extra):
+                if part is None:
+                    continue
                 if isinstance(part, str) and "." in part:
                     keys.extend(part.split("."))
                 else:
                     keys.append(str(part))
 
+            if not keys:
+                raise KeyError("Missing default configuration key: empty path")
+
             value: Any = self._defaults
             try:
-                for key in keys:
-                    value = value[key]
+                for k in keys:
+                    value = value[k]
                 return copy.deepcopy(value) if isinstance(value, (dict, list)) else value
-            except (KeyError, TypeError, IndexError):
+            except (KeyError, TypeError, IndexError) as exc:
                 full_path = ".".join(keys)
-                raise KeyError(f"Default configuration key '{full_path}' not found in config-default.json.")
+                raise KeyError(f"Missing default configuration key: {full_path}") from exc
 
     def _notify(self, key: str, value: Any) -> None:
         for callback in tuple(self._listeners):

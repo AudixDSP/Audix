@@ -250,7 +250,7 @@ class AudioDeviceManager:
 
         # Configured host api index
         def_host_api_idx: int | None = None
-        host_api_name = self._config.get("device", "host_api_name") if self._config is not None else None
+        host_api_name = self._config.get("device", "host_api_name")
         if host_api_name:
             needle = str(host_api_name).lower()
             exact = next((a["index"] for a in host_apis_list if a["name"].lower() == needle), None)

@@ -53,12 +53,10 @@ class MediaMonitor:
         self._target_rate = target_rate
         self._channels = max(1, channels)
 
-        if config is not None:
-            frame_ms = config.get("audio", "frame_ms")
-            vol = float(config.get("background_audio", "monitor_volume"))
-        else:
-            frame_ms = 10
-            vol = 1.0
+        if config is None:
+            raise ValueError("MediaMonitor requires a valid ConfigManager instance.")
+        frame_ms = config.get("audio", "frame_ms")
+        vol = float(config.get("background_audio", "monitor_volume"))
         self._frame_samples = self._target_rate * frame_ms // 1000
 
         # Public state
@@ -244,18 +242,13 @@ class MediaMonitor:
 
             channels = min(2, out_channels)
             rate = float(device_info["default_samplerate"])
-            if self._config is not None:
-                frame_ms = self._config.get("audio", "frame_ms")
-                dtype = self._config.get("audio", "stream_dtype")
-                latency = self._config.get("audio", "stream_latency")
-                capacity = self._config.get("audio", "queue_capacity")
-                converter = self._config.get("audio", "resampler_converter")
-            else:
-                frame_ms = 10
-                dtype = "float32"
-                latency = "low"
-                capacity = 64
-                converter = "sinc_fastest"
+            if self._config is None:
+                raise ValueError("MediaMonitor requires a valid ConfigManager instance.")
+            frame_ms = self._config.get("audio", "frame_ms")
+            dtype = self._config.get("audio", "stream_dtype")
+            latency = self._config.get("audio", "stream_latency")
+            capacity = self._config.get("audio", "queue_capacity")
+            converter = self._config.get("audio", "resampler_converter")
             blocksize = int(round(rate * frame_ms / 1000))
 
             self._stream_rate = rate

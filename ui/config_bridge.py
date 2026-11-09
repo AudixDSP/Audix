@@ -73,13 +73,13 @@ class ConfigBridge(QObject):
         """Dispatch a configuration mutation via ``ConfigManager.set()``."""
         self._config.set(path, value)
 
-    def get(self, *path: str) -> Any:
+    def get(self, section: str, key: str | None = None, *extra: str) -> Any:
         """Read a configuration value via ``ConfigManager.get()``."""
-        return self._config.get(*path)
+        return self._config.get(section, key, *extra)
 
-    def get_default(self, *path: str) -> Any:
+    def get_default(self, section: str, key: str | None = None, *extra: str) -> Any:
         """Directly retrieve the default value defined in config-default.json."""
-        return self._config.get_default(*path)
+        return self._config.get_default(section, key, *extra)
 
     # -- Dynamic Preset Profiles -------------------------------------------
 

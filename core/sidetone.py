@@ -237,7 +237,7 @@ class SidetoneMonitor:
             elif command == "disable":
                 self._close_stream()
             elif command == "set_device":
-                should_be_enabled = bool(self._config.get("sidetone", "enabled")) if self._config is not None else False
+                should_be_enabled = bool(self._config.get("sidetone", "enabled"))
                 if self._enabled or should_be_enabled:
                     if target_device != self._active_device_index or not self._is_stream_active():
                         self._open_stream(target_device)
@@ -248,10 +248,10 @@ class SidetoneMonitor:
         self._close_stream()
 
         device_index = target_device_index
-        if device_index is None and self._config is not None:
+        if device_index is None:
             device_index = self._config.get("sidetone", "device_index")
 
-        saved_name = self._config.get("sidetone", "saved_device_name") if self._config is not None else None
+        saved_name = self._config.get("sidetone", "saved_device_name")
         if saved_name and self._device_manager is not None:
             name_matches = False
             if device_index is not None:
