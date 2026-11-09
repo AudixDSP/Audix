@@ -113,7 +113,6 @@ def _deesser_frame(
 
 class DeEsser(NumbaFilter):
     filter_key: str = "deesser"
-    is_prewarm: bool = False
 
     def _create_params(self, settings: dict[str, Any]) -> DeEsserParams:
         return _create_deesser_params(self.enabled, settings, self.sample_rate)

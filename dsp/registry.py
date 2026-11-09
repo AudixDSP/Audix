@@ -8,8 +8,9 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Callable
 
+from dsp.base_filter import BaseFilter
 from dsp.filters import (
     AutoGainControl,
     Compressor,
@@ -39,6 +40,86 @@ class FilterSpec:
     filter_cls: type
     canonical_rank: int = 0
     is_multi_instance: bool = False
+    factory: Callable[..., BaseFilter] | None = None
+
+    def create(
+        self,
+        frame_samples: int,
+        channels: int,
+        sample_rate: int,
+        settings: dict[str, Any],
+        filter_key: str | None = None,
+        channel_idx: int = 0,
+        vst3_manager: Any | None = None,
+    ) -> BaseFilter:
+        """Instantiate the filter dynamically using the uniform factory specification."""
+        if self.factory is not None:
+            return self.factory(
+                frame_samples=frame_samples,
+                channels=channels,
+                sample_rate=sample_rate,
+                settings=settings,
+                filter_key=filter_key,
+                channel_idx=channel_idx,
+                vst3_manager=vst3_manager,
+            )
+        fid = filter_key or self.filter_id
+        if self.filter_id == "vst3":
+            return self.filter_cls(
+                frame_samples=frame_samples,
+                channels=channels,
+                sample_rate=sample_rate,
+                settings=settings,
+                filter_key=fid,
+                channel=channel_idx,
+                vst3_manager=vst3_manager,
+            )
+        elif self.filter_id == "ir_convolution":
+            return self.filter_cls(
+                frame_samples=frame_samples,
+                channels=channels,
+                sample_rate=sample_rate,
+                settings=settings,
+                filter_key=fid,
+            )
+        else:
+            return self.filter_cls(
+                frame_samples=frame_samples,
+                channels=channels,
+                sample_rate=sample_rate,
+                settings=settings,
+            )
+
+    create_filter = create
+
+
+def _build_filter_factory(filter_id: str, filter_cls: type) -> Callable[..., BaseFilter]:
+    """Build a uniform factory callable matching the canonical factory specification."""
+    if filter_id == "vst3":
+        return lambda frame_samples, channels, sample_rate, settings, filter_key=None, channel_idx=0, vst3_manager=None, **kw: filter_cls(
+            frame_samples=frame_samples,
+            channels=channels,
+            sample_rate=sample_rate,
+            settings=settings,
+            filter_key=filter_key or "vst3",
+            channel=channel_idx,
+            vst3_manager=vst3_manager,
+        )
+    elif filter_id == "ir_convolution":
+        return lambda frame_samples, channels, sample_rate, settings, filter_key=None, channel_idx=0, vst3_manager=None, **kw: filter_cls(
+            frame_samples=frame_samples,
+            channels=channels,
+            sample_rate=sample_rate,
+            settings=settings,
+            filter_key=filter_key or "ir_convolution",
+        )
+    else:
+        return lambda frame_samples, channels, sample_rate, settings, filter_key=None, channel_idx=0, vst3_manager=None, **kw: filter_cls(
+            frame_samples=frame_samples,
+            channels=channels,
+            sample_rate=sample_rate,
+            settings=settings,
+        )
 
 
 # Canonical audio engineering sequence (from rank 0 to N).
@@ -70,6 +151,7 @@ CANONICAL_FILTER_SPECS: tuple[FilterSpec, ...] = tuple(
         filter_cls=fcls,
         canonical_rank=idx,
         is_multi_instance=multi,
+        factory=_build_filter_factory(fid, fcls),
     )
     for idx, (fid, cat, fcls, multi) in enumerate(_RAW_SPECS)
 )

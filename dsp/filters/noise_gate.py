@@ -82,7 +82,6 @@ def _noise_gate_frame(matrix, output, gain, hold, rms_squared, threshold, floor_
 
 class SmartNoiseGate(NumbaFilter):
     filter_key: str = "noise_gate"
-    is_prewarm: bool = False
 
     def _create_params(self, settings: dict[str, Any]) -> NoiseGateParams:
         return _create_noise_gate_params(self.enabled, settings, self.sample_rate)

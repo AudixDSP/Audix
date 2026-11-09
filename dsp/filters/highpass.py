@@ -58,7 +58,6 @@ def _highpass_frame(matrix, output, z1, z2, b0, b1, b2, a1, a2):
 
 class HighPassFilter(NumbaFilter):
     filter_key: str = "highpass"
-    is_prewarm: bool = False
 
     def _create_params(self, settings: dict[str, Any]) -> HighPassParams:
         return _create_highpass_params(

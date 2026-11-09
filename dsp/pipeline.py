@@ -6,30 +6,17 @@ from typing import Any
 import numpy as np
 
 from dsp.base_filter import BaseFilter, FilterState
-from dsp.filters import (
-    AutoGainControl,
-    Compressor,
-    DeEsser,
-    DeepFilterNet,
-    HighPassFilter,
-    IRConvolutionFilter,
-    RNNoiseFilter,
-    SmartNoiseGate,
-    SoftLimiter,
-    TransientRemoval,
-    VST3Filter,
-    WebRTCAECFilter,
-    WebRTCAGCFilter,
-    WebRTCNoiseSuppressionFilter,
-    WebRTCTransientFilter,
-)
 from dsp.registry import (
     CANONICAL_ORDER,
+    FILTER_REGISTRY,
     FilterSpec,
     get_filter_spec,
     is_instance_id,
     sanitize_chain,
 )
+from utils.logger import get_logger
+
+_logger = get_logger("dsp.pipeline")
 
 
 class DSPPipeline:
@@ -42,7 +29,7 @@ class DSPPipeline:
 
     def __init__(
         self,
-        filters: dict[str, BaseFilter] | list[BaseFilter],
+        filters: dict[str, BaseFilter] | list[BaseFilter] | None = None,
         active_chain_ids: list[str] | None = None,
         enabled: bool = True,
         vad_gate_enabled: bool = False,
@@ -54,6 +41,7 @@ class DSPPipeline:
         channels: int = 1,
         channel_idx: int = 0,
         vst3_manager: Any | None = None,
+        filter_overrides: dict[str, BaseFilter] | None = None,
     ) -> None:
         if isinstance(active_chain_ids, bool):
             enabled = active_chain_ids
@@ -72,23 +60,68 @@ class DSPPipeline:
 
         self._graveyard_filters: queue.SimpleQueue[BaseFilter] = queue.SimpleQueue()
 
-        if isinstance(filters, dict):
-            self._filters_by_id: dict[str, BaseFilter] = dict(filters)
+        if filters is None:
+            self._filters_by_id: dict[str, BaseFilter] = {}
+            overrides = filter_overrides or {}
+            for fid in CANONICAL_ORDER:
+                if fid in overrides and overrides[fid] is not None:
+                    self._filters_by_id[fid] = overrides[fid]
+                else:
+                    spec = FILTER_REGISTRY.get(fid)
+                    if spec is not None:
+                        settings = config.get(dsp_prefix, fid) if config is not None else {}
+                        self._filters_by_id[fid] = spec.create(
+                            frame_samples=frame_samples,
+                            channels=channels,
+                            sample_rate=sample_rate,
+                            settings=settings,
+                            channel_idx=channel_idx,
+                            vst3_manager=vst3_manager,
+                        )
+
+            if active_chain_ids is not None:
+                ids = sanitize_chain(active_chain_ids)
+            elif config is not None:
+                raw_chain = config.get(dsp_prefix, "chain")
+                if isinstance(raw_chain, list):
+                    ids = sanitize_chain(raw_chain)
+                else:
+                    ids = list(CANONICAL_ORDER)
+            else:
+                ids = list(CANONICAL_ORDER)
+
+            instances = dict(config.get(dsp_prefix, "instances")) if config is not None else {}
+            for fid in ids:
+                if is_instance_id(fid) and fid not in self._filters_by_id:
+                    spec = get_filter_spec(fid)
+                    if spec is not None and spec.is_multi_instance:
+                        inst_cfg = instances.get(fid, {}) if isinstance(instances, dict) else {}
+                        self._filters_by_id[fid] = self._create_instance_filter(fid, spec, inst_cfg)
+
+            self._active_chain: tuple[BaseFilter, ...] = tuple(
+                self._filters_by_id[fid] for fid in ids if fid in self._filters_by_id
+            )
+        elif isinstance(filters, dict):
+            self._filters_by_id = dict(filters)
+            if active_chain_ids is not None:
+                ids = sanitize_chain(active_chain_ids)
+                self._active_chain = tuple(
+                    self._filters_by_id[fid] for fid in ids if fid in self._filters_by_id
+                )
+            else:
+                self._active_chain = tuple(filters.values())
         else:
             self._filters_by_id = {}
             for i, f in enumerate(filters):
                 fid = f.filter_key if f.filter_key else f"{f.__class__.__name__.lower()}_{i}"
                 self._filters_by_id[fid] = f
-
-        if active_chain_ids is not None:
-            ids = sanitize_chain(active_chain_ids)
-            self._active_chain: tuple[BaseFilter, ...] = tuple(
-                self._filters_by_id[fid] for fid in ids if fid in self._filters_by_id
-            )
-        elif isinstance(filters, dict):
-            self._active_chain = tuple(filters.values())
-        else:
-            self._active_chain = tuple(filters)
+            if active_chain_ids is not None:
+                ids = sanitize_chain(active_chain_ids)
+                self._active_chain = tuple(
+                    self._filters_by_id[fid] for fid in ids if fid in self._filters_by_id
+                )
+            else:
+                self._active_chain = tuple(filters)
 
         self._target_chain: tuple[BaseFilter, ...] = self._active_chain
         self._planned_chain: tuple[BaseFilter, ...] = self._active_chain
@@ -138,8 +171,8 @@ class DSPPipeline:
     def loopback_reference_device(self) -> str | None:
         """Device name explicitly selected for far-end AEC loopback reference, or None for system default."""
         for f in self._target_chain:
-            if isinstance(f, WebRTCAECFilter) and f.enabled:
-                dev = f.reference_device
+            if f.filter_key == "webrtc_aec" and f.enabled:
+                dev = getattr(f, "reference_device", None)
                 if dev:
                     return str(dev)
         return None
@@ -167,40 +200,25 @@ class DSPPipeline:
                 break
             try:
                 flt.release()
-            except Exception:
-                pass
+            except Exception as exc:
+                _logger.warning("Failed to release retired filter %r: %s", flt, exc)
             for fid, f in list(self._filters_by_id.items()):
                 if f is flt:
                     self._filters_by_id.pop(fid, None)
                     break
 
+    _retire_chain = prune_retired_filters
+
     def _create_instance_filter(self, instance_id: str, spec: FilterSpec, inst_cfg: dict[str, Any]) -> BaseFilter:
-        if spec.filter_id == "vst3":
-            return VST3Filter(
-                frame_samples=self._frame_samples,
-                channels=self._channels,
-                sample_rate=self._sample_rate,
-                settings=inst_cfg,
-                filter_key=instance_id,
-                channel=self._channel_idx,
-                vst3_manager=self._vst3_manager,
-            )
-        elif spec.filter_id == "ir_convolution":
-            return IRConvolutionFilter(
-                frame_samples=self._frame_samples,
-                channels=self._channels,
-                sample_rate=self._sample_rate,
-                settings=inst_cfg,
-                filter_key=instance_id,
-            )
-        else:
-            return spec.filter_cls(
-                self._frame_samples,
-                self._channels,
-                self._sample_rate,
-                settings=inst_cfg,
-                filter_key=instance_id,
-            )
+        return spec.create(
+            frame_samples=self._frame_samples,
+            channels=self._channels,
+            sample_rate=self._sample_rate,
+            settings=inst_cfg,
+            filter_key=instance_id,
+            channel_idx=self._channel_idx,
+            vst3_manager=self._vst3_manager,
+        )
 
     def plan_chain(self, chain_ids: list[str]) -> tuple[tuple[BaseFilter, ...], tuple[BaseFilter, ...]]:
         """Compute transitional and final execution chains for a requested chain update."""
@@ -269,77 +287,26 @@ class DSPPipeline:
         vst3_manager: Any | None = None,
     ) -> "DSPPipeline":
         """Create the pre-instantiated static filter registry and initial active execution chain."""
-        def settings(name: str):
-            return config.get(dsp_prefix, name)
+        overrides: dict[str, BaseFilter] = {}
+        if rnnoise is not None:
+            overrides["rnnoise"] = rnnoise
+        if deepfilter is not None:
+            overrides["deepfilter"] = deepfilter
+        if webrtc_aec_filter is not None:
+            overrides["webrtc_aec"] = webrtc_aec_filter
+        if webrtc_transient_filter is not None:
+            overrides["webrtc_transient"] = webrtc_transient_filter
+        if webrtc_ns_filter is not None:
+            overrides["webrtc_ns"] = webrtc_ns_filter
+        if webrtc_agc_filter is not None:
+            overrides["webrtc_agc"] = webrtc_agc_filter
 
-        if rnnoise is None:
-            rnnoise = RNNoiseFilter(frame_samples, settings("rnnoise"))
-
-        if deepfilter is None:
-            deepfilter = DeepFilterNet(frame_samples, settings("deepfilter"))
-
-        if webrtc_aec_filter is None:
-            webrtc_aec_filter = WebRTCAECFilter(frame_samples, channels, sample_rate, settings("webrtc_aec"))
-
-        if webrtc_transient_filter is None:
-            webrtc_transient_filter = WebRTCTransientFilter(
-                frame_samples, channels, sample_rate, settings("webrtc_transient")
-            )
-
-        if webrtc_ns_filter is None:
-            webrtc_ns_filter = WebRTCNoiseSuppressionFilter(
-                frame_samples, channels, sample_rate, settings("webrtc_ns")
-            )
-
-        if webrtc_agc_filter is None:
-            webrtc_agc_filter = WebRTCAGCFilter(
-                frame_samples, channels, sample_rate, settings("webrtc_agc")
-            )
-
-        # Pre-instantiate all 13 static filters in canonical rank order
-        filters_by_id: dict[str, BaseFilter] = {
-            "highpass": HighPassFilter(frame_samples, channels, sample_rate, settings("highpass")),
-            "webrtc_aec": webrtc_aec_filter,
-            "transient_removal": TransientRemoval(frame_samples, channels, sample_rate, settings("transient_removal")),
-            "webrtc_transient": webrtc_transient_filter,
-            "noise_gate": SmartNoiseGate(frame_samples, channels, sample_rate, settings("noise_gate")),
-            "webrtc_ns": webrtc_ns_filter,
-            "deepfilter": deepfilter,
-            "rnnoise": rnnoise,
-            "deesser": DeEsser(frame_samples, channels, sample_rate, settings("deesser")),
-            "agc": AutoGainControl(frame_samples, channels, sample_rate, settings("agc")),
-            "webrtc_agc": webrtc_agc_filter,
-            "compressor": Compressor(frame_samples, channels, sample_rate, settings("compressor")),
-            "limiter": SoftLimiter(frame_samples, channels, sample_rate, settings("limiter")),
-        }
-
-        raw_chain = config.get(dsp_prefix, "chain")
-        if not isinstance(raw_chain, list):
-            initial_chain = list(CANONICAL_ORDER)
-        else:
-            initial_chain = sanitize_chain(raw_chain)
-
-        instances = dict(config.get(dsp_prefix, "instances"))
-        for fid in initial_chain:
-            if is_instance_id(fid):
-                spec = get_filter_spec(fid)
-                if spec is not None and spec.is_multi_instance:
-                    inst_cfg = instances.get(fid, {}) if isinstance(instances, dict) else {}
-                    if spec.filter_id == "vst3":
-                        filters_by_id[fid] = VST3Filter(
-                            frame_samples, channels, sample_rate, settings=inst_cfg, filter_key=fid, channel=channel_idx, vst3_manager=vst3_manager
-                        )
-                    elif spec.filter_id == "ir_convolution":
-                        filters_by_id[fid] = IRConvolutionFilter(
-                            frame_samples, channels, sample_rate, settings=inst_cfg, filter_key=fid
-                        )
-
-        vad_gate_enabled = bool(config.get(dsp_prefix, "vad_gate_enabled"))
-        vad_threshold = float(config.get(dsp_prefix, "vad_threshold"))
+        vad_gate_enabled = bool(config.get(dsp_prefix, "vad_gate_enabled")) if config is not None else False
+        vad_threshold = float(config.get(dsp_prefix, "vad_threshold")) if config is not None else 0.3
 
         pipeline = cls(
-            filters_by_id,
-            active_chain_ids=initial_chain,
+            filters=None,
+            active_chain_ids=None,
             enabled=True,
             vad_gate_enabled=vad_gate_enabled,
             vad_threshold=vad_threshold,
@@ -350,6 +317,7 @@ class DSPPipeline:
             channels=channels,
             channel_idx=channel_idx,
             vst3_manager=vst3_manager,
+            filter_overrides=overrides,
         )
         pipeline.prepare()
         return pipeline

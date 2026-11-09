@@ -8,11 +8,25 @@ import threading
 import time
 from typing import Any
 import numpy as np
-import pedalboard
 
 from dsp.base_filter import PreallocatedFrameFilter
 from utils.logger import get_logger
 from utils.paths import bundled_root, user_ir_dir
+
+_pedalboard = None
+_pedalboard_attempted = False
+
+
+def _get_pedalboard():
+    global _pedalboard, _pedalboard_attempted
+    if not _pedalboard_attempted:
+        _pedalboard_attempted = True
+        try:
+            import pedalboard
+            _pedalboard = pedalboard
+        except Exception:
+            _pedalboard = None
+    return _pedalboard
 
 MAX_IR_DURATION_SECONDS: float = 10.0
 
@@ -334,7 +348,10 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
             if cache_key in _WET_GAIN_CACHE:
                 return _WET_GAIN_CACHE[cache_key]
 
-        probe = pedalboard.Convolution(path, sample_rate=self.sample_rate)
+        pb = _get_pedalboard()
+        if pb is None:
+            raise RuntimeError("pedalboard library is not available")
+        probe = pb.Convolution(path, sample_rate=self.sample_rate)
         info = sf.info(path)
         ir_len = int(np.ceil(info.frames * self.sample_rate / info.samplerate))
         n = (ir_len // self.frame_samples + 2) * self.frame_samples
@@ -367,7 +384,10 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
         if not valid:
             raise ValueError(f"IR file validation rejected '{resolved.name}': {err_msg}")
 
-        conv = pedalboard.Convolution(os.fspath(resolved), sample_rate=self.sample_rate)
+        pb = _get_pedalboard()
+        if pb is None:
+            raise RuntimeError("pedalboard library is not available")
+        conv = pb.Convolution(os.fspath(resolved), sample_rate=self.sample_rate)
         wet_gain = self._measure_wet_gain(os.fspath(resolved))
 
         # Validate IR and buffer shapes during _build_runtime instead of on Tier-2

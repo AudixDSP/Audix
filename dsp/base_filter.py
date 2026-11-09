@@ -257,6 +257,10 @@ class BaseFilter(ABC):
     def filter_id(self) -> str:
         return self.filter_key or self.__class__.__name__
 
+    @filter_id.setter
+    def filter_id(self, value: str) -> None:
+        self.filter_key = value
+
     @property
     def _prepare_generation(self) -> int:
         return self._cfg_gen

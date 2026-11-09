@@ -54,7 +54,6 @@ def _limiter_frame(matrix, output, gain, threshold, release):
 
 class SoftLimiter(NumbaFilter):
     filter_key: str = "limiter"
-    is_prewarm: bool = False
 
     def _create_params(self, settings: dict[str, Any]) -> LimiterParams:
         return _create_limiter_params(

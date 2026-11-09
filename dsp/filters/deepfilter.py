@@ -124,11 +124,19 @@ class DeepFilterNet(SpareRuntimeFilter):
 
     def __init__(
         self,
-        frame_samples: int,
-        settings: dict[str, Any],
-        channels: int = 1,
+        frame_samples: int = 480,
+        channels: int | dict[str, Any] = 1,
         sample_rate: int = 48000,
+        settings: dict[str, Any] | None = None,
+        **kwargs: Any,
     ) -> None:
+        if isinstance(channels, dict):
+            settings = channels
+            channels = int(kwargs.get("channels", 1))
+            sample_rate = int(kwargs.get("sample_rate", 48000))
+        elif settings is None and "settings" in kwargs:
+            settings = kwargs["settings"]
+        settings = settings or {}
         super().__init__(
             frame_samples=frame_samples,
             channels=1,

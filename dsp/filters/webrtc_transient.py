@@ -153,7 +153,6 @@ class WebRTCTransientFilter(NumbaFilter):
 
     filter_key: str = "webrtc_transient"
     reports_vad: bool = False
-    is_prewarm: bool = False
 
     def __init__(
         self,

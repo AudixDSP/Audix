@@ -80,7 +80,6 @@ def _transient_removal_frame(
 
 class TransientRemoval(NumbaFilter):
     filter_key: str = "transient_removal"
-    is_prewarm: bool = False
 
     def _create_params(self, settings: dict[str, Any]) -> TransientRemovalParams:
         return _create_transient_removal_params(self.enabled, settings, self.sample_rate)

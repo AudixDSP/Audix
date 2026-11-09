@@ -20,6 +20,7 @@ class NumbaFilter(PreallocatedFrameFilter):
       while state array clearing occurs exclusively on the Tier-2 audio thread hook.
     """
 
+    is_prewarm: bool = False
     _COMPILED_KERNELS: Set[Tuple[str, int, int]] = set()
 
     def __init__(

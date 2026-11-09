@@ -90,7 +90,6 @@ def _compressor_frame(
 
 class Compressor(NumbaFilter):
     filter_key: str = "compressor"
-    is_prewarm: bool = False
 
     def _create_params(self, settings: dict[str, Any]) -> CompressorParams:
         return _create_compressor_params(self.enabled, settings, self.sample_rate)

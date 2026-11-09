@@ -74,7 +74,6 @@ def _agc_frame(matrix, output, rms_squared, gain, target, max_gain, attack, rele
 
 class AutoGainControl(NumbaFilter):
     filter_key: str = "agc"
-    is_prewarm: bool = False
 
     def _create_params(self, settings: dict[str, Any]) -> AGCParams:
         return _create_agc_params(self.enabled, settings, self.sample_rate)
