@@ -38,6 +38,10 @@ class WapError:
     BadDataLength = -6
 
 
+class WebRTCAPMError(RuntimeError):
+    """Exception raised for WebRTC APM native creation or configuration failures."""
+
+
 class WapConfig(ctypes.Structure):
     _fields_ = [
         ("pipeline_maximum_internal_processing_rate", ctypes.c_int32),
@@ -209,6 +213,7 @@ class WebRTCAPMRuntime:
         sample_rate: int = 48000,
     ) -> None:
         self.binding = binding
+        self._lib = binding
         self.handle = handle
         self.frame_samples = frame_samples
         self.channels = channels
@@ -234,35 +239,44 @@ class WebRTCAPMRuntime:
 
         self._closed = False
 
-    def process_stream(self, frame: np.ndarray) -> np.ndarray:
-        """Process forward capture frame in-place with zero memory allocation."""
+    def process_stream(self, frame: np.ndarray) -> tuple[np.ndarray, int]:
+        """Process forward capture frame in-place with zero memory allocation.
+
+        Returns:
+            tuple[np.ndarray, int]: (processed_frame, error_code).
+        """
         if self._closed or not self.handle:
-            return frame
+            return frame, WapError.NullPointer
         np.copyto(self.in_buf, frame.reshape(-1))
-        err = self.binding.wap_process_stream_f32(
+        err = int(self._lib.wap_process_stream_f32(
             self.handle,
             self.in_ptrs,
             self.stream_cfg,
             self.stream_cfg,
             self.out_ptrs,
-        )
+        ))
         if err != 0:
-            return frame
+            return frame, err
         np.nan_to_num(self.out_buf, copy=False, nan=0.0, posinf=0.0, neginf=0.0)
-        return self.out_buf.reshape(frame.shape)
+        return self.out_buf.reshape(frame.shape), 0
 
-    def process_reverse_stream(self, ref_frame: np.ndarray) -> None:
-        """Process reverse (render reference) frame in-place with zero memory allocation."""
+    def process_reverse_stream(self, ref_frame: np.ndarray) -> int:
+        """Process reverse (render reference) frame in-place with zero memory allocation.
+
+        Returns:
+            int: Status code from native wap_process_reverse_stream_f32 (0 on success).
+        """
         if self._closed or not self.handle:
-            return
+            return WapError.NullPointer
         np.copyto(self.rev_in_buf, ref_frame.reshape(-1))
-        self.binding.wap_process_reverse_stream_f32(
+        err = int(self._lib.wap_process_reverse_stream_f32(
             self.handle,
             self.rev_in_ptrs,
             self.stream_cfg,
             self.stream_cfg,
             self.rev_out_ptrs,
-        )
+        ))
+        return err
 
     def set_delay_ms(self, delay_ms: int) -> None:
         if self._closed or not self.handle:

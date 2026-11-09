@@ -11,6 +11,7 @@ from dsp.filters.webrtc_apm import (
     WapNoiseSuppressionLevel,
     WapStreamConfig,
     WebRTCAPMBinding,
+    WebRTCAPMError,
     WebRTCAPMRuntime,
     get_webrtc_binding,
 )
@@ -70,13 +71,13 @@ class WebRTCNoiseSuppressionFilter(BaseFilter):
 
         handle = binding.wap_create_with_config(cfg)
         if not handle:
-            raise RuntimeError("Failed to create WebRTC APM instance for Noise Suppression.")
+            raise WebRTCAPMError("Failed to create WebRTC APM instance for Noise Suppression.")
 
         scfg = WapStreamConfig(self.sample_rate, self.channels)
         err = binding.wap_initialize(handle, scfg, scfg, scfg, scfg)
         if err != 0:
             binding.wap_destroy(handle)
-            raise RuntimeError(f"Failed to initialize WebRTC APM stream for NS (err: {err}).")
+            raise WebRTCAPMError(f"Failed to initialize WebRTC APM stream for NS (err: {err}).")
 
         return WebRTCAPMRuntime(
             binding=binding,
@@ -89,7 +90,7 @@ class WebRTCNoiseSuppressionFilter(BaseFilter):
     def _build_runtime(self, gen: int) -> WebRTCAPMRuntime:
         binding = get_webrtc_binding()
         if binding is None:
-            raise RuntimeError("WebRTC APM native library not available.")
+            raise WebRTCAPMError("WebRTC APM native library not available.")
 
         rt = self._create_runtime_instance(binding)
         self._spare_mgr.replenish(self, lambda: self._create_runtime_instance(binding), self._logger)
@@ -131,7 +132,10 @@ class WebRTCNoiseSuppressionFilter(BaseFilter):
         frame: np.ndarray,
         far_end_ref: Optional[np.ndarray] = None,
     ) -> tuple[np.ndarray, Optional[float]]:
-        out = rt.process_stream(frame)
+        out, err = rt.process_stream(frame)
+        if err != 0:
+            self._enter_error_state(err)
+            return frame, None
         return out, None
 
     def _free_runtime(self, rt: Any) -> None:

@@ -277,6 +277,11 @@ class BaseFilter(ABC):
     def _error_code_val(self) -> int:
         return self._error_code
 
+    def _enter_error_state(self, error_code: int) -> None:
+        """Zero-allocation native error reporting method for Tier-2 audio thread."""
+        self._error_code = error_code
+        self._lifecycle_state = FilterState.ERROR
+
     @property
     def last_error(self) -> Optional[str]:
         """Return description of the most recent error, or None if healthy."""
@@ -574,6 +579,9 @@ class BaseFilter(ABC):
         - 1-frame linear crossfade between bypass and active states.
         - Single-writer swap: _pending_rt read lock-free and retired runtimes put to graveyard.
         """
+        if self._lifecycle_state == FilterState.ERROR:
+            return frame, None
+
         # 1. Non-blocking runtime swap (make-before-break)
         pending = self._pending_rt
         if pending is not self._rt:
@@ -598,13 +606,11 @@ class BaseFilter(ABC):
             self._has_processed = True
             if is_active:
                 self._was_active = True
-                try:
-                    res = self._process_active(self._rt, frame, far_end_ref)
-                    return res if isinstance(res, tuple) else (res, None)
-                except Exception as exc:
-                    self._logger.warning("Error during active frame processing: %s", exc)
+                res = self._process_active(self._rt, frame, far_end_ref)
+                if self._lifecycle_state == FilterState.ERROR:
                     self._was_active = False
                     return self._process_bypass(frame)
+                return res if isinstance(res, tuple) else (res, None)
             else:
                 self._was_active = False
                 return self._process_bypass(frame)
@@ -615,37 +621,33 @@ class BaseFilter(ABC):
 
         # 4. Steady-state active processing
         if is_active and self._was_active:
-            try:
-                res = self._process_active(self._rt, frame, far_end_ref)
-                return res if isinstance(res, tuple) else (res, None)
-            except Exception as exc:
-                self._logger.warning("Error during active frame processing: %s", exc)
+            res = self._process_active(self._rt, frame, far_end_ref)
+            if self._lifecycle_state == FilterState.ERROR:
                 self._was_active = False
                 return self._process_bypass(frame)
+            return res if isinstance(res, tuple) else (res, None)
 
         # 5. Transition: Bypass -> Active (1-frame crossfade dry -> wet)
         if is_active and not self._was_active:
-            try:
-                res = self._process_active(self._rt, frame, far_end_ref)
-                wet, prob = res if isinstance(res, tuple) else (res, None)
-                self._was_active = True
-                out = self._crossfade_frames(dry=frame, wet=wet, fade_in=True)
-                return out, prob
-            except Exception as exc:
-                self._logger.warning("Error during active transition processing: %s", exc)
+            res = self._process_active(self._rt, frame, far_end_ref)
+            if self._lifecycle_state == FilterState.ERROR:
                 self._was_active = False
                 return self._process_bypass(frame)
+            wet, prob = res if isinstance(res, tuple) else (res, None)
+            self._was_active = True
+            out = self._crossfade_frames(dry=frame, wet=wet, fade_in=True)
+            return out, prob
 
         # 6. Transition: Active -> Bypass (1-frame crossfade wet -> dry)
         # Reached when not is_active and self._was_active
         self._was_active = False
         if self._rt is not None:
-            try:
-                wet, _ = self._process_active(self._rt, frame, far_end_ref)
-                out = self._crossfade_frames(dry=frame, wet=wet, fade_in=False)
-                return out, None
-            except Exception:
+            res = self._process_active(self._rt, frame, far_end_ref)
+            if self._lifecycle_state == FilterState.ERROR:
                 return self._process_bypass(frame)
+            wet, _ = res if isinstance(res, tuple) else (res, None)
+            out = self._crossfade_frames(dry=frame, wet=wet, fade_in=False)
+            return out, None
         return self._process_bypass(frame)
 
     def _crossfade_frames(self, dry: np.ndarray, wet: np.ndarray, fade_in: bool) -> np.ndarray:

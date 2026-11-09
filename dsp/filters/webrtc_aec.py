@@ -10,6 +10,7 @@ from dsp.spare_runtime import SpareRuntimeManager
 from dsp.filters.webrtc_apm import (
     WapStreamConfig,
     WebRTCAPMBinding,
+    WebRTCAPMError,
     WebRTCAPMRuntime,
     get_webrtc_binding,
 )
@@ -66,13 +67,13 @@ class WebRTCAECFilter(BaseFilter):
 
         handle = binding.wap_create_with_config(cfg)
         if not handle:
-            raise RuntimeError("Failed to create WebRTC APM instance for AEC.")
+            raise WebRTCAPMError("Failed to create WebRTC APM instance for AEC.")
 
         scfg = WapStreamConfig(self.sample_rate, self.channels)
         err = binding.wap_initialize(handle, scfg, scfg, scfg, scfg)
         if err != 0:
             binding.wap_destroy(handle)
-            raise RuntimeError(f"Failed to initialize WebRTC APM stream for AEC (err: {err}).")
+            raise WebRTCAPMError(f"Failed to initialize WebRTC APM stream for AEC (err: {err}).")
 
         if self._stream_delay_ms > 0:
             binding.wap_set_stream_delay_ms(handle, self._stream_delay_ms)
@@ -88,7 +89,7 @@ class WebRTCAECFilter(BaseFilter):
     def _build_runtime(self, gen: int) -> WebRTCAPMRuntime:
         binding = get_webrtc_binding()
         if binding is None:
-            raise RuntimeError("WebRTC APM native library not available.")
+            raise WebRTCAPMError("WebRTC APM native library not available.")
 
         rt = self._create_runtime_instance(binding)
         self._spare_mgr.replenish(self, lambda: self._create_runtime_instance(binding), self._logger)
@@ -134,8 +135,14 @@ class WebRTCAECFilter(BaseFilter):
         far_end_ref: Optional[np.ndarray] = None,
     ) -> tuple[np.ndarray, Optional[float]]:
         if far_end_ref is not None:
-            rt.process_reverse_stream(far_end_ref)
-        out = rt.process_stream(frame)
+            err = rt.process_reverse_stream(far_end_ref)
+            if err != 0:
+                self._enter_error_state(err)
+                return frame, None
+        out, err = rt.process_stream(frame)
+        if err != 0:
+            self._enter_error_state(err)
+            return frame, None
         return out, None
 
     def _free_runtime(self, rt: Any) -> None:

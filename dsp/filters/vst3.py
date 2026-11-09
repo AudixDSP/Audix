@@ -831,8 +831,7 @@ class VST3Filter(PreallocatedFrameFilter):
         far_end_ref: np.ndarray | None = None,
     ) -> tuple[np.ndarray, float | None]:
         if not rt.process(frame, self._output):
-            self._state = FilterState.ERROR
-            self._error_code = -1
+            self._enter_error_state(-1)
             return frame, None
 
         max_val = float(np.max(self._output))
@@ -843,8 +842,7 @@ class VST3Filter(PreallocatedFrameFilter):
             or not (np.isfinite(max_val) and np.isfinite(min_val))
         ):
             self._output.fill(0.0)
-            self._state = FilterState.ERROR
-            self._error_code = -2
+            self._enter_error_state(-2)
             return frame, None
 
         if self.dry_wet < 1.0:
