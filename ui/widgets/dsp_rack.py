@@ -106,6 +106,7 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
         self._get_vst3_manager = get_vst3_manager
         self._vst3_manager = vst3_manager
         self._on_open_vst3 = on_open_vst3
+        self._device_manager = device_manager
 
         container = QWidget()
         container.setObjectName("RackContainer")
@@ -249,6 +250,14 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
                     dsp_prefix=self._dsp_prefix,
                     parent=self._cards_container,
                 )
+        elif filter_id == "webrtc_aec":
+            card = cls(
+                self._bridge,
+                dsp_prefix=self._dsp_prefix,
+                parent=self._cards_container,
+                device_manager=self._device_manager,
+                watch_bridge=self._watch_bridge,
+            )
         else:
             card = cls(self._bridge, dsp_prefix=self._dsp_prefix, parent=self._cards_container)
 

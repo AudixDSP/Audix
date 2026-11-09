@@ -19,8 +19,11 @@ class TestInputGain(unittest.TestCase):
             "in_channels": 1,
             "out_channels": 1,
         }
+        self.mock_dm = MagicMock()
         self.mock_bg = MagicMock()
-        self.engine = AudioEngine(self.stream_config, self.config, background_audio=self.mock_bg)
+        self.engine = AudioEngine(
+            self.stream_config, self.config, device_manager=self.mock_dm, background_audio=self.mock_bg
+        )
 
     def tearDown(self):
         self.engine.stop()
@@ -71,7 +74,9 @@ class TestInputGain(unittest.TestCase):
             "out_channels": 2,
         }
         mock_bg_multi = MagicMock()
-        engine_multi = AudioEngine(stream_config, self.config, background_audio=mock_bg_multi)
+        engine_multi = AudioEngine(
+            stream_config, self.config, device_manager=self.mock_dm, background_audio=mock_bg_multi
+        )
         try:
             engine_multi.input_gain = 3.0
             engine_multi.last_input_gain = 3.0
@@ -104,7 +109,7 @@ class TestInputGain(unittest.TestCase):
             "in_channels": 2,
             "out_channels": 2,
         }
-        engine_multi = AudioEngine(stream_config, self.config)
+        engine_multi = AudioEngine(stream_config, self.config, device_manager=self.mock_dm)
         try:
             engine_multi.force_mono = True
             chunk = np.ones((480, 2), dtype=np.float32)

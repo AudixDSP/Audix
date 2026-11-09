@@ -46,6 +46,7 @@ class TestMultiBusIntegration(unittest.TestCase):
         self.bus_2_id = self.config.add_bus("Aux Bus")
 
         # Shared BackgroundAudioController across both engines
+        self.device_mgr = MagicMock()
         self.bg_controller = BackgroundAudioController(
             target_rate=48000, channels=2, config=self.config
         )
@@ -73,12 +74,14 @@ class TestMultiBusIntegration(unittest.TestCase):
         self.engine_1 = AudioEngine(
             self.stream_cfg_bus1,
             self.config,
+            device_manager=self.device_mgr,
             background_audio=self.bg_controller,
             bus_id="bus_1",
         )
         self.engine_2 = AudioEngine(
             self.stream_cfg_bus2,
             self.config,
+            device_manager=self.device_mgr,
             background_audio=self.bg_controller,
             bus_id=self.bus_2_id,
         )

@@ -191,12 +191,14 @@ class AudioEngine:
         self,
         stream_config: dict,
         config,
+        device_manager: AudioDeviceManager,
         background_audio: BackgroundAudioController | None = None,
         vst3_manager=None,
         sidetone_monitor: SidetoneMonitor | None = None,
         bus_id: str | None = None,
-        device_manager: AudioDeviceManager | None = None,
     ) -> None:
+        if device_manager is None:
+            raise ValueError("AudioEngine requires a valid AudioDeviceManager instance.")
         self._logger = get_logger(__name__)
         self._config = config
         self._vst3_manager = vst3_manager

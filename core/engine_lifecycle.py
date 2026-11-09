@@ -17,13 +17,7 @@ from core.engine import AudioEngine
 from utils.audio_streams import stop_and_close
 from utils.logger import get_logger
 
-if sys.platform == "win32":
-    import sounddevice as sd
-else:
-    try:
-        import sounddevice as sd
-    except Exception:
-        sd = None
+import sounddevice as sd
 
 
 def default_engine_factory(
@@ -39,11 +33,11 @@ def default_engine_factory(
     return AudioEngine(
         stream_config,
         config,
+        device_manager=device_manager,
         background_audio=background_audio,
         vst3_manager=vst3_manager,
         sidetone_monitor=sidetone_monitor,
         bus_id=bus_id,
-        device_manager=device_manager,
     )
 
 
@@ -325,24 +319,14 @@ class EngineLifecycle:
         started_successfully = False
 
         try:
-            # Re-resolve configured devices by NAME via resolve_portaudio_index at Start time
+            # Re-resolve configured devices by NAME or index via AudioDeviceManager at Start time
             saved_in_name = self._config.get("buses", bus_id, "device", "saved_input_name")
             target_in = saved_in_name if saved_in_name else input_dev
-            resolved_in = self._dm.resolve_portaudio_index(target_in, kind="input", allow_reinit=True)
-            if resolved_in is None:
-                raise RuntimeError(
-                    f"Configured input device '{target_in}' could not be resolved or opened. Device may be disconnected."
-                )
-            input_dev = resolved_in
+            input_dev = self._dm.resolve_input_device(target_in)
 
             saved_out_name = self._config.get("buses", bus_id, "device", "saved_output_name")
             target_out = saved_out_name if saved_out_name else output_dev
-            resolved_out = self._dm.resolve_portaudio_index(target_out, kind="output", allow_reinit=True)
-            if resolved_out is None:
-                raise RuntimeError(
-                    f"Configured output device '{target_out}' could not be resolved or opened. Device may be disconnected."
-                )
-            output_dev = resolved_out
+            output_dev = self._dm.resolve_output_device(target_out)
 
             frame_ms = self._config.get("audio", "frame_ms")
             sc = self._dm.get_stream_config(input_dev, output_dev, frame_ms)

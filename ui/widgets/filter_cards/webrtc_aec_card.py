@@ -29,6 +29,8 @@ class WebRTCAECCard(BaseFilterCard):
         dsp_prefix: str,
         parent: QWidget | None = None,
         initially_expanded: bool = False,
+        device_manager: AudioDeviceManager | None = None,
+        watch_bridge: Any | None = None,
     ) -> None:
         super().__init__(
             bridge,
@@ -41,8 +43,8 @@ class WebRTCAECCard(BaseFilterCard):
             enable_config_key="webrtc_aec.enabled",
         )
 
-        self._dm = AudioDeviceManager.get_instance(bridge.config)
-        self._watch_bridge = getattr(bridge, "watch_bridge", None)
+        self._dm = device_manager
+        self._watch_bridge = watch_bridge or getattr(bridge, "watch_bridge", None)
 
         # Warning banner if WebRTC APM native library is unavailable
         binding = get_webrtc_binding()
@@ -119,10 +121,18 @@ class WebRTCAECCard(BaseFilterCard):
         outputs: dict[int, str] = {}
         if self._watch_bridge is not None and self._watch_bridge.devices:
             for d in self._watch_bridge.output_devices:
-                pa_idx = d.portaudio_index if d.portaudio_index is not None else (self._dm.get_cached_catalog().name_to_output_index.get(d.name.lower()) if self._dm else None)
+                pa_idx = (
+                    d.portaudio_index
+                    if d.portaudio_index is not None
+                    else (
+                        self._dm.get_cached_catalog().name_to_output_index.get(d.name.lower())
+                        if self._dm
+                        else None
+                    )
+                )
                 if pa_idx is not None:
                     outputs[pa_idx] = d.name
-        else:
+        elif self._dm is not None:
             host_idx = self._dm.default_host_api_index()
             _, outputs = self._dm.get_clean_device_list(host_idx)
 

@@ -193,8 +193,8 @@ class TestSidetoneEngineIntegration(unittest.TestCase):
         fake_monitor.push_frame = MagicMock()
 
         self.config.add_bus("Bus 2")
-        engine_1 = AudioEngine(self.stream_config, self.config, sidetone_monitor=fake_monitor, bus_id="bus_1")
-        engine_2 = AudioEngine(self.stream_config, self.config, sidetone_monitor=fake_monitor, bus_id="bus_2")
+        engine_1 = AudioEngine(self.stream_config, self.config, device_manager=self.device_mgr, sidetone_monitor=fake_monitor, bus_id="bus_1")
+        engine_2 = AudioEngine(self.stream_config, self.config, device_manager=self.device_mgr, sidetone_monitor=fake_monitor, bus_id="bus_2")
 
         try:
             self.config.set("sidetone.source_bus", "bus_1")
@@ -216,8 +216,8 @@ class TestSidetoneEngineIntegration(unittest.TestCase):
         fake_monitor.push_frame = MagicMock()
 
         self.config.add_bus("Bus 2")
-        engine_1 = AudioEngine(self.stream_config, self.config, sidetone_monitor=fake_monitor, bus_id="bus_1")
-        engine_2 = AudioEngine(self.stream_config, self.config, sidetone_monitor=fake_monitor, bus_id="bus_2")
+        engine_1 = AudioEngine(self.stream_config, self.config, device_manager=self.device_mgr, sidetone_monitor=fake_monitor, bus_id="bus_1")
+        engine_2 = AudioEngine(self.stream_config, self.config, device_manager=self.device_mgr, sidetone_monitor=fake_monitor, bus_id="bus_2")
 
         try:
             self.config.set("sidetone.source_bus", "bus_1")
@@ -247,8 +247,8 @@ class TestSidetoneEngineIntegration(unittest.TestCase):
         fake_monitor.push_frame = MagicMock()
 
         self.config.add_bus("Bus 2")
-        engine_1 = AudioEngine(self.stream_config, self.config, sidetone_monitor=fake_monitor, bus_id="bus_1")
-        engine_2 = AudioEngine(self.stream_config, self.config, sidetone_monitor=fake_monitor, bus_id="bus_2")
+        engine_1 = AudioEngine(self.stream_config, self.config, device_manager=self.device_mgr, sidetone_monitor=fake_monitor, bus_id="bus_1")
+        engine_2 = AudioEngine(self.stream_config, self.config, device_manager=self.device_mgr, sidetone_monitor=fake_monitor, bus_id="bus_2")
 
         try:
             self.config.set("sidetone.source_bus", "bus_2")
@@ -277,7 +277,7 @@ class TestSidetoneEngineIntegration(unittest.TestCase):
         fake_monitor.push_frame = MagicMock()
 
         fake_bg = MagicMock()
-        engine = AudioEngine(self.stream_config, self.config, background_audio=fake_bg, sidetone_monitor=fake_monitor, bus_id="bus_1")
+        engine = AudioEngine(self.stream_config, self.config, device_manager=self.device_mgr, background_audio=fake_bg, sidetone_monitor=fake_monitor, bus_id="bus_1")
         try:
             self.config.set("sidetone.source_bus", "bus_1")
             engine.input_gain = 2.0

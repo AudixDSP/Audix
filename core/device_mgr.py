@@ -97,57 +97,22 @@ class PyAudioWASAPILoopbackStream:
 
 
 class AudioDeviceManager:
-    """Application-wide singleton and dependency-injected audio device discovery and streaming manager."""
-
-    _instance: AudioDeviceManager | None = None
-
-    @classmethod
-    def get_instance(cls, config=None) -> AudioDeviceManager:
-        """Resolve the shared application-wide AudioDeviceManager instance."""
-        if cls._instance is None:
-            if config is None:
-                raise ValueError("AudioDeviceManager requires a valid ConfigManager instance.")
-            cls._instance = cls(config)
-        elif config is not None:
-            cls._instance._config = config
-        return cls._instance
-
-    @classmethod
-    def reset_instance(cls) -> None:
-        """Reset the singleton instance (for testing environments)."""
-        if cls._instance is not None:
-            cls._instance.close()
-            cls._instance = None
+    """Dependency-injected audio device discovery and streaming manager."""
 
     def __init__(self, config) -> None:
         self._config = config
         self._logger = get_logger(__name__)
         self._lock = threading.RLock()
         self._pa_gate = PortAudioGate(self._lock)
-        self._pa_lock = self._lock  # Backwards compatibility
         self._open_streams: set[Any] = set()
         self._streams_lock = threading.Lock()
         self._cached_catalog: DeviceCatalog = DeviceCatalog()
-
-        if AudioDeviceManager._instance is None:
-            AudioDeviceManager._instance = self
 
         # Initial background population of device catalog
         try:
             self.refresh_device_catalog()
         except Exception as exc:
             self._logger.debug("Initial device catalog refresh deferred: %s", exc)
-
-    @property
-    def _active_streams(self) -> set[Any]:
-        """Backwards compatibility for tests inspecting _active_streams directly."""
-        with self._streams_lock:
-            return set(self._open_streams)
-
-    @_active_streams.setter
-    def _active_streams(self, val: set[Any]) -> None:
-        with self._streams_lock:
-            self._open_streams = set(val)
 
     # ── Reader / Writer PortAudio Gates ───────────────────────────────
 
@@ -482,6 +447,44 @@ class AudioDeviceManager:
 
         return None
 
+    def resolve_input_device(self, index: int | str | None = None) -> int:
+        """Resolve an input device index or name to a valid PortAudio device index.
+
+        Raises:
+            RuntimeError: If device resolution fails or no default device is available.
+        """
+        if index is None:
+            resolved = self.default_input_device_index()
+            if resolved is None:
+                raise RuntimeError("No default input audio device could be found.")
+            return resolved
+
+        resolved = self.resolve_portaudio_index(index, kind="input", allow_reinit=True)
+        if resolved is None:
+            raise RuntimeError(
+                f"Configured input device '{index}' could not be resolved or opened. Device may be disconnected."
+            )
+        return resolved
+
+    def resolve_output_device(self, index: int | str | None = None) -> int:
+        """Resolve an output device index or name to a valid PortAudio device index.
+
+        Raises:
+            RuntimeError: If device resolution fails or no default device is available.
+        """
+        if index is None:
+            resolved = self.default_output_device_index()
+            if resolved is None:
+                raise RuntimeError("No default output audio device could be found.")
+            return resolved
+
+        resolved = self.resolve_portaudio_index(index, kind="output", allow_reinit=True)
+        if resolved is None:
+            raise RuntimeError(
+                f"Configured output device '{index}' could not be resolved or opened. Device may be disconnected."
+            )
+        return resolved
+
     def close(self) -> None:
         """Tear down active stream tracking."""
         with self._streams_lock:
@@ -667,6 +670,12 @@ class AudioDeviceManager:
                 self._logger.debug("sounddevice default loopback discovery failed: %s", exc)
         return None
 
+    def _build_wasapi_extra_settings(self) -> Any:
+        """Construct WASAPI stream extra settings with auto_convert enabled directly."""
+        if hasattr(sd, "WasapiSettings"):
+            return sd.WasapiSettings(auto_convert=True)
+        return None
+
     def create_loopback_stream(self, device_index: int | None, callback, finished_callback=None):
         """Open a non-blocking loopback input stream capturing speaker playback."""
         with self._pa_gate.shared_access():
@@ -805,8 +814,8 @@ class AudioDeviceManager:
                 hostapis = list(sd.query_hostapis())
                 api_idx = dev_info.get("hostapi", 0)
                 host_api = hostapis[api_idx]["name"].lower() if api_idx < len(hostapis) else ""
-                if "wasapi" in host_api and hasattr(sd, "WasapiSettings"):
-                    extra_settings = sd.WasapiSettings(auto_convert=True)
+                if "wasapi" in host_api:
+                    extra_settings = self._build_wasapi_extra_settings()
             except Exception as exc:
                 self._logger.debug("Failed creating WasapiSettings: %s", exc)
                 extra_settings = None
@@ -825,19 +834,5 @@ class AudioDeviceManager:
                 self.register_stream(stream)
                 return stream
             except Exception as exc:
-                self._logger.debug("Failed opening loopback InputStream with extra_settings: %s", exc)
-                try:
-                    stream = sd.InputStream(
-                        device=device_index,
-                        samplerate=rate,
-                        blocksize=blocksize,
-                        dtype=dtype,
-                        channels=channels,
-                        callback=callback,
-                        finished_callback=finished_callback,
-                    )
-                    self.register_stream(stream)
-                    return stream
-                except Exception as exc_fallback:
-                    self._logger.warning("Failed opening loopback InputStream: %s", exc_fallback)
-                    return None
+                self._logger.warning("Failed opening loopback InputStream: %s", exc)
+                return None

@@ -370,7 +370,8 @@ class TestRealTimeScheduling(unittest.TestCase):
             "output_block": 480,
         }
 
-        engine = AudioEngine(stream_config=stream_cfg, config=config, bus_id="bus_1")
+        mock_dm = MagicMock()
+        engine = AudioEngine(stream_config=stream_cfg, config=config, device_manager=mock_dm, bus_id="bus_1")
         # Run processing loop on a background thread and then stop
         engine.running.set()
         t = threading.Thread(target=engine._processing_loop, name="audio-core-bus_1")

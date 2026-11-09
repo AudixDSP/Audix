@@ -35,7 +35,7 @@ def main() -> None:
     if workers is not None:
         PrepareExecutor.configure(int(workers))
 
-    device_manager = AudioDeviceManager.get_instance(config)
+    device_manager = AudioDeviceManager(config)
     sidetone_monitor = SidetoneMonitor(device_manager, config)
 
     from core.system_watch import (

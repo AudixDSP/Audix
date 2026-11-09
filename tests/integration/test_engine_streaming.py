@@ -15,7 +15,7 @@ class TestEngineStreamManagement(unittest.TestCase):
     def setUp(self):
         self.config = ConfigManager.load()
         self.config.factory_reset()
-        self.device_mgr = AudioDeviceManager.get_instance(self.config)
+        self.device_mgr = AudioDeviceManager(self.config)
         self.stream_config = {
             "input_rate": 48000.0,
             "output_rate": 48000.0,
@@ -55,7 +55,7 @@ class TestEngineStreamManagement(unittest.TestCase):
 
     def test_stop_unsubscribes_from_config_listeners(self):
         initial_listeners = len(self.config._listeners)
-        engine2 = AudioEngine(self.stream_config, self.config)
+        engine2 = AudioEngine(self.stream_config, self.config, device_manager=self.device_mgr)
         # AudioEngine (+1) subscribes (no owned fallback BackgroundAudioController created)
         self.assertEqual(len(self.config._listeners), initial_listeners + 1)
         engine2.stop()
@@ -102,7 +102,7 @@ class TestLoopbackReferenceLifecycle(unittest.TestCase):
     def setUp(self):
         self.config = ConfigManager.load()
         self.config.factory_reset()
-        self.device_mgr = AudioDeviceManager.get_instance(self.config)
+        self.device_mgr = AudioDeviceManager(self.config)
         self.stream_config = {
             "input_rate": 48000.0,
             "output_rate": 48000.0,
@@ -471,6 +471,7 @@ class TestEngineChainTransitionAtomicity(unittest.TestCase):
     def setUp(self):
         self.config = ConfigManager.load()
         self.config.factory_reset()
+        self.device_mgr = AudioDeviceManager(self.config)
         self.stream_config = {
             "input_rate": 48000.0,
             "output_rate": 48000.0,
@@ -479,7 +480,7 @@ class TestEngineChainTransitionAtomicity(unittest.TestCase):
             "in_channels": 2,
             "out_channels": 2,
         }
-        self.engine = AudioEngine(self.stream_config, self.config, bus_id="bus_1")
+        self.engine = AudioEngine(self.stream_config, self.config, device_manager=self.device_mgr, bus_id="bus_1")
 
     def tearDown(self):
         self.engine.stop()
