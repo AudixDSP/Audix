@@ -3,7 +3,6 @@
 from .highpass_card import HighPassCard
 from .webrtc_aec_card import WebRTCAECCard
 from .transient_removal_card import TransientRemovalCard
-from .webrtc_transient_card import WebRTCTransientCard
 from .noise_gate_card import NoiseGateCard
 from .webrtc_ns_card import WebRTCNSCard
 from .deepfilter_card import DeepFilterCard
@@ -20,7 +19,6 @@ __all__ = [
     "HighPassCard",
     "WebRTCAECCard",
     "TransientRemovalCard",
-    "WebRTCTransientCard",
     "NoiseGateCard",
     "WebRTCNSCard",
     "DeepFilterCard",

@@ -6,6 +6,7 @@ from typing import Any, Optional
 
 from dsp.filters.webrtc_apm import (
     WapConfig,
+    WapStats,
     WebRTCAPMBinding,
     WebRTCAPMFilter,
     WebRTCAPMRuntime,
@@ -54,6 +55,11 @@ class WebRTCAECFilter(WebRTCAPMFilter):
     @property
     def reference_device(self) -> str:
         return self._reference_device
+
+    def get_statistics(self) -> Optional[WapStats]:
+        if isinstance(self._rt, WebRTCAPMRuntime):
+            return self._rt.get_statistics()
+        return None
 
     def _build_wap_config(self, binding: WebRTCAPMBinding) -> WapConfig:
         cfg = binding.wap_config_default()

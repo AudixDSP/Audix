@@ -55,7 +55,6 @@ FILTER_DISPLAY_NAMES: dict[str, str] = {
     "highpass": "High-Pass Filter",
     "webrtc_aec": "WebRTC Echo Cancellation",
     "transient_removal": "Transient Removal",
-    "webrtc_transient": "WebRTC Transient Suppressor",
     "noise_gate": "Smart Noise Gate",
     "webrtc_ns": "WebRTC Noise Suppression",
     "deepfilter": "DeepFilterNet",

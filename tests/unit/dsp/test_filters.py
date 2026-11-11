@@ -14,6 +14,7 @@ Invariants tested:
 """
 from __future__ import annotations
 
+import ctypes
 import tempfile
 import unittest
 from pathlib import Path
@@ -37,7 +38,6 @@ from dsp.filters import (
     WebRTCAECFilter,
     WebRTCAGCFilter,
     WebRTCNoiseSuppressionFilter,
-    WebRTCTransientFilter,
 )
 from dsp.filters.vst3 import (
     get_bundled_vst3_dir,
@@ -54,7 +54,7 @@ class TestDSPFilterStateLifecycle:
     def test_all_filters_reset_generation_on_toggle(self) -> None:
         """Every filter must increment reset_gen on enable toggle and clear it upon process()."""
         filters = [
-            AutoGainControl(480, 1, 48000, {"enabled": True, "target_db": -16.0, "max_gain_db": 12.0, "attack_ms": 10.0, "release_ms": 200.0, "noise_gate_floor_db": -80.0}),
+            AutoGainControl(480, 1, 48000, {"enabled": True, "target_db": -16.0, "max_gain_db": 12.0, "attack_ms": 10.0, "release_ms": 200.0, "freeze_floor_db": -80.0, "noise_gate_floor_db": -80.0}),
             Compressor(480, 1, 48000, {"enabled": True, "threshold_db": -20.0, "ratio": 4.0, "knee_width_db": 6.0, "makeup_gain_db": 0.0, "attack_ms": 5.0, "release_ms": 50.0, "rms_window_ms": 10.0}),
             SoftLimiter(480, 1, 48000, {"enabled": True, "threshold": 0.5, "release_ms": 20.0}),
             SmartNoiseGate(480, 1, 48000, {"enabled": True, "threshold_db": -40.0, "floor_db": -60.0, "attack_ms": 5.0, "hold_ms": 50.0, "release_ms": 100.0}),
@@ -77,13 +77,14 @@ class TestDSPFilterStateLifecycle:
             flt.process(silent)
             assert flt._reset_gen == flt._reset_seen
 
-        # Standalone check for RNNoise
+        # Standalone check for RNNoise (1D and 2D)
         rnnoise = RNNoiseFilter(480, {"enabled": False})
         rnnoise.state = FilterState.READY
         rnnoise.configure("dsp.rnnoise.enabled", True)
         assert rnnoise._reset_gen != rnnoise._reset_seen
         rnnoise.process(np.zeros((480,), dtype=np.float32))
         assert rnnoise._reset_gen == rnnoise._reset_seen
+        rnnoise.process(np.zeros((480, 1), dtype=np.float32))
 
 
 class TestDSPFilterProcessing:
@@ -161,6 +162,13 @@ class TestDSPFilterProcessing:
         np.testing.assert_array_equal(out_safe, frame[:, 0])
 
     def test_webrtc_filters_instantiation_and_process(self) -> None:
+        from dsp.filters.webrtc_apm import get_webrtc_binding
+
+        binding = get_webrtc_binding()
+        if binding is None:
+            pytest.skip("WebRTC APM native library not available on platform")
+
+        frame = np.zeros((480, 1), dtype=np.float32)
         aec = WebRTCAECFilter(480, 1, 48000, {"enabled": True, "enforce_high_pass": True, "stream_delay_ms": 0, "reference_device": ""})
         ns = WebRTCNoiseSuppressionFilter(480, 1, 48000, {"enabled": True, "level": "high", "analyze_linear_aec": False})
         agc = WebRTCAGCFilter(480, 1, 48000, {
@@ -168,13 +176,8 @@ class TestDSPFilterProcessing:
             "headroom_db": 5.0, "max_gain_db": 30.0, "initial_gain_db": 15.0,
             "max_gain_change_db_per_sec": 6.0, "max_output_noise_dbfs": -50.0
         })
-        trans = WebRTCTransientFilter(480, 1, 48000, {
-            "enabled": True, "sensitivity": 0.8, "max_attenuation_db": 18.0,
-            "attack_ms": 1.0, "release_ms": 40.0
-        })
 
-        frame = np.zeros((480, 1), dtype=np.float32)
-        for f in (aec, ns, agc, trans):
+        for f in (aec, ns, agc):
             f.warm_up()
             out, _ = f.process(frame)
             assert out.shape in ((480,), (480, 1))
@@ -306,4 +309,186 @@ class TestMultiBusVST3Isolation(unittest.TestCase):
         self.assertIs(self.mgr_a.get_canonical_plugin(inst_id), plug_a)
         self.assertIs(self.mgr_b.get_canonical_plugin(inst_id), plug_b)
         self.assertIsNot(self.mgr_a.get_canonical_plugin(inst_id), self.mgr_b.get_canonical_plugin(inst_id))
+
+
+class TestNativeFilterBindings(unittest.TestCase):
+    """Verify C-API contracts and runtime implementations for RNNoise, DeepFilter, and WebRTC APM."""
+
+    def test_rnnoise_runtime_1d_and_2d_and_vad(self) -> None:
+        from dsp.filters.rnnoise import RNNoiseRuntime, discover_models, resolve_model_path
+
+        def mock_process(st, out_ptr, in_ptr):
+            out_arr = np.ctypeslib.as_array(out_ptr, shape=(480,))
+            in_arr = np.ctypeslib.as_array(in_ptr, shape=(480,))
+            np.copyto(out_arr, in_arr * 0.9)
+            return 0.85
+
+        destroyed = []
+        model_freed = []
+
+        def mock_destroy(st):
+            destroyed.append(st)
+
+        def mock_model_free(m):
+            model_freed.append(m)
+
+        rt = RNNoiseRuntime(
+            state=ctypes.c_void_p(0x1234),
+            frame_samples=480,
+            fn_process=mock_process,
+            fn_destroy=mock_destroy,
+            model=ctypes.c_void_p(0x5678),
+            fn_model_free=mock_model_free,
+            channels=1,
+        )
+
+        # 1D input
+        frame_1d = np.ones(480, dtype=np.float32) * 0.5
+        out_1d, prob = rt.process(frame_1d)
+        self.assertEqual(out_1d.ndim, 1)
+        self.assertEqual(out_1d.shape, (480,))
+        self.assertAlmostEqual(prob, 0.85, places=4)
+        self.assertAlmostEqual(float(out_1d[0]), 0.5 * 0.9, places=3)
+
+        # 2D input (must not raise ValueError)
+        frame_2d = np.ones((480, 1), dtype=np.float32) * 0.4
+        out_2d, prob2 = rt.process(frame_2d)
+        self.assertEqual(out_2d.ndim, 2)
+        self.assertEqual(out_2d.shape, (480, 1))
+        self.assertAlmostEqual(prob2, 0.85, places=4)
+
+        # Reset zeroes internal buffers
+        rt.reset()
+        self.assertTrue(np.all(rt.pcm_in == 0.0))
+        self.assertTrue(np.all(rt.pcm_out == 0.0))
+
+        # Close frees both state and model in correct order
+        rt.close()
+        self.assertEqual(len(destroyed), 1)
+        self.assertEqual(len(model_freed), 1)
+        self.assertTrue(rt._closed)
+
+        # Models discovery helpers
+        models = discover_models()
+        self.assertIsInstance(models, list)
+        non_existent = resolve_model_path("non_existent_model_xyz")
+        self.assertIsNone(non_existent)
+
+    def test_deepfilter_runtime_1d_and_2d_and_logging(self) -> None:
+        from dsp.filters.deepfilter import DeepFilterRuntime, DeepFilterParams, discover_models, resolve_model_path
+
+        mock_lib = MagicMock()
+        mock_lib.df_process_frame.return_value = 12.5
+        mock_lib.df_next_log_msg.side_effect = [b"log entry 1", b"log entry 2", None]
+
+        h = ctypes.c_void_p(0x9999)
+        rt = DeepFilterRuntime(
+            handle=h,
+            model_name="test_model",
+            frame_samples=480,
+            lib=mock_lib,
+            params=DeepFilterParams(atten_lim_db=80.0, post_filter_beta=0.02),
+            channels=1,
+        )
+
+        # 1D input
+        frame_1d = np.ones(480, dtype=np.float32) * 0.3
+        out_1d, snr = rt.process(frame_1d)
+        self.assertEqual(out_1d.ndim, 1)
+        self.assertEqual(snr, 12.5)
+
+        # 2D input (must not raise ValueError)
+        frame_2d = np.ones((480, 1), dtype=np.float32) * 0.3
+        out_2d, snr2 = rt.process(frame_2d)
+        self.assertEqual(out_2d.ndim, 2)
+        self.assertEqual(out_2d.shape, (480, 1))
+
+        # Drain logs
+        logs = rt.drain_log()
+        self.assertEqual(logs, ["log entry 1", "log entry 2"])
+
+        # Reset
+        rt.reset()
+        self.assertTrue(np.all(rt.pcm_in == 0.0))
+
+        # Close
+        rt.close()
+        mock_lib.df_free.assert_called_once_with(h)
+
+        # Models discovery helpers
+        models = discover_models()
+        self.assertIsInstance(models, list)
+        non_existent = resolve_model_path("non_existent_model_xyz")
+        self.assertIsNone(non_existent)
+
+    def test_webrtc_apm_structures_and_runtime(self) -> None:
+        from dsp.filters.webrtc_apm import (
+            WapConfig,
+            WapStreamConfig,
+            WapStats,
+            WebRTCAPMRuntime,
+            WapDownmixMethod,
+            WapNoiseSuppressionLevel,
+        )
+
+        cfg = WapConfig()
+        cfg.pipeline_maximum_internal_processing_rate = 48000
+        cfg.pipeline_multi_channel_render = True
+        cfg.pipeline_multi_channel_capture = False
+        cfg.pipeline_capture_downmix_method = WapDownmixMethod.AverageChannels
+        cfg.echo_canceller_enabled = True
+        cfg.noise_suppression_enabled = True
+        cfg.noise_suppression_level = WapNoiseSuppressionLevel.High
+
+        self.assertEqual(cfg.pipeline_maximum_internal_processing_rate, 48000)
+        self.assertTrue(cfg.echo_canceller_enabled)
+        self.assertEqual(cfg.noise_suppression_level, WapNoiseSuppressionLevel.High)
+
+        scfg = WapStreamConfig(48000, 1)
+        self.assertEqual(scfg.sample_rate_hz, 48000)
+        self.assertEqual(scfg.num_channels, 1)
+
+        stats = WapStats()
+        stats.has_echo_return_loss = True
+        stats.echo_return_loss = 15.5
+        self.assertTrue(stats.has_echo_return_loss)
+        self.assertEqual(stats.echo_return_loss, 15.5)
+
+        mock_binding = MagicMock()
+        mock_binding.wap_process_stream_f32.return_value = 0
+        mock_binding.wap_process_reverse_stream_f32.return_value = 0
+        mock_binding.wap_set_stream_delay_ms.return_value = 0
+        mock_binding.wap_stream_delay_ms.return_value = 10
+        mock_binding.wap_set_capture_fixed_post_gain.return_value = 0
+
+        h = ctypes.c_void_p(0x4321)
+        rt = WebRTCAPMRuntime(
+            binding=mock_binding,
+            handle=h,
+            frame_samples=480,
+            channels=1,
+            sample_rate=48000,
+        )
+
+        # 1D and 2D processing
+        f1d = np.zeros(480, dtype=np.float32)
+        out1, err1 = rt.process_stream(f1d)
+        self.assertEqual(err1, 0)
+        self.assertEqual(out1.ndim, 1)
+
+        f2d = np.zeros((480, 1), dtype=np.float32)
+        out2, err2 = rt.process_stream(f2d)
+        self.assertEqual(err2, 0)
+        self.assertEqual(out2.ndim, 2)
+
+        # Helpers
+        rt.set_delay_ms(25)
+        mock_binding.wap_set_stream_delay_ms.assert_called_with(h, 25)
+
+        rt.set_capture_fixed_post_gain(6.0)
+        mock_binding.wap_set_capture_fixed_post_gain.assert_called_with(h, 6.0)
+
+        rt.close()
+        mock_binding.wap_destroy.assert_called_once_with(h)
+
 

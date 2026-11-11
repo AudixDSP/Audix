@@ -7,6 +7,7 @@ from dsp.filters.webrtc_apm import (
     WapConfig,
     WebRTCAPMBinding,
     WebRTCAPMFilter,
+    WebRTCAPMRuntime,
 )
 
 
@@ -79,7 +80,10 @@ class WebRTCAGCFilter(WebRTCAPMFilter):
             val = float(params["fixed_gain_db"])
             if val != self._fixed_gain_db:
                 self._fixed_gain_db = val
-                needs_reprepare = True
+                if isinstance(self._rt, WebRTCAPMRuntime):
+                    self._rt.set_capture_fixed_post_gain(val)
+                else:
+                    needs_reprepare = True
         if "adaptive_digital" in params:
             val = bool(params["adaptive_digital"])
             if val != self._adaptive_digital:

@@ -41,7 +41,7 @@ class TestPresetManager(unittest.TestCase):
         data = self.mgr.load_preset("Gaming")
         self.assertEqual(data["name"], "Gaming")
         self.assertFalse(data["dsp"]["rnnoise"]["enabled"])
-        self.assertEqual(data["dsp"]["chain"], ["highpass", "webrtc_transient", "noise_gate", "rnnoise", "compressor", "limiter"])
+        self.assertEqual(data["dsp"]["chain"], ["highpass", "transient_removal", "noise_gate", "rnnoise", "compressor", "limiter"])
 
         # Modify and save
         data["dsp"]["highpass"]["cutoff_hz"] = 120.0
@@ -104,7 +104,7 @@ class TestConfigManagerPresetIntegration(unittest.TestCase):
         self.config.apply_preset("Gaming")
         self.assertEqual(self.config.get_active_preset(), "Gaming")
         self.assertFalse(self.config.get("buses.bus_1.dsp.rnnoise.enabled"))
-        self.assertEqual(self.config.get("buses.bus_1.dsp.chain"), ["highpass", "webrtc_transient", "noise_gate", "rnnoise", "compressor", "limiter"])
+        self.assertEqual(self.config.get("buses.bus_1.dsp.chain"), ["highpass", "transient_removal", "noise_gate", "rnnoise", "compressor", "limiter"])
         bus_1_dsp = self.config.get("buses.bus_1.dsp")
         self.assertIn("deepfilter", bus_1_dsp)
         self.assertFalse(self.config.get("buses.bus_1.dsp.deepfilter.enabled"))

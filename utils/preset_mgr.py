@@ -51,8 +51,8 @@ _PRESET_DELTAS: dict[str, dict[str, Any]] = {
         "description": "Ultra-low-latency profile with keyboard click suppression, AI denoising, voice leveling, and peak protection for Discord & gaming.",
         "delta": {
             "dsp": {
-                "chain": ["highpass", "webrtc_transient", "noise_gate", "rnnoise", "compressor", "limiter"],
-                "webrtc_transient": {"sensitivity": 0.85},
+                "chain": ["highpass", "transient_removal", "noise_gate", "rnnoise", "compressor", "limiter"],
+                "transient_removal": {"threshold_ratio": 2.5},
                 "noise_gate": {"hold_ms": 120.0, "release_ms": 180.0},
                 "compressor": {
                     "threshold_db": -18.0,
@@ -69,10 +69,10 @@ _PRESET_DELTAS: dict[str, dict[str, Any]] = {
         "description": "Clear dialogue with AI noise gate, keyboard suppression, sibilance reduction, and automatic leveling for Zoom, Teams, and Google Meet.",
         "delta": {
             "dsp": {
-                "chain": ["highpass", "webrtc_aec", "webrtc_transient", "noise_gate", "rnnoise", "deesser", "agc", "limiter"],
+                "chain": ["highpass", "webrtc_aec", "transient_removal", "noise_gate", "rnnoise", "deesser", "agc", "limiter"],
                 "vad_threshold": 0.35,
                 "highpass": {"cutoff_hz": 90.0},
-                "webrtc_transient": {"sensitivity": 0.85},
+                "transient_removal": {"threshold_ratio": 2.5},
                 "noise_gate": {"threshold_db": -36.0},
                 "deesser": {"threshold_db": -16.0, "ratio": 3.5},
                 "agc": {"target_db": -14.0, "max_gain_db": 10.0},

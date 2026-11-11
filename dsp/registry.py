@@ -26,7 +26,6 @@ from dsp.filters import (
     WebRTCAECFilter,
     WebRTCAGCFilter,
     WebRTCNoiseSuppressionFilter,
-    WebRTCTransientFilter,
 )
 
 
@@ -129,7 +128,6 @@ _RAW_SPECS: tuple[tuple[str, str, type, bool], ...] = (
     ("highpass", "Cleanup & EQ", HighPassFilter, False),
     ("webrtc_aec", "Cleanup & EQ", WebRTCAECFilter, False),
     ("transient_removal", "Clicks & Transients", TransientRemoval, False),
-    ("webrtc_transient", "Clicks & Transients", WebRTCTransientFilter, False),
     ("noise_gate", "Noise Suppression", SmartNoiseGate, False),
     ("webrtc_ns", "Noise Suppression", WebRTCNoiseSuppressionFilter, False),
     ("deepfilter", "Noise Suppression", DeepFilterNet, False),

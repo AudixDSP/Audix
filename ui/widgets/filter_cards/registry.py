@@ -19,13 +19,11 @@ from ui.widgets.filter_cards.vst3_card import VST3Card
 from ui.widgets.filter_cards.webrtc_aec_card import WebRTCAECCard
 from ui.widgets.filter_cards.webrtc_agc_card import WebRTCAGCCard
 from ui.widgets.filter_cards.webrtc_ns_card import WebRTCNSCard
-from ui.widgets.filter_cards.webrtc_transient_card import WebRTCTransientCard
 
 CARD_CLASSES: dict[str, type[BaseFilterCard]] = {
     "highpass": HighPassCard,
     "webrtc_aec": WebRTCAECCard,
     "transient_removal": TransientRemovalCard,
-    "webrtc_transient": WebRTCTransientCard,
     "noise_gate": NoiseGateCard,
     "webrtc_ns": WebRTCNSCard,
     "deepfilter": DeepFilterCard,

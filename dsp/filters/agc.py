@@ -36,7 +36,7 @@ def _create_agc_params(enabled: bool, settings: dict, sample_rate: int) -> AGCPa
     attack = math.exp(-1.0 / max(1.0, attack_ms * sample_rate / 1000.0))
     release = math.exp(-1.0 / max(1.0, release_ms * sample_rate / 1000.0))
     rms_coeff = math.exp(-1.0 / max(1.0, 50.0 * sample_rate / 1000.0))
-    floor_db = float(settings["freeze_floor_db"])
+    floor_db = float(settings.get("freeze_floor_db", settings.get("noise_gate_floor_db", -80.0)))
     freeze_floor = 10.0 ** (floor_db / 20.0)
 
     return AGCParams(

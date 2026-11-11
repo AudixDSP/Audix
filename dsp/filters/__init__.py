@@ -1,6 +1,6 @@
 """Concrete DSP filter implementations."""
 
-from .rnnoise import RNNoiseFilter
+from .rnnoise import RNNoiseFilter, discover_models as discover_rnnoise_models
 from .agc import AutoGainControl
 from .compressor import Compressor
 from .deepfilter import DeepFilterNet, discover_models as discover_deepfilter_models
@@ -14,10 +14,10 @@ from .ir_convolution import IRConvolutionFilter
 from .webrtc_aec import WebRTCAECFilter
 from .webrtc_ns import WebRTCNoiseSuppressionFilter
 from .webrtc_agc import WebRTCAGCFilter
-from .webrtc_transient import WebRTCTransientFilter
 
 __all__ = [
     "RNNoiseFilter",
+    "discover_rnnoise_models",
     "DeepFilterNet",
     "discover_deepfilter_models",
     "HighPassFilter",
@@ -33,6 +33,5 @@ __all__ = [
     "WebRTCAECFilter",
     "WebRTCNoiseSuppressionFilter",
     "WebRTCAGCFilter",
-    "WebRTCTransientFilter",
 ]
 

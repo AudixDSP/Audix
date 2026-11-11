@@ -176,6 +176,72 @@ class WebRTCAPMBinding:
         self.wap_get_statistics.argtypes = [ctypes.c_void_p, ctypes.POINTER(WapStats)]
         self.wap_get_statistics.restype = ctypes.c_int32
 
+        self.wap_set_stream_analog_level = getattr(self._lib, "wap_set_stream_analog_level", None)
+        if self.wap_set_stream_analog_level:
+            self.wap_set_stream_analog_level.argtypes = [ctypes.c_void_p, ctypes.c_int32]
+            self.wap_set_stream_analog_level.restype = ctypes.c_int32
+
+        self.wap_recommended_stream_analog_level = getattr(self._lib, "wap_recommended_stream_analog_level", None)
+        if self.wap_recommended_stream_analog_level:
+            self.wap_recommended_stream_analog_level.argtypes = [ctypes.c_void_p]
+            self.wap_recommended_stream_analog_level.restype = ctypes.c_int32
+
+        self.wap_set_capture_pre_gain = getattr(self._lib, "wap_set_capture_pre_gain", None)
+        if self.wap_set_capture_pre_gain:
+            self.wap_set_capture_pre_gain.argtypes = [ctypes.c_void_p, ctypes.c_float]
+            self.wap_set_capture_pre_gain.restype = ctypes.c_int32
+
+        self.wap_set_capture_post_gain = getattr(self._lib, "wap_set_capture_post_gain", None)
+        if self.wap_set_capture_post_gain:
+            self.wap_set_capture_post_gain.argtypes = [ctypes.c_void_p, ctypes.c_float]
+            self.wap_set_capture_post_gain.restype = ctypes.c_int32
+
+        self.wap_set_capture_fixed_post_gain = getattr(self._lib, "wap_set_capture_fixed_post_gain", None)
+        if self.wap_set_capture_fixed_post_gain:
+            self.wap_set_capture_fixed_post_gain.argtypes = [ctypes.c_void_p, ctypes.c_float]
+            self.wap_set_capture_fixed_post_gain.restype = ctypes.c_int32
+
+        self.wap_set_playout_volume = getattr(self._lib, "wap_set_playout_volume", None)
+        if self.wap_set_playout_volume:
+            self.wap_set_playout_volume.argtypes = [ctypes.c_void_p, ctypes.c_int32]
+            self.wap_set_playout_volume.restype = ctypes.c_int32
+
+        self.wap_set_playout_audio_device = getattr(self._lib, "wap_set_playout_audio_device", None)
+        if self.wap_set_playout_audio_device:
+            self.wap_set_playout_audio_device.argtypes = [ctypes.c_void_p, ctypes.c_int32, ctypes.c_int32]
+            self.wap_set_playout_audio_device.restype = ctypes.c_int32
+
+        self.wap_set_capture_output_used = getattr(self._lib, "wap_set_capture_output_used", None)
+        if self.wap_set_capture_output_used:
+            self.wap_set_capture_output_used.argtypes = [ctypes.c_void_p, ctypes.c_bool]
+            self.wap_set_capture_output_used.restype = ctypes.c_int32
+
+        self.wap_process_stream_i16 = getattr(self._lib, "wap_process_stream_i16", None)
+        if self.wap_process_stream_i16:
+            self.wap_process_stream_i16.argtypes = [
+                ctypes.c_void_p,
+                ctypes.POINTER(ctypes.c_int16),
+                ctypes.c_int32,
+                WapStreamConfig,
+                WapStreamConfig,
+                ctypes.POINTER(ctypes.c_int16),
+                ctypes.c_int32,
+            ]
+            self.wap_process_stream_i16.restype = ctypes.c_int32
+
+        self.wap_process_reverse_stream_i16 = getattr(self._lib, "wap_process_reverse_stream_i16", None)
+        if self.wap_process_reverse_stream_i16:
+            self.wap_process_reverse_stream_i16.argtypes = [
+                ctypes.c_void_p,
+                ctypes.POINTER(ctypes.c_int16),
+                ctypes.c_int32,
+                WapStreamConfig,
+                WapStreamConfig,
+                ctypes.POINTER(ctypes.c_int16),
+                ctypes.c_int32,
+            ]
+            self.wap_process_reverse_stream_i16.restype = ctypes.c_int32
+
     def get_version(self) -> str:
         try:
             ver = self.wap_version()
@@ -321,10 +387,52 @@ class WebRTCAPMRuntime:
         ))
         return err
 
-    def set_delay_ms(self, delay_ms: int) -> None:
+    def get_statistics(self) -> Optional[WapStats]:
         if self._closed or not self.handle:
-            return
-        self.binding.wap_set_stream_delay_ms(self.handle, int(delay_ms))
+            return None
+        stats = WapStats()
+        err = self._lib.wap_get_statistics(self.handle, ctypes.byref(stats))
+        return stats if err == 0 else None
+
+    def set_delay_ms(self, delay_ms: int) -> int:
+        if self._closed or not self.handle:
+            return WapError.NullPointer
+        return int(self.binding.wap_set_stream_delay_ms(self.handle, int(delay_ms)))
+
+    def stream_delay_ms(self) -> int:
+        if self._closed or not self.handle:
+            return 0
+        return int(self.binding.wap_stream_delay_ms(self.handle))
+
+    def set_stream_analog_level(self, level: int) -> int:
+        if self._closed or not self.handle or not self.binding.wap_set_stream_analog_level:
+            return WapError.NullPointer
+        return int(self.binding.wap_set_stream_analog_level(self.handle, int(level)))
+
+    def recommended_stream_analog_level(self) -> int:
+        if self._closed or not self.handle or not self.binding.wap_recommended_stream_analog_level:
+            return 0
+        return int(self.binding.wap_recommended_stream_analog_level(self.handle))
+
+    def set_capture_pre_gain(self, gain: float) -> int:
+        if self._closed or not self.handle or not self.binding.wap_set_capture_pre_gain:
+            return WapError.NullPointer
+        return int(self.binding.wap_set_capture_pre_gain(self.handle, float(gain)))
+
+    def set_capture_post_gain(self, gain: float) -> int:
+        if self._closed or not self.handle or not self.binding.wap_set_capture_post_gain:
+            return WapError.NullPointer
+        return int(self.binding.wap_set_capture_post_gain(self.handle, float(gain)))
+
+    def set_capture_fixed_post_gain(self, gain_db: float) -> int:
+        if self._closed or not self.handle or not self.binding.wap_set_capture_fixed_post_gain:
+            return WapError.NullPointer
+        return int(self.binding.wap_set_capture_fixed_post_gain(self.handle, float(gain_db)))
+
+    def set_capture_output_used(self, used: bool) -> int:
+        if self._closed or not self.handle or not self.binding.wap_set_capture_output_used:
+            return WapError.NullPointer
+        return int(self.binding.wap_set_capture_output_used(self.handle, bool(used)))
 
     def close(self) -> None:
         if not self._closed and self.handle:

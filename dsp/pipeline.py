@@ -279,7 +279,6 @@ class DSPPipeline:
         rnnoise: BaseFilter | None = None,
         deepfilter: BaseFilter | None = None,
         webrtc_aec_filter: BaseFilter | None = None,
-        webrtc_transient_filter: BaseFilter | None = None,
         webrtc_ns_filter: BaseFilter | None = None,
         webrtc_agc_filter: BaseFilter | None = None,
         dsp_prefix: str = "buses.bus_1.dsp",
@@ -294,8 +293,6 @@ class DSPPipeline:
             overrides["deepfilter"] = deepfilter
         if webrtc_aec_filter is not None:
             overrides["webrtc_aec"] = webrtc_aec_filter
-        if webrtc_transient_filter is not None:
-            overrides["webrtc_transient"] = webrtc_transient_filter
         if webrtc_ns_filter is not None:
             overrides["webrtc_ns"] = webrtc_ns_filter
         if webrtc_agc_filter is not None:
