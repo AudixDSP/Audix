@@ -6,7 +6,7 @@ import threading
 
 import numpy as np
 import samplerate
-import soundfile as sf
+from pedalboard.io import AudioFile
 from utils.logger import get_logger
 
 _logger = get_logger(__name__)
@@ -26,7 +26,11 @@ def load_audio_file(path: Path, target_rate: int, channels: int, converter: str 
     if not path.exists():
         raise FileNotFoundError(f"Background audio file not found: {path}")
 
-    data, source_rate = sf.read(str(path), dtype="float32", always_2d=True)
+    with AudioFile(str(path)) as f:
+        raw = f.read(f.frames)
+        source_rate = int(f.samplerate)
+
+    data = np.ascontiguousarray(raw.T, dtype=np.float32)
 
     if source_rate != target_rate:
         ratio = target_rate / float(source_rate)
@@ -56,8 +60,8 @@ def probe_audio_duration(path: Path) -> float:
     if not path.exists():
         return 0.0
     try:
-        info = sf.info(str(path))
-        return float(info.duration)
+        with AudioFile(str(path)) as f:
+            return float(f.duration)
     except (OSError, RuntimeError, ValueError) as exc:
         _logger.warning("Failed probing audio duration for %s: %s", path, exc)
         return 0.0
@@ -89,8 +93,8 @@ class AudioStreamReader:
         self.chunk_size = chunk_size
         self.converter = converter
 
-        self._info = sf.info(str(self.path))
-        self.duration_seconds = float(self._info.duration)
+        with AudioFile(str(self.path)) as f:
+            self.duration_seconds = float(f.duration)
         self.num_samples = int(self.duration_seconds * self.target_rate)
 
         # Pre-allocated ring buffer for decoded frames
@@ -114,11 +118,11 @@ class AudioStreamReader:
         self._thread.start()
 
     def _worker_loop(self) -> None:
-        import soundfile as sf_worker
+        from pedalboard.io import AudioFile
         from utils.resampler import StreamingResampler
 
         try:
-            sfile = sf_worker.SoundFile(str(self.path))
+            sfile = AudioFile(str(self.path))
         except (OSError, RuntimeError, ValueError) as exc:
             _logger.warning("Failed opening audio stream file %s: %s", self.path, exc)
             with self._cv:
@@ -126,7 +130,7 @@ class AudioStreamReader:
             return
 
         src_rate = sfile.samplerate
-        src_channels = sfile.channels
+        src_channels = sfile.num_channels
         needs_resample = (src_rate != self.target_rate)
         ratio = self.target_rate / float(src_rate)
         resampler = StreamingResampler(src_channels, self.converter) if needs_resample else None
@@ -155,7 +159,8 @@ class AudioStreamReader:
                     continue
 
             try:
-                raw = sfile.read(self.chunk_size, dtype="float32", always_2d=True)
+                frames = sfile.read(self.chunk_size)
+                raw = np.ascontiguousarray(frames.T, dtype=np.float32)
             except (OSError, RuntimeError, ValueError) as exc:
                 _logger.warning("Failed reading audio chunk from %s: %s", self.path, exc)
                 raw = np.empty((0, src_channels), dtype=np.float32)

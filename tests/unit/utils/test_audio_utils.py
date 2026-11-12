@@ -3,7 +3,7 @@
 Validates:
 - FrameAccumulator mono/multichannel circular sliding window push/pop invariants
 - GainRamp smooth sample-level linear gain interpolation and steady-state identity
-- stop_and_close safe teardown resilience for sounddevice and PyAudio streams
+- stop_and_close safe teardown resilience for sounddevice and loopback streams
 - Centralized path resolution, side-effect freedom, and atomic file replace
 """
 from __future__ import annotations
@@ -101,7 +101,7 @@ class TestAudioStreamsTeardown(unittest.TestCase):
         # None stream must not crash
         stop_and_close(None, "none stream")
 
-        # Sounddevice / PyAudio stream exception safety
+        # Stream exception safety
         stream = MagicMock()
         stream.stop.side_effect = RuntimeError("device unplugged")
         stream.close.side_effect = OSError("close failure")

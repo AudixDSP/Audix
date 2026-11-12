@@ -15,7 +15,7 @@ _STREAM_TEARDOWN_ERRORS = (OSError, RuntimeError, sd.PortAudioError)
 def stop_and_close(stream: Any, name: str = "audio stream") -> None:
     """Safely stop and close an audio stream, logging warnings gracefully.
 
-    Handles sounddevice Streams, PyAudio streams, and test mock stream objects.
+    Handles sounddevice and WASAPI loopback streams, and test mock stream objects.
     Ensures both stop and close are attempted even if stop raises an exception.
     """
     if stream is None:
@@ -25,8 +25,6 @@ def stop_and_close(stream: Any, name: str = "audio stream") -> None:
     try:
         if hasattr(stream, "stop"):
             stream.stop()
-        elif hasattr(stream, "stop_stream"):
-            stream.stop_stream()
     except _STREAM_TEARDOWN_ERRORS as exc:
         _logger.debug("Expected error while stopping %s: %s", name, exc, exc_info=True)
     except Exception as exc:

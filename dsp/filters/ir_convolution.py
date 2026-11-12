@@ -1,7 +1,6 @@
 """Impulse Response (IR) Convolution DSP filter node with pre-allocated buffers and zero-allocation execution."""
 from __future__ import annotations
 
-from dataclasses import dataclass
 import os
 from pathlib import Path
 import threading
@@ -55,7 +54,7 @@ def validate_ir_file(
 
     Rejects files that:
     - Do not exist or cannot be resolved
-    - Are unreadable by soundfile
+    - Are unreadable by audio loader
     - Have zero frames or non-positive sample rate
     - Exceed max_duration_sec (default: 10.0 s)
     - Contain non-finite values (NaN / Inf)
@@ -68,26 +67,24 @@ def validate_ir_file(
         return False, f"IR file not found: {path_or_name}"
 
     try:
-        import soundfile as sf
-        info = sf.info(os.fspath(p))
+        from pedalboard.io import AudioFile
+        with AudioFile(os.fspath(p)) as f:
+            frames = f.frames
+            samplerate = f.samplerate
+            duration = f.duration
+            data = f.read(frames)
     except Exception as exc:
         return False, f"Cannot read audio metadata from {p.name}: {exc}"
 
-    if info.frames <= 0:
+    if frames <= 0:
         return False, f"IR file has zero audio frames: {p.name}"
-    if info.samplerate <= 0:
-        return False, f"IR file has invalid samplerate ({info.samplerate}): {p.name}"
+    if samplerate <= 0:
+        return False, f"IR file has invalid samplerate ({samplerate}): {p.name}"
 
-    duration = info.frames / info.samplerate
     if duration > max_duration_sec:
         return False, (
             f"IR duration ({duration:.2f}s) exceeds maximum allowed ({max_duration_sec:.1f}s): {p.name}"
         )
-
-    try:
-        data, _ = sf.read(os.fspath(p), dtype="float32", always_2d=True)
-    except Exception as exc:
-        return False, f"Cannot decode audio samples from {p.name}: {exc}"
 
     if not np.all(np.isfinite(data)):
         return False, f"IR file contains NaN or Inf values: {p.name}"
@@ -210,7 +207,6 @@ def resolve_ir_path(path_or_name: str | Path | None) -> Path | None:
     return None
 
 
-@dataclass(frozen=True)
 class IRRuntime:
     """Runtime representation of prepared IR convolution."""
 
@@ -337,8 +333,6 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
                 self.request_prepare(force=True)
 
     def _measure_wet_gain(self, path: str) -> float:
-        import soundfile as sf
-
         try:
             cache_mtime = os.path.getmtime(path) if os.path.exists(path) else 0.0
         except OSError:
@@ -352,8 +346,11 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
         if pb is None:
             raise RuntimeError("pedalboard library is not available")
         probe = pb.Convolution(path, sample_rate=self.sample_rate)
-        info = sf.info(path)
-        ir_len = int(np.ceil(info.frames * self.sample_rate / info.samplerate))
+        from pedalboard.io import AudioFile
+        with AudioFile(path) as f:
+            frames = f.frames
+            samplerate = f.samplerate
+        ir_len = int(np.ceil(frames * self.sample_rate / samplerate))
         n = (ir_len // self.frame_samples + 2) * self.frame_samples
         imp = np.zeros((self.channels, n), dtype=np.float32)
         imp[:, 0] = 1.0

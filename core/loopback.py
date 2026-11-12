@@ -1,14 +1,21 @@
-"""WASAPI speaker loopback capture and AEC reference accumulation."""
+"""WASAPI speaker loopback capture and AEC reference accumulation using native Windows Core Audio."""
 from __future__ import annotations
 
+import ctypes
+from ctypes import wintypes
 import queue
+import sys
+import threading
 from typing import Any, Callable, Optional
 import numpy as np
 
 try:
-    import pyaudiowpatch as pyaudio
+    import comtypes
+    from comtypes import COMMETHOD, GUID, HRESULT, IUnknown
+    import pycaw.pycaw as pc
 except ImportError:
-    pyaudio = None
+    comtypes = None
+    pc = None
 
 from core.buffer import BoundedFrameQueue
 from utils.audio_streams import stop_and_close
@@ -18,52 +25,169 @@ from utils.resampler import StreamingResampler
 
 _logger = get_logger(__name__)
 
+AUDCLNT_SHAREMODE_SHARED = 0
+AUDCLNT_STREAMFLAGS_LOOPBACK = 0x00020000
+AUDCLNT_BUFFERFLAGS_SILENT = 0x00000002
 
-class PyAudioWASAPILoopbackStream:
-    """Wrapper around pyaudiowpatch WASAPI loopback input stream conforming to sounddevice Stream interface."""
 
-    def __init__(self, pa: Any, stream: Any, samplerate: float, channels: int, blocksize: int) -> None:
-        self._pa = pa
-        self._stream = stream
+if comtypes is not None:
+    class IAudioCaptureClient(IUnknown):
+        _iid_ = GUID("{c8adbd64-e71e-48a0-a4de-185c395cd317}")
+        _methods_ = [
+            COMMETHOD(
+                [],
+                HRESULT,
+                "GetBuffer",
+                (["out"], ctypes.POINTER(ctypes.c_void_p), "ppData"),
+                (["out"], ctypes.POINTER(wintypes.UINT), "pNumFramesRead"),
+                (["out"], ctypes.POINTER(wintypes.DWORD), "pdwFlags"),
+                (["out"], ctypes.POINTER(ctypes.c_uint64), "pu64DevicePosition"),
+                (["out"], ctypes.POINTER(ctypes.c_uint64), "pu64QPCPosition"),
+            ),
+            COMMETHOD([], HRESULT, "ReleaseBuffer", (["in"], wintypes.UINT, "NumFramesRead")),
+            COMMETHOD(
+                [],
+                HRESULT,
+                "GetNextPacketSize",
+                (["out"], ctypes.POINTER(wintypes.UINT), "pNumFramesInNextPacket"),
+            ),
+        ]
+else:
+    IAudioCaptureClient = None  # type: ignore[assignment, misc]
+
+
+class WasapiLoopbackStream:
+    """Non-blocking Windows Core Audio WASAPI loopback input stream conforming to sounddevice Stream interface."""
+
+    def __init__(
+        self,
+        device_id: str | None = None,
+        callback: Callable[..., Any] | None = None,
+        samplerate: float = 48000.0,
+        channels: int = 2,
+        blocksize: int = 480,
+    ) -> None:
+        self._device_id = device_id
+        self._callback = callback
         self.samplerate = float(samplerate)
         self.channels = int(channels)
         self.blocksize = int(blocksize)
+        self._active = False
         self._closed = False
+        self._stop_event = threading.Event()
+        self._thread: threading.Thread | None = None
 
     @property
     def active(self) -> bool:
-        return not self._closed and self._stream is not None and getattr(self._stream, "is_active", lambda: True)()
+        return self._active and not self._closed
 
     @property
     def closed(self) -> bool:
         return self._closed
 
     def start(self) -> None:
-        if not self._closed and self._stream:
+        if self._closed or self._active:
+            return
+        self._active = True
+        self._stop_event.clear()
+        self._thread = threading.Thread(
+            target=self._worker_loop,
+            name="wasapi-loopback-reader",
+            daemon=True,
+        )
+        self._thread.start()
+
+    def _worker_loop(self) -> None:
+        if sys.platform != "win32" or comtypes is None or pc is None:
+            self._active = False
+            return
+
+        try:
+            from core.system_watch.platform.com import init_mta_com
+            init_mta_com()
+        except Exception:
             try:
-                self._stream.start_stream()
-            except Exception as exc:
-                _logger.warning("Error starting WASAPI loopback stream: %s", exc)
+                comtypes.CoInitialize()
+            except Exception:
+                pass
+
+        audio_client = None
+        capture_client = None
+        try:
+            device = None
+            if self._device_id:
+                try:
+                    for d in pc.AudioUtilities.GetAllDevices():
+                        if getattr(d, "id", None) == self._device_id:
+                            device = getattr(d, "_dev", d)
+                            break
+                except Exception as exc:
+                    _logger.debug("Failed looking up device by id %s: %s", self._device_id, exc)
+
+            if device is None:
+                spk = pc.AudioUtilities.GetSpeakers()
+                device = getattr(spk, "_dev", spk)
+
+            client_p = device.Activate(pc.IAudioClient._iid_, comtypes.CLSCTX_ALL, None)
+            audio_client = client_p.QueryInterface(pc.IAudioClient)
+            wfx = audio_client.GetMixFormat().contents
+
+            self.samplerate = float(wfx.nSamplesPerSec)
+            self.channels = int(wfx.nChannels)
+
+            # 1 second buffer duration (10,000,000 in 100ns units)
+            hns_duration = 10000000
+            hr = audio_client.Initialize(
+                AUDCLNT_SHAREMODE_SHARED,
+                AUDCLNT_STREAMFLAGS_LOOPBACK,
+                hns_duration,
+                0,
+                wfx,
+                None,
+            )
+            if hr != 0:
+                raise RuntimeError(f"IAudioClient.Initialize failed with HRESULT 0x{hr & 0xFFFFFFFF:08X}")
+
+            capture_client_p = audio_client.GetService(IAudioCaptureClient._iid_)
+            capture_client = capture_client_p.QueryInterface(IAudioCaptureClient)
+            audio_client.Start()
+
+            while self._active and not self._stop_event.is_set():
+                packet_size = capture_client.GetNextPacketSize()
+                if packet_size > 0:
+                    data_ptr, num_frames, flags, _, _ = capture_client.GetBuffer()
+                    if num_frames > 0 and data_ptr:
+                        float_ptr = ctypes.cast(data_ptr, ctypes.POINTER(ctypes.c_float))
+                        arr = np.ctypeslib.as_array(float_ptr, shape=(num_frames, self.channels)).copy()
+                        if flags & AUDCLNT_BUFFERFLAGS_SILENT:
+                            arr.fill(0.0)
+                        if self._callback is not None:
+                            self._callback(arr, num_frames, None, None)
+                    capture_client.ReleaseBuffer(num_frames)
+                else:
+                    self._stop_event.wait(timeout=0.005)
+
+        except Exception as exc:
+            _logger.debug("Native WASAPI loopback reader error: %s", exc)
+        finally:
+            self._active = False
+            if audio_client is not None:
+                try:
+                    audio_client.Stop()
+                except Exception:
+                    pass
 
     def stop(self) -> None:
-        if not self._closed and self._stream:
-            try:
-                self._stream.stop_stream()
-            except Exception as exc:
-                _logger.warning("Error stopping WASAPI loopback stream: %s", exc)
+        self._active = False
+        self._stop_event.set()
+        if self._thread is not None and self._thread.is_alive():
+            self._thread.join(timeout=0.5)
+            self._thread = None
 
     def close(self) -> None:
         if not self._closed:
             self._closed = True
-            if self._stream:
-                stop_and_close(self._stream, name="WASAPI loopback stream")
-                self._stream = None
-            if self._pa:
-                try:
-                    self._pa.terminate()
-                except Exception as exc:
-                    _logger.warning("Error terminating PyAudio WASAPI loopback: %s", exc)
-                self._pa = None
+            self.stop()
 
 
 def open_wasapi_loopback(
@@ -72,86 +196,45 @@ def open_wasapi_loopback(
     sample_rate: int | None = None,
     channels: int | None = None,
     blocksize: int | None = None,
-) -> PyAudioWASAPILoopbackStream:
-    """Open a non-blocking WASAPI loopback stream using pyaudiowpatch.
+) -> WasapiLoopbackStream:
+    """Open a non-blocking Windows WASAPI loopback capture stream."""
+    if sys.platform != "win32" or comtypes is None or pc is None:
+        raise RuntimeError("Windows Core Audio (comtypes / pycaw) is required for WASAPI loopback capture")
 
-    Raises:
-        RuntimeError: If pyaudiowpatch is not installed or available.
-    """
-    if pyaudio is None:
-        raise RuntimeError("pyaudiowpatch is required for WASAPI loopback capture")
-
-    p = pyaudio.PyAudio()
-    try:
-        wasapi_info = None
+    target_id: str | None = None
+    if device_index is not None:
+        render_devs = []
         try:
-            wasapi_info = p.get_host_api_info_by_type(pyaudio.paWASAPI)
+            for d in pc.AudioUtilities.GetAllDevices():
+                if getattr(d, "state", None) == pc.AudioDeviceState.Active:
+                    try:
+                        ep = d._dev.QueryInterface(pc.IMMEndpoint)
+                        if ep.GetDataFlow() == pc.EDataFlow.eRender.value:
+                            render_devs.append(d)
+                    except Exception:
+                        pass
         except Exception as exc:
-            _logger.debug("Could not query paWASAPI info: %s", exc)
+            _logger.debug("Failed querying render devices: %s", exc)
 
-        loopback_devices = [dev for dev in p.get_loopback_device_info_generator()]
-        target_lb = None
+        if isinstance(device_index, int) and 0 <= device_index < len(render_devs):
+            target_id = render_devs[device_index].id
+        elif isinstance(device_index, str):
+            target_str = device_index.strip().lower()
+            for d in render_devs:
+                d_name = getattr(d, "FriendlyName", "").strip().lower()
+                d_id = getattr(d, "id", "").strip().lower()
+                if target_str in d_name or target_str in d_id:
+                    target_id = d.id
+                    break
 
-        if device_index is not None:
-            if isinstance(device_index, int):
-                for lb in loopback_devices:
-                    if lb["index"] == device_index:
-                        target_lb = lb
-                        break
-            elif isinstance(device_index, str):
-                target_name = device_index.strip().lower()
-                for lb in loopback_devices:
-                    lb_name = lb.get("name", "").strip().lower()
-                    if target_name in lb_name or lb_name.startswith(target_name) or lb_name in target_name:
-                        target_lb = lb
-                        break
-
-        if target_lb is None and wasapi_info is not None:
-            def_out_idx = wasapi_info.get("defaultOutputDevice")
-            if def_out_idx is not None:
-                try:
-                    def_out = p.get_device_info_by_index(def_out_idx)
-                    def_name = def_out.get("name", "").strip().lower()
-                    for lb in loopback_devices:
-                        if def_name in lb.get("name", "").strip().lower():
-                            target_lb = lb
-                            break
-                except Exception as exc:
-                    _logger.debug("Failed getting device info for def_out_idx %s: %s", def_out_idx, exc)
-
-        if target_lb is None and loopback_devices:
-            target_lb = loopback_devices[0]
-
-        if target_lb is None:
-            p.terminate()
-            raise RuntimeError("No WASAPI loopback device available")
-
-        rate = sample_rate or int(target_lb["defaultSampleRate"])
-        chans = channels or max(1, min(2, target_lb["maxInputChannels"]))
-        bs = blocksize or int(round(rate * 0.01))
-
-        def _pa_callback(in_data, frame_count, time_info, status):
-            if callback is not None and in_data:
-                arr = np.frombuffer(in_data, dtype=np.float32)
-                if arr.size == frame_count * chans:
-                    callback(arr.reshape(frame_count, chans), frame_count, time_info, status)
-                else:
-                    callback(in_data, frame_count, time_info, status)
-            return (None, pyaudio.paContinue)
-
-        pa_stream = p.open(
-            format=pyaudio.paFloat32,
-            channels=chans,
-            rate=rate,
-            input=True,
-            input_device_index=target_lb["index"],
-            frames_per_buffer=bs,
-            stream_callback=_pa_callback if callback is not None else None,
-        )
-        return PyAudioWASAPILoopbackStream(p, pa_stream, rate, chans, bs)
-    except Exception:
-        p.terminate()
-        raise
+    stream = WasapiLoopbackStream(
+        device_id=target_id,
+        callback=callback,
+        samplerate=sample_rate or 48000,
+        channels=channels or 2,
+        blocksize=blocksize or 480,
+    )
+    return stream
 
 
 class LoopbackReference:
@@ -164,7 +247,6 @@ class LoopbackReference:
         converter: str = "sinc_fastest",
         capacity: int = 8,
         stream: Any = None,
-        pa_instance: Any = None,
     ) -> None:
         self.target_rate = int(target_rate)
         self.frame_samples = int(frame_samples)
@@ -173,7 +255,6 @@ class LoopbackReference:
         self.resampler = StreamingResampler(1, self.converter)
         self.frame = np.zeros((self.frame_samples,), dtype=np.float32)
         self._stream = None
-        self._pa_instance = pa_instance
         if stream is not None:
             self.stream = stream
         else:
@@ -240,7 +321,7 @@ class LoopbackReference:
             self.queue.commit_write(valid_frames)
 
     def push_raw_bytes(self, raw_bytes: bytes | bytearray | memoryview, frames: int = 0) -> None:
-        """Tier-1 zero-allocation raw byte ingestion from PyAudio loopback callback."""
+        """Tier-1 zero-allocation raw byte ingestion from loopback callback."""
         if not raw_bytes:
             return
         reserved = self.queue.reserve_write()
@@ -328,22 +409,16 @@ class LoopbackReference:
         return None
 
     def close(self) -> None:
-        """Safely stops and closes self._stream and terminates PyAudio instance if owned."""
+        """Safely stops and closes self._stream."""
         if self._stream is not None:
             stop_and_close(self._stream, name="WASAPI loopback stream")
             self._stream = None
-        if self._pa_instance is not None:
-            try:
-                self._pa_instance.terminate()
-            except (RuntimeError, OSError) as exc:
-                _logger.debug("Error terminating PyAudio instance in LoopbackReference: %s", exc)
-            self._pa_instance = None
 
 
 _LoopbackReference = LoopbackReference
 
 __all__ = [
-    "PyAudioWASAPILoopbackStream",
+    "WasapiLoopbackStream",
     "open_wasapi_loopback",
     "LoopbackReference",
     "_LoopbackReference",

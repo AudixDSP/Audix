@@ -159,6 +159,11 @@ class TestBackgroundAudioMonitoring(unittest.TestCase):
 
     def test_monitor_volume_and_toggle_api(self) -> None:
         """Verify monitor properties and volume setters on controller."""
+        mock_monitor = MagicMock()
+        mock_monitor.volume = 1.0
+        mock_monitor.is_enabled = False
+        self.controller._monitor = mock_monitor
+
         self.controller.set_monitor_volume(0.65)
         self.assertAlmostEqual(self.controller.monitor_volume, 0.65, places=2)
 

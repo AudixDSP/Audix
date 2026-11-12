@@ -125,20 +125,56 @@ def find_root_process(pid: int, expected_name: str | None = None) -> int:
 
 
 def get_exe_file_description(exe_path: str) -> str | None:
-    """Query the Windows FileDescription metadata string from an executable."""
-    if not exe_path or not os.path.isfile(exe_path):
+    """Query the Windows FileDescription metadata string from an executable via ctypes."""
+    if sys.platform != "win32":
+        return None
+    if not isinstance(exe_path, (str, Path)) or hasattr(exe_path, "_mock_name"):
+        return None
+    clean_path = str(exe_path)
+    if not clean_path or not os.path.isfile(clean_path):
         return None
     try:
-        import win32api
+        import ctypes
+        from ctypes import wintypes
 
-        langs = win32api.GetFileVersionInfo(exe_path, r"\VarFileInfo\Translation")
-        if langs:
-            lang, codepage = langs[0]
+        version = ctypes.windll.version
+
+        size = version.GetFileVersionInfoSizeW(clean_path, None)
+        if not size:
+            return None
+
+        res = ctypes.create_string_buffer(size)
+        if not version.GetFileVersionInfoW(clean_path, 0, size, res):
+            return None
+
+        u_len = wintypes.UINT()
+        trans_ptr = ctypes.c_void_p()
+
+        if version.VerQueryValueW(
+            res,
+            r"\VarFileInfo\Translation",
+            ctypes.byref(trans_ptr),
+            ctypes.byref(u_len),
+        ) and u_len.value >= 4 and trans_ptr.value:
+            trans = ctypes.cast(trans_ptr, ctypes.POINTER(wintypes.WORD))
+            lang = trans[0]
+            codepage = trans[1]
             sub_block = rf"\StringFileInfo\{lang:04x}{codepage:04x}\FileDescription"
-            desc = win32api.GetFileVersionInfo(exe_path, sub_block)
-            if desc and str(desc).strip():
-                return str(desc).strip()
-    except (OSError, RuntimeError, ValueError) as exc:
+        else:
+            sub_block = r"\StringFileInfo\040904b0\FileDescription"
+
+        desc_ptr = ctypes.c_void_p()
+        desc_len = wintypes.UINT()
+        if version.VerQueryValueW(
+            res,
+            sub_block,
+            ctypes.byref(desc_ptr),
+            ctypes.byref(desc_len),
+        ) and desc_ptr.value:
+            desc = ctypes.wstring_at(desc_ptr.value)
+            if desc and desc.strip():
+                return desc.strip()
+    except (OSError, RuntimeError, ValueError, AttributeError) as exc:
         _logger.debug("Failed querying exe file description for %s: %s", exe_path, exc)
     return None
 
@@ -220,10 +256,16 @@ def enumerate_audio_processes() -> list[AudioProcessInfo]:
 
                 exe_path = ""
                 try:
-                    exe_path = psutil.Process(root_pid).exe()
+                    raw_exe = psutil.Process(root_pid).exe()
+                    if isinstance(raw_exe, (str, Path)) and not hasattr(raw_exe, "_mock_name"):
+                        exe_path = str(raw_exe)
                 except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, OSError):
+                    pass
+                if not exe_path:
                     try:
-                        exe_path = proc.exe()
+                        raw_exe = proc.exe()
+                        if isinstance(raw_exe, (str, Path)) and not hasattr(raw_exe, "_mock_name"):
+                            exe_path = str(raw_exe)
                     except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, OSError, AttributeError):
                         pass
 

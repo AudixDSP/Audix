@@ -14,7 +14,7 @@ except ImportError as exc:
 
 from utils.audio_streams import stop_and_close
 from utils.logger import get_logger
-from core.loopback import PyAudioWASAPILoopbackStream, open_wasapi_loopback
+from core.loopback import WasapiLoopbackStream, open_wasapi_loopback
 
 _logger = get_logger(__name__)
 
@@ -533,18 +533,23 @@ class AudioDeviceManager:
     def get_loopback_devices(self) -> dict[int, str]:
         """Discover candidate WASAPI and loopback audio output devices."""
         loopback_devices = {}
-        try:
-            import pyaudiowpatch as pyaudio
-            p = pyaudio.PyAudio()
+        if sys.platform == "win32":
             try:
-                for dev in p.get_loopback_device_info_generator():
-                    loopback_devices[int(dev["index"])] = str(dev["name"])
-            finally:
-                p.terminate()
-            if loopback_devices:
-                return loopback_devices
-        except Exception as exc:
-            self._logger.debug("pyaudiowpatch loopback discovery failed: %s", exc)
+                import pycaw.pycaw as pc
+                idx = 0
+                for d in pc.AudioUtilities.GetAllDevices():
+                    if getattr(d, "state", None) == pc.AudioDeviceState.Active:
+                        try:
+                            ep = d._dev.QueryInterface(pc.IMMEndpoint)
+                            if ep.GetDataFlow() == pc.EDataFlow.eRender.value:
+                                loopback_devices[idx] = getattr(d, "FriendlyName", f"Speaker {idx}")
+                                idx += 1
+                        except Exception:
+                            pass
+                if loopback_devices:
+                    return loopback_devices
+            except Exception as exc:
+                self._logger.debug("Native WASAPI loopback discovery failed: %s", exc)
 
         with self._pa_gate.shared_access():
             try:
@@ -574,25 +579,27 @@ class AudioDeviceManager:
         if cfg_idx is not None and int(cfg_idx) >= 0:
             return int(cfg_idx)
 
-        # 1. Match default WASAPI output via pyaudiowpatch
-        try:
-            import pyaudiowpatch as pyaudio
-            p = pyaudio.PyAudio()
+        # 1. Match default WASAPI output via native Core Audio
+        if sys.platform == "win32":
             try:
-                wasapi_info = p.get_host_api_info_by_type(pyaudio.paWASAPI)
-                def_out_idx = wasapi_info.get("defaultOutputDevice")
-                if def_out_idx is not None:
-                    def_out = p.get_device_info_by_index(def_out_idx)
-                    def_name = def_out.get("name", "").strip().lower()
-                    for lb in p.get_loopback_device_info_generator():
-                        if def_name in lb.get("name", "").strip().lower():
-                            return int(lb["index"])
-                for lb in p.get_loopback_device_info_generator():
-                    return int(lb["index"])
-            finally:
-                p.terminate()
-        except Exception as exc:
-            self._logger.debug("pyaudiowpatch default loopback matching failed: %s", exc)
+                import pycaw.pycaw as pc
+                spk = pc.AudioUtilities.GetSpeakers()
+                spk_id = getattr(spk, "id", None)
+                idx = 0
+                for d in pc.AudioUtilities.GetAllDevices():
+                    if getattr(d, "state", None) == pc.AudioDeviceState.Active:
+                        try:
+                            ep = d._dev.QueryInterface(pc.IMMEndpoint)
+                            if ep.GetDataFlow() == pc.EDataFlow.eRender.value:
+                                if spk_id and getattr(d, "id", None) == spk_id:
+                                    return idx
+                                idx += 1
+                        except Exception:
+                            pass
+                if idx > 0:
+                    return 0
+            except Exception as exc:
+                self._logger.debug("Native WASAPI default loopback discovery failed: %s", exc)
 
         # 2. Fallback to sounddevice discovery under shared gate
         with self._pa_gate.shared_access():
@@ -632,18 +639,18 @@ class AudioDeviceManager:
 
     def create_loopback_stream(self, device_index: int | None, callback, finished_callback=None):
         """Open a non-blocking loopback input stream capturing speaker playback."""
-        with self._pa_gate.shared_access():
-            # 1. Try pyaudiowpatch for native Windows WASAPI loopback capture
-            try:
-                loopback_s = open_wasapi_loopback(device_index=device_index, callback=callback)
-                self.register_stream(loopback_s)
-                return loopback_s
-            except (ImportError, RuntimeError) as exc:
-                self._logger.debug("pyaudiowpatch loopback unavailable: %s", exc)
-            except Exception as exc:
-                self._logger.debug("pyaudiowpatch loopback stream creation failed: %s", exc)
+        # 1. Try native Windows Core Audio WASAPI loopback capture
+        try:
+            loopback_s = open_wasapi_loopback(device_index=device_index, callback=callback)
+            self.register_stream(loopback_s)
+            return loopback_s
+        except (ImportError, RuntimeError) as exc:
+            self._logger.debug("WASAPI loopback unavailable: %s", exc)
+        except Exception as exc:
+            self._logger.debug("WASAPI loopback stream creation failed: %s", exc)
 
-            # 2. Fallback to sounddevice InputStream (only valid for actual input devices)
+        # 2. Fallback to sounddevice InputStream (under shared PortAudio gate)
+        with self._pa_gate.shared_access():
             if device_index is None:
                 device_index = self.default_loopback_device_index()
             if device_index is None:

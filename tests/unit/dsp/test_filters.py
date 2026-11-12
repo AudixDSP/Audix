@@ -122,11 +122,12 @@ class TestDSPFilterProcessing:
         assert abs(float(np.mean(out))) < 0.05
 
     def test_ir_convolution_dirac_reproduces_signal(self, tmp_path: Path) -> None:
-        import soundfile as sf
+        from pedalboard.io import AudioFile
         ir_file = tmp_path / "dirac.wav"
-        dirac = np.zeros((480, 1), dtype=np.float32)
+        dirac = np.zeros((1, 480), dtype=np.float32)
         dirac[0, 0] = 1.0
-        sf.write(str(ir_file), dirac, 48000)
+        with AudioFile(str(ir_file), "w", samplerate=48000, num_channels=1) as f:
+            f.write(dirac)
 
         flt = IRConvolutionFilter(480, 1, 48000, settings={"enabled": True, "mix": 1.0, "ir_file": str(ir_file)})
         flt.wait_until_ready()

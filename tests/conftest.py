@@ -12,6 +12,12 @@ import pytest
 # Ensure offscreen Qt platform before any PyQt modules are imported
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
+# Pre-warm scipy.signal on the main thread so proctap worker threads don't trigger lazy-import race conditions
+try:
+    import scipy.signal  # noqa: F401
+except ImportError:
+    pass
+
 
 @pytest.fixture(autouse=True)
 def isolate_host_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
