@@ -210,6 +210,10 @@ class EngineLifecycle:
     # ── Queue Management & Coalescing ─────────────────────────────────
 
     def _enqueue(self, cmd: _Command) -> None:
+        if self._stopped and cmd.kind != "stop_all":
+            if cmd.completion_event is not None:
+                cmd.completion_event.set()
+            return
         with self._queue_lock:
             if cmd.kind in ("start", "stop") and cmd.bus_id:
                 filtered: list[_Command] = []
@@ -358,7 +362,8 @@ class EngineLifecycle:
         vst3_manager = cmd.vst3_manager
 
         # Start implies stopping the existing engine for that bus first
-        self._execute_stop(bus_id)
+        if bus_id in self._engines or bus_id in self._in_streams or bus_id in self._out_streams:
+            self._execute_stop(bus_id)
 
         engine = None
         monitor = None

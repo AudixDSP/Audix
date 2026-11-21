@@ -856,39 +856,45 @@ class BackgroundAudioController:
             np.multiply(weights, (effective_end - effective_start), out=ramp_buf[:take])
             np.add(ramp_buf[:take], effective_start, out=ramp_buf[:take])
 
+            scratch = voice.mono_scratch[:take]
             if mono:
                 if frame_slot.ndim > 1 and frame_slot.shape[1] > 1:
-                    np.mean(frame_slot[:take], axis=1, out=voice.mono_scratch[:take])
-                    source = voice.mono_scratch[:take]
+                    np.mean(frame_slot[:take], axis=1, out=scratch)
+                    np.multiply(scratch, ramp_buf[:take], out=scratch)
                 else:
                     source = frame_slot[:take, 0] if frame_slot.ndim > 1 else frame_slot[:take]
-                output[:take] += source * ramp_buf[:take]
+                    np.multiply(source, ramp_buf[:take], out=scratch)
+                np.add(output[:take], scratch, out=output[:take])
             else:
                 for ch in range(output.shape[1]):
                     src_ch = ch if ch < frame_slot.shape[1] else 0
-                    output[:take, ch] += frame_slot[:take, src_ch] * ramp_buf[:take]
+                    np.multiply(frame_slot[:take, src_ch], ramp_buf[:take], out=scratch)
+                    np.add(output[:take, ch], scratch, out=output[:take, ch])
             voice.last_duck_gain = duck_end
             voice.last_volume = self._volume
         else:
+            scratch = voice.mono_scratch[:take]
             if mono:
                 if frame_slot.ndim > 1 and frame_slot.shape[1] > 1:
-                    np.mean(frame_slot[:take], axis=1, out=voice.mono_scratch[:take])
-                    source = voice.mono_scratch[:take]
+                    np.mean(frame_slot[:take], axis=1, out=scratch)
+                    if effective_end != 1.0:
+                        np.multiply(scratch, effective_end, out=scratch)
+                    np.add(output[:take], scratch, out=output[:take])
                 else:
                     source = frame_slot[:take, 0] if frame_slot.ndim > 1 else frame_slot[:take]
-                if effective_end != 1.0:
-                    output[:take] += source * effective_end
-                else:
-                    output[:take] += source
+                    if effective_end != 1.0:
+                        np.multiply(source, effective_end, out=scratch)
+                        np.add(output[:take], scratch, out=output[:take])
+                    else:
+                        np.add(output[:take], source, out=output[:take])
             else:
-                if effective_end != 1.0:
-                    for ch in range(output.shape[1]):
-                        src_ch = ch if ch < frame_slot.shape[1] else 0
-                        output[:take, ch] += frame_slot[:take, src_ch] * effective_end
-                else:
-                    for ch in range(output.shape[1]):
-                        src_ch = ch if ch < frame_slot.shape[1] else 0
-                        output[:take, ch] += frame_slot[:take, src_ch]
+                for ch in range(output.shape[1]):
+                    src_ch = ch if ch < frame_slot.shape[1] else 0
+                    if effective_end != 1.0:
+                        np.multiply(frame_slot[:take, src_ch], effective_end, out=scratch)
+                        np.add(output[:take, ch], scratch, out=output[:take, ch])
+                    else:
+                        np.add(output[:take, ch], frame_slot[:take, src_ch], out=output[:take, ch])
             voice.last_duck_gain = duck_end
             voice.last_volume = self._volume
 

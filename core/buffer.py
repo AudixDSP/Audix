@@ -157,12 +157,14 @@ class OutputQueueDrainer:
         self.pending_output: np.ndarray | None = None
         self.pending_length: int = 0
         self.pending_offset: int = 0
+        self._holding_slot: bool = False
 
     def reset(self) -> None:
         """Reset internal pending buffer references without allocations."""
         self.pending_output = None
         self.pending_length = 0
         self.pending_offset = 0
+        self._holding_slot = False
 
     def drain(
         self,
@@ -187,26 +189,30 @@ class OutputQueueDrainer:
         offset = 0
         while offset < frames:
             if self.pending_output is None or self.pending_offset >= self.pending_length:
+                if self._holding_slot:
+                    queue_obj.commit_read()
+                    self._holding_slot = False
                 if queue_obj.empty():
                     break
                 try:
                     self.pending_output, self.pending_length = queue_obj.reserve_read()
-                    queue_obj.commit_read()
+                    self._holding_slot = True
                     self.pending_offset = 0
                 except queue.Empty:
                     break
 
             available = self.pending_length - self.pending_offset
             count = min(frames - offset, available)
+            src = self.pending_output[self.pending_offset:self.pending_offset + count]
+            dst = outdata[offset:offset + count]
             if volume != 1.0:
-                outdata[offset:offset + count] = (
-                    self.pending_output[self.pending_offset:self.pending_offset + count] * volume
-                )
+                np.multiply(src, volume, out=dst)
             else:
-                outdata[offset:offset + count] = (
-                    self.pending_output[self.pending_offset:self.pending_offset + count]
-                )
+                np.copyto(dst, src)
             self.pending_offset += count
             offset += count
+            if self._holding_slot and self.pending_offset >= self.pending_length:
+                queue_obj.commit_read()
+                self._holding_slot = False
 
         np.clip(outdata, -1.0, 1.0, out=outdata)

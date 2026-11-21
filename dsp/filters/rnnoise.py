@@ -95,7 +95,7 @@ class RNNoiseRuntime:
         if not np.isfinite(probability):
             probability = 0.0
         else:
-            probability = float(np.clip(probability, 0.0, 1.0))
+            probability = min(1.0, max(0.0, float(probability)))
 
         np.multiply(self.pcm_out, 1.0 / 32767.0, out=self.pcm_out)
 

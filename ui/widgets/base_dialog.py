@@ -42,6 +42,7 @@ class BaseModalDialog(QDialog):
         self._is_executing_modal = False
 
         self.setWindowTitle(title)
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
         self.setObjectName(self.__class__.__name__)
         self.setAccessibleName(title)
         self.setMinimumSize(min_size)

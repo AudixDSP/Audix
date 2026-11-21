@@ -73,7 +73,7 @@ class FrameAccumulator:
         first_copy = min(frame_samples, self._capacity - self._head)
         np.copyto(out[:first_copy], self._buffer[self._head:self._head + first_copy])
         if first_copy < frame_samples:
-            np.copyto(out[first_copy:], self._buffer[:frame_samples - first_copy])
+            np.copyto(out[first_copy:frame_samples], self._buffer[:frame_samples - first_copy])
         self._head = (self._head + frame_samples) % self._capacity
         self._length -= frame_samples
         return True

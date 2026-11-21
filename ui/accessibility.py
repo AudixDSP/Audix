@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import ctypes
-from ctypes import byref, c_int, c_void_p, wintypes
 from typing import TYPE_CHECKING, Any, Sequence
 from PyQt6.QtCore import QCoreApplication, QEvent, QObject, Qt, pyqtSignal
 from PyQt6.QtWidgets import (

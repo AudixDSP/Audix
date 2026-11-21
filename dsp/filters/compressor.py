@@ -40,7 +40,8 @@ def _create_compressor_params(enabled: bool, settings: dict, sample_rate: int) -
     attack = math.exp(-1.0 / max(1.0, attack_ms * sample_rate / 1000.0))
     release = math.exp(-1.0 / max(1.0, release_ms * sample_rate / 1000.0))
     compression_slope = 1.0 - (1.0 / max(1.0, ratio))
-    knee_half = max(0.0, knee_width_db * 0.5)
+    knee_width_db = max(0.0, knee_width_db)
+    knee_half = knee_width_db * 0.5
     makeup_gain = 10.0 ** (makeup_gain_db / 20.0)
     rms_response = math.exp(-1.0 / max(1.0, rms_window_ms * sample_rate / 1000.0))
 

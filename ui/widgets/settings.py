@@ -73,7 +73,7 @@ class SettingsPanel(QWidget):
         self._load_from_config()
         self._bridge.config_changed.connect(self._on_config_changed)
         if self._watch_bridge is not None:
-            self._watch_bridge.devices_changed.connect(lambda _: self.refresh_devices())
+            self._watch_bridge.devices_changed.connect(self._on_devices_changed)
 
     def _setup_ui(self) -> None:
         outer_layout = QVBoxLayout(self)
@@ -464,19 +464,37 @@ class SettingsPanel(QWidget):
 
     # ── Population & Data Binding ─────────────────────────────────────
 
+    def _on_devices_changed(self, _changeset: Any = None) -> None:
+        self.refresh_devices()
+
     def refresh_devices(self) -> None:
-        """Refresh driver host APIs and device lists on hotplug."""
+        """Refresh driver host APIs on hotplug without discarding unsaved user edits."""
+        current_selection = (
+            self._pending_changes.get("device.host_api_name")
+            or self._host_api_combo.currentData()
+            or str(self._bridge.get("device", "host_api_name"))
+        )
         self._populate_host_apis()
-        self._load_from_config()
+        self._host_api_combo.blockSignals(True)
+        try:
+            idx = self._host_api_combo.findData(current_selection)
+            if idx >= 0:
+                self._host_api_combo.setCurrentIndex(idx)
+        finally:
+            self._host_api_combo.blockSignals(False)
 
     def _populate_host_apis(self) -> None:
-        self._host_api_combo.clear()
-        if self._dm is not None:
-            host_apis = self._dm.list_host_apis()
-            for api in host_apis:
-                self._host_api_combo.addItem(api["name"], api["name"])
-        else:
-            self._host_api_combo.addItems(["WASAPI", "MME", "Windows DirectSound"])
+        self._host_api_combo.blockSignals(True)
+        try:
+            self._host_api_combo.clear()
+            if self._dm is not None:
+                host_apis = self._dm.list_host_apis()
+                for api in host_apis:
+                    self._host_api_combo.addItem(api["name"], api["name"])
+            else:
+                self._host_api_combo.addItems(["WASAPI", "MME", "Windows DirectSound"])
+        finally:
+            self._host_api_combo.blockSignals(False)
 
     def _load_from_config(self) -> None:
         """Load current settings into the dialog controls without triggering write signals."""
@@ -569,15 +587,9 @@ class SettingsPanel(QWidget):
         for path, val in changes_to_apply.items():
             self._bridge.set(path, val)
 
-        # If theme was among the saved changes, ensure top-level window updates immediately
+        # Main window subscribes to ui.theme via ConfigBridge and applies theme + focus indicator.
         if "ui.theme" in changes_to_apply:
-            new_theme = str(changes_to_apply["ui.theme"])
-            top_level = self.window()
-            if top_level is not None:
-                apply_theme(top_level, new_theme)
-                if isinstance(top_level, Themable):
-                    top_level.update_theme(new_theme)
-            self.update_theme(new_theme)
+            self.update_theme(str(changes_to_apply["ui.theme"]))
 
         announce("Settings saved successfully", self)
 

@@ -14,7 +14,7 @@ class StreamingResampler:
         # Now that reset() is safely routed to the Tier-2 thread (P0-1),
         # this resampler is strictly accessed by a single thread.
         # No lock is needed, adhering to the lock-free Tier-2 architecture.
-        self._resampler = samplerate.Resampler(converter, channels=channels)
+        self._resampler = samplerate.Resampler(self.converter, channels=channels)
 
     def process(self, samples, ratio: float, out=None):
         # If close() was called, recreate the resampler lazily to avoid

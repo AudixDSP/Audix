@@ -178,18 +178,17 @@ class DSPPipeline:
         return None
 
     def commit_chain(self, chain: tuple[BaseFilter, ...]) -> None:
-        """Atomically swap the active execution chain tuple on Tier-2."""
+        """Atomically swap the active execution chain tuple on Tier-2 (lock-free, zero-alloc)."""
         self._active_chain = chain
         self._planned_chain = chain
-        final_set = set(chain)
-        for flt in self._filters_by_id.values():
-            if flt not in final_set and flt.retiring:
-                flt.unretire()
         if chain == self._target_chain:
-            # Final chain committed on Tier-2. Enqueue unreferenced dynamic instances for control thread cleanup.
-            for fid, flt in self._filters_by_id.items():
-                if is_instance_id(fid) and flt not in final_set:
-                    self._graveyard_filters.put_nowait(flt)
+            for flt in getattr(self, "_pending_unretire", ()):
+                if flt.retiring:
+                    flt.unretire()
+            self._pending_unretire = ()
+            for flt in getattr(self, "_pending_graveyard", ()):
+                self._graveyard_filters.put_nowait(flt)
+            self._pending_graveyard = ()
 
     def prune_retired_filters(self) -> None:
         """Release and remove unreferenced dynamic filter instances off the audio thread."""
@@ -244,7 +243,7 @@ class DSPPipeline:
             if flt not in baseline_set:
                 flt.request_reset()
                 if flt.enabled:
-                    if flt.state == FilterState.FAILED:
+                    if flt.state in (FilterState.FAILED, FilterState.ERROR):
                         flt.retry()
                     elif flt.state == FilterState.UNPREPARED:
                         flt.request_prepare()
@@ -252,6 +251,11 @@ class DSPPipeline:
         departing = [f for f in baseline if f not in target_set]
         for f in departing:
             f.retire()
+        self._pending_unretire = tuple(departing)
+        self._pending_graveyard = tuple(
+            flt for fid, flt in self._filters_by_id.items()
+            if is_instance_id(fid) and flt not in target_set
+        )
         transitional = list(target)
         for d in departing:
             d_idx = baseline.index(d)
@@ -349,14 +353,14 @@ class DSPPipeline:
         """Apply VAD gate configuration dictionary without real-time allocations."""
         if not isinstance(settings, dict):
             return
-        if "enabled" in settings:
-            self.vad_gate_enabled = bool(settings["enabled"])
-        elif "vad_gate_enabled" in settings:
+        if "vad_gate_enabled" in settings:
             self.vad_gate_enabled = bool(settings["vad_gate_enabled"])
-        if "threshold" in settings:
-            self.vad_threshold = float(settings["threshold"])
-        elif "vad_threshold" in settings:
+        elif "enabled" in settings:
+            self.vad_gate_enabled = bool(settings["enabled"])
+        if "vad_threshold" in settings:
             self.vad_threshold = float(settings["vad_threshold"])
+        elif "threshold" in settings:
+            self.vad_threshold = float(settings["threshold"])
 
     def apply_dsp_snapshot(self, snapshot: dict[str, Any]) -> None:
         """Apply a complete DSP configuration dictionary snapshot."""

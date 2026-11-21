@@ -21,6 +21,7 @@ class AGCParams:
     max_gain: float
     attack: float
     release: float
+    freeze_floor_db: float
     freeze_floor: float
     rms_coeff: float
 
@@ -36,7 +37,7 @@ def _create_agc_params(enabled: bool, settings: dict, sample_rate: int) -> AGCPa
     attack = math.exp(-1.0 / max(1.0, attack_ms * sample_rate / 1000.0))
     release = math.exp(-1.0 / max(1.0, release_ms * sample_rate / 1000.0))
     rms_coeff = math.exp(-1.0 / max(1.0, 50.0 * sample_rate / 1000.0))
-    floor_db = float(settings.get("freeze_floor_db", settings.get("noise_gate_floor_db", -80.0)))
+    floor_db = float(settings.get("freeze_floor_db", settings.get("noise_gate_floor_db", -65.0)))
     freeze_floor = 10.0 ** (floor_db / 20.0)
 
     return AGCParams(
@@ -49,6 +50,7 @@ def _create_agc_params(enabled: bool, settings: dict, sample_rate: int) -> AGCPa
         max_gain=max_gain,
         attack=attack,
         release=release,
+        freeze_floor_db=floor_db,
         freeze_floor=freeze_floor,
         rms_coeff=rms_coeff,
     )
@@ -66,7 +68,7 @@ def _agc_frame(matrix, output, rms_squared, gain, target, max_gain, attack, rele
             if rms > freeze_floor:
                 desired = min(max_gain, target / max(rms, 1e-6))
             else:
-                desired = max(gain[channel], 1.0)
+                desired = gain[channel]
             gain_coefficient = attack if desired < gain[channel] else release
             gain[channel] = desired + gain_coefficient * (gain[channel] - desired)
             output[index, channel] = sample * gain[channel]

@@ -415,7 +415,6 @@ class BusTabBar(QFrame, FocusContainerMixin):
             QMessageBox.StandardButton.Yes,
         )
         if reply == QMessageBox.StandardButton.Yes:
-            self._bridge.delete_bus(bus_id)
             self._running_buses.discard(bus_id)
             self.bus_deleted.emit(bus_id)
             active_id = self._bridge.get_active_bus()

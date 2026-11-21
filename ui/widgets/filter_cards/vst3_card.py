@@ -4,6 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from PyQt6 import sip
 from PyQt6.QtCore import QSize, Qt
 from PyQt6.QtGui import QCursor
 from PyQt6.QtWidgets import (
@@ -101,6 +102,7 @@ class VST3Card(BaseFilterCard):
             self._body_layout.addWidget(self._gui_btn, alignment=Qt.AlignmentFlag.AlignLeft)
             self.exclude_from_arrow_nav(self._gui_btn)
 
+        self.load_initial_state()
         self.sync_tab_order()
 
     def _on_dry_wet_changed(self, value: float) -> None:
@@ -188,9 +190,13 @@ class VST3Card(BaseFilterCard):
         self._manager.open_plugin_editor(self.instance_id, on_close=self._on_editor_closed)
 
     def _on_editor_closed(self) -> None:
+        if sip.isdeleted(self):
+            return
         canonical = self._manager.get_canonical_plugin(self.instance_id) if self._manager else None
         if canonical:
             for p_name, widget in self._param_widgets.items():
+                if sip.isdeleted(widget):
+                    continue
                 val = getattr(canonical, p_name, None)
                 if val is not None:
                     if isinstance(widget, ToggleSwitch):

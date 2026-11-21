@@ -28,7 +28,7 @@ from utils.logger import get_logger
 _logger = get_logger(__name__)
 
 # Minimum Windows 10 build for ActivateAudioInterfaceAsync process loopback (20H1 / 2004)
-_MIN_WINDOWS_BUILD = 20438
+_MIN_WINDOWS_BUILD = 20348
 _MAX_QUEUE_BACKLOG = 8  # ~80 ms backlog limit before dropping stale packets
 
 def _safe_close_proctap_capture(capture: Any) -> None:
@@ -525,12 +525,13 @@ class AppCaptureChannel:
         if not self.enabled or self._active_capture_generation != self._generation:
             return
 
+        frame_bytes = 4 * self._channels
         n_bytes = len(data)
-        if n_bytes < 8:  # 4 bytes * 2 channels = 8 bytes per stereo frame
+        if n_bytes < frame_bytes:
             return
 
-        n_frames = n_bytes // 8
-        samples = np.frombuffer(data[: n_frames * 8], dtype=np.float32).reshape(
+        n_frames = n_bytes // frame_bytes
+        samples = np.frombuffer(memoryview(data)[: n_frames * frame_bytes], dtype=np.float32).reshape(
             n_frames, self._channels
         )
 
@@ -738,9 +739,10 @@ class AppAudioSource(AudioSource):
             should_capture = self._enabled and channel.enabled and (channel.root_pid is not None)
             channel.request_state(should_capture, channel.root_pid)
         else:
+            inferred_proc = f"{app_id[:-4]}.exe" if app_id.endswith("_exe") else f"{app_id}.exe"
             self.configure_app(
                 app_id=app_id,
-                process_name=f"{app_id}.exe",
+                process_name=inferred_proc,
                 enabled=enabled,
                 volume=1.0,
             )
@@ -750,9 +752,10 @@ class AppAudioSource(AudioSource):
         if channel is not None:
             channel.volume = float(volume)
         else:
+            inferred_proc = f"{app_id[:-4]}.exe" if app_id.endswith("_exe") else f"{app_id}.exe"
             self.configure_app(
                 app_id=app_id,
-                process_name=f"{app_id}.exe",
+                process_name=inferred_proc,
                 enabled=False,
                 volume=volume,
             )

@@ -7,6 +7,7 @@ preserving Qt's single-threaded widget-update invariant.
 """
 from __future__ import annotations
 
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from PyQt6.QtCore import QObject, pyqtSignal
@@ -42,7 +43,9 @@ class ConfigBridge(QObject):
         super().__init__(parent)
         self._config = config
         self._watch_bridge = watch_bridge
+        self._subscribed = True
         config.subscribe(self._on_config_change)
+        self.destroyed.connect(self.close)
 
     @property
     def watch_bridge(self) -> SystemWatchBridge | None:
@@ -61,6 +64,12 @@ class ConfigBridge(QObject):
     def config_path(self) -> Path:
         """Return the configuration file path."""
         return self._config.path
+
+    def close(self) -> None:
+        """Unsubscribe from ConfigManager to prevent emits on destroyed QObject."""
+        if getattr(self, "_subscribed", False):
+            self._subscribed = False
+            self._config.unsubscribe(self._on_config_change)
 
     def factory_reset(self) -> None:
         """Reset configuration back to default state."""

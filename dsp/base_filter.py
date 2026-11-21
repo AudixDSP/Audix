@@ -179,9 +179,13 @@ class PrepareExecutor:
                     self._workers.append(worker)
                     worker.start()
             else:
+                old_workers = list(self._workers)
                 self._running = False
-                for _ in self._workers:
+                for _ in old_workers:
                     self._queue.put((None, _STOP_SENTINEL))
+                for w in old_workers:
+                    if w.is_alive() and w is not threading.current_thread():
+                        w.join(timeout=1.0)
                 self._workers.clear()
                 self._running = True
                 for i in range(count):
@@ -250,6 +254,10 @@ class PrepareExecutor:
             for flt in filters:
                 try:
                     flt._drain_graveyard()
+                    spare_mgr = getattr(flt, "_spare_mgr", None)
+                    if spare_mgr is not None and getattr(spare_mgr, "_needs_replenish", False):
+                        spare_mgr._needs_replenish = False
+                        self.submit_spare_replenish(flt)
                 except Exception:
                     self._logger.error(
                         "Failed to destroy retired DSP runtime for %s",
@@ -508,7 +516,7 @@ class BaseFilter(ABC):
         """Wait for background preparation to reach a terminal or ready state."""
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
-            if self._lifecycle_state in (FilterState.READY, FilterState.FAILED, FilterState.RELEASED):
+            if self._lifecycle_state in (FilterState.READY, FilterState.FAILED, FilterState.ERROR, FilterState.RELEASED):
                 break
             time.sleep(0.005)
         return self.is_ready
@@ -526,9 +534,16 @@ class BaseFilter(ABC):
             elapsed_ms = (time.perf_counter() - t0) * 1000.0
             with self._state_lock:
                 if gen == self._cfg_gen and self._lifecycle_state != FilterState.RELEASED:
+                    old_rt = self._rt
+                    old_pending = self._pending_rt
                     self._pending_rt = rt
                     self._rt = rt  # Immediately available for synchronous test execution
+                    if old_rt is not None and old_rt is not rt:
+                        self._graveyard.put_nowait(old_rt)
+                    if old_pending is not None and old_pending is not rt and old_pending is not old_rt:
+                        self._graveyard.put_nowait(old_pending)
                     self._lifecycle_state = FilterState.READY
+                    self._error_code = 0
                     self._last_error = None
                     self._was_active = True
                     self._has_processed = True
@@ -758,7 +773,15 @@ class BaseFilter(ABC):
         - Single-writer swap: _pending_rt read lock-free and retired runtimes put to graveyard.
         """
         if self._lifecycle_state == FilterState.ERROR:
-            return frame, None
+            if self._pending_rt is not self._rt and self._pending_rt is not None:
+                old_rt = self._rt
+                self._rt = self._pending_rt
+                if old_rt is not None:
+                    self._graveyard.put_nowait(old_rt)
+                self._error_code = 0
+                self._lifecycle_state = FilterState.READY
+            else:
+                return frame, None
 
         # 1. Non-blocking runtime swap (make-before-break)
         pending = self._pending_rt
@@ -974,19 +997,22 @@ class SpareRuntimeFilter(PreallocatedFrameFilter):
 
     def _after_ready(self, gen: int | None = None) -> None:
         """Trigger asynchronous spare replenishment once filter is READY."""
+        self._spare_mgr._needs_replenish = False
         self._spare_mgr.replenish(
             self._prepare_generation,
-            lambda: self._build_runtime(self.sample_rate, self.channels),
+            lambda: self._build_runtime(self._prepare_generation),
             self._destroy_runtime,
         )
 
     def _replenish_spare(self) -> None:
         """PrepareExecutor worker callback to replenish spare."""
         if self.state == FilterState.RELEASED or self._spare_mgr.has_spare:
+            self._spare_mgr._needs_replenish = False
             return
+        self._spare_mgr._needs_replenish = False
         self._spare_mgr.replenish(
             self._prepare_generation,
-            lambda: self._build_runtime(self.sample_rate, self.channels),
+            lambda: self._build_runtime(self._prepare_generation),
             self._destroy_runtime,
         )
 
@@ -995,22 +1021,9 @@ class SpareRuntimeFilter(PreallocatedFrameFilter):
         self._spare_mgr.invalidate(self._destroy_runtime)
 
     def reset(self) -> None:
-        """Reset filter accumulated state.
-
-        Attempts to take a valid spare runtime for atomic swap;
-        otherwise schedules request_prepare and replenishes in background.
-        """
+        """Request a Tier-2 reset without mutating self._rt from the control thread."""
         super().reset()
-        spare = self._spare_mgr.take_spare(self._prepare_generation)
-        if spare is not None:
-            old_rt = self._rt
-            self._rt = spare
-            self._pending_rt = spare
-            if old_rt is not None:
-                self._retire_runtime(old_rt)
-            PrepareExecutor.shared().submit_spare_replenish(self)
-        else:
-            self._request_prepare()
+        if not self._spare_mgr.has_spare:
             PrepareExecutor.shared().submit_spare_replenish(self)
 
     def _handle_active_reset(self, rt: Any) -> None:

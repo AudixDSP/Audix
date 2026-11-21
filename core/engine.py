@@ -129,7 +129,7 @@ class AudioEngine:
         self._input_to_48k, self._48k_to_output = self._target_rate / self.input_rate, self.output_rate / self._target_rate
         capacity = config.get("audio", "queue_capacity")
         self.input_queue = BoundedFrameQueue(capacity, (self.input_block, self.input_channels), signal_consumer=True)
-        self.output_queue = BoundedFrameQueue(capacity, (self.output_block, self.output_channels))
+        self.output_queue = BoundedFrameQueue(capacity, (self.output_block + 16, self.output_channels))
         # Account for upsampling growth in the accumulator. The stored samples are
         # resampled to target rate before accumulation, so raw input block size
         # must be scaled by the input->48k ratio.
@@ -152,6 +152,8 @@ class AudioEngine:
         self._pending_output: np.ndarray | None = None
         self._pending_length = 0
         self._pending_offset = 0
+        self._holding_output_slot = False
+        self._callback_errors = 0
 
         # Speaker Loopback Reference Stream (WASAPI loopback for WebRTC AEC)
         self._zero_ref_frame = np.zeros((self._frame_samples,), dtype=np.float32)
@@ -330,8 +332,8 @@ class AudioEngine:
                 self.input_queue.commit_write(valid_frames)
             else:
                 self._dropped_frames += 1
-        except Exception as exc:
-            self._logger.error("Unexpected error in input_callback: %s", exc, exc_info=True)
+        except Exception:
+            self._callback_errors += 1
 
     def output_callback(self, outdata, frames, time, status) -> None:
         try:
@@ -343,6 +345,7 @@ class AudioEngine:
                 self._pending_output = None
                 self._pending_length = 0
                 self._pending_offset = 0
+                self._holding_output_slot = False
                 self._out_primed = False
                 self._out_quiet_callbacks = 0
                 # Preserves learned self._out_target per task specification
@@ -356,8 +359,8 @@ class AudioEngine:
                         self.output_queue.get_nowait()
                     except queue.Empty:
                         break
-                    except Exception as q_exc:
-                        self._logger.error("Unexpected error trimming output backlog queue: %s", q_exc, exc_info=True)
+                    except Exception:
+                        self._callback_errors += 1
                         break
                     self._dropped_frames += 1
                     self._output_trim_drops += 1
@@ -373,18 +376,27 @@ class AudioEngine:
             underrun_occurred = False
             while offset < frames:
                 if self._pending_output is None or self._pending_offset >= self._pending_length:
+                    if self._holding_output_slot:
+                        self.output_queue.commit_read()
+                        self._holding_output_slot = False
                     if self.output_queue.empty():
                         underrun_occurred = True
                         break
                     self._pending_output, self._pending_length = self.output_queue.reserve_read()
-                    self.output_queue.commit_read()
+                    self._holding_output_slot = True
                     self._pending_offset = 0
                 available = self._pending_length - self._pending_offset
                 needed = frames - offset
                 count = min(available, needed)
-                outdata[offset:offset + count] = self._pending_output[self._pending_offset:self._pending_offset + count]
+                np.copyto(
+                    outdata[offset:offset + count],
+                    self._pending_output[self._pending_offset:self._pending_offset + count],
+                )
                 self._pending_offset += count
                 offset += count
+                if self._holding_output_slot and self._pending_offset >= self._pending_length:
+                    self.output_queue.commit_read()
+                    self._holding_output_slot = False
 
             if underrun_occurred:
                 self._output_underruns += 1
@@ -400,8 +412,8 @@ class AudioEngine:
                         self._out_quiet_callbacks = 0
 
             np.clip(outdata, self._clip_min, self._clip_max, out=outdata)
-        except Exception as exc:
-            self._logger.error("Unexpected error in output_callback: %s", exc, exc_info=True)
+        except Exception:
+            self._callback_errors += 1
             outdata.fill(0.0)
 
     def _processing_loop(self) -> None:
@@ -680,6 +692,8 @@ class AudioEngine:
             ref, self._loopback_ref = self._loopback_ref, None
             self._active_loopback_device = None
         if ref is not None:
+            if self._device_manager is not None and ref.stream is not None:
+                self._device_manager.unregister_stream(ref.stream)
             if self._ref_in_use and self.running.is_set() and self.worker.is_alive():
                 self._retire_loopback_reference(ref)
             else:
@@ -770,7 +784,7 @@ class AudioEngine:
                 self._background_audio.mix_into(processed, mono=mono, mic_frame=processed, bus_id=self._bus_id)
             if (
                 self._sidetone_monitor is not None
-                and self._sidetone_monitor.is_enabled
+                and getattr(self._sidetone_monitor, "is_active_fast", self._sidetone_monitor.is_enabled)
                 and self._bus_id == self._sidetone_source_bus
             ):
                 self._sidetone_monitor.push_frame(processed, mono=mono)
@@ -857,6 +871,8 @@ class AudioEngine:
         self._input_stream = new_stream
         if old_stream is not None and old_stream is not new_stream:
             stop_and_close(old_stream, name="previous input stream")
+            if self._device_manager is not None:
+                self._device_manager.unregister_stream(old_stream)
         self.reset_state()
 
     def stop(self) -> None:
@@ -868,6 +884,15 @@ class AudioEngine:
             self._config.unsubscribe(self._apply_config_change)
         except Exception as exc:
             self._logger.error("Error unsubscribing from config updates in stop(): %s", exc, exc_info=True)
+        if self._input_stream is not None:
+            old_in = self._input_stream
+            self._input_stream = None
+            try:
+                stop_and_close(old_in, name="engine input stream")
+            except Exception as exc:
+                self._logger.error("Error stopping input stream in stop(): %s", exc, exc_info=True)
+            if self._device_manager is not None:
+                self._device_manager.unregister_stream(old_in)
         try:
             self.worker.join(timeout=2.0)
         except Exception as exc:
@@ -881,12 +906,6 @@ class AudioEngine:
                 self._background_audio.unregister_bus(self._bus_id)
             except Exception as exc:
                 self._logger.error("Error unregistering background audio bus in stop(): %s", exc, exc_info=True)
-        if self._input_stream is not None:
-            try:
-                stop_and_close(self._input_stream, name="engine input stream")
-            except Exception as exc:
-                self._logger.error("Error stopping input stream in stop(): %s", exc, exc_info=True)
-            self._input_stream = None
         for pipeline in self._pipelines:
             try:
                 pipeline.release()

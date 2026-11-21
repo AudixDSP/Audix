@@ -80,10 +80,7 @@ class WebRTCAGCFilter(WebRTCAPMFilter):
             val = float(params["fixed_gain_db"])
             if val != self._fixed_gain_db:
                 self._fixed_gain_db = val
-                if isinstance(self._rt, WebRTCAPMRuntime):
-                    self._rt.set_capture_fixed_post_gain(val)
-                else:
-                    needs_reprepare = True
+                self._pending_fixed_gain_db = val
         if "adaptive_digital" in params:
             val = bool(params["adaptive_digital"])
             if val != self._adaptive_digital:
@@ -116,4 +113,17 @@ class WebRTCAGCFilter(WebRTCAPMFilter):
                 needs_reprepare = True
 
         if needs_reprepare:
+            self._spare_mgr.invalidate(self._destroy_runtime)
             self.request_prepare(force=True)
+
+    def _process_active(
+        self,
+        rt: WebRTCAPMRuntime,
+        frame: np.ndarray,
+        far_end_ref: Optional[np.ndarray] = None,
+    ) -> tuple[np.ndarray, Optional[float]]:
+        pending_gain = getattr(self, "_pending_fixed_gain_db", None)
+        if pending_gain is not None:
+            self._pending_fixed_gain_db = None
+            rt.set_capture_fixed_post_gain(pending_gain)
+        return super()._process_active(rt, frame, far_end_ref)

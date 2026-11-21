@@ -167,10 +167,8 @@ class DuckingProcessor:
         """Compute RMS level in dBFS for an audio frame."""
         if mic_frame is None or mic_frame.size == 0:
             return -100.0
-        if mic_frame.ndim == 1:
-            mean_sq = float(np.dot(mic_frame, mic_frame)) / mic_frame.shape[0]
-        else:
-            mean_sq = float(np.sum(mic_frame * mic_frame)) / mic_frame.size
+        flat = mic_frame.ravel()
+        mean_sq = float(np.dot(flat, flat)) / flat.size
         if mean_sq <= 1e-10:
             return -100.0
         return 10.0 * math.log10(mean_sq)

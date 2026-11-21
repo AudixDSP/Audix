@@ -68,7 +68,7 @@ class TabItemDelegate(QStyledItemDelegate):
         # High-contrast focus outline
         has_focus = bool(option.state & QStyle.StateFlag.State_HasFocus)
         if has_focus:
-            focus_col = QColor(get_theme_color("focus_indicator") or "#58a6ff")
+            focus_col = QColor(get_theme_color("border_focus"))
             painter.setPen(QPen(focus_col, 2))
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawRoundedRect(inner_rect, 6.0, 6.0)

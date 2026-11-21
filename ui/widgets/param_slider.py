@@ -129,11 +129,6 @@ class AccessibleSlider(QSlider):
         super().__init__(orientation, parent)
         self._nav_container = nav_container
 
-    @property
-    def nav_container(self) -> KeyboardNavigable | None:
-        """Resolve the navigation container for this slider."""
-        return self._nav_container
-
     def set_nav_container(self, container: KeyboardNavigable | None) -> None:
         """Explicitly set the keyboard navigation container to avoid parent hierarchy crawling."""
         self._nav_container = container

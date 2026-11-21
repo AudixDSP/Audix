@@ -53,11 +53,13 @@ class WindowsWakeHintProvider(PlatformWakeHintProvider):
         import comtypes
         from comtypes import COMObject
 
+        com_initialized = False
         try:
             comtypes.CoInitializeEx(comtypes.COINIT_MULTITHREADED)
+            com_initialized = True
         except OSError as exc:
             # 0x80010106: RPC_E_CHANGED_MODE means COM is already initialized on this thread.
-            # We safely proceed with the existing apartment model.
+            # Proceed with the existing apartment model without calling CoUninitialize.
             if getattr(exc, "winerror", None) not in (-2147417850, 0x80010106):
                 _logger.debug("Failed CoInitializeEx in Windows wake hint listener: %s", exc)
                 return
@@ -67,10 +69,11 @@ class WindowsWakeHintProvider(PlatformWakeHintProvider):
 
         service = self._service
         if service is None:
-            try:
-                comtypes.CoUninitialize()
-            except (OSError, RuntimeError) as exc:
-                _logger.debug("Error during CoUninitialize: %s", exc)
+            if com_initialized:
+                try:
+                    comtypes.CoUninitialize()
+                except (OSError, RuntimeError) as exc:
+                    _logger.debug("Error during CoUninitialize: %s", exc)
             return
 
         dev_enum = None
@@ -161,7 +164,8 @@ class WindowsWakeHintProvider(PlatformWakeHintProvider):
             session_mgr = None
             session_client = None
 
-            try:
-                comtypes.CoUninitialize()
-            except Exception as exc:
-                _logger.debug("Error uninitializing COM: %s", exc)
+            if com_initialized:
+                try:
+                    comtypes.CoUninitialize()
+                except Exception as exc:
+                    _logger.debug("Error uninitializing COM: %s", exc)

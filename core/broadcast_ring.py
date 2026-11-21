@@ -150,6 +150,8 @@ class RingReader:
         np.take(ring.data, self.idx, axis=0, out=self.p3, mode="wrap")
 
         # out = w0*p0 + w1*p1 + w2*p2 + w3*p3 using acc as temporary
+        if out.ndim == 1 and self.channels > 1:
+            raise ValueError(f"1D output buffer incompatible with {self.channels}-channel ring")
         dest = out[:n] if out.ndim > 1 else out[:n, None]
         np.multiply(self.w0, self.p0, out=dest)
         np.multiply(self.w1, self.p1, out=self.acc)

@@ -126,11 +126,20 @@ def _build_default_presets() -> dict[str, dict[str, Any]]:
 DEFAULT_PRESETS: dict[str, dict[str, Any]] = _build_default_presets()
 
 
+_WINDOWS_RESERVED_NAMES = frozenset({
+    "CON", "PRN", "AUX", "NUL",
+    *(f"COM{i}" for i in range(1, 10)),
+    *(f"LPT{i}" for i in range(1, 10)),
+})
+
+
 def sanitize_preset_name(name: str) -> str:
     """Strip illegal characters and normalize name for filesystem storage."""
     clean = re.sub(r'[\\/*?:"<>|]', "", name)
-    clean = re.sub(r"\s+", " ", clean).strip()
-    return clean if clean else "Untitled Preset"
+    clean = re.sub(r"\s+", " ", clean).strip(" .")
+    if not clean or clean.upper() in _WINDOWS_RESERVED_NAMES:
+        return "Untitled Preset"
+    return clean
 
 
 class PresetManager:
@@ -242,6 +251,8 @@ class PresetManager:
     ) -> str:
         """Create a new preset file from the provided settings."""
         clean_name = sanitize_preset_name(name)
+        if self.has_preset(clean_name):
+            raise FileExistsError(f"Preset '{clean_name}' already exists.")
         return self.save_preset(clean_name, settings, description=description)
 
     def delete_preset(self, name: str) -> bool:
@@ -258,18 +269,30 @@ class PresetManager:
         return False
 
     def rename_preset(self, old_name: str, new_name: str) -> str:
-        """Rename a preset file on disk."""
+        """Rename a preset file on disk (safe for case-only renames on NTFS)."""
         clean_old = sanitize_preset_name(old_name)
         clean_new = sanitize_preset_name(new_name)
         if clean_old == clean_new:
             return clean_new
         if not self.has_preset(clean_old):
             raise FileNotFoundError(f"Preset '{clean_old}' not found.")
+        old_path = self._dir / f"{clean_old}.json"
+        new_path = self._dir / f"{clean_new}.json"
         data = self.load_preset(clean_old)
         data["name"] = clean_new
-        self.save_preset(clean_new, data, description=data.get("description", ""))
-        old_path = self._dir / f"{clean_old}.json"
-        if old_path.is_file():
-            old_path.unlink()
+        is_case_only = clean_old.lower() == clean_new.lower()
+        if is_case_only:
+            staging = self._dir / f".{clean_new}.rename.tmp"
+            if old_path.is_file():
+                old_path.rename(staging)
+            try:
+                self.save_preset(clean_new, data, description=data.get("description", ""))
+            finally:
+                if staging.is_file():
+                    staging.unlink()
+        else:
+            self.save_preset(clean_new, data, description=data.get("description", ""))
+            if old_path.is_file() and old_path.resolve() != new_path.resolve():
+                old_path.unlink()
         return clean_new
 

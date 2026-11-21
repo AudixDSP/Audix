@@ -38,9 +38,11 @@ def _create_deesser_params(enabled: bool, settings: dict, sample_rate: int) -> D
     attack_ms = float(settings["attack_ms"])
     release_ms = float(settings["release_ms"])
 
-    center_hz = math.sqrt(max(100.0, low_hz) * max(100.0, high_hz))
+    safe_low = max(100.0, low_hz)
+    safe_high = max(high_hz, safe_low + 10.0)
+    center_hz = math.sqrt(safe_low * safe_high)
     center_hz = min(center_hz, sample_rate * 0.45)
-    bandwidth_octaves = math.log2(max(high_hz, low_hz + 10.0) / max(100.0, low_hz))
+    bandwidth_octaves = math.log2(safe_high / safe_low)
 
     omega = 2.0 * math.pi * center_hz / sample_rate
     sn = math.sin(omega)

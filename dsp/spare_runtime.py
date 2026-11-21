@@ -29,6 +29,7 @@ class SpareRuntimeManager:
         self._spare_rt: Any = None
         self._spare_gen: int = 0
         self._spare_consumed_gen: int = -1
+        self._needs_replenish: bool = False
 
     @property
     def spare_runtime(self) -> Any:
@@ -46,7 +47,7 @@ class SpareRuntimeManager:
         Returns:
             Any | None: The spare runtime if available and valid for generation, else None.
         """
-        if self._spare_rt is not None and (self._spare_gen == generation or generation == 0 or self._spare_gen != self._spare_consumed_gen):
+        if self._spare_rt is not None and self._spare_gen != self._spare_consumed_gen and (generation == 0 or self._spare_gen == generation):
             spare = self._spare_rt
             self._spare_rt = None
             self._spare_consumed_gen = self._spare_gen
@@ -89,9 +90,7 @@ class SpareRuntimeManager:
             self._spare_rt = None
 
             filter_instance.swap_active_runtime(spare, active_rt)
-
-            from dsp.base_filter import PrepareExecutor
-            PrepareExecutor.shared().submit_spare_replenish(filter_instance)
+            self._needs_replenish = True
             return spare, True
 
         # Fallback in-place reset if spare runtime is not yet available

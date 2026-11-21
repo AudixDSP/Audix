@@ -14,6 +14,7 @@ from dsp.filters.webrtc_apm import (
 
 
 class WebRTCAECFilter(WebRTCAPMFilter):
+    consumes_far_end_ref: bool = True
     """WebRTC Acoustic Echo Canceller (AEC3) filter.
 
     Operates in canonical 48000 Hz 10 ms frames (480 samples).
@@ -57,9 +58,8 @@ class WebRTCAECFilter(WebRTCAPMFilter):
         return self._reference_device
 
     def get_statistics(self) -> Optional[WapStats]:
-        if isinstance(self._rt, WebRTCAPMRuntime):
-            return self._rt.get_statistics()
-        return None
+        """Return the latest Tier-2 published APM statistics snapshot (thread-safe)."""
+        return getattr(self, "_last_stats", None)
 
     def _build_wap_config(self, binding: WebRTCAPMBinding) -> WapConfig:
         cfg = binding.wap_config_default()
@@ -81,11 +81,30 @@ class WebRTCAECFilter(WebRTCAPMFilter):
 
         if "stream_delay_ms" in params:
             self._stream_delay_ms = int(params["stream_delay_ms"])
-            if isinstance(self._rt, WebRTCAPMRuntime):
-                self._rt.set_delay_ms(self._stream_delay_ms)
+            self._pending_delay_ms = self._stream_delay_ms
 
         if "reference_device" in params:
             self._reference_device = str(params["reference_device"] or "")
 
         if needs_reprepare:
+            self._spare_mgr.invalidate(self._destroy_runtime)
             self.request_prepare(force=True)
+
+    def _process_active(
+        self,
+        rt: WebRTCAPMRuntime,
+        frame: np.ndarray,
+        far_end_ref: Optional[np.ndarray] = None,
+    ) -> tuple[np.ndarray, Optional[float]]:
+        pending_delay = getattr(self, "_pending_delay_ms", None)
+        if pending_delay is not None:
+            self._pending_delay_ms = None
+            rt.set_delay_ms(pending_delay)
+        out, vad = super()._process_active(rt, frame, far_end_ref)
+        stats_ctr = getattr(self, "_stats_frame_counter", 0) + 1
+        if stats_ctr >= 20:
+            self._stats_frame_counter = 0
+            self._last_stats = rt.get_statistics()
+        else:
+            self._stats_frame_counter = stats_ctr
+        return out, vad

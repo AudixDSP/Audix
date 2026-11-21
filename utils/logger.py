@@ -1,6 +1,7 @@
 """Centralized application logging, crash diagnostics, and observability."""
 from __future__ import annotations
 
+import atexit
 import faulthandler
 import logging
 from logging.handlers import RotatingFileHandler
@@ -12,6 +13,23 @@ from typing import Any
 
 _logger = logging.getLogger("audix")
 _crash_file_handle: Any = None
+
+
+def _close_crash_file() -> None:
+    global _crash_file_handle
+    if _crash_file_handle is not None:
+        try:
+            faulthandler.disable()
+        except Exception:
+            pass
+        try:
+            _crash_file_handle.close()
+        except OSError:
+            pass
+        _crash_file_handle = None
+
+
+atexit.register(_close_crash_file)
 
 
 def get_logger(name: str) -> logging.Logger:
@@ -88,6 +106,10 @@ def setup_logging(
         fmt="%(asctime)s [%(levelname)s] [%(threadName)s] %(name)s: %(message)s",
         datefmt="%Y-%m-%d %H:%M:%S",
     )
+
+    for handler in root.handlers:
+        if isinstance(handler, (RotatingFileHandler, logging.StreamHandler)):
+            handler.setLevel(level)
 
     existing_types = {type(h) for h in root.handlers}
 

@@ -72,7 +72,7 @@ class AnimatedStackedWidget(QStackedWidget):
             self.animation_finished.emit()
 
         self._anim_group.finished.connect(_on_finished)
-        self._anim_group.start()
+        self._anim_group.start(QParallelAnimationGroup.DeletionPolicy.DeleteWhenStopped)
 
     def _cleanup_effects(self) -> None:
         for i in range(self.count()):

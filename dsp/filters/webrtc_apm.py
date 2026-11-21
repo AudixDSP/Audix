@@ -446,6 +446,7 @@ class WebRTCAPMRuntime:
 
 
 class WebRTCAPMFilter(SpareRuntimeFilter):
+    consumes_far_end_ref: bool = False
     """Shared base class for native WebRTC APM filter nodes."""
 
     reports_vad: bool = False
@@ -516,7 +517,7 @@ class WebRTCAPMFilter(SpareRuntimeFilter):
         frame: np.ndarray,
         far_end_ref: Optional[np.ndarray] = None,
     ) -> tuple[np.ndarray, Optional[float]]:
-        if far_end_ref is not None:
+        if self.consumes_far_end_ref and far_end_ref is not None:
             err = rt.process_reverse_stream(far_end_ref)
             if err != 0:
                 self._enter_error_state(err)

@@ -321,7 +321,7 @@ class VST3Manager:
         raw_state: bytes | None = None,
     ) -> Any:
         """Instantiate a plugin off the audio thread, respecting JUCE main-thread runner if configured."""
-        if self._main_thread_runner is not None:
+        if self._main_thread_runner is not None and threading.current_thread() is not threading.main_thread():
             evt = threading.Event()
             res: list[Any] = []
             err: list[Exception] = []
@@ -335,7 +335,8 @@ class VST3Manager:
                     evt.set()
 
             self._main_thread_runner(_runner)
-            evt.wait()
+            if not evt.wait(timeout=15.0):
+                raise TimeoutError(f"Timed out instantiating VST3 plugin on main thread: {resolved_path}")
             if err:
                 raise err[0]
             return res[0]
@@ -420,7 +421,14 @@ class VST3Manager:
         if resolved is None or not resolved.exists():
             raise FileNotFoundError(f"VST3 plugin not found: {path}")
 
+        resolved_str = str(resolved)
         with self._plugins_lock:
+            if not hasattr(self, "_plugin_paths"):
+                self._plugin_paths: dict[str, str] = {}
+            cached_path = self._plugin_paths.get(instance_id)
+            if cached_path is not None and cached_path != resolved_str:
+                self._canonical_plugins.pop(instance_id, None)
+                self._channel_plugins.pop(instance_id, None)
             if channel == 0:
                 existing = self._canonical_plugins.get(instance_id)
                 if existing is not None:
@@ -438,6 +446,9 @@ class VST3Manager:
                 parameter_values=parameter_values,
             )
             with self._plugins_lock:
+                if not hasattr(self, "_plugin_paths"):
+                    self._plugin_paths = {}
+                self._plugin_paths[instance_id] = resolved_str
                 self._canonical_plugins[instance_id] = plug
                 self._channel_plugins.setdefault(instance_id, {})[0] = plug
             return plug
@@ -756,7 +767,7 @@ class VST3Filter(PreallocatedFrameFilter):
                 needs_prep = True
 
         if needs_prep and self.enabled:
-            self.request_prepare()
+            self.request_prepare(force=True)
 
     def _build_runtime(self, gen: int) -> VST3Runtime | None:
         if not self.path:

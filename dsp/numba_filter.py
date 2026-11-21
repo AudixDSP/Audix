@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from abc import abstractmethod
 import dataclasses
+import threading
 from typing import Any, Optional, Set, Tuple
 
 import numpy as np
@@ -22,6 +23,7 @@ class NumbaFilter(PreallocatedFrameFilter):
 
     is_prewarm: bool = False
     _COMPILED_KERNELS: Set[Tuple[str, int, int]] = set()
+    _COMPILE_LOCK = threading.Lock()
 
     def __init__(
         self,
@@ -66,9 +68,10 @@ class NumbaFilter(PreallocatedFrameFilter):
     def _build_runtime(self, gen: int) -> Any:
         """Warm up / compile Numba JIT kernel ahead of time using the shared registry."""
         key = (self.filter_key, self.frame_samples, self.channels)
-        if key not in NumbaFilter._COMPILED_KERNELS:
-            self._compile_kernel()
-            NumbaFilter._COMPILED_KERNELS.add(key)
+        with NumbaFilter._COMPILE_LOCK:
+            if key not in NumbaFilter._COMPILED_KERNELS:
+                self._compile_kernel()
+                NumbaFilter._COMPILED_KERNELS.add(key)
         return True
 
     def _handle_active_reset(self, rt: Any) -> None:

@@ -130,21 +130,33 @@ class WasapiLoopbackStream:
 
             client_p = device.Activate(pc.IAudioClient._iid_, comtypes.CLSCTX_ALL, None)
             audio_client = client_p.QueryInterface(pc.IAudioClient)
-            wfx = audio_client.GetMixFormat().contents
+            wfx_ptr = audio_client.GetMixFormat()
+            try:
+                wfx = wfx_ptr.contents
+                self.samplerate = float(wfx.nSamplesPerSec)
+                self.channels = int(wfx.nChannels)
+                bits_per_sample = int(getattr(wfx, "wBitsPerSample", 32))
+                fmt_tag = int(getattr(wfx, "wFormatTag", 3))
+                if bits_per_sample != 32 or fmt_tag not in (3, 0xFFFE):
+                    raise RuntimeError(
+                        f"Unsupported WASAPI loopback mix format: tag={fmt_tag}, bits={bits_per_sample}"
+                    )
 
-            self.samplerate = float(wfx.nSamplesPerSec)
-            self.channels = int(wfx.nChannels)
-
-            # 1 second buffer duration (10,000,000 in 100ns units)
-            hns_duration = 10000000
-            hr = audio_client.Initialize(
-                AUDCLNT_SHAREMODE_SHARED,
-                AUDCLNT_STREAMFLAGS_LOOPBACK,
-                hns_duration,
-                0,
-                wfx,
-                None,
-            )
+                # 1 second buffer duration (10,000,000 in 100ns units)
+                hns_duration = 10000000
+                hr = audio_client.Initialize(
+                    AUDCLNT_SHAREMODE_SHARED,
+                    AUDCLNT_STREAMFLAGS_LOOPBACK,
+                    hns_duration,
+                    0,
+                    wfx,
+                    None,
+                )
+            finally:
+                try:
+                    ctypes.windll.ole32.CoTaskMemFree(wfx_ptr)
+                except Exception:
+                    pass
             if hr != 0:
                 raise RuntimeError(f"IAudioClient.Initialize failed with HRESULT 0x{hr & 0xFFFFFFFF:08X}")
 
@@ -156,14 +168,16 @@ class WasapiLoopbackStream:
                 packet_size = capture_client.GetNextPacketSize()
                 if packet_size > 0:
                     data_ptr, num_frames, flags, _, _ = capture_client.GetBuffer()
-                    if num_frames > 0 and data_ptr:
-                        float_ptr = ctypes.cast(data_ptr, ctypes.POINTER(ctypes.c_float))
-                        arr = np.ctypeslib.as_array(float_ptr, shape=(num_frames, self.channels)).copy()
-                        if flags & AUDCLNT_BUFFERFLAGS_SILENT:
-                            arr.fill(0.0)
-                        if self._callback is not None:
-                            self._callback(arr, num_frames, None, None)
-                    capture_client.ReleaseBuffer(num_frames)
+                    try:
+                        if num_frames > 0 and data_ptr:
+                            float_ptr = ctypes.cast(data_ptr, ctypes.POINTER(ctypes.c_float))
+                            arr = np.ctypeslib.as_array(float_ptr, shape=(num_frames, self.channels)).copy()
+                            if flags & AUDCLNT_BUFFERFLAGS_SILENT:
+                                arr.fill(0.0)
+                            if self._callback is not None:
+                                self._callback(arr, num_frames, None, None)
+                    finally:
+                        capture_client.ReleaseBuffer(num_frames)
                 else:
                     self._stop_event.wait(timeout=0.005)
 

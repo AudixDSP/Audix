@@ -85,15 +85,13 @@ class DeepFilterRuntime:
         if hasattr(self.lib, "df_set_atten_lim"):
             try:
                 self.lib.df_set_atten_lim(self.handle, ctypes.c_float(params.atten_lim_db))
-            except Exception as exc:
-                logger = get_logger("dsp.deepfilter")
-                logger.debug("df_set_atten_lim error: %s", exc)
-        if hasattr(self.lib, "df_set_post_filter_beta") and params.post_filter_beta != 0.0:
+            except Exception:
+                self._sync_errors = getattr(self, "_sync_errors", 0) + 1
+        if hasattr(self.lib, "df_set_post_filter_beta"):
             try:
                 self.lib.df_set_post_filter_beta(self.handle, ctypes.c_float(params.post_filter_beta))
-            except Exception as exc:
-                logger = get_logger("dsp.deepfilter")
-                logger.debug("df_set_post_filter_beta error: %s", exc)
+            except Exception:
+                self._sync_errors = getattr(self, "_sync_errors", 0) + 1
         self._current_params = params
 
     def sync_params_if_needed(self, params: DeepFilterParams) -> None:
@@ -227,10 +225,10 @@ class DeepFilterNet(SpareRuntimeFilter):
 
         if hasattr(lib, "df_next_log_msg"):
             lib.df_next_log_msg.argtypes = [ctypes.c_void_p]
-            lib.df_next_log_msg.restype = ctypes.c_char_p
+            lib.df_next_log_msg.restype = ctypes.c_void_p
 
         if hasattr(lib, "df_free_log_msg"):
-            lib.df_free_log_msg.argtypes = [ctypes.c_char_p]
+            lib.df_free_log_msg.argtypes = [ctypes.c_void_p]
             lib.df_free_log_msg.restype = None
 
         if hasattr(lib, "df_process_frame_raw"):
@@ -262,11 +260,10 @@ class DeepFilterNet(SpareRuntimeFilter):
 
         expected_samples = self._lib.df_get_frame_length(handle)
         if expected_samples > 0 and expected_samples != self._frame_samples:
-            get_logger("dsp.deepfilter").warning(
-                "DeepFilterNet model '%s' expects %d samples per frame, but filter frame_samples is %d",
-                model_name,
-                expected_samples,
-                self._frame_samples,
+            self._lib.df_free(handle)
+            raise ValueError(
+                f"DeepFilterNet model '{model_name}' expects {expected_samples} samples/frame, "
+                f"got {self._frame_samples}"
             )
 
         return handle

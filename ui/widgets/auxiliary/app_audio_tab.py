@@ -202,7 +202,7 @@ class AppAudioTab(QWidget, FocusContainerMixin):
 
     def _on_config_changed(self, path: str, value: Any) -> None:
         """Handle live configuration updates."""
-        if path in ("background_audio.app_audio.enabled", "background_audio.app_audio.volume", ""):
+        if path in ("background_audio.app_audio.enabled", "background_audio.app_audio.volume"):
             self._update_status_summary()
 
         elif path == "":

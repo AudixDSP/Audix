@@ -255,7 +255,7 @@ class MediaMonitor:
             self._stream_channels = channels
             self._stream_block = blocksize
             self._48k_to_output = rate / self._target_rate
-            self._queue = BoundedFrameQueue(capacity, (blocksize, channels))
+            self._queue = BoundedFrameQueue(capacity, (blocksize + 16, channels))
             self._resampler = StreamingResampler(channels, converter)
 
             max_cap = int(np.ceil(max(blocksize, self._frame_samples) * max(self._48k_to_output, 1.0))) + 16
@@ -281,10 +281,10 @@ class MediaMonitor:
                     callback=self._output_callback,
                     latency=latency,
                 )
+                self._stream = stream
                 if self._device_manager is not None:
                     self._device_manager.register_stream(stream)
                 stream.start()
-                self._stream = stream
 
             self._active_device_index = device_index
             self._active_device_name = str(device_info.get("name", f"Device {device_index}"))

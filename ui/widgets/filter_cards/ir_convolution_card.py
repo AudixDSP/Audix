@@ -82,6 +82,7 @@ class IRConvolutionCard(BaseFilterCard):
         self._body_layout.addWidget(self._gain_slider)
         self._sliders["gain_db"] = self._gain_slider
 
+        self.load_initial_state()
         self.sync_tab_order()
 
     def _on_mix_changed(self, value: float) -> None:

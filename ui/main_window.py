@@ -296,6 +296,8 @@ class AudixMainWindow(QMainWindow):
         mgr = self._vst3_managers.pop(bus_id, None)
         if mgr is not None:
             mgr.close()
+        if bus_id in self._bridge.get_buses():
+            self._bridge.delete_bus(bus_id)
         active_bus = self._bridge.get_active_bus()
         self._rack.switch_bus(active_bus)
         self._refresh_engine_status_ui(active_bus)

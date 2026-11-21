@@ -307,7 +307,16 @@ def apply_process_settings(perf_cfg: dict[str, Any] | None = None) -> Scheduling
             if api.timeGetDevCaps(ctypes.byref(caps), ctypes.sizeof(TIMECAPS)) == TIMERR_NOERROR:
                 if caps.wPeriodMin <= caps.wPeriodMax:
                     target_ms = max(int(caps.wPeriodMin), min(timer_ms, int(caps.wPeriodMax)))
-            res = api.timeBeginPeriod(target_ms)
+            with _state_lock:
+                prev_period = _active_timer_period
+            if prev_period == target_ms:
+                res = TIMERR_NOERROR
+            else:
+                if prev_period is not None:
+                    api.timeEndPeriod(prev_period)
+                    with _state_lock:
+                        _active_timer_period = None
+                res = api.timeBeginPeriod(target_ms)
             if res == TIMERR_NOERROR:
                 with _state_lock:
                     _active_timer_period = target_ms

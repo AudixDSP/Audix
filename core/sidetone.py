@@ -153,6 +153,11 @@ class SidetoneMonitor:
             return False
 
     @property
+    def is_active_fast(self) -> bool:
+        """Lock-free, PortAudio-free active check safe for Tier-2 audio thread."""
+        return bool(self._enabled and self._stream is not None)
+
+    @property
     def is_enabled(self) -> bool:
         if not self._enabled:
             return False
@@ -302,7 +307,7 @@ class SidetoneMonitor:
             self._48k_to_output = rate / self._target_rate
 
             capacity = self._config.get("audio", "queue_capacity")
-            self._queue = BoundedFrameQueue(capacity, (blocksize, channels))
+            self._queue = BoundedFrameQueue(capacity, (blocksize + 16, channels))
 
             converter = self._config.get("audio", "resampler_converter")
             self._resampler = StreamingResampler(channels, converter)
@@ -333,10 +338,10 @@ class SidetoneMonitor:
                     callback=self._output_callback,
                     latency=latency,
                 )
+                self._stream = stream
                 if self._device_manager is not None:
                     self._device_manager.register_stream(stream)
                 stream.start()
-                self._stream = stream
 
             self._active_device_index = device_index
             self._active_device_name = str(device_info.get("name", f"Device {device_index}"))

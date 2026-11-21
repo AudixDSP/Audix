@@ -92,7 +92,8 @@ class ToggleSwitch(QAbstractButton):
 
     def set_checked_animated(self, checked: bool) -> None:
         """Update checked state and run transition animation."""
-        self.setChecked(checked)
+        super().setChecked(checked)
+        self._update_accessibility_state()
         self._animate(checked)
 
     def _animate(self, checked: bool) -> None:

@@ -455,6 +455,10 @@ class AppAudioTable(QListWidget):
                 continue
             aid = str(it.data(Qt.ItemDataRole.UserRole) or "")
             if aid not in desired_id_set:
+                row_widget = self.itemWidget(it)
+                if row_widget is not None:
+                    self.removeItemWidget(it)
+                    row_widget.deleteLater()
                 self.takeItem(r)
 
         # 2. Update existing items in-place and insert new ones in sorted order

@@ -171,7 +171,11 @@ class DeepFilterCard(BaseFilterCard):
             return
         for idx in range(self._model_combo.count()):
             if self._model_combo.itemData(idx) == model_name:
-                self._model_combo.setCurrentIndex(idx)
+                self._model_combo.blockSignals(True)
+                try:
+                    self._model_combo.setCurrentIndex(idx)
+                finally:
+                    self._model_combo.blockSignals(False)
                 return
         # Model not in list — repopulate (model files may have changed on disk)
         self._populate_models(current_name=model_name)

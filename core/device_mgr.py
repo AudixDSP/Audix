@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import contextlib
 from dataclasses import dataclass, field
+import sys
 import threading
 import time
 from typing import TYPE_CHECKING, Any, Callable
@@ -27,7 +28,8 @@ class PortAudioGate:
 
     @contextlib.contextmanager
     def shared_access(self):
-        yield
+        with self._lock:
+            yield
 
     @contextlib.contextmanager
     def exclusive_access(self):

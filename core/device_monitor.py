@@ -199,6 +199,7 @@ class InputDeviceMonitor:
                 self._logger.warning(f"Failed to start input stream on ID {target_id}: {exc}")
                 if new_stream is not None:
                     stop_and_close(new_stream, name=f"failed input stream on ID {target_id}")
+                    self._device_manager.unregister_stream(new_stream)
                 self._retry_count += 1
                 if self._max_retries is not None and self._retry_count >= self._max_retries:
                     self._state = DeviceState.FAILED
@@ -244,8 +245,5 @@ class InputDeviceMonitor:
         for idx, name in clean_inputs.items():
             if name == self._original_device_name:
                 return idx
-
-        if self._original_device_id in clean_inputs:
-            return self._original_device_id
 
         return None

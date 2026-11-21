@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 
 from utils.logger import get_logger
-from utils.paths import atomic_replace, bundled_root, user_config_path
+from utils.paths import atomic_replace, bundled_root, ensure_dir, user_config_path
 
 if TYPE_CHECKING:
     from utils.preset_mgr import PresetManager
@@ -336,8 +336,12 @@ class ConfigManager:
                 continue
 
             val = curr
-            # In Python, bool is a subclass of int. Reject bool when int is expected.
-            if rule.expected_type is int and isinstance(val, bool):
+            # In Python, bool is a subclass of int. Reject bool when int/float is expected.
+            expects_int = (
+                rule.expected_type is int
+                or (isinstance(rule.expected_type, tuple) and int in rule.expected_type)
+            )
+            if expects_int and isinstance(val, bool):
                 raise ValueError(rule.error_msg)
             if not isinstance(val, rule.expected_type):
                 raise ValueError(rule.error_msg)
@@ -415,7 +419,9 @@ class ConfigManager:
                 raise KeyError(f"Missing default configuration key: {full_path}") from exc
 
     def _notify(self, key: str, value: Any) -> None:
-        for callback in tuple(self._listeners):
+        with self._lock:
+            listeners = tuple(self._listeners)
+        for callback in listeners:
             try:
                 callback(key, value)
             except Exception:
@@ -450,14 +456,17 @@ class ConfigManager:
             self._notify(f"buses.{bus_id_or_key}.dsp", dsp_or_value)
 
     def subscribe(self, listener: Callable[[str, Any], None]) -> None:
-        self._listeners.append(listener)
+        with self._lock:
+            if listener not in self._listeners:
+                self._listeners.append(listener)
 
     def unsubscribe(self, listener: Callable[[str, Any], None]) -> None:
-        try:
-            self._listeners.remove(listener)
-        except ValueError:
-            # Boundary: listener already unsubscribed or not present; idempotent no-op
-            pass
+        with self._lock:
+            try:
+                self._listeners.remove(listener)
+            except ValueError:
+                # Boundary: listener already unsubscribed or not present; idempotent no-op
+                pass
 
     def set(self, path: str, value: Any) -> None:
         """Apply a runtime setting immediately and schedule a durable write."""
@@ -764,8 +773,12 @@ class ConfigManager:
                     if action == "reset":
                         break
 
-                    debounce_s = float(self.get("performance", "persist_debounce_ms")) / 1000.0
-                    max_delay_s = float(self.get("performance", "persist_max_delay_ms")) / 1000.0
+                    try:
+                        debounce_s = float(self.get("performance", "persist_debounce_ms")) / 1000.0
+                        max_delay_s = float(self.get("performance", "persist_max_delay_ms")) / 1000.0
+                    except (KeyError, TypeError, ValueError):
+                        debounce_s = 0.25
+                        max_delay_s = 1.0
                     now = time.monotonic()
                     deadline = min(
                         (self._last_write_time or now) + debounce_s,
@@ -803,6 +816,7 @@ class ConfigManager:
                     for bus_id, bus_cfg in snapshot.get("buses", {}).items():
                         buses_delta[bus_id] = _diff(self._default_bus_template, bus_cfg)
                     delta["buses"] = buses_delta
+                    ensure_dir(self.path.parent)
                     temporary = self.path.with_suffix(".tmp")
                     with temporary.open("w", encoding="utf-8") as destination:
                         json.dump(delta, destination, indent=2, sort_keys=True)
