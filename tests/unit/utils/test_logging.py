@@ -78,3 +78,19 @@ class TestLogging(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+    def test_setup_logging_updates_existing_handlers_on_debug_config(self) -> None:
+        """Second setup_logging(config) with logging.debug=True upgrades existing handlers to DEBUG."""
+        import logging
+        from unittest.mock import MagicMock
+        from utils.logger import setup_logging
+        with tempfile.TemporaryDirectory() as tmp:
+            setup_logging(log_dir=tmp, default_level=logging.INFO)
+            cfg = MagicMock()
+            cfg.get.return_value = True
+            setup_logging(config=cfg, log_dir=tmp, default_level=logging.INFO)
+            root = logging.getLogger()
+            self.assertEqual(root.level, logging.DEBUG)
+            for h in root.handlers:
+                if isinstance(h, logging.StreamHandler):
+                    self.assertEqual(h.level, logging.DEBUG)

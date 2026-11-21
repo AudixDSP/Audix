@@ -21,6 +21,24 @@ class TestPresetManager(unittest.TestCase):
     def tearDown(self) -> None:
         shutil.rmtree(self.temp_dir, ignore_errors=True)
 
+    def test_rename_preset_case_only_preserves_file(self) -> None:
+        self.mgr.create_preset("podcast", {"dsp": {}, "engine": {}})
+        renamed = self.mgr.rename_preset("podcast", "Podcast")
+        self.assertEqual(renamed, "Podcast")
+        self.assertTrue(self.mgr.has_preset("Podcast"))
+        loaded = self.mgr.load_preset("Podcast")
+        self.assertEqual(loaded["name"], "Podcast")
+
+    def test_create_preset_rejects_duplicate(self) -> None:
+        self.mgr.create_preset("UniqueProfile", {"dsp": {}, "engine": {}})
+        with self.assertRaises(FileExistsError):
+            self.mgr.create_preset("UniqueProfile", {"dsp": {}, "engine": {}})
+
+    def test_sanitize_preset_name_rejects_windows_reserved(self) -> None:
+        self.assertEqual(sanitize_preset_name("CON"), "Untitled Preset")
+        self.assertEqual(sanitize_preset_name("nul"), "Untitled Preset")
+        self.assertEqual(sanitize_preset_name("Profile..."), "Profile")
+
     def test_sanitize_preset_name(self) -> None:
         self.assertEqual(sanitize_preset_name("Gaming 2026!"), "Gaming 2026!")
         self.assertEqual(sanitize_preset_name('Test / \\ : * ? " < > | Profile'), "Test Profile")

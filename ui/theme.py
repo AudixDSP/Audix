@@ -102,7 +102,7 @@ QStackedWidget {
 #AppTitle {
     font-size: 22px;
     font-weight: 800;
-    color: #e94560;
+    color: @accent@;
     letter-spacing: 4px;
 }
 
@@ -128,7 +128,7 @@ QComboBox {
     min-height: 28px;
 }
 
-QComboBox:hover { border-color: #e94560; }
+QComboBox:hover { border-color: @accent@; }
 
 QComboBox::drop-down {
     border: none;
@@ -147,7 +147,7 @@ QComboBox QAbstractItemView {
     background-color: @bg_dark@;
     color: @text_primary@;
     border: 1px solid @border@;
-    selection-background-color: #e94560;
+    selection-background-color: @accent@;
     selection-color: #ffffff;
     padding: 4px;
 }
@@ -228,13 +228,13 @@ QPushButton#SettingsButton, QPushButton#PresetActionButton, QPushButton#PresetEd
 
 QPushButton#SettingsButton:hover, QPushButton#PresetActionButton:hover, QPushButton#PresetEditButton:hover {
     background-color: @bg_settings_btn_hover@;
-    border-color: #e94560;
+    border-color: @accent@;
 }
 
 QPushButton#SettingsPrimaryButton {
-    background-color: #e94560;
+    background-color: @accent@;
     color: #ffffff;
-    border: 1px solid #e94560;
+    border: 1px solid @accent@;
     border-radius: 6px;
     padding: 5px 14px;
     font-size: 12px;
@@ -286,7 +286,7 @@ QPushButton#HamburgerButton {
 
 QPushButton#HamburgerButton:hover {
     background-color: @bg_hover@;
-    border-color: #e94560;
+    border-color: @accent@;
 }
 
 QToolButton#ChevronButton {
@@ -330,7 +330,7 @@ QToolButton#ChevronButton:hover {
 
 #SidebarNavList::item:selected {
     background-color: @bg_selected@;
-    color: #e94560;
+    color: @accent@;
     font-weight: 600;
 }
 
@@ -383,7 +383,7 @@ QToolButton#ChevronButton:hover {
 }
 
 #VST3Card[active="true"] {
-    border-left: 3px solid #e94560;
+    border-left: 3px solid @accent@;
     border-color: rgba(233, 69, 96, 0.45);
 }
 
@@ -441,7 +441,7 @@ QTableWidget,
     border-bottom-right-radius: 8px;
     gridline-color: transparent;
     selection-background-color: @bg_selected@;
-    selection-color: #e94560;
+    selection-color: @accent@;
     outline: none;
 }
 
@@ -452,7 +452,7 @@ QTableWidget,
     border-radius: 8px;
     gridline-color: transparent;
     selection-background-color: @bg_selected@;
-    selection-color: #e94560;
+    selection-color: @accent@;
     outline: none;
 }
 
@@ -490,7 +490,7 @@ QTableWidget::item,
 QTableWidget::item:selected,
 #PlaylistTable::item:selected {
     background-color: @bg_selected@;
-    color: #e94560;
+    color: @accent@;
     font-weight: 600;
 }
 
@@ -574,7 +574,7 @@ QHeaderView::section {
     border-radius: 8px;
     gridline-color: transparent;
     selection-background-color: @bg_selected@;
-    selection-color: #e94560;
+    selection-color: @accent@;
     outline: none;
 }
 
@@ -640,7 +640,7 @@ QSlider::groove:horizontal {
 }
 
 QSlider::handle:horizontal {
-    background: #e94560;
+    background: @accent@;
     width: 18px;
     height: 18px;
     margin: -7px 0;
@@ -657,7 +657,7 @@ QSlider::handle:horizontal:hover {
 }
 
 QSlider::sub-page:horizontal {
-    background: #e94560;
+    background: @accent@;
     border-radius: 3px;
 }
 
@@ -688,7 +688,7 @@ QLabel#ParamValueReadout:hover, QLineEdit#ParamValueReadout:hover {
 }
 
 QLineEdit#ParamValueReadout:focus {
-    border-color: #e94560;
+    border-color: @accent@;
 }
 
 QLabel#ParamValueReadout:disabled, QLineEdit#ParamValueReadout:disabled {
@@ -768,7 +768,7 @@ QMenu::item {
 }
 
 QMenu::item:selected {
-    background-color: #e94560;
+    background-color: @accent@;
     color: #ffffff;
 }
 
@@ -807,7 +807,7 @@ QLineEdit {
 }
 
 QLineEdit:focus {
-    border-color: #e94560;
+    border-color: @accent@;
 }
 
 QCheckBox {
@@ -824,12 +824,12 @@ QCheckBox::indicator {
 }
 
 QCheckBox::indicator:hover {
-    border-color: #e94560;
+    border-color: @accent@;
 }
 
 QCheckBox::indicator:checked {
-    background-color: #e94560;
-    border-color: #e94560;
+    background-color: @accent@;
+    border-color: @accent@;
 }
 
 /* ── QTabWidget & QTabBar ─────────────────────────────────────────────── */
@@ -858,7 +858,7 @@ QTabBar::tab:selected {
     background-color: @bg_dark@;
     color: @text_primary@;
     border-color: @border@;
-    border-top: 2px solid #e94560;
+    border-top: 2px solid @accent@;
 }
 
 QTabBar::tab:hover:!selected {
@@ -878,7 +878,7 @@ QSpinBox {
 }
 
 QSpinBox:focus {
-    border-color: #e94560;
+    border-color: @accent@;
 }
 
 QSpinBox::up-button, QSpinBox::down-button {
@@ -1067,7 +1067,7 @@ QListWidget::item, #PresetListWidget::item {
 
 QListWidget::item:selected, #PresetListWidget::item:selected {
     background-color: @bg_selected@;
-    color: #e94560;
+    color: @accent@;
     font-weight: 600;
 }
 

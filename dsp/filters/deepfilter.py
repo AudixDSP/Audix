@@ -11,16 +11,15 @@ import numpy as np
 
 from dsp.base_filter import SpareRuntimeFilter
 from dsp.native_lib import load_native_library
-from utils.config import bundled_root
+from utils.paths import bundled_models_dir, bundled_root
 from utils.logger import get_logger
 
-_MODELS_SUBDIR = Path("assets") / "models"
 _DLL_REL_PATH = Path("bin") / "win_x64" / "df.dll"
 
 
 def discover_models() -> list[str]:
     """Return display names of DeepFilterNet models present in assets/models/."""
-    models_dir = bundled_root() / _MODELS_SUBDIR
+    models_dir = bundled_models_dir()
     if not models_dir.is_dir():
         return []
     found: list[str] = []
@@ -34,7 +33,7 @@ def discover_models() -> list[str]:
 
 def resolve_model_path(model_name: str) -> Path | None:
     """Return the absolute path to the model archive, or None if not found."""
-    models_dir = bundled_root() / _MODELS_SUBDIR
+    models_dir = bundled_models_dir()
     candidate = models_dir / f"{model_name}.tar.gz"
     return candidate if candidate.is_file() else None
 
@@ -247,7 +246,7 @@ class DeepFilterNet(SpareRuntimeFilter):
         if model_path is None:
             raise FileNotFoundError(
                 f"DeepFilterNet model archive not found: {model_name}.tar.gz "
-                f"(looked in {bundled_root() / _MODELS_SUBDIR})"
+                f"(looked in {bundled_models_dir()})"
             )
         path_bytes = os.fsencode(model_path)
         handle = self._lib.df_create(

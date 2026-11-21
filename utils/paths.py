@@ -123,3 +123,8 @@ def atomic_replace(source: Path, destination: Path, max_attempts: int = 4, retry
                 time.sleep(retry_delay_s * (attempt + 1))
             else:
                 raise
+
+
+def bundled_models_dir() -> Path:
+    """Return the bundled DSP model assets directory."""
+    return bundled_root() / "assets" / "models"
