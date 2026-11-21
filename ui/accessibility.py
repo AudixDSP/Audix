@@ -194,9 +194,22 @@ def exec_modal_with_dimmer(dialog: QWidget, parent: QWidget | None = None) -> in
             overlay.deleteLater()
 
 
+class _WheelIgnoreFilter(QObject):
+    """Event filter that ignores mouse wheel events without monkey-patching widget methods."""
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802
+        if event.type() == QEvent.Type.Wheel:
+            event.ignore()
+            return True
+        return super().eventFilter(watched, event)
+
+
 def block_wheel_scroll(widget: QWidget) -> None:
-    """Block mouse wheel adjustments on any widget (slider, combo, spinbox) without subclassing."""
-    widget.wheelEvent = lambda event: event.ignore()
+    """Block mouse wheel adjustments on any widget via a standard Qt event filter."""
+    if getattr(widget, "_audix_wheel_filter", None) is None:
+        flt = _WheelIgnoreFilter(widget)
+        widget._audix_wheel_filter = flt
+        widget.installEventFilter(flt)
 
 
 class StandardButtonNavigationFilter(QObject):

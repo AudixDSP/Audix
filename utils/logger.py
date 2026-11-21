@@ -149,26 +149,3 @@ def setup_logging(
     if hasattr(sys, "unraisablehook"):
         sys.unraisablehook = _unraisable_hook
 
-    _install_qt_message_handler()
-
-
-def _install_qt_message_handler() -> None:
-    try:
-        from PyQt6.QtCore import QtMsgType, qInstallMessageHandler
-
-        def _handler(msg_type: QtMsgType, context: Any, message: str) -> None:
-            qt_logger = logging.getLogger("PyQt6")
-            if msg_type == QtMsgType.QtFatalMsg:
-                qt_logger.critical("%s", message)
-            elif msg_type == QtMsgType.QtCriticalMsg:
-                qt_logger.error("%s", message)
-            elif msg_type == QtMsgType.QtWarningMsg:
-                qt_logger.warning("%s", message)
-            elif msg_type == QtMsgType.QtInfoMsg:
-                qt_logger.info("%s", message)
-            else:
-                qt_logger.debug("%s", message)
-
-        qInstallMessageHandler(_handler)
-    except (ImportError, RuntimeError) as exc:
-        _logger.debug("Qt message handler installation bypassed: %s", exc)

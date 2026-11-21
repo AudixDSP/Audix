@@ -1,6 +1,7 @@
 """Centralized platform path resolution and atomic file persistence utilities."""
 from __future__ import annotations
 
+from functools import lru_cache
 import json
 import os
 from pathlib import Path
@@ -15,6 +16,7 @@ def bundled_root() -> Path:
     return Path(__file__).resolve().parents[1]
 
 
+@lru_cache(maxsize=1)
 def get_application_name() -> str:
     """Retrieve application name strictly from bundled config-default.json."""
     default_cfg = bundled_root() / "config-default.json"

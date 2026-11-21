@@ -161,9 +161,9 @@ class DSPPipeline:
 
     @property
     def needs_far_end_reference(self) -> bool:
-        """True if any filter in the target execution chain requires far-end AEC reference frames."""
+        """True if any enabled filter in the target chain consumes far-end reference frames."""
         return any(
-            f.filter_key == "webrtc_aec" and f.enabled
+            (getattr(f, "consumes_far_end_ref", False) or f.filter_key == "webrtc_aec") and f.enabled
             for f in self._target_chain
         )
 
@@ -171,7 +171,7 @@ class DSPPipeline:
     def loopback_reference_device(self) -> str | None:
         """Device name explicitly selected for far-end AEC loopback reference, or None for system default."""
         for f in self._target_chain:
-            if f.filter_key == "webrtc_aec" and f.enabled:
+            if (getattr(f, "consumes_far_end_ref", False) or f.filter_key == "webrtc_aec") and f.enabled:
                 dev = f.reference_device
                 if dev:
                     return str(dev)

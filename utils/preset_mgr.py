@@ -11,7 +11,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from utils.config import _merge
+from utils.dict_ops import merge_dicts as _merge
 from utils.logger import get_logger
 from utils.paths import atomic_replace, bundled_root, ensure_dir
 

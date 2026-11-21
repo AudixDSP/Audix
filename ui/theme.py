@@ -1247,6 +1247,6 @@ def apply_theme(
         if app.font().pointSize() <= 0:
             app.setFont(QFont("Segoe UI", 10))
         app.setStyleSheet(stylesheet)
-    if target is not None and target is not app:
+    elif target is not None:
         target.setStyleSheet(stylesheet)
     return active_theme

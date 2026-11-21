@@ -217,18 +217,8 @@ def open_wasapi_loopback(
 
     target_id: str | None = None
     if device_index is not None:
-        render_devs = []
-        try:
-            for d in pc.AudioUtilities.GetAllDevices():
-                if getattr(d, "state", None) == pc.AudioDeviceState.Active:
-                    try:
-                        ep = d._dev.QueryInterface(pc.IMMEndpoint)
-                        if ep.GetDataFlow() == pc.EDataFlow.eRender.value:
-                            render_devs.append(d)
-                    except Exception:
-                        pass
-        except Exception as exc:
-            _logger.debug("Failed querying render devices: %s", exc)
+        from core.win_audio_utils import enumerate_active_render_devices
+        render_devs = enumerate_active_render_devices()
 
         if isinstance(device_index, int) and 0 <= device_index < len(render_devs):
             target_id = render_devs[device_index].id

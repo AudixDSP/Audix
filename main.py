@@ -80,6 +80,8 @@ def main() -> None:
     from PyQt6.QtGui import QFont
     from PyQt6.QtWidgets import QApplication
 
+    from ui.qt_logging import install_qt_message_handler
+    install_qt_message_handler()
     from ui.main_window import AudixMainWindow
 
     # Ensure smooth crisp rendering on high-DPI Windows displays

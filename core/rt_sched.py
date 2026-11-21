@@ -172,15 +172,27 @@ class _WinApi:
         self.AvRevertMmThreadCharacteristics.argtypes = [ctypes.c_void_p]
 
 
+_WIN_API_SINGLETON: _WinApi | None = None
+_WIN_API_LOADED = False
+
+
 def _win_api() -> _WinApi | None:
-    """Return an initialized Windows API helper or None on non-Windows/error."""
+    """Return a cached Windows API helper singleton or None on non-Windows/error."""
+    global _WIN_API_SINGLETON, _WIN_API_LOADED
     if sys.platform != "win32":
         return None
-    try:
-        return _WinApi()
-    except Exception as exc:
-        _logger.debug("Failed to load Windows API libraries: %s", exc)
-        return None
+    if _WIN_API_LOADED:
+        return _WIN_API_SINGLETON
+    with _state_lock:
+        if _WIN_API_LOADED:
+            return _WIN_API_SINGLETON
+        try:
+            _WIN_API_SINGLETON = _WinApi()
+        except Exception as exc:
+            _logger.debug("Failed to load Windows API libraries: %s", exc)
+            _WIN_API_SINGLETON = None
+        _WIN_API_LOADED = True
+        return _WIN_API_SINGLETON
 
 
 # ============================================================================
