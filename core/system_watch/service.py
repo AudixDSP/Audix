@@ -1,7 +1,6 @@
 """Centralized system watch service managing background monitoring, diffing, and subscriptions."""
 from __future__ import annotations
 
-import sys
 import threading
 import time
 from typing import Any, Callable, Generic, Mapping, TypeVar

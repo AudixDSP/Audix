@@ -2,9 +2,7 @@
 from __future__ import annotations
 
 import contextlib
-import queue
 import threading
-import time
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -137,9 +135,6 @@ class MediaMonitor:
     @volume.setter
     def volume(self, val: float) -> None:
         self._volume = max(0.0, min(2.0, float(val)))
-
-    def set_controller(self, controller: BackgroundAudioController) -> None:
-        self._controller = controller
 
     def set_config(self, config) -> None:
         self._config = config

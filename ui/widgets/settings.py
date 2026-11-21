@@ -5,9 +5,6 @@ distinct tabs with QtAwesome vector icons and live configuration bindings.
 """
 from __future__ import annotations
 
-import os
-import sys
-from pathlib import Path
 from typing import Any
 
 import qtawesome as qta
@@ -37,7 +34,7 @@ from PyQt6.QtWidgets import (
 from core.device_mgr import AudioDeviceManager
 from ui.accessibility import announce, block_wheel_scroll, install_combo_navigation_filter
 from ui.config_bridge import ConfigBridge
-from ui.protocols import DeviceRefreshable, Themable
+from ui.protocols import Themable
 from ui.theme import THEME_AUTO, THEME_DARK, THEME_LIGHT, apply_theme, get_icon, get_theme_color
 
 
@@ -756,38 +753,3 @@ class SettingsPanel(QWidget):
         if self._hint_info_ic is not None:
             muted_col = get_theme_color("text_muted", theme_mode=theme_mode)
             self._hint_info_ic.setPixmap(get_icon("fa5s.info-circle", color=muted_col, theme_mode=theme_mode).pixmap(QSize(14, 14)))
-
-
-class SettingsDialog(QDialog):
-    """Settings modal dialog wrapper."""
-
-    def __init__(
-        self,
-        bridge: ConfigBridge,
-        device_manager: AudioDeviceManager | None = None,
-        parent: QWidget | None = None,
-    ) -> None:
-        super().__init__(parent)
-        app_name = str(bridge.get("application", "name"))
-        self.setWindowTitle(f"Settings — {app_name}")
-        self.setMinimumSize(QSize(640, 520))
-        self.setAccessibleName("Settings Dialog")
-
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 12, 12, 12)
-        layout.setSpacing(12)
-
-        self._panel = SettingsPanel(bridge, device_manager, self)
-        layout.addWidget(self._panel, stretch=1)
-
-        btn_box = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
-        btn_box.rejected.connect(self.accept)
-        layout.addWidget(btn_box)
-
-    def refresh_devices(self) -> None:
-        """Propagate device refresh to inner panel."""
-        self._panel.refresh_devices()
-
-    def update_theme(self, theme_mode: str | None = None) -> None:
-        """Propagate theme update to inner panel."""
-        self._panel.update_theme(theme_mode)

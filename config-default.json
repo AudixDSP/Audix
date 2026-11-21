@@ -142,7 +142,6 @@
     "source_bus": "bus_1"
   },
   "ui": {
-    "clear_screen": true,
     "theme": "auto",
     "close_to_tray": false,
     "start_minimized_to_tray": false,

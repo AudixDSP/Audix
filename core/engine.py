@@ -32,8 +32,6 @@ class _ChainPlan:
 class AudioEngine:
     """Owns audio transport; DSP remains isolated in :class:`DSPPipeline`."""
 
-    _OUTPUT_BACKLOG_HIGH = 4
-    _OUTPUT_BACKLOG_TARGET = 2
 
     def __init__(
         self,
@@ -75,8 +73,6 @@ class AudioEngine:
         self._out_quiet_threshold = max(
             1, int(round(self._adapt_down_after_s * (self.output_rate / self.output_block)))
         )
-        self._OUTPUT_BACKLOG_TARGET = self._output_prefill_min_frames
-        self._OUTPUT_BACKLOG_HIGH = self._output_prefill_min_frames + self._output_trim_headroom_frames
 
         self._input_overflow_drops = 0
         self._output_trim_drops = 0
@@ -277,15 +273,12 @@ class AudioEngine:
             self._output_prefill_min_frames = int(value)
             if self._out_target < self._output_prefill_min_frames:
                 self._out_target = self._output_prefill_min_frames
-            self._OUTPUT_BACKLOG_TARGET = self._output_prefill_min_frames
-            self._OUTPUT_BACKLOG_HIGH = self._out_target + self._output_trim_headroom_frames
         elif path == "audio.output_prefill_max_frames":
             self._output_prefill_max_frames = int(value)
             if self._out_target > self._output_prefill_max_frames:
                 self._out_target = self._output_prefill_max_frames
         elif path == "audio.output_trim_headroom_frames":
             self._output_trim_headroom_frames = int(value)
-            self._OUTPUT_BACKLOG_HIGH = self._out_target + self._output_trim_headroom_frames
         elif path == "audio.adapt_down_after_s":
             self._adapt_down_after_s = int(value)
             self._out_quiet_threshold = max(

@@ -120,26 +120,6 @@ class AppAudioTab(QWidget, FocusContainerMixin):
         self._controller.set_app_volume(app_id, volume)
         self._update_status_summary()
 
-    def _find_process_name_for_app(self, app_id: str) -> str:
-        """Resolve executable name for an app ID from running apps or channel registry."""
-        for p in self._known_processes:
-            if isinstance(p, AudioProcessInfo):
-                pname = p.process_name
-            elif isinstance(p, dict):
-                pname = str(p.get("process_name") or p.get("name") or "")
-            else:
-                pname = str(getattr(p, "process_name", "") or "")
-            if app_id_from_process_name(pname) == app_id:
-                return pname
-
-        ch_status = self._controller.get_app_status(app_id)
-        if ch_status and "process_name" in ch_status:
-            return str(ch_status["process_name"])
-
-        return f"{app_id}.exe"
-
-    # ── Signal & Config Updates ───────────────────────────────────────
-
     def _on_processes_updated(self, procs: Any) -> None:
         """Handle worker callback with fresh process enumeration list."""
         if not isinstance(procs, list):

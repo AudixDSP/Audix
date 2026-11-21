@@ -98,14 +98,6 @@ class SlideNavigable(Protocol):
 
 
 @runtime_checkable
-class DeviceRefreshable(Protocol):
-    """Component supporting dynamic audio device list refresh on hotplug."""
-
-    def refresh_devices(self) -> None:
-        ...
-
-
-@runtime_checkable
 class TabWidgetProvider(Protocol):
     """Component exposing its full sequential tab traversal ring."""
 

@@ -7,7 +7,6 @@ background thread ('engine-lifecycle') with command coalescing.
 from __future__ import annotations
 
 import queue
-import sys
 import threading
 from dataclasses import dataclass
 from typing import Any, Callable

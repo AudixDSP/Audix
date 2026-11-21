@@ -5,7 +5,7 @@ from .base_dialog import BaseModalDialog
 from .base_filter_card import BaseFilterCard
 from .auxiliary import AuxiliaryInputsPanel
 from .param_slider import ParamSlider
-from .settings import SettingsDialog, SettingsPanel
+from .settings import SettingsPanel
 from .sidebar import Sidebar
 from .toggle_switch import ToggleSwitch
 
@@ -16,7 +16,6 @@ __all__ = [
     "BaseFilterCard",
     "ParamSlider",
     "Sidebar",
-    "SettingsDialog",
     "SettingsPanel",
     "ToggleSwitch",
 ]

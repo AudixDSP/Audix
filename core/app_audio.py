@@ -44,17 +44,6 @@ def _safe_close_proctap_capture(capture: Any) -> None:
         _logger.warning("Error closing proc-tap capture: %s", exc)
 
 
-def _get_process_creation_time(pid: int) -> float:
-    """Retrieve process creation timestamp safely."""
-    if sys.platform != "win32" or pid <= 0:
-        return 0.0
-    try:
-        import psutil
-
-        return float(psutil.Process(pid).create_time())
-    except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, OSError):
-        return 0.0
-
 
 def app_id_from_process_name(name: str) -> str:
     """Generate a deterministic dot-free identifier from an executable name."""

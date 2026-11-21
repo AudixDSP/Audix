@@ -27,7 +27,6 @@ from PyQt6.QtWidgets import (
 )
 
 from core.app_context import AppContext
-from core.device_mgr import AudioDeviceManager
 from dsp.filters.vst3 import VST3Manager
 from ui.accessibility import AccessibilityManager, announce
 from ui.config_bridge import ConfigBridge
@@ -42,7 +41,7 @@ from ui.widgets.animated_stack import AnimatedStackedWidget
 from ui.widgets.bus_tab_bar import BusTabBar
 from ui.widgets.dsp_rack import DSPCore
 from ui.widgets.auxiliary import AuxiliaryInputsPanel
-from ui.widgets.settings import SettingsDialog, SettingsPanel
+from ui.widgets.settings import SettingsPanel
 from ui.widgets.sidebar import Sidebar
 from ui.vst3_bridge import VST3Bridge
 from utils.config import ConfigManager
@@ -85,7 +84,6 @@ class AudixMainWindow(QMainWindow):
         self._engine_controller.started.connect(self._on_engine_started)
         self._engine_controller.failed.connect(self._on_engine_failed)
         self._engine_controller.stopped.connect(self._on_engine_stopped)
-        self._settings_dialog: SettingsDialog | None = None
 
         app_name = str(self._config.get("application", "name"))
         self.setWindowTitle(f"{app_name} \u2014 Real-Time Audio DSP")
@@ -190,7 +188,6 @@ class AudixMainWindow(QMainWindow):
         # 1. Sidebar Navigation
         self._sidebar = Sidebar()
         self._sidebar.page_changed.connect(self._on_navigation_page_changed)
-        self._sidebar.bus_selected.connect(self._on_bus_selected)
         content.addWidget(self._sidebar)
 
         # 2. Stacked Content Views (0: DSP Rack, 1: Media Player, 2: Settings)
@@ -330,18 +327,8 @@ class AudixMainWindow(QMainWindow):
             )
 
     def _on_restart_click(self) -> None:
-        """Handle Restart Engine button click from global header."""
-        in_idx = self._rack.selected_input()
-        out_idx = self._rack.selected_output()
-        active_bus = self._bridge.get_active_bus()
-        if in_idx is not None and out_idx is not None:
-            self._start_engine(in_idx, out_idx, bus_id=active_bus)
-        else:
-            QMessageBox.warning(
-                self,
-                "Device Selection Required",
-                "Please ensure valid audio input and output devices are selected in the DSP Core settings.",
-            )
+        """Restart the active bus engine."""
+        self._on_start_click()
 
     def _on_stop_click(self) -> None:
         """Handle Stop Engine button click from global header."""

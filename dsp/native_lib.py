@@ -49,7 +49,7 @@ def load_native_library(name: str) -> ctypes.CDLL:
 
     try:
         return ctypes.CDLL(os.fspath(path))
-    except (OSError, Exception) as exc:
+    except Exception as exc:
         raise OSError(
             f"Failed to load native library '{name}' from {resolved_path}: {exc}"
         ) from exc

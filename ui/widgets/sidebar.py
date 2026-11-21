@@ -122,7 +122,6 @@ class Sidebar(QWidget):
     """Modern collapsible sidebar with smooth width animation, tooltips, and fluent active indicator."""
 
     page_changed = pyqtSignal(int)  # 0: DSP Core, 1: Auxiliary Inputs, 2: Settings
-    bus_selected = pyqtSignal(str)
 
     EXPANDED_WIDTH = 200
     COLLAPSED_WIDTH = 64

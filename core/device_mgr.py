@@ -5,8 +5,7 @@ import contextlib
 from dataclasses import dataclass, field
 import sys
 import threading
-import time
-from typing import TYPE_CHECKING, Any, Callable
+from typing import Any
 
 try:
     import sounddevice as sd
@@ -15,7 +14,7 @@ except ImportError as exc:
 
 from utils.audio_streams import stop_and_close
 from utils.logger import get_logger
-from core.loopback import WasapiLoopbackStream, open_wasapi_loopback
+from core.loopback import open_wasapi_loopback
 
 _logger = get_logger(__name__)
 
