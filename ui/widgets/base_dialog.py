@@ -1,4 +1,5 @@
 """Base modal dialog with unified layout, theming, accessibility, and dimmer overlay."""
+
 from __future__ import annotations
 
 from PyQt6.QtCore import QSize, Qt

@@ -1,4 +1,5 @@
 """Playlist table and playback seek slider widgets for Auxiliary Inputs."""
+
 from __future__ import annotations
 
 from pathlib import Path
@@ -231,9 +232,7 @@ class PlaybackSeekSlider(QWidget):
                     else:
                         if bool(modifiers & Qt.KeyboardModifier.ShiftModifier):
                             step = 1.0
-                        elif key in (Qt.Key.Key_PageUp, Qt.Key.Key_PageDown) or bool(
-                            modifiers & Qt.KeyboardModifier.ControlModifier
-                        ):
+                        elif key in (Qt.Key.Key_PageUp, Qt.Key.Key_PageDown) or bool(modifiers & Qt.KeyboardModifier.ControlModifier):
                             step = 20.0
                         else:
                             step = 5.0

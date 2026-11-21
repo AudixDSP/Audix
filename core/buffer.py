@@ -1,10 +1,11 @@
 """Lock-free single-producer single-consumer ring buffer for audio frames."""
+
 from __future__ import annotations
 
 import queue
 import threading
 import time
-from typing import Tuple
+from typing import Any, Tuple
 
 import numpy as np
 
@@ -16,7 +17,7 @@ class BoundedFrameQueue:
         self,
         capacity: int,
         frame_shape: Tuple[int, ...],
-        dtype: np.dtype = np.float32,
+        dtype: Any = np.float32,
         signal_consumer: bool = False,
     ) -> None:
         self._capacity = capacity
@@ -29,9 +30,9 @@ class BoundedFrameQueue:
         self._write_index = 0
         self._signal_consumer = signal_consumer
         if signal_consumer:
-            self._wake = threading.Lock()
+            self._wake: threading.Lock | None = threading.Lock()
             self._wake.acquire()
-            self._event = None
+            self._event: threading.Event | None = None
         else:
             self._wake = None
             self._event = threading.Event()
@@ -72,9 +73,7 @@ class BoundedFrameQueue:
         if valid_rows == 0:
             return False
         if not 0 <= valid_rows <= self._frame_shape[0]:
-            raise ValueError(
-                f"Valid row count must be between 0 and {self._frame_shape[0]}, got {valid_rows}"
-            )
+            raise ValueError(f"Valid row count must be between 0 and {self._frame_shape[0]}, got {valid_rows}")
         next_write = (self._write_index + 1) % self._slot_count
         if next_write == self._read_index:
             return False
@@ -132,7 +131,8 @@ class BoundedFrameQueue:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise queue.Empty
-            self._wake.acquire(timeout=remaining)
+            if self._wake is not None:
+                self._wake.acquire(timeout=remaining)
 
     def clear(self) -> None:
         self._read_index = self._write_index
@@ -203,8 +203,8 @@ class OutputQueueDrainer:
 
             available = self.pending_length - self.pending_offset
             count = min(frames - offset, available)
-            src = self.pending_output[self.pending_offset:self.pending_offset + count]
-            dst = outdata[offset:offset + count]
+            src = self.pending_output[self.pending_offset : self.pending_offset + count]
+            dst = outdata[offset : offset + count]
             if volume != 1.0:
                 np.multiply(src, volume, out=dst)
             else:

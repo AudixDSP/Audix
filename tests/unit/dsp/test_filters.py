@@ -12,6 +12,7 @@ Invariants tested:
 - Bit-exact bypass identity when disabled or mix is 0
 - Fault isolation on plugin/runtime error
 """
+
 from __future__ import annotations
 
 import ctypes
@@ -19,10 +20,11 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import MagicMock
+
 import numpy as np
 import pytest
 
-from dsp.base_filter import FilterState, PreallocatedFrameFilter
+from dsp.base_filter import FilterState
 from dsp.filters import (
     AutoGainControl,
     Compressor,
@@ -98,10 +100,7 @@ class TestDSPFilterProcessing:
         assert np.max(np.abs(out)) <= 0.5001
 
     def test_noise_gate_attenuates_silence_passes_signal(self) -> None:
-        gate = SmartNoiseGate(
-            480, 1, 48000,
-            {"enabled": True, "threshold_db": -30.0, "floor_db": -60.0, "attack_ms": 2.0, "hold_ms": 5.0, "release_ms": 20.0}
-        )
+        gate = SmartNoiseGate(480, 1, 48000, {"enabled": True, "threshold_db": -30.0, "floor_db": -60.0, "attack_ms": 2.0, "hold_ms": 5.0, "release_ms": 20.0})
         gate.wait_until_ready()
 
         quiet = np.ones((480, 1), dtype=np.float32) * 0.001
@@ -123,6 +122,7 @@ class TestDSPFilterProcessing:
 
     def test_ir_convolution_dirac_reproduces_signal(self, tmp_path: Path) -> None:
         from pedalboard.io import AudioFile
+
         ir_file = tmp_path / "dirac.wav"
         dirac = np.zeros((1, 480), dtype=np.float32)
         dirac[0, 0] = 1.0
@@ -155,6 +155,7 @@ class TestDSPFilterProcessing:
 
         # Fault isolation: plugin raising exception does not crash process()
         from dsp.filters.vst3 import VST3Runtime
+
         broken_plugin = MagicMock()
         broken_plugin.process.side_effect = RuntimeError("Plugin crashed")
         flt._rt = VST3Runtime(plugin=broken_plugin)
@@ -172,11 +173,21 @@ class TestDSPFilterProcessing:
         frame = np.zeros((480, 1), dtype=np.float32)
         aec = WebRTCAECFilter(480, 1, 48000, {"enabled": True, "enforce_high_pass": True, "stream_delay_ms": 0, "reference_device": ""})
         ns = WebRTCNoiseSuppressionFilter(480, 1, 48000, {"enabled": True, "level": "high", "analyze_linear_aec": False})
-        agc = WebRTCAGCFilter(480, 1, 48000, {
-            "enabled": True, "fixed_gain_db": 0.0, "adaptive_digital": True,
-            "headroom_db": 5.0, "max_gain_db": 30.0, "initial_gain_db": 15.0,
-            "max_gain_change_db_per_sec": 6.0, "max_output_noise_dbfs": -50.0
-        })
+        agc = WebRTCAGCFilter(
+            480,
+            1,
+            48000,
+            {
+                "enabled": True,
+                "fixed_gain_db": 0.0,
+                "adaptive_digital": True,
+                "headroom_db": 5.0,
+                "max_gain_db": 30.0,
+                "initial_gain_db": 15.0,
+                "max_gain_change_db_per_sec": 6.0,
+                "max_output_noise_dbfs": -50.0,
+            },
+        )
 
         for f in (aec, ns, agc):
             f.warm_up()
@@ -212,6 +223,7 @@ class TestNativeLibResolution(unittest.TestCase):
 
     def test_native_library_path_resolution(self) -> None:
         from dsp.native_lib import get_native_library_path
+
         for name in ("rnnoise", "df", "deepfilter", "webrtc_audio_processing"):
             path = get_native_library_path(name)
             self.assertTrue(path.name.endswith((".dll", ".dylib", ".so")))
@@ -376,7 +388,7 @@ class TestNativeFilterBindings(unittest.TestCase):
         self.assertIsNone(non_existent)
 
     def test_deepfilter_runtime_1d_and_2d_and_logging(self) -> None:
-        from dsp.filters.deepfilter import DeepFilterRuntime, DeepFilterParams, discover_models, resolve_model_path
+        from dsp.filters.deepfilter import DeepFilterParams, DeepFilterRuntime, discover_models, resolve_model_path
 
         mock_lib = MagicMock()
         mock_lib.df_process_frame.return_value = 12.5
@@ -425,11 +437,11 @@ class TestNativeFilterBindings(unittest.TestCase):
     def test_webrtc_apm_structures_and_runtime(self) -> None:
         from dsp.filters.webrtc_apm import (
             WapConfig,
-            WapStreamConfig,
-            WapStats,
-            WebRTCAPMRuntime,
             WapDownmixMethod,
             WapNoiseSuppressionLevel,
+            WapStats,
+            WapStreamConfig,
+            WebRTCAPMRuntime,
         )
 
         cfg = WapConfig()
@@ -491,5 +503,3 @@ class TestNativeFilterBindings(unittest.TestCase):
 
         rt.close()
         mock_binding.wap_destroy.assert_called_once_with(h)
-
-

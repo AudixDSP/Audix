@@ -6,16 +6,17 @@ Uses proc-tap (C++ WASAPI backend on Windows 10 2004+ / Windows 11) for process 
 and pycaw + psutil for enumerating active audio sessions.
 All proc-tap and pycaw imports are strictly contained inside this module.
 """
+
 from __future__ import annotations
 
 import os
-from pathlib import Path
 import queue
 import sys
 import threading
 import time
 from dataclasses import dataclass
-from typing import Any, Callable
+from pathlib import Path
+from typing import Any
 
 import numpy as np
 
@@ -31,6 +32,7 @@ _logger = get_logger(__name__)
 _MIN_WINDOWS_BUILD = 20348
 _MAX_QUEUE_BACKLOG = 8  # ~80 ms backlog limit before dropping stale packets
 
+
 def _safe_close_proctap_capture(capture: Any) -> None:
     """Safely close each proc-tap capture exactly once without calling stop() twice."""
     if capture is None:
@@ -42,7 +44,6 @@ def _safe_close_proctap_capture(capture: Any) -> None:
             capture.stop()
     except (OSError, RuntimeError) as exc:
         _logger.warning("Error closing proc-tap capture: %s", exc)
-
 
 
 def app_id_from_process_name(name: str) -> str:
@@ -139,12 +140,16 @@ def get_exe_file_description(exe_path: str) -> str | None:
         u_len = wintypes.UINT()
         trans_ptr = ctypes.c_void_p()
 
-        if version.VerQueryValueW(
-            res,
-            r"\VarFileInfo\Translation",
-            ctypes.byref(trans_ptr),
-            ctypes.byref(u_len),
-        ) and u_len.value >= 4 and trans_ptr.value:
+        if (
+            version.VerQueryValueW(
+                res,
+                r"\VarFileInfo\Translation",
+                ctypes.byref(trans_ptr),
+                ctypes.byref(u_len),
+            )
+            and u_len.value >= 4
+            and trans_ptr.value
+        ):
             trans = ctypes.cast(trans_ptr, ctypes.POINTER(wintypes.WORD))
             lang = trans[0]
             codepage = trans[1]
@@ -154,12 +159,15 @@ def get_exe_file_description(exe_path: str) -> str | None:
 
         desc_ptr = ctypes.c_void_p()
         desc_len = wintypes.UINT()
-        if version.VerQueryValueW(
-            res,
-            sub_block,
-            ctypes.byref(desc_ptr),
-            ctypes.byref(desc_len),
-        ) and desc_ptr.value:
+        if (
+            version.VerQueryValueW(
+                res,
+                sub_block,
+                ctypes.byref(desc_ptr),
+                ctypes.byref(desc_len),
+            )
+            and desc_ptr.value
+        ):
             desc = ctypes.wstring_at(desc_ptr.value)
             if desc and desc.strip():
                 return desc.strip()
@@ -210,6 +218,7 @@ def enumerate_audio_processes() -> list[AudioProcessInfo]:
         return []
 
     from core.system_watch.platform.com import init_mta_com
+
     init_mta_com()
 
     try:
@@ -318,9 +327,7 @@ class AppCaptureChannel:
         self._frame_samples = frame_samples
 
         self._status: str = "not_running" if root_pid is None else "idle"
-        self._status_message: str = (
-            f"'{self.process_name}' is not running" if root_pid is None else "Idle"
-        )
+        self._status_message: str = f"'{self.process_name}' is not running" if root_pid is None else "Idle"
 
         # Pre-allocated audio buffers
         self._chunk_frames = max(960, self._frame_samples * 2)
@@ -520,9 +527,7 @@ class AppCaptureChannel:
             return
 
         n_frames = n_bytes // frame_bytes
-        samples = np.frombuffer(memoryview(data)[: n_frames * frame_bytes], dtype=np.float32).reshape(
-            n_frames, self._channels
-        )
+        samples = np.frombuffer(memoryview(data)[: n_frames * frame_bytes], dtype=np.float32).reshape(n_frames, self._channels)
 
         write_idx = self._queue.write_index
         reserved = self._queue.reserve_write()

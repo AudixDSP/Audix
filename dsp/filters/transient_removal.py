@@ -1,9 +1,11 @@
 """Dual-window RMS energy ratio transient suppressor (keyboard clatter filter)."""
+
 from __future__ import annotations
 
-from dataclasses import dataclass
 import math
+from dataclasses import dataclass
 from typing import Any, Optional
+
 import numpy as np
 from numba import njit
 
@@ -51,9 +53,7 @@ def _create_transient_removal_params(enabled: bool, settings: dict, sample_rate:
 
 
 @njit(fastmath=True, cache=True, nogil=True)
-def _transient_removal_frame(
-    matrix, output, rms_squared, gain, attack, release, rms_response, minimum_gain, threshold_ratio
-):
+def _transient_removal_frame(matrix, output, rms_squared, gain, attack, release, rms_response, minimum_gain, threshold_ratio):
     rows = matrix.shape[0]
     channels = matrix.shape[1]
     for index in range(rows):
@@ -109,9 +109,7 @@ class TransientRemoval(NumbaFilter):
             np.float32(self._params.threshold_ratio),
         )
 
-    def _process_active(
-        self, rt: Any, frame: np.ndarray, far_end_ref: Optional[np.ndarray] = None
-    ) -> tuple[np.ndarray, Optional[float]]:
+    def _process_active(self, rt: Any, frame: np.ndarray, far_end_ref: Optional[np.ndarray] = None) -> tuple[np.ndarray, Optional[float]]:
         params = self._params
         matrix, mono = self._matrix(frame)
         _transient_removal_frame(

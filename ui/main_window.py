@@ -6,12 +6,14 @@ the background media player, and the associated audio streams.
 All parameter mutations flow exclusively through ``ConfigBridge`` → ``ConfigManager.set()``
 to respect the COW lock-free contract described in ARCHITECTURE.md §4.2.
 """
+
 from __future__ import annotations
 
 from typing import Any
+
 import qtawesome as qta
-from PyQt6.QtCore import QSize, Qt
-from PyQt6.QtGui import QCloseEvent, QCursor, QGuiApplication, QHideEvent, QShowEvent
+from PyQt6.QtCore import QSize
+from PyQt6.QtGui import QCloseEvent, QGuiApplication, QHideEvent, QShowEvent
 from PyQt6.QtWidgets import (
     QApplication,
     QFrame,
@@ -31,20 +33,18 @@ from dsp.filters.vst3 import VST3Manager
 from ui.accessibility import AccessibilityManager, announce
 from ui.config_bridge import ConfigBridge
 from ui.engine_controller import EngineController
-
 from ui.hotkey_manager import HotkeyManager
 from ui.protocols import SlideNavigable, Themable
 from ui.system_watch_bridge import SystemWatchBridge
 from ui.theme import THEME_AUTO, apply_theme, get_icon
 from ui.tray_manager import TrayManager
+from ui.vst3_bridge import VST3Bridge
 from ui.widgets.animated_stack import AnimatedStackedWidget
+from ui.widgets.auxiliary import AuxiliaryInputsPanel
 from ui.widgets.bus_tab_bar import BusTabBar
 from ui.widgets.dsp_rack import DSPCore
-from ui.widgets.auxiliary import AuxiliaryInputsPanel
 from ui.widgets.settings import SettingsPanel
 from ui.widgets.sidebar import Sidebar
-from ui.vst3_bridge import VST3Bridge
-from utils.config import ConfigManager
 
 
 class AudixMainWindow(QMainWindow):
@@ -207,15 +207,11 @@ class AudixMainWindow(QMainWindow):
         self._stack.addWidget(self._rack)
 
         # Page 1: Auxiliary Inputs Panel
-        self._auxiliary_panel = AuxiliaryInputsPanel(
-            self._bridge, self._bg_audio, watch_bridge=self._watch_bridge
-        )
+        self._auxiliary_panel = AuxiliaryInputsPanel(self._bridge, self._bg_audio, watch_bridge=self._watch_bridge)
         self._stack.addWidget(self._auxiliary_panel)
 
         # Page 2: Settings Panel
-        self._settings_panel = SettingsPanel(
-            self._bridge, self._dm, watch_bridge=self._watch_bridge
-        )
+        self._settings_panel = SettingsPanel(self._bridge, self._dm, watch_bridge=self._watch_bridge)
         self._settings_panel.setAccessibleName("Settings")
         self._stack.addWidget(self._settings_panel)
 
@@ -345,7 +341,7 @@ class AudixMainWindow(QMainWindow):
                 self._start_engine(in_idx, out_idx, bus_id=active_bus)
 
     # ── Mute / Unmute Logic ───────────────────────────────────────────
- 
+
     def toggle_mic_mute(self) -> None:
         """Toggle global engine.mic_muted master mute affecting all buses without mutating gain settings."""
         current_muted = bool(self._bridge.get("engine", "mic_muted"))
@@ -393,7 +389,6 @@ class AudixMainWindow(QMainWindow):
             self._settings_panel,
             self._tray_manager,
             self._bus_tab_bar,
-            self._settings_dialog,
         ):
             if isinstance(component, Themable):
                 component.update_theme(theme_mode)
@@ -583,6 +578,7 @@ class AudixMainWindow(QMainWindow):
             self._tray_manager.close()
         self._context.close()
         from dsp.base_filter import shutdown_prepare_executor
+
         shutdown_prepare_executor(wait=True)
 
     @property
@@ -602,4 +598,3 @@ class AudixMainWindow(QMainWindow):
     @property
     def config_bridge(self) -> ConfigBridge:
         return self._bridge
-

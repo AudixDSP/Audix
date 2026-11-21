@@ -1,9 +1,8 @@
 """WebRTC Audio Processing Module (APM) native C-ABI binding and runtime wrapper."""
+
 from __future__ import annotations
 
 import ctypes
-import os
-from pathlib import Path
 import threading
 from typing import Any, Optional
 
@@ -280,7 +279,7 @@ class WebRTCAPMRuntime:
     ) -> None:
         self.binding = binding
         self._lib = binding
-        self.handle = handle
+        self.handle: Any = handle
         self.frame_samples = frame_samples
         self.channels = channels
         self.sample_rate = sample_rate
@@ -290,22 +289,14 @@ class WebRTCAPMRuntime:
         # Planar capture buffers (channels, frame_samples) and pointer arrays (Tier-2 zero heap allocations)
         self.in_buf = np.zeros((channels, frame_samples), dtype=np.float32)
         self.out_buf = np.zeros((channels, frame_samples), dtype=np.float32)
-        self.in_ptrs = (ctypes.POINTER(ctypes.c_float) * channels)(
-            *[self.in_buf[ch].ctypes.data_as(ctypes.POINTER(ctypes.c_float)) for ch in range(channels)]
-        )
-        self.out_ptrs = (ctypes.POINTER(ctypes.c_float) * channels)(
-            *[self.out_buf[ch].ctypes.data_as(ctypes.POINTER(ctypes.c_float)) for ch in range(channels)]
-        )
+        self.in_ptrs = (ctypes.POINTER(ctypes.c_float) * channels)(*[self.in_buf[ch].ctypes.data_as(ctypes.POINTER(ctypes.c_float)) for ch in range(channels)])
+        self.out_ptrs = (ctypes.POINTER(ctypes.c_float) * channels)(*[self.out_buf[ch].ctypes.data_as(ctypes.POINTER(ctypes.c_float)) for ch in range(channels)])
 
         # Planar reverse (speaker loopback reference) buffers and pointer arrays
         self.rev_in_buf = np.zeros((channels, frame_samples), dtype=np.float32)
         self.rev_out_buf = np.zeros((channels, frame_samples), dtype=np.float32)
-        self.rev_in_ptrs = (ctypes.POINTER(ctypes.c_float) * channels)(
-            *[self.rev_in_buf[ch].ctypes.data_as(ctypes.POINTER(ctypes.c_float)) for ch in range(channels)]
-        )
-        self.rev_out_ptrs = (ctypes.POINTER(ctypes.c_float) * channels)(
-            *[self.rev_out_buf[ch].ctypes.data_as(ctypes.POINTER(ctypes.c_float)) for ch in range(channels)]
-        )
+        self.rev_in_ptrs = (ctypes.POINTER(ctypes.c_float) * channels)(*[self.rev_in_buf[ch].ctypes.data_as(ctypes.POINTER(ctypes.c_float)) for ch in range(channels)])
+        self.rev_out_ptrs = (ctypes.POINTER(ctypes.c_float) * channels)(*[self.rev_out_buf[ch].ctypes.data_as(ctypes.POINTER(ctypes.c_float)) for ch in range(channels)])
 
         # Preallocated return buffers matching 1D and 2D frame shapes
         self._ret_buf_1d = np.zeros(frame_samples, dtype=np.float32)
@@ -340,13 +331,15 @@ class WebRTCAPMRuntime:
                 col = ch if ch < in_cols else 0
                 np.copyto(self.in_buf[ch], frame[:, col])
 
-        err = int(self._lib.wap_process_stream_f32(
-            self.handle,
-            self.in_ptrs,
-            self.stream_cfg,
-            self.stream_cfg,
-            self.out_ptrs,
-        ))
+        err = int(
+            self._lib.wap_process_stream_f32(
+                self.handle,
+                self.in_ptrs,
+                self.stream_cfg,
+                self.stream_cfg,
+                self.out_ptrs,
+            )
+        )
         if err != 0:
             return frame, err
 
@@ -378,13 +371,15 @@ class WebRTCAPMRuntime:
                 col = ch if ch < ref_cols else 0
                 np.copyto(self.rev_in_buf[ch], ref_frame[:, col])
 
-        err = int(self._lib.wap_process_reverse_stream_f32(
-            self.handle,
-            self.rev_in_ptrs,
-            self.stream_cfg,
-            self.stream_cfg,
-            self.rev_out_ptrs,
-        ))
+        err = int(
+            self._lib.wap_process_reverse_stream_f32(
+                self.handle,
+                self.rev_in_ptrs,
+                self.stream_cfg,
+                self.stream_cfg,
+                self.rev_out_ptrs,
+            )
+        )
         return err
 
     def get_statistics(self) -> Optional[WapStats]:

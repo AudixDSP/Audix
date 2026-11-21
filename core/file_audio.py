@@ -7,6 +7,7 @@ or advancing, previous audio buffers are immediately dereferenced and purged fro
 guaranteeing minimal memory usage and zero audio stuttering/lag.
 Conforms to AudioSource protocol.
 """
+
 from __future__ import annotations
 
 import enum
@@ -132,9 +133,7 @@ class FileAudioSource(AudioSource):
         self._load_id_gen = itertools.count(1)
         self._current_load_id = 0
         self._closing = False
-        self._worker = threading.Thread(
-            target=self._lazy_loader_loop, name="bgaudio-lazy-loader", daemon=True
-        )
+        self._worker = threading.Thread(target=self._lazy_loader_loop, name="bgaudio-lazy-loader", daemon=True)
         self._worker.start()
 
     @property
@@ -219,7 +218,7 @@ class FileAudioSource(AudioSource):
     def seek_event(self) -> threading.Event:
         return self._seek_requested
 
-    def set_playlist(self, items: list[PlaylistItem]) -> None:
+    def set_playlist(self, items: list[PlaylistItem]) -> int:
         with self._lock:
             self._playlist = list(items)
             return self._current_index

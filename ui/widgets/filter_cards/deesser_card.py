@@ -1,4 +1,5 @@
 """De-Esser UI card."""
+
 from __future__ import annotations
 
 from PyQt6.QtWidgets import QWidget

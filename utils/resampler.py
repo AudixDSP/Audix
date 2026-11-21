@@ -1,4 +1,5 @@
 """Canonical frame constants and persistent boundary sample-rate converters."""
+
 from __future__ import annotations
 
 import numpy as np

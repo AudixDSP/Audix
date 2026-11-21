@@ -1,21 +1,23 @@
 """WASAPI speaker loopback capture and AEC reference accumulation using native Windows Core Audio."""
+
 from __future__ import annotations
 
 import ctypes
-from ctypes import wintypes
 import queue
 import sys
 import threading
-from typing import Any, Callable, Optional
+from ctypes import wintypes
+from typing import Any, Callable
+
 import numpy as np
 
 try:
     import comtypes
-    from comtypes import COMMETHOD, GUID, HRESULT, IUnknown
     import pycaw.pycaw as pc
+    from comtypes import COMMETHOD, GUID, HRESULT, IUnknown
 except ImportError:
-    comtypes = None
-    pc = None
+    comtypes = None  # type: ignore[assignment]
+    pc = None  # type: ignore[assignment,no-redef]
 
 from core.buffer import BoundedFrameQueue
 from utils.audio_streams import stop_and_close
@@ -31,6 +33,7 @@ AUDCLNT_BUFFERFLAGS_SILENT = 0x00000002
 
 
 if comtypes is not None:
+
     class IAudioCaptureClient(IUnknown):
         _iid_ = GUID("{c8adbd64-e71e-48a0-a4de-185c395cd317}")
         _methods_ = [
@@ -53,7 +56,9 @@ if comtypes is not None:
             ),
         ]
 else:
-    IAudioCaptureClient = None  # type: ignore[assignment, misc]
+
+    class IAudioCaptureClient:  # type: ignore[no-redef]
+        pass
 
 
 class WasapiLoopbackStream:
@@ -104,6 +109,7 @@ class WasapiLoopbackStream:
 
         try:
             from core.system_watch.platform.com import init_mta_com
+
             init_mta_com()
         except Exception:
             try:
@@ -138,9 +144,7 @@ class WasapiLoopbackStream:
                 bits_per_sample = int(getattr(wfx, "wBitsPerSample", 32))
                 fmt_tag = int(getattr(wfx, "wFormatTag", 3))
                 if bits_per_sample != 32 or fmt_tag not in (3, 0xFFFE):
-                    raise RuntimeError(
-                        f"Unsupported WASAPI loopback mix format: tag={fmt_tag}, bits={bits_per_sample}"
-                    )
+                    raise RuntimeError(f"Unsupported WASAPI loopback mix format: tag={fmt_tag}, bits={bits_per_sample}")
 
                 # 1 second buffer duration (10,000,000 in 100ns units)
                 hns_duration = 10000000
@@ -218,6 +222,7 @@ def open_wasapi_loopback(
     target_id: str | None = None
     if device_index is not None:
         from core.win_audio_utils import enumerate_active_render_devices
+
         render_devs = enumerate_active_render_devices()
 
         if isinstance(device_index, int) and 0 <= device_index < len(render_devs):
@@ -391,7 +396,7 @@ class LoopbackReference:
                 samples = ref_mono
 
             if samples.shape[0] >= self._accum_capacity:
-                samples = samples[-self._accum_capacity:]
+                samples = samples[-self._accum_capacity :]
                 self._accum.reset()
 
             # Discard oldest reference frames if accumulator would overflow

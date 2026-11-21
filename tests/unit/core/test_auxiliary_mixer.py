@@ -1,13 +1,13 @@
 """Unit tests for Auxiliary Audio Mixer within BackgroundAudioController."""
+
 from __future__ import annotations
 
 import unittest
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import numpy as np
 
 from core.background_audio import BackgroundAudioController
-from core.broadcast_ring import BroadcastRing
 
 
 class TestAuxiliaryMixer(unittest.TestCase):

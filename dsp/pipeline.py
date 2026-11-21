@@ -1,8 +1,11 @@
 """Thread-owned sequential processing of canonical audio frames."""
+
 from __future__ import annotations
 
 import queue
+from collections.abc import Mapping, Sequence
 from typing import Any
+
 import numpy as np
 
 from dsp.base_filter import BaseFilter, FilterState
@@ -29,7 +32,7 @@ class DSPPipeline:
 
     def __init__(
         self,
-        filters: dict[str, BaseFilter] | list[BaseFilter] | None = None,
+        filters: Mapping[str, BaseFilter] | Sequence[BaseFilter] | None = None,
         active_chain_ids: list[str] | None = None,
         enabled: bool = True,
         vad_gate_enabled: bool = False,
@@ -98,18 +101,14 @@ class DSPPipeline:
                         inst_cfg = instances.get(fid, {}) if isinstance(instances, dict) else {}
                         self._filters_by_id[fid] = self._create_instance_filter(fid, spec, inst_cfg)
 
-            self._active_chain: tuple[BaseFilter, ...] = tuple(
-                self._filters_by_id[fid] for fid in ids if fid in self._filters_by_id
-            )
-        elif isinstance(filters, dict):
+            self._active_chain: tuple[BaseFilter, ...] = tuple(self._filters_by_id[fid] for fid in ids if fid in self._filters_by_id)
+        elif isinstance(filters, Mapping):
             self._filters_by_id = dict(filters)
             if active_chain_ids is not None:
                 ids = sanitize_chain(active_chain_ids)
-                self._active_chain = tuple(
-                    self._filters_by_id[fid] for fid in ids if fid in self._filters_by_id
-                )
+                self._active_chain = tuple(self._filters_by_id[fid] for fid in ids if fid in self._filters_by_id)
             else:
-                self._active_chain = tuple(filters.values())
+                self._active_chain = tuple(self._filters_by_id.values())
         else:
             self._filters_by_id = {}
             for i, f in enumerate(filters):
@@ -117,14 +116,14 @@ class DSPPipeline:
                 self._filters_by_id[fid] = f
             if active_chain_ids is not None:
                 ids = sanitize_chain(active_chain_ids)
-                self._active_chain = tuple(
-                    self._filters_by_id[fid] for fid in ids if fid in self._filters_by_id
-                )
+                self._active_chain = tuple(self._filters_by_id[fid] for fid in ids if fid in self._filters_by_id)
             else:
                 self._active_chain = tuple(filters)
 
         self._target_chain: tuple[BaseFilter, ...] = self._active_chain
         self._planned_chain: tuple[BaseFilter, ...] = self._active_chain
+        self._pending_unretire: tuple[BaseFilter, ...] = ()
+        self._pending_graveyard: tuple[BaseFilter, ...] = ()
 
     @property
     def dsp_prefix(self) -> str:
@@ -162,10 +161,7 @@ class DSPPipeline:
     @property
     def needs_far_end_reference(self) -> bool:
         """True if any enabled filter in the target chain consumes far-end reference frames."""
-        return any(
-            (getattr(f, "consumes_far_end_ref", False) or f.filter_key == "webrtc_aec") and f.enabled
-            for f in self._target_chain
-        )
+        return any((getattr(f, "consumes_far_end_ref", False) or f.filter_key == "webrtc_aec") and f.enabled for f in self._target_chain)
 
     @property
     def loopback_reference_device(self) -> str | None:
@@ -252,10 +248,7 @@ class DSPPipeline:
         for f in departing:
             f.retire()
         self._pending_unretire = tuple(departing)
-        self._pending_graveyard = tuple(
-            flt for fid, flt in self._filters_by_id.items()
-            if is_instance_id(fid) and flt not in target_set
-        )
+        self._pending_graveyard = tuple(flt for fid, flt in self._filters_by_id.items() if is_instance_id(fid) and flt not in target_set)
         transitional = list(target)
         for d in departing:
             d_idx = baseline.index(d)
@@ -335,9 +328,12 @@ class DSPPipeline:
     def warm_up(self, wait: bool = False) -> None:
         """Trigger preparation across pipeline filters."""
         for audio_filter in self._filters_by_id.values():
-            audio_filter.warm_up()
-            if wait:
-                audio_filter.wait_until_ready()
+            try:
+                audio_filter.warm_up()
+                if wait:
+                    audio_filter.wait_until_ready()
+            except Exception:
+                pass
 
     def get_filter(self, filter_id: str) -> BaseFilter | None:
         """Retrieve a registered filter instance by ID or filter key."""
@@ -373,9 +369,9 @@ class DSPPipeline:
                 flt.apply_settings(snapshot[key])
         if "instances" in snapshot and isinstance(snapshot["instances"], dict):
             for inst_id, inst_cfg in snapshot["instances"].items():
-                flt = self._filters_by_id.get(inst_id)
-                if flt is not None and isinstance(inst_cfg, dict):
-                    flt.apply_settings(inst_cfg)
+                inst_flt: BaseFilter | None = self._filters_by_id.get(inst_id)
+                if inst_flt is not None and isinstance(inst_cfg, dict):
+                    inst_flt.apply_settings(inst_cfg)
 
     def apply_dsp_path(self, rel_path: str, value: Any) -> None:
         """Apply a configuration change for a path relative to the DSP prefix."""
@@ -386,13 +382,14 @@ class DSPPipeline:
             self.vad_threshold = float(value)
             return
 
+        param_name: str | None
         if rel_path.startswith("instances."):
-            sub = rel_path[len("instances."):]
-            target_key, _, param_name = sub.partition(".")
-            param_name = param_name if param_name else None
+            sub = rel_path[len("instances.") :]
+            target_key, _, p_name = sub.partition(".")
+            param_name = p_name if p_name else None
         elif "." in rel_path:
-            target_key, _, param_name = rel_path.partition(".")
-            param_name = param_name if param_name else None
+            target_key, _, p_name = rel_path.partition(".")
+            param_name = p_name if p_name else None
         else:
             target_key, param_name = rel_path, None
 
@@ -414,7 +411,7 @@ class DSPPipeline:
         if path == self._dsp_prefix and isinstance(value, dict):
             self.apply_dsp_snapshot(value)
         elif path.startswith(f"{self._dsp_prefix}."):
-            rel = path[len(self._dsp_prefix) + 1:]
+            rel = path[len(self._dsp_prefix) + 1 :]
             self.apply_dsp_path(rel, value)
         elif path == "" and isinstance(value, dict) and "dsp" in value:
             self.apply_dsp_snapshot(value["dsp"])
@@ -429,11 +426,7 @@ class DSPPipeline:
         vad_sum, vad_count = 0.0, 0
         for audio_filter in self._active_chain:
             result, filter_probability = audio_filter.process(result, far_end_ref)
-            if (
-                audio_filter.reports_vad
-                and audio_filter.is_active
-                and filter_probability is not None
-            ):
+            if audio_filter.reports_vad and audio_filter.is_active and filter_probability is not None:
                 vad_sum += filter_probability
                 vad_count += 1
         probability = (vad_sum / vad_count) if vad_count > 0 else None

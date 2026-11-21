@@ -1,4 +1,5 @@
 """System Tray management and context menu integration for Audix."""
+
 from __future__ import annotations
 
 import qtawesome as qta

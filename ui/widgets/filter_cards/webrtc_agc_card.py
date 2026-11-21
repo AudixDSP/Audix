@@ -1,7 +1,9 @@
 """WebRTC Auto Gain Control (AGC2) UI card."""
+
 from __future__ import annotations
 
 from typing import Any
+
 from PyQt6.QtWidgets import QHBoxLayout, QLabel, QWidget
 
 from dsp.filters.webrtc_apm import get_webrtc_binding
@@ -33,9 +35,7 @@ class WebRTCAGCCard(BaseFilterCard):
 
         binding = get_webrtc_binding()
         if binding is None:
-            self._warning_label = QLabel(
-                "WebRTC APM library not found. AGC is disabled.", self._body
-            )
+            self._warning_label = QLabel("WebRTC APM library not found. AGC is disabled.", self._body)
             self._warning_label.setObjectName("CardStatusLabel")
             self._warning_label.setStyleSheet("color: #f85149; font-size: 11px;")
             self._body_layout.addWidget(self._warning_label)

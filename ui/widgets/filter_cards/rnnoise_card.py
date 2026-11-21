@@ -3,9 +3,11 @@
 Inherits from ``BaseFilterCard`` to share the fluid height animation, rotating chevron,
 active status badges, and keyboard navigation.
 """
+
 from __future__ import annotations
 
 from typing import Any
+
 from PyQt6.QtWidgets import QHBoxLayout, QLabel, QWidget
 
 from ui.config_bridge import ConfigBridge

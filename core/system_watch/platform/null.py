@@ -1,4 +1,5 @@
 """Null/no-op platform wake hint provider for non-Windows or headless environments."""
+
 from __future__ import annotations
 
 from typing import TYPE_CHECKING

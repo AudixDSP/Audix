@@ -1,4 +1,5 @@
 """Strongly-typed data structures, change sets, and handles for system watch monitoring."""
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field

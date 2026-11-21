@@ -1,7 +1,9 @@
 """WebRTC Acoustic Echo Cancellation (AEC3) UI card."""
+
 from __future__ import annotations
 
 from typing import Any
+
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QCursor
 from PyQt6.QtWidgets import (
@@ -49,9 +51,7 @@ class WebRTCAECCard(BaseFilterCard):
         # Warning banner if WebRTC APM native library is unavailable
         binding = get_webrtc_binding()
         if binding is None:
-            self._warning_label = QLabel(
-                "WebRTC APM library not found. AEC is disabled.", self._body
-            )
+            self._warning_label = QLabel("WebRTC APM library not found. AEC is disabled.", self._body)
             self._warning_label.setObjectName("CardStatusLabel")
             self._warning_label.setStyleSheet("color: #f85149; font-size: 11px;")
             self._body_layout.addWidget(self._warning_label)
@@ -121,15 +121,7 @@ class WebRTCAECCard(BaseFilterCard):
         outputs: dict[int, str] = {}
         if self._watch_bridge is not None and self._watch_bridge.devices:
             for d in self._watch_bridge.output_devices:
-                pa_idx = (
-                    d.portaudio_index
-                    if d.portaudio_index is not None
-                    else (
-                        self._dm.get_cached_catalog().name_to_output_index.get(d.name.lower())
-                        if self._dm
-                        else None
-                    )
-                )
+                pa_idx = d.portaudio_index if d.portaudio_index is not None else (self._dm.get_cached_catalog().name_to_output_index.get(d.name.lower()) if self._dm else None)
                 if pa_idx is not None:
                     outputs[pa_idx] = d.name
         elif self._dm is not None:

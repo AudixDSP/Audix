@@ -1,16 +1,16 @@
 """Unit tests for AudioEngine thread-safety, cross-object encapsulation, and exception handling."""
 
-from pathlib import Path
 import tempfile
 import threading
 import time
 import unittest
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import numpy as np
 
-from core.engine import AudioEngine
 from core.background_audio import BackgroundAudioController
+from core.engine import AudioEngine
 from utils.config import ConfigManager
 
 
@@ -36,6 +36,7 @@ class TestEngineEncapsulationAndThreadSafety(unittest.TestCase):
 
     def test_get_status_snapshot_encapsulation(self):
         """get_status_snapshot must call is_bus_targeted on background_audio without private attribute access."""
+
         # Wrap background_audio to strictly forbid private attribute access
         class StrictBackgroundAudio:
             def __init__(self):
@@ -159,7 +160,7 @@ class TestEngineEncapsulationAndThreadSafety(unittest.TestCase):
         self.assertFalse(engine.running.is_set())
 
     def test_input_callback_exception_logging(self):
-        """Unexpected exception in input_callback must be caught and logged with exc_info."""
+        """Unexpected exception in Tier-1 input_callback must be caught lock-free without logging."""
         engine = AudioEngine(
             self.stream_config,
             self.config,
@@ -169,14 +170,14 @@ class TestEngineEncapsulationAndThreadSafety(unittest.TestCase):
         try:
             engine.input_queue.reserve_write = MagicMock(side_effect=RuntimeError("Queue corruption"))
             indata = np.zeros((480, 1), dtype=np.float32)
-            with self.assertLogs("core.engine", level="ERROR") as cm:
-                engine.input_callback(indata, 480, None, 0)
-            self.assertTrue(any("Unexpected error in input_callback" in msg for msg in cm.output))
+            before = engine._callback_errors
+            engine.input_callback(indata, 480, None, 0)
+            self.assertEqual(engine._callback_errors, before + 1)
         finally:
             engine.stop()
 
     def test_output_callback_exception_logging_and_silence(self):
-        """Unexpected exception in output_callback must be logged and fill buffer with silence."""
+        """Unexpected exception in Tier-1 output_callback must be caught lock-free and fill silence."""
         engine = AudioEngine(
             self.stream_config,
             self.config,
@@ -189,9 +190,9 @@ class TestEngineEncapsulationAndThreadSafety(unittest.TestCase):
             engine._out_primed = True
             engine._pending_output = None
             outdata = np.ones((480, 1), dtype=np.float32)
-            with self.assertLogs("core.engine", level="ERROR") as cm:
-                engine.output_callback(outdata, 480, None, 0)
-            self.assertTrue(any("Unexpected error in output_callback" in msg for msg in cm.output))
+            before = engine._callback_errors
+            engine.output_callback(outdata, 480, None, 0)
+            self.assertEqual(engine._callback_errors, before + 1)
             # Must fill silence on error
             self.assertTrue(np.all(outdata == 0.0))
         finally:

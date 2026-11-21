@@ -1,4 +1,5 @@
 """Pure dictionary merge and diff helpers shared by configuration and preset managers."""
+
 from __future__ import annotations
 
 import copy

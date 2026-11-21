@@ -1,4 +1,5 @@
 """Unified native library resolution and loader with explicit diagnostic paths."""
+
 from __future__ import annotations
 
 import ctypes
@@ -24,9 +25,7 @@ def get_native_library_path(name: str) -> Path:
     """
     key = name.lower()
     if key not in _LIBRARY_TABLE:
-        raise ValueError(
-            f"Unknown native library '{name}'. Known libraries: {list(_LIBRARY_TABLE.keys())}"
-        )
+        raise ValueError(f"Unknown native library '{name}'. Known libraries: {list(_LIBRARY_TABLE.keys())}")
 
     win_file = _LIBRARY_TABLE[key]
     rel_path = Path("bin") / "win_x64" / win_file
@@ -43,13 +42,9 @@ def load_native_library(name: str) -> ctypes.CDLL:
     path = get_native_library_path(name)
     resolved_path = path.resolve()
     if not path.is_file():
-        raise FileNotFoundError(
-            f"Native library '{name}' not found at: {resolved_path}"
-        )
+        raise FileNotFoundError(f"Native library '{name}' not found at: {resolved_path}")
 
     try:
         return ctypes.CDLL(os.fspath(path))
     except Exception as exc:
-        raise OSError(
-            f"Failed to load native library '{name}' from {resolved_path}: {exc}"
-        ) from exc
+        raise OSError(f"Failed to load native library '{name}' from {resolved_path}: {exc}") from exc

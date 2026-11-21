@@ -7,6 +7,7 @@ Validates:
 - ParamSlider numeric bounds clamping and feedback loop prevention
 - Theme color palette lookup and stylesheet generation
 """
+
 from __future__ import annotations
 
 import json
@@ -16,16 +17,17 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from typing import cast
+from unittest.mock import MagicMock
 
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
-from PyQt6.QtCore import QCoreApplication, QObject, pyqtSignal
+from PyQt6.QtCore import QCoreApplication
 from PyQt6.QtWidgets import QApplication
 
 from ui.config_bridge import ConfigBridge
 from ui.engine_controller import EngineController
-from ui.theme import DARK_COLORS, LIGHT_COLORS, THEME_DARK, THEME_LIGHT, get_theme_color, resolve_theme
+from ui.theme import DARK_COLORS, LIGHT_COLORS, THEME_DARK, get_theme_color, resolve_theme
 from ui.vst3_bridge import VST3Bridge
 from ui.widgets.dsp_rack import DSPCore
 from ui.widgets.filter_cards.ir_convolution_card import IRConvolutionCard
@@ -56,6 +58,9 @@ class TestEngineController(unittest.TestCase):
         self.controller.started.connect(started_buses.append)
         self.controller.stopped.connect(stopped_buses.append)
 
+        assert self.controller.lifecycle is not None
+        assert self.controller.lifecycle._on_started is not None
+        assert self.controller.lifecycle._on_stopped is not None
         self.controller.lifecycle._on_started("bus_1")
         self.controller.lifecycle._on_stopped("bus_1")
         self.app.processEvents()
@@ -116,9 +121,11 @@ class TestVST3Bridge(unittest.TestCase):
 class TestParamSliderAndTheme(unittest.TestCase):
     """ParamSlider numeric boundaries and Theme styling."""
 
+    app: QApplication
+
     @classmethod
     def setUpClass(cls) -> None:
-        cls.app = QApplication.instance() or QApplication(sys.argv[:1])
+        cls.app = cast(QApplication, QApplication.instance() or QApplication(sys.argv[:1]))
 
     def test_slider_clamping_and_feedback_prevention(self) -> None:
         slider = ParamSlider(
@@ -137,7 +144,7 @@ class TestParamSliderAndTheme(unittest.TestCase):
         self.assertAlmostEqual(slider.value(), -60.0, places=1)
 
         # Feedback loop prevention: programmatic set_value must not emit value_changed
-        emitted = []
+        emitted: list[float] = []
         slider.value_changed.connect(emitted.append)
         slider.set_value(5.0)
         self.assertEqual(len(emitted), 0)
@@ -151,9 +158,11 @@ class TestParamSliderAndTheme(unittest.TestCase):
 class TestDSPRackMultiInstance(unittest.TestCase):
     """Test dynamic card creation and manipulation in DSPCore for multi-instance filters."""
 
+    app: QApplication
+
     @classmethod
     def setUpClass(cls) -> None:
-        cls.app = QApplication.instance() or QApplication(sys.argv[:1])
+        cls.app = cast(QApplication, QApplication.instance() or QApplication(sys.argv[:1]))
 
     def setUp(self) -> None:
         self.temp_dir = Path(tempfile.mkdtemp())
@@ -180,20 +189,26 @@ class TestDSPRackMultiInstance(unittest.TestCase):
         ir_id = "ir_convolution:inst-test-2"
 
         # Initialize instance configs
-        self.bridge.set(f"buses.bus_1.dsp.instances.{vst3_id}", {
-            "type": "vst3",
-            "path": "test.vst3",
-            "enabled": True,
-            "dry_wet": 0.8,
-            "parameters": {},
-        })
-        self.bridge.set(f"buses.bus_1.dsp.instances.{ir_id}", {
-            "type": "ir_convolution",
-            "ir_file": "test.wav",
-            "enabled": True,
-            "mix": 0.5,
-            "gain_db": -2.0,
-        })
+        self.bridge.set(
+            f"buses.bus_1.dsp.instances.{vst3_id}",
+            {
+                "type": "vst3",
+                "path": "test.vst3",
+                "enabled": True,
+                "dry_wet": 0.8,
+                "parameters": {},
+            },
+        )
+        self.bridge.set(
+            f"buses.bus_1.dsp.instances.{ir_id}",
+            {
+                "type": "ir_convolution",
+                "ir_file": "test.wav",
+                "enabled": True,
+                "mix": 0.5,
+                "gain_db": -2.0,
+            },
+        )
         # Add to chain
         self.bridge.set("buses.bus_1.dsp.chain", ["highpass", vst3_id, ir_id])
         self.app.processEvents()
@@ -225,8 +240,3 @@ class TestDSPRackMultiInstance(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-
-
-
-
-

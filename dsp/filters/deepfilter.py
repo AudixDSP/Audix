@@ -1,9 +1,10 @@
 """DeepFilterNet noise suppression - native libDF ctypes binding with unified lifecycle."""
+
 from __future__ import annotations
 
 import ctypes
-from dataclasses import dataclass
 import os
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
 
@@ -11,8 +12,8 @@ import numpy as np
 
 from dsp.base_filter import SpareRuntimeFilter
 from dsp.native_lib import load_native_library
-from utils.paths import bundled_models_dir, bundled_root
 from utils.logger import get_logger
+from utils.paths import bundled_models_dir
 
 _DLL_REL_PATH = Path("bin") / "win_x64" / "df.dll"
 
@@ -244,10 +245,7 @@ class DeepFilterNet(SpareRuntimeFilter):
     def _create_native_handle(self, model_name: str) -> Any:
         model_path = resolve_model_path(model_name)
         if model_path is None:
-            raise FileNotFoundError(
-                f"DeepFilterNet model archive not found: {model_name}.tar.gz "
-                f"(looked in {bundled_models_dir()})"
-            )
+            raise FileNotFoundError(f"DeepFilterNet model archive not found: {model_name}.tar.gz (looked in {bundled_models_dir()})")
         path_bytes = os.fsencode(model_path)
         handle = self._lib.df_create(
             path_bytes,
@@ -260,10 +258,7 @@ class DeepFilterNet(SpareRuntimeFilter):
         expected_samples = self._lib.df_get_frame_length(handle)
         if expected_samples > 0 and expected_samples != self._frame_samples:
             self._lib.df_free(handle)
-            raise ValueError(
-                f"DeepFilterNet model '{model_name}' expects {expected_samples} samples/frame, "
-                f"got {self._frame_samples}"
-            )
+            raise ValueError(f"DeepFilterNet model '{model_name}' expects {expected_samples} samples/frame, got {self._frame_samples}")
 
         return handle
 
@@ -304,9 +299,7 @@ class DeepFilterNet(SpareRuntimeFilter):
         if isinstance(rt, DeepFilterRuntime):
             rt.reset()
 
-    def _process_active(
-        self, rt: Any, frame: np.ndarray, far_end_ref: Optional[np.ndarray] = None
-    ) -> tuple[np.ndarray, Optional[float]]:
+    def _process_active(self, rt: Any, frame: np.ndarray, far_end_ref: Optional[np.ndarray] = None) -> tuple[np.ndarray, Optional[float]]:
         # Consume non-realtime parameter snapshots lock-free at frame boundary
         rt.sync_params_if_needed(self._pending_params)
         return rt.process(frame)

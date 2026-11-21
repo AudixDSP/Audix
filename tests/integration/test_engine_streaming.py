@@ -1,13 +1,12 @@
-import time
 import threading
+import time
 import unittest
 from unittest.mock import MagicMock, patch
+
 import numpy as np
 
 from core.device_mgr import AudioDeviceManager
 from core.engine import AudioEngine
-
-
 from utils.config import ConfigManager
 
 
@@ -72,7 +71,7 @@ class TestEngineStreamManagement(unittest.TestCase):
         initial_dropped = self.engine.dropped_frames
 
         for _ in range(30):
-            slot = self.engine.output_queue.reserve_write()
+            self.engine.output_queue.reserve_write()
             self.engine.output_queue.commit_write(self.engine.output_block)
         self.assertEqual(self.engine.output_queue.size, 30)
 
@@ -87,7 +86,7 @@ class TestEngineStreamManagement(unittest.TestCase):
         initial_dropped = self.engine.dropped_frames
 
         for _ in range(3):
-            slot = self.engine.output_queue.reserve_write()
+            self.engine.output_queue.reserve_write()
             self.engine.output_queue.commit_write(self.engine.output_block)
         self.assertEqual(self.engine.output_queue.size, 3)
 
@@ -617,10 +616,7 @@ class TestEngineChainTransitionAtomicity(unittest.TestCase):
             self.assertEqual([getattr(f, "filter_key", getattr(f, "filter_id", None)) for f in p.target_chain], ["compressor"])
 
         def all_pipelines_committed():
-            return all(
-                [getattr(f, "filter_key", getattr(f, "filter_id", None)) for f in p.active_chain] == ["compressor"]
-                for p in self.engine._pipelines
-            )
+            return all([getattr(f, "filter_key", getattr(f, "filter_id", None)) for f in p.active_chain] == ["compressor"] for p in self.engine._pipelines)
 
         deadline = time.perf_counter() + 2.0
         while time.perf_counter() < deadline:
@@ -657,4 +653,3 @@ class TestEngineChainTransitionAtomicity(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-

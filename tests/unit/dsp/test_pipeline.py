@@ -6,21 +6,20 @@ Validates:
 - 1-frame linear crossfade during bypass/active transitions
 - Pre-allocated filter lifecycle and VAD gate evaluation
 """
+
 from __future__ import annotations
 
 import unittest
 from unittest.mock import MagicMock
+
 import numpy as np
 
-from dsp.base_filter import BaseFilter, FilterState
+from dsp.base_filter import BaseFilter
 from dsp.pipeline import DSPPipeline
 from dsp.registry import (
     CANONICAL_FILTER_SPECS,
-    CANONICAL_ORDER,
     CANONICAL_RANKS,
     FILTER_REGISTRY,
-    get_filter_spec,
-    get_specs_by_category,
     is_canonical_order,
     sanitize_chain,
     sort_chain_canonical,

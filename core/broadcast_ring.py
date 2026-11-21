@@ -1,13 +1,16 @@
 """Single-writer shared broadcast ring buffer and fractional cubic interpolating readers."""
+
 from __future__ import annotations
 
 from dataclasses import dataclass
+
 import numpy as np
 
 
 @dataclass(frozen=True)
 class RingEpoch:
     """Immutable epoch metadata representing a continuous audio timeline segment."""
+
     generation: int
     base_pos: int
     track_origin: int
@@ -35,7 +38,7 @@ class BroadcastRing:
         pos = self.write_pos
         cap = self.capacity
         if n > cap:
-            pos += (n - cap)
+            pos += n - cap
             block = block[-cap:]
             n = cap
         start = pos % cap

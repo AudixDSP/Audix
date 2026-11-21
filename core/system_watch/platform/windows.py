@@ -4,6 +4,7 @@ Uses Core Audio IMMNotificationClient for hardware endpoint events and
 IAudioSessionNotification for dynamic application session events.
 All COM, pycaw, and comtypes imports are strictly contained in this module.
 """
+
 from __future__ import annotations
 
 import threading

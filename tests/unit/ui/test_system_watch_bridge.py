@@ -1,4 +1,5 @@
 """Unit tests for ui.system_watch_bridge."""
+
 from __future__ import annotations
 
 import unittest
@@ -93,6 +94,7 @@ class TestSystemWatchBridge(unittest.TestCase):
         cs = ChangeSet(added=devices_map, removed={}, updated={}, current=devices_map)
 
         # Trigger notification callback (as would come from SystemWatchService)
+        assert self.recorded_device_cb is not None
         self.recorded_device_cb(cs)
 
         self.assertEqual(len(received_changesets), 1)
@@ -102,12 +104,14 @@ class TestSystemWatchBridge(unittest.TestCase):
         inputs = bridge.input_devices
         self.assertEqual(len(inputs), 1)
         self.assertEqual(inputs[0].id, "in_1")
+        assert bridge.default_input_device is not None
         self.assertEqual(bridge.default_input_device.id, "in_1")
 
         # Active output filtering
         outputs = bridge.output_devices
         self.assertEqual(len(outputs), 1)
         self.assertEqual(outputs[0].id, "out_1")
+        assert bridge.default_output_device is not None
         self.assertEqual(bridge.default_output_device.id, "out_1")
 
         # Loopback filtering
@@ -131,6 +135,7 @@ class TestSystemWatchBridge(unittest.TestCase):
         sessions_map = {"spotify.exe": sess1}
         cs = ChangeSet(added=sessions_map, removed={}, updated={}, current=sessions_map)
 
+        assert self.recorded_session_cb is not None
         self.recorded_session_cb(cs)
 
         self.assertEqual(len(received_changesets), 1)

@@ -1,4 +1,5 @@
 """In-place zero-allocation linear gain interpolation helper."""
+
 from __future__ import annotations
 
 import numpy as np

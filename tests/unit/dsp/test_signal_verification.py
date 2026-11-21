@@ -3,23 +3,22 @@
 Tests verify actual mathematical audio transformations, frequency filtering,
 gain limiting, noise gating, spectral transfer functions, and property invariants.
 """
+
 from __future__ import annotations
 
 import numpy as np
-import pytest
-from hypothesis import given, settings as hyp_settings, strategies as st
+from hypothesis import given
+from hypothesis import settings as hyp_settings
+from hypothesis import strategies as st
 from hypothesis.extra.numpy import arrays
 
-from dsp.filters.compressor import Compressor
 from dsp.filters.highpass import HighPassFilter
 from dsp.filters.limiter import SoftLimiter
 from dsp.filters.noise_gate import SmartNoiseGate
 from dsp.pipeline import DSPPipeline
 
 
-def _generate_sine(
-    freq_hz: float, duration_frames: int = 15, sample_rate: int = 48000, amp: float = 0.5
-) -> list[np.ndarray]:
+def _generate_sine(freq_hz: float, duration_frames: int = 15, sample_rate: int = 48000, amp: float = 0.5) -> list[np.ndarray]:
     """Generate consecutive 480-sample frames of a continuous sine wave."""
     total_samples = duration_frames * 480
     t = np.arange(total_samples, dtype=np.float32) / sample_rate
@@ -56,9 +55,7 @@ class TestHighPassSignalResponse:
 
         # 2nd-order Butterworth at 2 octaves below cutoff should attenuate by > 12 dB
         attenuation_db_low = 20.0 * np.log10(max(rms_out_low, 1e-6) / rms_in_low)
-        assert attenuation_db_low < -12.0, (
-            f"Expected >12 dB attenuation at 50 Hz, got {attenuation_db_low:.1f} dB"
-        )
+        assert attenuation_db_low < -12.0, f"Expected >12 dB attenuation at 50 Hz, got {attenuation_db_low:.1f} dB"
 
         # 2. Reset and test high frequency (2000 Hz, well above cutoff)
         hpf.reset()
@@ -71,9 +68,7 @@ class TestHighPassSignalResponse:
 
         attenuation_db_high = 20.0 * np.log10(max(rms_out_high, 1e-6) / rms_in_high)
         # Should have virtually zero attenuation (< 1 dB)
-        assert abs(attenuation_db_high) < 1.0, (
-            f"Expected <1 dB change at 2000 Hz, got {attenuation_db_high:.1f} dB"
-        )
+        assert abs(attenuation_db_high) < 1.0, f"Expected <1 dB change at 2000 Hz, got {attenuation_db_high:.1f} dB"
 
 
 class TestLimiterCeiling:
@@ -93,9 +88,7 @@ class TestLimiterCeiling:
             max_seen = max(max_seen, float(np.max(np.abs(out))))
 
         # Peak must never exceed threshold + small numerical tolerance
-        assert max_seen <= threshold + 1e-3, (
-            f"Limiter allowed peak {max_seen} exceeding threshold {threshold}"
-        )
+        assert max_seen <= threshold + 1e-3, f"Limiter allowed peak {max_seen} exceeding threshold {threshold}"
 
 
 class TestNoiseGateSignalResponse:
@@ -179,9 +172,7 @@ class TestSpectralTransferFunction:
         """Verify 2nd-order Butterworth biquad achieves ~ -3 dB at cutoff and ~12 dB/oct rolloff."""
         cutoff_hz = 500.0
         sample_rate = 48000
-        hpf = HighPassFilter(
-            480, 1, sample_rate, {"enabled": True, "cutoff_hz": cutoff_hz, "q": 0.7071}
-        )
+        hpf = HighPassFilter(480, 1, sample_rate, {"enabled": True, "cutoff_hz": cutoff_hz, "q": 0.7071})
         hpf.wait_until_ready()
 
         # Capture impulse response over 4 frames
@@ -203,9 +194,7 @@ class TestSpectralTransferFunction:
         # 1. At cutoff frequency (500 Hz): theoretical -3.01 dB
         idx_cutoff = np.argmin(np.abs(freqs - cutoff_hz))
         cutoff_gain = mag_db[idx_cutoff]
-        assert -3.8 <= cutoff_gain <= -2.4, (
-            f"Expected ~ -3 dB at {freqs[idx_cutoff]:.1f} Hz, got {cutoff_gain:.2f} dB"
-        )
+        assert -3.8 <= cutoff_gain <= -2.4, f"Expected ~ -3 dB at {freqs[idx_cutoff]:.1f} Hz, got {cutoff_gain:.2f} dB"
 
         # 2. Stopband attenuation at 125 Hz (2 octaves below): ~ -24 dB
         idx_stop = np.argmin(np.abs(freqs - 125.0))
@@ -231,4 +220,3 @@ class TestPropertyInvariants:
         out, _ = limiter.process(frame)
         assert np.all(np.isfinite(out))
         assert np.max(np.abs(out)) <= threshold + 1e-3
-

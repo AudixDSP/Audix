@@ -9,9 +9,9 @@ The mixer unit running on the 'bg-audio-mixer' thread pulls frames from each ena
 applies per-source linear gain ramps, sums into a pre-allocated scratch buffer, and feeds
 the result into the BroadcastRing for multi-bus distribution and local monitoring.
 """
+
 from __future__ import annotations
 
-import math
 import threading
 import time
 from dataclasses import dataclass
@@ -20,8 +20,8 @@ from typing import Any, Callable
 
 import numpy as np
 
-from core.app_audio import AppAudioSource, is_app_audio_supported
-from core.broadcast_ring import BroadcastRing, RingEpoch, RingReader
+from core.app_audio import AppAudioSource
+from core.broadcast_ring import BroadcastRing, RingReader
 from core.ducking import AutoDucker, DuckingProcessor
 from core.file_audio import FileAudioSource, LoadedTrackAudio, PlaylistItem, RepeatMode
 from utils.gain_ramp import GainRamp
@@ -118,7 +118,7 @@ class BackgroundAudioController:
             if app_enabled:
                 self._app_source.set_enabled(True)
         else:
-            self._target_buses: list[str] = ["bus_1"]
+            self._target_buses = ["bus_1"]
             self._volume = 1.0
             self._last_volume = 1.0
             ducker_enabled = False
@@ -178,9 +178,7 @@ class BackgroundAudioController:
         # Producer thread 'bg-audio-mixer'
         self._closing = False
         self._mixer_stop_event = threading.Event()
-        self._mixer_thread = threading.Thread(
-            target=self._mixer_loop, name="bg-audio-mixer", daemon=True
-        )
+        self._mixer_thread = threading.Thread(target=self._mixer_loop, name="bg-audio-mixer", daemon=True)
         if start_producer:
             self._mixer_thread.start()
 
@@ -190,6 +188,7 @@ class BackgroundAudioController:
         if self._watch_service is not None:
             try:
                 from core.system_watch.types import WATCHER_AUDIO_SESSIONS
+
                 self._sessions_subscription = self._watch_service.subscribe(
                     WATCHER_AUDIO_SESSIONS,
                     self._on_audio_sessions_changed,
@@ -398,12 +397,7 @@ class BackgroundAudioController:
     def _mix_sources(self, num_samples: int | None = None) -> np.ndarray:
         """Mix enabled sources into rendered scratch frame."""
         self._rendered_frame.fill(0.0)
-        file_active = (
-            self._file_source.is_enabled
-            and self._file_source.is_playing
-            and not self._file_source.is_paused
-            and bool(self._file_source.playlist)
-        )
+        file_active = self._file_source.is_enabled and self._file_source.is_playing and not self._file_source.is_paused and bool(self._file_source.playlist)
         app_active = self._app_source.is_enabled
 
         if file_active:
@@ -503,10 +497,10 @@ class BackgroundAudioController:
                 voice.ducker.reset()
                 voice.last_duck_gain = 1.0
         else:
-            voice = self._bus_voices.get(bus_id)
-            if voice is not None:
-                voice.ducker.reset()
-                voice.last_duck_gain = 1.0
+            voice_target: _BusVoice | None = self._bus_voices.get(bus_id)
+            if voice_target is not None:
+                voice_target.ducker.reset()
+                voice_target.last_duck_gain = 1.0
 
     # ------------------------------------------------------------------
     # Telemetry & Status API
@@ -628,10 +622,7 @@ class BackgroundAudioController:
             self._idle_deadline = None
             target_write = max(active_read_pos) + (_TARGET_LAG_FRAMES + 1) * frame_samples
             min_read = min(active_read_pos)
-            while (
-                ring.write_pos < target_write
-                and (ring.write_pos - min_read) < (ring.capacity - 2 * frame_samples)
-            ):
+            while ring.write_pos < target_write and (ring.write_pos - min_read) < (ring.capacity - 2 * frame_samples):
                 if not self._render_into_ring():
                     break
         else:
@@ -659,12 +650,7 @@ class BackgroundAudioController:
         if new_track_origin is not None:
             self._ring.start_new_epoch(track_origin=new_track_origin)
 
-        file_active = (
-            self._file_source.is_enabled
-            and self._file_source.is_playing
-            and not self._file_source.is_paused
-            and bool(self._file_source.playlist)
-        )
+        file_active = self._file_source.is_enabled and self._file_source.is_playing and not self._file_source.is_paused and bool(self._file_source.playlist)
         app_active = self._app_source.is_enabled
 
         if not file_active and not app_active:

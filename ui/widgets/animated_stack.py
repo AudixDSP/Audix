@@ -1,4 +1,5 @@
 """Smooth animated stacked widget for seamless page transitions."""
+
 from __future__ import annotations
 
 from PyQt6.QtCore import QEasingCurve, QParallelAnimationGroup, QPropertyAnimation, pyqtSignal

@@ -5,18 +5,19 @@ This bridge converts those callbacks into queued Qt signals so that all connecte
 widget slots execute safely on the main GUI thread, preserving Qt's single-threaded
 invariant. Widgets receive the current snapshot immediately on connect via replay.
 """
+
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Mapping
+from typing import TYPE_CHECKING, Mapping
 
 from PyQt6.QtCore import QObject, pyqtSignal
 
 from core.system_watch.types import (
+    WATCHER_AUDIO_DEVICES,
+    WATCHER_AUDIO_SESSIONS,
     AudioDeviceItem,
     AudioSessionItem,
     ChangeSet,
-    WATCHER_AUDIO_DEVICES,
-    WATCHER_AUDIO_SESSIONS,
 )
 from utils.logger import get_logger
 
@@ -87,26 +88,17 @@ class SystemWatchBridge(QObject):
     @property
     def input_devices(self) -> list[AudioDeviceItem]:
         """List of active input audio endpoints."""
-        return [
-            d for d in self._current_devices.values()
-            if d.is_input and d.state == "active"
-        ]
+        return [d for d in self._current_devices.values() if d.is_input and d.state == "active"]
 
     @property
     def output_devices(self) -> list[AudioDeviceItem]:
         """List of active output audio endpoints."""
-        return [
-            d for d in self._current_devices.values()
-            if d.is_output and d.state == "active"
-        ]
+        return [d for d in self._current_devices.values() if d.is_output and d.state == "active"]
 
     @property
     def loopback_devices(self) -> list[AudioDeviceItem]:
         """List of active loopback and speaker reference endpoints."""
-        return [
-            d for d in self._current_devices.values()
-            if d.is_loopback and d.state == "active"
-        ]
+        return [d for d in self._current_devices.values() if d.is_loopback and d.state == "active"]
 
     @property
     def default_input_device(self) -> AudioDeviceItem | None:

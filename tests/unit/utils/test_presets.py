@@ -1,5 +1,7 @@
-from utils.paths import bundled_root
 """Unit tests for the dynamic user preset (profile) manager and config integration."""
+
+from __future__ import annotations
+
 import json
 import shutil
 import tempfile
@@ -7,7 +9,8 @@ import unittest
 from pathlib import Path
 
 from utils.config import ConfigManager
-from utils.preset_mgr import DEFAULT_PRESETS, PresetManager, sanitize_preset_name
+from utils.paths import bundled_root
+from utils.preset_mgr import PresetManager, sanitize_preset_name
 
 
 class TestPresetManager(unittest.TestCase):
@@ -270,7 +273,5 @@ class TestConfigManagerPresetIntegration(unittest.TestCase):
         self.assertNotIn("dsp", saved_json)
 
 
-
-
-if __name__ == '__main__':
+if __name__ == "__main__":
     unittest.main()

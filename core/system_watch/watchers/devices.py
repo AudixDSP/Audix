@@ -1,11 +1,12 @@
 """Audio devices watcher providing authoritative endpoint snapshots."""
+
 from __future__ import annotations
 
 import sys
 from typing import TYPE_CHECKING, Any, Mapping
 
 from core.system_watch.platform.com import init_mta_com
-from core.system_watch.types import AudioDeviceItem, WATCHER_AUDIO_DEVICES
+from core.system_watch.types import WATCHER_AUDIO_DEVICES, AudioDeviceItem
 from core.system_watch.watcher import Watcher
 from utils.logger import get_logger
 
@@ -114,12 +115,7 @@ class AudioDevicesWatcher(Watcher[AudioDeviceItem]):
             is_out = flow == "eRender"
 
             norm_name = friendly_name.lower()
-            is_loopback = (
-                is_out
-                or "loopback" in norm_name
-                or "stereo mix" in norm_name
-                or "what u hear" in norm_name
-            )
+            is_loopback = is_out or "loopback" in norm_name or "stereo mix" in norm_name or "what u hear" in norm_name
 
             is_def_in = bool(def_capture_id and dev_id == def_capture_id)
             is_def_out = bool(def_render_id and dev_id == def_render_id)
@@ -128,9 +124,7 @@ class AudioDevicesWatcher(Watcher[AudioDeviceItem]):
             pa_idx = None
             if state_str == "active" and self._device_manager is not None:
                 kind = "input" if is_in else "output"
-                pa_idx = self._device_manager.resolve_portaudio_index(
-                    friendly_name, kind=kind, allow_reinit=False
-                )
+                pa_idx = self._device_manager.resolve_portaudio_index(friendly_name, kind=kind, allow_reinit=False)
 
             item = AudioDeviceItem(
                 id=dev_id,
@@ -163,6 +157,7 @@ class AudioDevicesWatcher(Watcher[AudioDeviceItem]):
         else:
             try:
                 import sounddevice as sd
+
                 devices = list(sd.query_devices())
             except Exception as exc:
                 _logger.debug("Failed querying sounddevice fallback devices: %s", exc)
@@ -176,6 +171,7 @@ class AudioDevicesWatcher(Watcher[AudioDeviceItem]):
         else:
             try:
                 import sounddevice as sd
+
                 def_dev = sd.default.device
                 if isinstance(def_dev, (list, tuple)) and len(def_dev) >= 2:
                     default_in = def_dev[0]
@@ -191,13 +187,7 @@ class AudioDevicesWatcher(Watcher[AudioDeviceItem]):
             is_out = out_ch > 0
 
             norm_name = name.lower()
-            is_lb = (
-                is_out
-                or bool(dev.get("is_loopback", False))
-                or "loopback" in norm_name
-                or "stereo mix" in norm_name
-                or "what u hear" in norm_name
-            )
+            is_lb = is_out or bool(dev.get("is_loopback", False)) or "loopback" in norm_name or "stereo mix" in norm_name or "what u hear" in norm_name
 
             dev_id = f"endpoint_{idx}_{name.strip().replace(' ', '_')}"
             item = AudioDeviceItem(

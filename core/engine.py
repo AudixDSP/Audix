@@ -1,18 +1,20 @@
 """Core processing thread, hardware callbacks, and output-bus routing."""
+
 from __future__ import annotations
 
-from dataclasses import dataclass
-import threading
 import queue
+import threading
 import time
+from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
 
-from core.buffer import BoundedFrameQueue
 from core.background_audio import BackgroundAudioController
+from core.buffer import BoundedFrameQueue
 from core.config_router import ConfigRouter
 from core.device_mgr import AudioDeviceManager
-from core.loopback import LoopbackReference, _LoopbackReference
+from core.loopback import _LoopbackReference
 from core.sidetone import SidetoneMonitor
 from dsp.base_filter import PrepareExecutor
 from dsp.pipeline import DSPPipeline
@@ -31,7 +33,6 @@ class _ChainPlan:
 
 class AudioEngine:
     """Owns audio transport; DSP remains isolated in :class:`DSPPipeline`."""
-
 
     def __init__(
         self,
@@ -70,34 +71,24 @@ class AudioEngine:
         self._out_primed = False
         self._out_target = self._output_prefill_min_frames
         self._out_quiet_callbacks = 0
-        self._out_quiet_threshold = max(
-            1, int(round(self._adapt_down_after_s * (self.output_rate / self.output_block)))
-        )
+        self._out_quiet_threshold = max(1, int(round(self._adapt_down_after_s * (self.output_rate / self.output_block))))
 
         self._input_overflow_drops = 0
         self._output_trim_drops = 0
         self._output_underruns = 0
 
         self._bus_id = str(bus_id) if bus_id is not None else str(config.get_active_bus())
-        self._sidetone_source_bus: str = str(config.get("sidetone", "source_bus"))
+        self._sidetone_source_bus: str | None = str(config.get("sidetone", "source_bus"))
 
-        self.raw_input_gain = float(
-            config.get("buses", self._bus_id, "engine", "raw_input_gain")
-        )
-        self.input_gain = float(
-            config.get("buses", self._bus_id, "engine", "input_gain")
-        )
-        self.output_gain = float(
-            config.get("buses", self._bus_id, "engine", "output_gain")
-        )
+        self.raw_input_gain = float(config.get("buses", self._bus_id, "engine", "raw_input_gain"))
+        self.input_gain = float(config.get("buses", self._bus_id, "engine", "input_gain"))
+        self.output_gain = float(config.get("buses", self._bus_id, "engine", "output_gain"))
         self.mic_muted = bool(config.get("engine", "mic_muted"))
         self.force_mono = bool(config.get("buses", self._bus_id, "engine", "force_mono"))
 
         # Pre-allocated GainRamp helpers for canonical Tier-2 frames.
         self._raw_input_gain_ramp = GainRamp(self._frame_samples, initial_gain=self.raw_input_gain)
-        self._input_gain_ramp = GainRamp(
-            self._frame_samples, initial_gain=0.0 if self.mic_muted else self.input_gain
-        )
+        self._input_gain_ramp = GainRamp(self._frame_samples, initial_gain=0.0 if self.mic_muted else self.input_gain)
         self._output_gain_ramp = GainRamp(self._frame_samples, initial_gain=self.output_gain)
 
         workers = config.get("performance", "prepare_workers")
@@ -281,9 +272,7 @@ class AudioEngine:
             self._output_trim_headroom_frames = int(value)
         elif path == "audio.adapt_down_after_s":
             self._adapt_down_after_s = int(value)
-            self._out_quiet_threshold = max(
-                1, int(round(self._adapt_down_after_s * (self.output_rate / self.output_block)))
-            )
+            self._out_quiet_threshold = max(1, int(round(self._adapt_down_after_s * (self.output_rate / self.output_block))))
 
     def _apply_config_change(self, path: str, value: Any) -> None:
         """Copy UI mutations into callback/DSP-owned scalar state without I/O."""
@@ -291,11 +280,7 @@ class AudioEngine:
 
     def get_status_snapshot(self) -> dict[str, Any]:
         """Return a thread-safe snapshot of engine state and metrics."""
-        bg_targeted = (
-            self.background_audio.is_bus_targeted(self.bus_id)
-            if self.background_audio is not None
-            else False
-        )
+        bg_targeted = self.background_audio.is_bus_targeted(self.bus_id) if self.background_audio is not None else False
         return {
             "bus_id": self.bus_id,
             "running": self.running.is_set(),
@@ -382,8 +367,8 @@ class AudioEngine:
                 needed = frames - offset
                 count = min(available, needed)
                 np.copyto(
-                    outdata[offset:offset + count],
-                    self._pending_output[self._pending_offset:self._pending_offset + count],
+                    outdata[offset : offset + count],
+                    self._pending_output[self._pending_offset : self._pending_offset + count],
                 )
                 self._pending_offset += count
                 offset += count
@@ -586,8 +571,8 @@ class AudioEngine:
     def _sync_loopback(self, force_restart: bool = False) -> None:
         should_run = any(p.needs_far_end_reference for p in self._pipelines)
         if not should_run:
-            self._loopback_failed = False        # allow a fresh attempt the next time AEC is needed
-            self._loopback_token += 1            # cancels a pending background open
+            self._loopback_failed = False  # allow a fresh attempt the next time AEC is needed
+            self._loopback_token += 1  # cancels a pending background open
             if self._loopback_ref is not None:
                 self._stop_loopback_stream()
             return
@@ -663,6 +648,7 @@ class AudioEngine:
 
     def _retire_loopback_reference(self, ref: _LoopbackReference) -> None:
         """Asynchronously retire and close a loopback reference off the Tier-2 thread."""
+
         def _teardown() -> None:
             # Wait for any in-flight Tier-2 frame cycle to finish accessing ref
             while self._ref_in_use and self.running.is_set():
@@ -729,19 +715,17 @@ class AudioEngine:
                     self._input_to_48k,
                     out=self._mono_resampler_output,
                 )
-                samples = self._mono_resampler_output[:resampled.shape[0], 0]
+                samples = self._mono_resampler_output[: resampled.shape[0], 0]
             else:
                 samples = mono_in
             self._mono_accum.push(samples)
             accum = self._mono_accum
             frame = self._mono_frame
         else:
-            incoming = chunk[:chunk_rows, :self.channels]
+            incoming = chunk[:chunk_rows, : self.channels]
             if self.input_rate != self._target_rate:
-                resampled = self._input_resampler.process(
-                    incoming, self._input_to_48k, out=self._multi_resampler_output
-                )
-                samples = self._multi_resampler_output[:resampled.shape[0], :]
+                resampled = self._input_resampler.process(incoming, self._input_to_48k, out=self._multi_resampler_output)
+                samples = self._multi_resampler_output[: resampled.shape[0], :]
             else:
                 samples = incoming
             self._multi_accum.push(samples)
@@ -760,9 +744,7 @@ class AudioEngine:
                 probability_sum, probability_count = 0.0, 0
                 for channel in range(self.channels):
                     np.copyto(self._multi_channel_scratch, frame[:, channel])
-                    processed[:, channel], probability = self._pipelines[channel].process(
-                        self._multi_channel_scratch, far_end_ref=ref_frame, apply_vad_gate=False
-                    )
+                    processed[:, channel], probability = self._pipelines[channel].process(self._multi_channel_scratch, far_end_ref=ref_frame, apply_vad_gate=False)
                     if probability is not None:
                         probability_sum += probability
                         probability_count += 1
@@ -775,31 +757,25 @@ class AudioEngine:
             self._apply_input_gain(processed, mono=mono)
             if self._background_audio is not None:
                 self._background_audio.mix_into(processed, mono=mono, mic_frame=processed, bus_id=self._bus_id)
-            if (
-                self._sidetone_monitor is not None
-                and getattr(self._sidetone_monitor, "is_active_fast", self._sidetone_monitor.is_enabled)
-                and self._bus_id == self._sidetone_source_bus
-            ):
+            if self._sidetone_monitor is not None and getattr(self._sidetone_monitor, "is_active_fast", self._sidetone_monitor.is_enabled) and self._bus_id == self._sidetone_source_bus:
                 self._sidetone_monitor.push_frame(processed, mono=mono)
             self._apply_output_gain(processed, mono=mono)
 
             if mono:
                 if self.output_rate != self._target_rate:
-                    self._mono_resampler_output[:self._frame_samples, 0] = processed
+                    self._mono_resampler_output[: self._frame_samples, 0] = processed
                     resampled = self._mono_output_resampler.process(
-                        self._mono_resampler_output[:self._frame_samples, :],
+                        self._mono_resampler_output[: self._frame_samples, :],
                         self._48k_to_output,
                         out=self._mono_output_resampler_output,
                     )
-                    native = self._mono_output_resampler_output[:resampled.shape[0], 0]
+                    native = self._mono_output_resampler_output[: resampled.shape[0], 0]
                 else:
                     native = processed
             else:
                 if self.output_rate != self._target_rate:
-                    resampled = self._output_resampler.process(
-                        processed, self._48k_to_output, out=self._multi_resampler_output
-                    )
-                    native = self._multi_resampler_output[:resampled.shape[0], :]
+                    resampled = self._output_resampler.process(processed, self._48k_to_output, out=self._multi_resampler_output)
+                    native = self._multi_resampler_output[: resampled.shape[0], :]
                 else:
                     native = processed
 
@@ -811,9 +787,9 @@ class AudioEngine:
                     if self.output_channels > 1:
                         reserved[:out_rows, 1:] = reserved[:out_rows, :1]
                 else:
-                    reserved[:out_rows, :self.channels] = native
+                    reserved[:out_rows, : self.channels] = native
                     if self.output_channels > self.channels:
-                        reserved[:out_rows, self.channels:] = reserved[:out_rows, :1]
+                        reserved[:out_rows, self.channels :] = reserved[:out_rows, :1]
                 self.output_queue.commit_write(out_rows)
             else:
                 # Output queue backpressure: drop the rendered output frame

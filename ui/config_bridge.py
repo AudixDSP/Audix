@@ -5,6 +5,7 @@ ConfigManager.subscribe() listeners may fire from ANY thread (the caller of
 Qt signals so that every connected slot executes on the main GUI thread,
 preserving Qt's single-threaded widget-update invariant.
 """
+
 from __future__ import annotations
 
 from pathlib import Path
@@ -13,7 +14,6 @@ from typing import TYPE_CHECKING, Any
 from PyQt6.QtCore import QObject, pyqtSignal
 
 from utils.config import ConfigManager
-
 
 if TYPE_CHECKING:
     from ui.system_watch_bridge import SystemWatchBridge
@@ -167,5 +167,3 @@ class ConfigBridge(QObject):
     def rename_bus(self, bus_id: str, new_name: str) -> None:
         """Rename an audio bus."""
         self._config.rename_bus(bus_id, new_name)
-
-

@@ -1,5 +1,8 @@
 """Pre-allocated zero-allocation ring accumulator for canonical audio frames."""
+
 from __future__ import annotations
+
+from typing import Any
 
 import numpy as np
 
@@ -11,7 +14,7 @@ class FrameAccumulator:
     support for arbitrary block pushes and fixed canonical frame pops across wraparounds.
     """
 
-    def __init__(self, capacity: int, channels: int = 1, dtype: np.dtype = np.float32) -> None:
+    def __init__(self, capacity: int, channels: int = 1, dtype: Any = np.float32) -> None:
         self._capacity = max(1, int(capacity))
         self._channels = max(1, int(channels))
         shape = (self._capacity, self._channels) if self._channels > 1 else (self._capacity,)
@@ -53,14 +56,12 @@ class FrameAccumulator:
         if length == 0:
             return
         if self._length + length > self._capacity:
-            raise ValueError(
-                f"Accumulator overflow: length {self._length} + {length} > capacity {self._capacity}"
-            )
+            raise ValueError(f"Accumulator overflow: length {self._length} + {length} > capacity {self._capacity}")
         write_index = (self._head + self._length) % self._capacity
         first_write = min(length, self._capacity - write_index)
-        np.copyto(self._buffer[write_index:write_index + first_write], samples[:first_write])
+        np.copyto(self._buffer[write_index : write_index + first_write], samples[:first_write])
         if first_write < length:
-            np.copyto(self._buffer[:length - first_write], samples[first_write:])
+            np.copyto(self._buffer[: length - first_write], samples[first_write:])
         self._length += length
 
     def pop_frame(self, out: np.ndarray, frame_samples: int) -> bool:
@@ -71,9 +72,9 @@ class FrameAccumulator:
         if self._length < frame_samples:
             return False
         first_copy = min(frame_samples, self._capacity - self._head)
-        np.copyto(out[:first_copy], self._buffer[self._head:self._head + first_copy])
+        np.copyto(out[:first_copy], self._buffer[self._head : self._head + first_copy])
         if first_copy < frame_samples:
-            np.copyto(out[first_copy:frame_samples], self._buffer[:frame_samples - first_copy])
+            np.copyto(out[first_copy:frame_samples], self._buffer[: frame_samples - first_copy])
         self._head = (self._head + frame_samples) % self._capacity
         self._length -= frame_samples
         return True

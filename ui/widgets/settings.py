@@ -3,6 +3,7 @@
 Organizes audio engine, appearance, system behavior, and global shortcuts into
 distinct tabs with QtAwesome vector icons and live configuration bindings.
 """
+
 from __future__ import annotations
 
 from typing import Any
@@ -13,8 +14,6 @@ from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtWidgets import (
     QCheckBox,
     QComboBox,
-    QDialog,
-    QDialogButtonBox,
     QFormLayout,
     QFrame,
     QGroupBox,
@@ -24,7 +23,6 @@ from PyQt6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QScrollArea,
-    QSizePolicy,
     QSpinBox,
     QTabWidget,
     QVBoxLayout,
@@ -34,8 +32,7 @@ from PyQt6.QtWidgets import (
 from core.device_mgr import AudioDeviceManager
 from ui.accessibility import announce, block_wheel_scroll, install_combo_navigation_filter
 from ui.config_bridge import ConfigBridge
-from ui.protocols import Themable
-from ui.theme import THEME_AUTO, THEME_DARK, THEME_LIGHT, apply_theme, get_icon, get_theme_color
+from ui.theme import THEME_AUTO, THEME_DARK, THEME_LIGHT, get_icon, get_theme_color
 
 
 class SettingsPanel(QWidget):
@@ -466,11 +463,7 @@ class SettingsPanel(QWidget):
 
     def refresh_devices(self) -> None:
         """Refresh driver host APIs on hotplug without discarding unsaved user edits."""
-        current_selection = (
-            self._pending_changes.get("device.host_api_name")
-            or self._host_api_combo.currentData()
-            or str(self._bridge.get("device", "host_api_name"))
-        )
+        current_selection = self._pending_changes.get("device.host_api_name") or self._host_api_combo.currentData() or str(self._bridge.get("device", "host_api_name"))
         self._populate_host_apis()
         self._host_api_combo.blockSignals(True)
         try:
@@ -547,9 +540,7 @@ class SettingsPanel(QWidget):
         self._hotkey_edit.setText(str(self._bridge.get("ui", "mute_hotkey")))
 
         # Accessibility
-        self._show_focus_indicator_cb.setChecked(
-            bool(self._bridge.get("ui", "accessibility", "show_focus_indicator"))
-        )
+        self._show_focus_indicator_cb.setChecked(bool(self._bridge.get("ui", "accessibility", "show_focus_indicator")))
 
         self._is_loading = False
 

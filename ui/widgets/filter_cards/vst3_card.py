@@ -1,4 +1,5 @@
 """VST3 individual plugin card for DSP Core."""
+
 from __future__ import annotations
 
 from pathlib import Path
@@ -11,7 +12,6 @@ from PyQt6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QPushButton,
-    QVBoxLayout,
     QWidget,
 )
 
@@ -140,9 +140,7 @@ class VST3Card(BaseFilterCard):
                 lbl.setStyleSheet("font-size: 11px; font-weight: 500;")
                 toggle = ToggleSwitch(parent=self._body)
                 toggle.set_checked_no_signal(bool(val))
-                toggle.toggled_signal.connect(
-                    lambda chk, name=p_name: self._on_dynamic_param_toggle(name, chk)
-                )
+                toggle.toggled_signal.connect(lambda chk, name=p_name: self._on_dynamic_param_toggle(name, chk))
                 row.addWidget(lbl)
                 row.addStretch()
                 row.addWidget(toggle)
@@ -165,9 +163,7 @@ class VST3Card(BaseFilterCard):
                     decimals=2,
                     parent=self._body,
                 )
-                slider.value_changed.connect(
-                    lambda v, name=p_name: self._on_dynamic_param_slider(name, v)
-                )
+                slider.value_changed.connect(lambda v, name=p_name: self._on_dynamic_param_slider(name, v))
                 self._body_layout.addWidget(slider)
                 self._param_widgets[p_name] = slider
                 count += 1

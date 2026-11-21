@@ -1,4 +1,5 @@
 """Application bootstrap: composition root and GUI launcher."""
+
 from __future__ import annotations
 
 import os
@@ -29,8 +30,10 @@ def main() -> None:
     setup_logging(config)
 
     from core import rt_sched
+
     rt_sched.apply_process_settings(config.get("performance"))
     from dsp.base_filter import PrepareExecutor
+
     workers = config.get("performance", "prepare_workers")
     if workers is not None:
         PrepareExecutor.configure(int(workers))
@@ -63,9 +66,7 @@ def main() -> None:
     initial_mon_vol = float(config.get("background_audio", "monitor_volume"))
     background_audio.set_monitor_volume(initial_mon_vol)
     if config.get("background_audio", "monitor_enabled"):
-        background_audio.set_monitor_enabled(
-            True, config.get("background_audio", "monitor_device_index")
-        )
+        background_audio.set_monitor_enabled(True, config.get("background_audio", "monitor_device_index"))
 
     app_context = AppContext(
         config=config,
@@ -81,14 +82,13 @@ def main() -> None:
     from PyQt6.QtWidgets import QApplication
 
     from ui.qt_logging import install_qt_message_handler
+
     install_qt_message_handler()
     from ui.main_window import AudixMainWindow
 
     # Ensure smooth crisp rendering on high-DPI Windows displays
     if hasattr(Qt, "HighDpiScaleFactorRoundingPolicy"):
-        QApplication.setHighDpiScaleFactorRoundingPolicy(
-            Qt.HighDpiScaleFactorRoundingPolicy.PassThrough
-        )
+        QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
 
     app = QApplication(sys.argv)
     app_name = str(config.get("application", "name"))
@@ -117,6 +117,7 @@ def main() -> None:
         exit_code = app.exec()
     finally:
         from dsp.base_filter import shutdown_prepare_executor
+
         shutdown_prepare_executor(wait=True)
 
     sys.exit(exit_code)

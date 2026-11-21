@@ -1,4 +1,5 @@
 """Qt adapter bridge for EngineLifecycle."""
+
 from __future__ import annotations
 
 from typing import Any, Callable
@@ -16,9 +17,9 @@ class EngineController(QObject):
     safely delivering signals onto the Qt UI thread without blocking or business logic.
     """
 
-    started = pyqtSignal(str)          # bus_id
-    failed = pyqtSignal(str, str)     # bus_id, error_message
-    stopped = pyqtSignal(str)          # bus_id
+    started = pyqtSignal(str)  # bus_id
+    failed = pyqtSignal(str, str)  # bus_id, error_message
+    stopped = pyqtSignal(str)  # bus_id
 
     def __init__(
         self,

@@ -1,20 +1,21 @@
 """Audio endpoint discovery and sounddevice stream construction."""
+
 from __future__ import annotations
 
 import contextlib
-from dataclasses import dataclass, field
 import sys
 import threading
+from dataclasses import dataclass, field
 from typing import Any
 
 try:
     import sounddevice as sd
 except ImportError as exc:
-    raise RuntimeError("sounddevice module missing. Please install requirements.txt.") from exc
+    raise RuntimeError("sounddevice module missing. Please install requirements/base.txt.") from exc
 
+from core.loopback import open_wasapi_loopback
 from utils.audio_streams import stop_and_close
 from utils.logger import get_logger
-from core.loopback import open_wasapi_loopback
 
 _logger = get_logger(__name__)
 
@@ -131,12 +132,14 @@ class AudioDeviceManager:
         host_apis_list: list[dict[str, Any]] = []
         try:
             for idx, api in enumerate(sd.query_hostapis()):
-                host_apis_list.append({
-                    "index": idx,
-                    "name": api.get("name", f"API {idx}"),
-                    "default_input_device": api.get("default_input_device"),
-                    "default_output_device": api.get("default_output_device"),
-                })
+                host_apis_list.append(
+                    {
+                        "index": idx,
+                        "name": api.get("name", f"API {idx}"),
+                        "default_input_device": api.get("default_input_device"),
+                        "default_output_device": api.get("default_output_device"),
+                    }
+                )
         except Exception as exc:
             self._logger.debug("Failed querying host APIs: %s", exc)
 
@@ -416,9 +419,7 @@ class AudioDeviceManager:
 
         resolved = self.resolve_portaudio_index(index, kind="input", allow_reinit=True)
         if resolved is None:
-            raise RuntimeError(
-                f"Configured input device '{index}' could not be resolved or opened. Device may be disconnected."
-            )
+            raise RuntimeError(f"Configured input device '{index}' could not be resolved or opened. Device may be disconnected.")
         return resolved
 
     def resolve_output_device(self, index: int | str | None = None) -> int:
@@ -435,9 +436,7 @@ class AudioDeviceManager:
 
         resolved = self.resolve_portaudio_index(index, kind="output", allow_reinit=True)
         if resolved is None:
-            raise RuntimeError(
-                f"Configured output device '{index}' could not be resolved or opened. Device may be disconnected."
-            )
+            raise RuntimeError(f"Configured output device '{index}' could not be resolved or opened. Device may be disconnected.")
         return resolved
 
     def close(self) -> None:
@@ -453,9 +452,7 @@ class AudioDeviceManager:
                 input_info = sd.query_devices(input_device)
                 output_info = sd.query_devices(output_device)
             except Exception as exc:
-                raise ValueError(
-                    f"Failed to query selected audio devices ({input_device}, {output_device}): {exc}"
-                ) from exc
+                raise ValueError(f"Failed to query selected audio devices ({input_device}, {output_device}): {exc}") from exc
             input_channels = int(input_info["max_input_channels"])
             output_channels = int(output_info["max_output_channels"])
             if not input_channels or not output_channels:
@@ -518,13 +515,9 @@ class AudioDeviceManager:
         output_finished_callback=None,
     ):
         with self._pa_gate.shared_access():
-            input_stream = self.create_input_stream(
-                input_device, config, input_callback, finished_callback=input_finished_callback
-            )
+            input_stream = self.create_input_stream(input_device, config, input_callback, finished_callback=input_finished_callback)
             try:
-                output_stream = self.create_output_stream(
-                    output_device, config, output_callback, finished_callback=output_finished_callback
-                )
+                output_stream = self.create_output_stream(output_device, config, output_callback, finished_callback=output_finished_callback)
             except Exception:
                 stop_and_close(input_stream, name="input stream on output stream creation failure")
                 self.unregister_stream(input_stream)
@@ -532,11 +525,12 @@ class AudioDeviceManager:
             return input_stream, output_stream
 
     def get_loopback_devices(self) -> dict[int, str]:
-        """Discover candidate WASAPI and loopback audio output devices."""
-        loopback_devices = {}
+        """Discover candidate WASAPI loopback audio output devices via native Core Audio."""
+        loopback_devices: dict[int, str] = {}
         if sys.platform == "win32":
             try:
                 import pycaw.pycaw as pc
+
                 idx = 0
                 for d in pc.AudioUtilities.GetAllDevices():
                     if getattr(d, "state", None) == pc.AudioDeviceState.Active:
@@ -552,26 +546,6 @@ class AudioDeviceManager:
             except Exception as exc:
                 self._logger.debug("Native WASAPI loopback discovery failed: %s", exc)
 
-        with self._pa_gate.shared_access():
-            try:
-                devices = list(sd.query_devices())
-                hostapis = list(sd.query_hostapis())
-                for index, device in enumerate(devices):
-                    api_idx = device.get("hostapi", 0)
-                    host_api = hostapis[api_idx]["name"].lower() if api_idx < len(hostapis) else ""
-                    name = device.get("name", "").lower()
-                    is_loopback = (
-                        device.get("is_loopback", False)
-                        or "loopback" in name
-                        or "stereo mix" in name
-                        or "what u hear" in name
-                    )
-                    is_wasapi_output = "wasapi" in host_api and device.get("max_output_channels", 0) > 0
-                    is_input_loopback = device.get("max_input_channels", 0) > 0 and is_loopback
-                    if is_loopback or is_wasapi_output or is_input_loopback:
-                        loopback_devices[index] = device.get("name", "")
-            except Exception as exc:
-                self._logger.debug("sounddevice loopback discovery failed: %s", exc)
         return loopback_devices
 
     def default_loopback_device_index(self) -> int | None:
@@ -580,10 +554,11 @@ class AudioDeviceManager:
         if cfg_idx is not None and int(cfg_idx) >= 0:
             return int(cfg_idx)
 
-        # 1. Match default WASAPI output via native Core Audio
+        # Match default WASAPI output via native Core Audio
         if sys.platform == "win32":
             try:
                 import pycaw.pycaw as pc
+
                 spk = pc.AudioUtilities.GetSpeakers()
                 spk_id = getattr(spk, "id", None)
                 idx = 0
@@ -601,46 +576,10 @@ class AudioDeviceManager:
                     return 0
             except Exception as exc:
                 self._logger.debug("Native WASAPI default loopback discovery failed: %s", exc)
-
-        # 2. Fallback to sounddevice discovery under shared gate
-        with self._pa_gate.shared_access():
-            try:
-                devices = list(sd.query_devices())
-                hostapis = list(sd.query_hostapis())
-
-                for index, device in enumerate(devices):
-                    name = device.get("name", "").lower()
-                    if device.get("max_input_channels", 0) > 0 and (
-                        "loopback" in name or "stereo mix" in name or "what u hear" in name
-                    ):
-                        return index
-
-                out_idx = self.default_output_device_index()
-                if out_idx is not None and out_idx < len(devices):
-                    dev = devices[out_idx]
-                    api_idx = dev.get("hostapi", 0)
-                    host_api = hostapis[api_idx]["name"].lower() if api_idx < len(hostapis) else ""
-                    if "wasapi" in host_api:
-                        return out_idx
-
-                for index, device in enumerate(devices):
-                    api_idx = device.get("hostapi", 0)
-                    host_api = hostapis[api_idx]["name"].lower() if api_idx < len(hostapis) else ""
-                    if "wasapi" in host_api and device.get("max_output_channels", 0) > 0:
-                        return index
-            except Exception as exc:
-                self._logger.debug("sounddevice default loopback discovery failed: %s", exc)
         return None
 
-    def _build_wasapi_extra_settings(self) -> Any:
-        """Construct WASAPI stream extra settings with auto_convert enabled directly."""
-        if hasattr(sd, "WasapiSettings"):
-            return sd.WasapiSettings(auto_convert=True)
-        return None
-
-    def create_loopback_stream(self, device_index: int | None, callback, finished_callback=None):
-        """Open a non-blocking loopback input stream capturing speaker playback."""
-        # 1. Try native Windows Core Audio WASAPI loopback capture
+    def create_loopback_stream(self, device_index: int | str | None, callback, finished_callback=None):
+        """Open a non-blocking loopback input stream capturing speaker playback via native Windows Core Audio."""
         try:
             loopback_s = open_wasapi_loopback(device_index=device_index, callback=callback)
             self.register_stream(loopback_s)
@@ -649,66 +588,4 @@ class AudioDeviceManager:
             self._logger.debug("WASAPI loopback unavailable: %s", exc)
         except Exception as exc:
             self._logger.debug("WASAPI loopback stream creation failed: %s", exc)
-
-        # 2. Fallback to sounddevice InputStream (under shared PortAudio gate)
-        with self._pa_gate.shared_access():
-            if device_index is None:
-                device_index = self.default_loopback_device_index()
-            if device_index is None:
-                return None
-
-            if isinstance(device_index, str):
-                target_str = device_index.strip().lower()
-                found_idx = None
-                try:
-                    for idx, dev in enumerate(sd.query_devices()):
-                        if target_str in dev.get("name", "").lower():
-                            found_idx = idx
-                            break
-                except Exception as exc:
-                    self._logger.debug("Failed querying devices for name match %s: %s", target_str, exc)
-                if found_idx is not None:
-                    device_index = found_idx
-
-            try:
-                dev_info = sd.query_devices(device_index)
-            except Exception as exc:
-                self._logger.debug("Failed querying device %s: %s", device_index, exc)
-                return None
-
-            if dev_info.get("max_input_channels", 0) <= 0:
-                return None
-
-            channels = max(1, min(2, dev_info.get("max_input_channels", 0) or 2))
-            rate = float(dev_info.get("default_samplerate", 48000.0))
-            frame_ms = self._config.get("audio", "frame_ms")
-            blocksize = int(round(rate * frame_ms / 1000))
-            dtype = self._config.get("audio", "stream_dtype")
-
-            extra_settings = None
-            try:
-                hostapis = list(sd.query_hostapis())
-                api_idx = dev_info.get("hostapi", 0)
-                host_api = hostapis[api_idx]["name"].lower() if api_idx < len(hostapis) else ""
-                if "wasapi" in host_api:
-                    extra_settings = self._build_wasapi_extra_settings()
-            except Exception as exc:
-                self._logger.debug("Failed creating WasapiSettings: %s", exc)
-                extra_settings = None
-
-            try:
-                stream = sd.InputStream(
-                    device=device_index,
-                    samplerate=rate,
-                    blocksize=blocksize,
-                    dtype=dtype,
-                    channels=channels,
-                    callback=callback,
-                    extra_settings=extra_settings,
-                    finished_callback=finished_callback,
-                )
-                self.register_stream(stream)
-                return stream
-            except Exception as exc:
-                self._logger.warning("Failed opening loopback InputStream: %s", exc)
-                return None
+        return None

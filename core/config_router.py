@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING, Any
+
 from utils.logger import get_logger
-from typing import Any, TYPE_CHECKING
 
 if TYPE_CHECKING:
     from core.engine import AudioEngine
@@ -30,9 +31,11 @@ class ConfigRouter:
         config: ConfigManager | None = None,
     ) -> None:
         self._engine = engine
+        self._bus_id: str
+        self._config: ConfigManager | None
         # Support flexible parameter ordering if (engine, config, bus_id) is passed
         if not isinstance(bus_id, str):
-            self._config = bus_id
+            self._config = bus_id  # type: ignore[assignment]
             self._bus_id = str(config) if config is not None else "bus_1"
         else:
             self._bus_id = bus_id
@@ -155,7 +158,7 @@ class ConfigRouter:
 
         bus_prefix = f"buses.{self._bus_id}."
         if path.startswith(bus_prefix):
-            sub = path[len(bus_prefix):]
+            sub = path[len(bus_prefix) :]
             if sub == "dsp.chain":
                 if isinstance(value, list):
                     self._engine.set_chain_order(value)
@@ -177,7 +180,7 @@ class ConfigRouter:
                             self._apply_filter_node(k, v)
                 self._engine.sync_loopback_reference_state()
             elif sub.startswith("dsp."):
-                rel = sub[len("dsp."):]
+                rel = sub[len("dsp.") :]
                 if rel == "chain":
                     if isinstance(value, list):
                         self._engine.set_chain_order(value)
@@ -190,7 +193,7 @@ class ConfigRouter:
                     elif isinstance(value, dict):
                         self._apply_filter_node("vad_gate", value)
                 elif rel.startswith("instances."):
-                    sub_inst = rel[len("instances."):]
+                    sub_inst = rel[len("instances.") :]
                     target_key, _, param = sub_inst.partition(".")
                     if param:
                         self._apply_filter_node(target_key, {param: value})
@@ -216,7 +219,7 @@ class ConfigRouter:
                         if self._engine.force_mono != prev:
                             self._engine.reset_state()
             elif sub.startswith("engine."):
-                eng_key = sub[len("engine."):]
+                eng_key = sub[len("engine.") :]
                 if eng_key == "raw_input_gain":
                     self._engine.raw_input_gain = float(value)
                 elif eng_key == "input_gain":
@@ -242,6 +245,7 @@ class ConfigRouter:
         if path == "performance.prepare_workers":
             if value is not None:
                 from dsp.base_filter import PrepareExecutor
+
                 PrepareExecutor.configure(int(value))
         elif path == "engine.mic_muted":
             self._engine.mic_muted = bool(value)

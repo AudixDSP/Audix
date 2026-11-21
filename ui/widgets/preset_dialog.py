@@ -3,6 +3,7 @@
 Provides an interactive dialog to create, rename, save, delete, and switch
 audio DSP presets.
 """
+
 from __future__ import annotations
 
 import qtawesome as qta
@@ -10,7 +11,6 @@ from PyQt6.QtCore import QSize, Qt
 from PyQt6.QtWidgets import (
     QHBoxLayout,
     QInputDialog,
-    QLabel,
     QLineEdit,
     QListWidget,
     QListWidgetItem,
@@ -128,7 +128,7 @@ class PresetManagerDialog(BaseModalDialog):
 
         target_row = 0
         for i, name in enumerate(presets):
-            is_active = (name == active)
+            is_active = name == active
             label = f"{name} (Active)" if is_active else name
             item = QListWidgetItem(label)
             item.setData(Qt.ItemDataRole.UserRole, name)

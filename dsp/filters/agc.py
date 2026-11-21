@@ -1,9 +1,11 @@
 """Speech-optimized automatic gain control with noise floor freeze."""
+
 from __future__ import annotations
 
-from dataclasses import dataclass
 import math
+from dataclasses import dataclass
 from typing import Any, Optional
+
 import numpy as np
 from numba import njit
 
@@ -106,9 +108,7 @@ class AutoGainControl(NumbaFilter):
             np.float32(self._params.rms_coeff),
         )
 
-    def _process_active(
-        self, rt: Any, frame: np.ndarray, far_end_ref: Optional[np.ndarray] = None
-    ) -> tuple[np.ndarray, Optional[float]]:
+    def _process_active(self, rt: Any, frame: np.ndarray, far_end_ref: Optional[np.ndarray] = None) -> tuple[np.ndarray, Optional[float]]:
         params = self._params
         matrix, mono = self._matrix(frame)
         _agc_frame(

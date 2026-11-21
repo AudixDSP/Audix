@@ -1,4 +1,5 @@
 """Audio stream lifecycle and cleanup utilities."""
+
 from __future__ import annotations
 
 from typing import Any

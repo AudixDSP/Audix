@@ -8,6 +8,7 @@ chevron, toggle switch, and keyboard navigation.  Adds:
 * An *Attenuation Limit* slider (``atten_lim_db`` — 0 – 100 dB).
 * A *Post-Filter* slider (``post_filter_beta`` — 0.00 – 0.05).
 """
+
 from __future__ import annotations
 
 from typing import Any
@@ -78,9 +79,7 @@ class DeepFilterCard(BaseFilterCard):
         self._body_layout.addLayout(model_row)
 
         # Status label shown when no models are found
-        self._no_models_label = QLabel(
-            "No DeepFilterNet models found in assets/models/", self._body
-        )
+        self._no_models_label = QLabel("No DeepFilterNet models found in assets/models/", self._body)
         self._no_models_label.setObjectName("CardStatusLabel")
         self._no_models_label.setStyleSheet("color: #f85149; font-size: 11px;")
         self._no_models_label.setVisible(False)
@@ -142,7 +141,6 @@ class DeepFilterCard(BaseFilterCard):
 
         self._model_combo.blockSignals(False)
         self._updating_controls = False
-
 
     # ── Signal handlers ───────────────────────────────────────────────────────
 

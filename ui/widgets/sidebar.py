@@ -1,5 +1,8 @@
 """Sidebar navigation with smooth width animation, tooltips, and fluent active indicator."""
+
 from __future__ import annotations
+
+from typing import Any
 
 from PyQt6.QtCore import (
     QEasingCurve,
@@ -17,7 +20,6 @@ from PyQt6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QPushButton,
-    QSizePolicy,
     QStyle,
     QStyledItemDelegate,
     QVBoxLayout,
@@ -53,7 +55,6 @@ class NavItemDelegate(QStyledItemDelegate):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 
         rect = option.rect.toRectF()
-        is_selected = bool(option.state & QStyle.StateFlag.State_Selected)
         is_hover = bool(option.state & QStyle.StateFlag.State_MouseOver)
 
         is_active = False
@@ -62,6 +63,7 @@ class NavItemDelegate(QStyledItemDelegate):
 
         # Dynamically resolve background colors based on current active theme
         from ui.theme import _CURRENT_THEME, THEME_DARK
+
         if _CURRENT_THEME == THEME_DARK:
             selected_bg = self._selected_bg
             hover_bg = self._hover_bg

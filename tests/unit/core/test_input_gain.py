@@ -1,6 +1,8 @@
 """Unit tests for microphone input gain isolation from background audio."""
+
 import unittest
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
+
 import numpy as np
 
 from core.engine import AudioEngine
@@ -21,9 +23,7 @@ class TestInputGain(unittest.TestCase):
         }
         self.mock_dm = MagicMock()
         self.mock_bg = MagicMock()
-        self.engine = AudioEngine(
-            self.stream_config, self.config, device_manager=self.mock_dm, background_audio=self.mock_bg
-        )
+        self.engine = AudioEngine(self.stream_config, self.config, device_manager=self.mock_dm, background_audio=self.mock_bg)
 
     def tearDown(self):
         self.engine.stop()
@@ -74,9 +74,7 @@ class TestInputGain(unittest.TestCase):
             "out_channels": 2,
         }
         mock_bg_multi = MagicMock()
-        engine_multi = AudioEngine(
-            stream_config, self.config, device_manager=self.mock_dm, background_audio=mock_bg_multi
-        )
+        engine_multi = AudioEngine(stream_config, self.config, device_manager=self.mock_dm, background_audio=mock_bg_multi)
         try:
             engine_multi.input_gain = 3.0
             engine_multi.last_input_gain = 3.0

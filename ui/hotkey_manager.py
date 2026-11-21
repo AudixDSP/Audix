@@ -1,8 +1,10 @@
 """Global background hotkey management using native OS APIs decoupled from audio and UI event loops."""
+
 from __future__ import annotations
 
 import sys
 from typing import Callable
+
 from PyQt6.QtCore import QAbstractNativeEventFilter, QObject, pyqtSignal
 from PyQt6.QtWidgets import QApplication
 
@@ -66,6 +68,13 @@ if sys.platform == "win32":
     _WM_HOTKEY = 0x0312
 else:
     user32 = None
+    _VK_MAP: dict[str, int] = {}
+    _MOD_ALT = 0x0001
+    _MOD_CONTROL = 0x0002
+    _MOD_SHIFT = 0x0004
+    _MOD_WIN = 0x0008
+    _MOD_NOREPEAT = 0x4000
+    _WM_HOTKEY = 0x0312
 
 
 class _WindowsHotkeyEventFilter(QAbstractNativeEventFilter):

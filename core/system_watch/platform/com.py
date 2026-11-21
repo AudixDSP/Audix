@@ -1,8 +1,10 @@
 """Windows COM initialization helper ensuring consistent Multi-Threaded Apartment (MTA) threading model."""
+
 from __future__ import annotations
 
 import sys
 import threading
+
 from utils.logger import get_logger
 
 _logger = get_logger(__name__)

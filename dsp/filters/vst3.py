@@ -1,16 +1,16 @@
 """VST3 plugin service and DSP filter node with pre-allocated buffers and zero-allocation execution."""
+
 from __future__ import annotations
 
-from dataclasses import dataclass
 import os
-from pathlib import Path
 import shutil
 import threading
-import time
+from pathlib import Path
 from typing import Any, Callable
+
 import numpy as np
 
-from dsp.base_filter import FilterState, PreallocatedFrameFilter
+from dsp.base_filter import PreallocatedFrameFilter
 from utils.logger import get_logger
 
 _pedalboard = None
@@ -23,6 +23,7 @@ def _get_pedalboard():
         _pedalboard_attempted = True
         try:
             import pedalboard
+
             _pedalboard = pedalboard
         except Exception:
             _pedalboard = None
@@ -68,9 +69,11 @@ def blend_dry_wet(
 
 # --- VST3 Filesystem & Discovery Helpers ---
 
+
 def get_bundled_vst3_dir() -> Path:
     """Return the bundled read-only assets directory containing default VST3 plugins."""
     from utils.paths import bundled_vst3_dir
+
     return bundled_vst3_dir()
 
 
@@ -260,6 +263,7 @@ def scan_standard_paths() -> list[Path]:
 
 
 # --- VST3 Manager Service ---
+
 
 class VST3Manager:
     """Service for VST3 plugin loading, multi-channel cloning, and native editor lifecycle.
@@ -754,6 +758,10 @@ class VST3Filter(PreallocatedFrameFilter):
             return rt.latency_samples
         return 0
 
+    @latency_samples.setter
+    def latency_samples(self, value: int) -> None:
+        pass
+
     def _apply_parameters(self, params: dict[str, Any]) -> None:
         needs_prep = False
         if "dry_wet" in params:
@@ -834,11 +842,7 @@ class VST3Filter(PreallocatedFrameFilter):
 
         max_val = float(np.max(self._output))
         min_val = float(np.min(self._output))
-        if (
-            max_val > _AUTO_MUTE_PEAK_LINEAR
-            or min_val < -_AUTO_MUTE_PEAK_LINEAR
-            or not (np.isfinite(max_val) and np.isfinite(min_val))
-        ):
+        if max_val > _AUTO_MUTE_PEAK_LINEAR or min_val < -_AUTO_MUTE_PEAK_LINEAR or not (np.isfinite(max_val) and np.isfinite(min_val)):
             self._output.fill(0.0)
             self._enter_error_state(-2)
             return frame, None

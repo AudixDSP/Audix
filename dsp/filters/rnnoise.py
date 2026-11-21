@@ -1,4 +1,5 @@
 """RNNoise implementation of the DSP filter contract with unified C-API binding."""
+
 from __future__ import annotations
 
 import ctypes
@@ -10,8 +11,8 @@ import numpy as np
 
 from dsp.base_filter import SpareRuntimeFilter
 from dsp.native_lib import load_native_library
-from utils.paths import bundled_root
 from utils.logger import get_logger
+from utils.paths import bundled_root
 
 _MODELS_SUBDIR = Path("assets") / "models"
 
@@ -53,8 +54,8 @@ class RNNoiseRuntime:
         fn_model_free: Any | None = None,
         channels: int = 1,
     ) -> None:
-        self.state = state
-        self.model = model
+        self.state: Any = state
+        self.model: Any = model
         self.frame_samples = frame_samples
         self.channels = channels
         self.fn_process = fn_process
@@ -159,15 +160,15 @@ class RNNoiseFilter(SpareRuntimeFilter):
         self._settings = dict(settings)
         self._model_name = str(settings.get("model_name") or "")
 
-        self._fn_create = None
-        self._fn_process = None
-        self._fn_destroy = None
-        self._fn_get_frame_size = None
-        self._fn_get_size = None
-        self._fn_init = None
-        self._fn_model_from_filename = None
-        self._fn_model_from_buffer = None
-        self._fn_model_free = None
+        self._fn_create: Any = None
+        self._fn_process: Any = None
+        self._fn_destroy: Any = None
+        self._fn_get_frame_size: Any = None
+        self._fn_get_size: Any = None
+        self._fn_init: Any = None
+        self._fn_model_from_filename: Any = None
+        self._fn_model_from_buffer: Any = None
+        self._fn_model_free: Any = None
 
         if self.enabled:
             self.request_prepare()
@@ -248,6 +249,7 @@ class RNNoiseFilter(SpareRuntimeFilter):
                         self._model_name,
                     )
 
+        assert self._fn_create is not None
         state = self._fn_create(model_handle)
         if not state:
             if model_handle and self._fn_model_free:
@@ -288,9 +290,7 @@ class RNNoiseFilter(SpareRuntimeFilter):
         if isinstance(rt, RNNoiseRuntime):
             rt.reset()
 
-    def _process_active(
-        self, rt: Any, frame: np.ndarray, far_end_ref: Optional[np.ndarray] = None
-    ) -> tuple[np.ndarray, Optional[float]]:
+    def _process_active(self, rt: Any, frame: np.ndarray, far_end_ref: Optional[np.ndarray] = None) -> tuple[np.ndarray, Optional[float]]:
         if frame.shape[0] != self._frame_samples:
             raise ValueError(f"RNNoise expects {self._frame_samples} samples, got {frame.shape[0]}")
         out, prob = rt.process(frame)

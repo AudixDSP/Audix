@@ -1,4 +1,5 @@
 """Canonical audio processing constants shared across core, dsp, and utils."""
+
 from __future__ import annotations
 
 CANONICAL_SAMPLE_RATE: int = 48_000

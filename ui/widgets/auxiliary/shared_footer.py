@@ -1,4 +1,5 @@
 """Shared footer controls for Auxiliary Inputs panel."""
+
 from __future__ import annotations
 
 from typing import Any
@@ -90,9 +91,7 @@ class AuxiliaryFooter(QWidget, FocusContainerMixin):
         self._media_vol_slider.setAccessibleName("Media Volume")
         self._media_vol_slider.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         self._media_vol_slider.setEnabled(is_media_enabled)
-        self._media_vol_slider.value_changed.connect(
-            lambda v: self._bridge.set("background_audio.media_player.volume", v)
-        )
+        self._media_vol_slider.value_changed.connect(lambda v: self._bridge.set("background_audio.media_player.volume", v))
         self._media_toggle.toggled_signal.connect(self._media_vol_slider.setEnabled)
         media_col.addWidget(self._media_vol_slider)
         top_row.addLayout(media_col)
@@ -129,9 +128,7 @@ class AuxiliaryFooter(QWidget, FocusContainerMixin):
         self._app_vol_slider.setAccessibleName("App Volume")
         self._app_vol_slider.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         self._app_vol_slider.setEnabled(is_app_enabled and self._controller.app_source.is_supported)
-        self._app_vol_slider.value_changed.connect(
-            lambda v: self._bridge.set("background_audio.app_audio.volume", v)
-        )
+        self._app_vol_slider.value_changed.connect(lambda v: self._bridge.set("background_audio.app_audio.volume", v))
         self._app_toggle.toggled_signal.connect(self._app_vol_slider.setEnabled)
         app_col.addWidget(self._app_vol_slider)
         top_row.addLayout(app_col)
@@ -162,9 +159,7 @@ class AuxiliaryFooter(QWidget, FocusContainerMixin):
         )
         self._vol_slider.setAccessibleName("Mix Volume")
         self._vol_slider.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
-        self._vol_slider.value_changed.connect(
-            lambda v: self._bridge.set("background_audio.volume", v)
-        )
+        self._vol_slider.value_changed.connect(lambda v: self._bridge.set("background_audio.volume", v))
         mix_col.addWidget(self._vol_slider)
         top_row.addLayout(mix_col)
 
@@ -202,9 +197,7 @@ class AuxiliaryFooter(QWidget, FocusContainerMixin):
         self._monitor_vol_slider.setAccessibleName("Monitor Volume")
         self._monitor_vol_slider.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         self._monitor_vol_slider.setEnabled(is_mon_enabled)
-        self._monitor_vol_slider.value_changed.connect(
-            lambda v: self._bridge.set("background_audio.monitor_volume", v)
-        )
+        self._monitor_vol_slider.value_changed.connect(lambda v: self._bridge.set("background_audio.monitor_volume", v))
         self._monitor_toggle.toggled_signal.connect(self._monitor_vol_slider.setEnabled)
         mon_col.addWidget(self._monitor_vol_slider)
         top_row.addLayout(mon_col)
@@ -281,9 +274,7 @@ class AuxiliaryFooter(QWidget, FocusContainerMixin):
         self._duck_threshold_slider.setAccessibleName("Ducking Threshold")
         self._duck_threshold_slider.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self._duck_threshold_slider.setEnabled(is_duck_enabled)
-        self._duck_threshold_slider.value_changed.connect(
-            lambda v: self._bridge.set("background_audio.ducking.threshold_db", v)
-        )
+        self._duck_threshold_slider.value_changed.connect(lambda v: self._bridge.set("background_audio.ducking.threshold_db", v))
         duck_row.addWidget(self._duck_threshold_slider, stretch=1)
 
         duck_attenuation = float(self._bridge.get("background_audio", "ducking", "attenuation_db"))
@@ -299,9 +290,7 @@ class AuxiliaryFooter(QWidget, FocusContainerMixin):
         self._duck_attenuation_slider.setAccessibleName("Ducking Reduction")
         self._duck_attenuation_slider.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self._duck_attenuation_slider.setEnabled(is_duck_enabled)
-        self._duck_attenuation_slider.value_changed.connect(
-            lambda v: self._bridge.set("background_audio.ducking.attenuation_db", v)
-        )
+        self._duck_attenuation_slider.value_changed.connect(lambda v: self._bridge.set("background_audio.ducking.attenuation_db", v))
         duck_row.addWidget(self._duck_attenuation_slider, stretch=1)
 
         card_layout.addLayout(duck_row)

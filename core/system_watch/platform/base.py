@@ -1,4 +1,5 @@
 """Base interface for OS-level wake hint event providers."""
+
 from __future__ import annotations
 
 from abc import ABC, abstractmethod

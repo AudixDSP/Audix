@@ -1,5 +1,8 @@
 """Unified Auxiliary Inputs panel for Audix (Media Player & App Audio)."""
+
 from __future__ import annotations
+
+from typing import Any
 
 from PyQt6.QtCore import QRectF, QSize, Qt, QTimer
 from PyQt6.QtGui import QBrush, QColor, QKeyEvent, QPainter, QPen
@@ -38,7 +41,6 @@ class TabItemDelegate(QStyledItemDelegate):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 
         rect = option.rect.toRectF()
-        is_selected = bool(option.state & QStyle.StateFlag.State_Selected)
         is_hover = bool(option.state & QStyle.StateFlag.State_MouseOver)
         is_active = self._panel is not None and index.row() == self._panel.active_tab_index
 

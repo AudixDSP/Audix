@@ -1,12 +1,13 @@
 """Centralized platform path resolution and atomic file persistence utilities."""
+
 from __future__ import annotations
 
-from functools import lru_cache
 import json
 import os
-from pathlib import Path
 import sys
 import time
+from functools import lru_cache
+from pathlib import Path
 
 
 def bundled_root() -> Path:

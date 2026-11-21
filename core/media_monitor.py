@@ -1,4 +1,5 @@
 """Local audio monitoring stream for background media playback."""
+
 from __future__ import annotations
 
 import contextlib
@@ -10,7 +11,7 @@ import numpy as np
 try:
     import sounddevice as sd
 except ImportError as exc:
-    raise RuntimeError("sounddevice module missing. Please install requirements.txt.") from exc
+    raise RuntimeError("sounddevice module missing. Please install requirements/base.txt.") from exc
 
 from core.buffer import BoundedFrameQueue, OutputQueueDrainer
 from core.device_mgr import AudioDeviceManager
@@ -179,6 +180,7 @@ class MediaMonitor:
                 if self._pending_command is None and self._closing:
                     self._close_stream()
                     return
+                assert self._pending_command is not None
                 command, target_device = self._pending_command
                 self._pending_command = None
 
@@ -211,12 +213,7 @@ class MediaMonitor:
                     device_index = cat.default_output_index
                 else:
                     default_dev = sd.default.device
-                    if (
-                        isinstance(default_dev, (list, tuple))
-                        and len(default_dev) > 1
-                        and default_dev[1] is not None
-                        and default_dev[1] >= 0
-                    ):
+                    if isinstance(default_dev, (list, tuple)) and len(default_dev) > 1 and default_dev[1] is not None and default_dev[1] >= 0:
                         device_index = int(default_dev[1])
             except Exception as exc:
                 self._logger.debug("Failed querying default output device: %s", exc)
@@ -261,11 +258,7 @@ class MediaMonitor:
             self._pending_length = 0
             self._pending_offset = 0
 
-            gate_ctx = (
-                self._device_manager.shared_gate()
-                if isinstance(self._device_manager, AudioDeviceManager)
-                else contextlib.nullcontext()
-            )
+            gate_ctx = self._device_manager.shared_gate() if isinstance(self._device_manager, AudioDeviceManager) else contextlib.nullcontext()
             with gate_ctx:
                 stream = sd.OutputStream(
                     device=device_index,

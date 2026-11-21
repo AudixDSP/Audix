@@ -4,6 +4,7 @@ Defines the single source of truth for the complete collection of DSP filters,
 their canonical acoustic engineering ranks, metadata, categories, configuration keys,
 and filter class associations.
 """
+
 from __future__ import annotations
 
 import uuid
@@ -14,8 +15,8 @@ from dsp.base_filter import BaseFilter
 from dsp.filters import (
     AutoGainControl,
     Compressor,
-    DeEsser,
     DeepFilterNet,
+    DeEsser,
     HighPassFilter,
     IRConvolutionFilter,
     RNNoiseFilter,

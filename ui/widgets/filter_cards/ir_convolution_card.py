@@ -1,4 +1,5 @@
 """Impulse Response (IR) Convolution UI card with standard keyboard navigation and accessibility."""
+
 from __future__ import annotations
 
 from pathlib import Path

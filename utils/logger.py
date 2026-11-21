@@ -1,14 +1,15 @@
 """Centralized application logging, crash diagnostics, and observability."""
+
 from __future__ import annotations
 
 import atexit
 import faulthandler
 import logging
-from logging.handlers import RotatingFileHandler
 import os
-from pathlib import Path
 import sys
 import threading
+from logging.handlers import RotatingFileHandler
+from pathlib import Path
 from typing import Any
 
 _logger = logging.getLogger("audix")
@@ -82,8 +83,7 @@ def setup_logging(
     global _crash_file_handle
 
     level = default_level
-    if os.environ.get("AUDIX_DEBUG", "").strip() in ("1", "true", "True") or \
-       os.environ.get("DEBUG", "").strip() in ("1", "true", "True"):
+    if os.environ.get("AUDIX_DEBUG", "").strip() in ("1", "true", "True") or os.environ.get("DEBUG", "").strip() in ("1", "true", "True"):
         level = logging.DEBUG
     elif config is not None:
         try:
@@ -93,6 +93,7 @@ def setup_logging(
             pass
 
     from utils.paths import ensure_user_logs_dir
+
     target_dir = Path(log_dir) if log_dir is not None else ensure_user_logs_dir()
     target_dir.mkdir(parents=True, exist_ok=True)
 
@@ -127,10 +128,7 @@ def setup_logging(
         except Exception as exc:
             print(f"Warning: Failed to setup rotating file log at {log_file}: {exc}", file=sys.stderr)
 
-    has_stream_handler = any(
-        isinstance(h, logging.StreamHandler) and not isinstance(h, RotatingFileHandler)
-        for h in root.handlers
-    )
+    has_stream_handler = any(isinstance(h, logging.StreamHandler) and not isinstance(h, RotatingFileHandler) for h in root.handlers)
     if not has_stream_handler and sys.stderr is not None:
         sh = logging.StreamHandler(sys.stderr)
         sh.setLevel(level)
@@ -148,4 +146,3 @@ def setup_logging(
     threading.excepthook = _thread_excepthook
     if hasattr(sys, "unraisablehook"):
         sys.unraisablehook = _unraisable_hook
-

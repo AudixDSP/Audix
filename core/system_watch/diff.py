@@ -1,4 +1,5 @@
 """Generic diffing engine for system watch snapshots."""
+
 from __future__ import annotations
 
 from types import MappingProxyType

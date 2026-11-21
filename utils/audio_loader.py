@@ -1,12 +1,14 @@
 """Off-real-time-thread audio file decoding for background playback."""
+
 from __future__ import annotations
 
-from pathlib import Path
 import threading
+from pathlib import Path
 
 import numpy as np
 import samplerate
 from pedalboard.io import AudioFile
+
 from utils.logger import get_logger
 
 _logger = get_logger(__name__)
@@ -119,6 +121,7 @@ class AudioStreamReader:
 
     def _worker_loop(self) -> None:
         from pedalboard.io import AudioFile
+
         from utils.resampler import StreamingResampler
 
         try:
@@ -137,7 +140,7 @@ class AudioStreamReader:
                     self._eof = True
                 return
             src_channels = sfile.num_channels
-            needs_resample = (src_rate != self.target_rate)
+            needs_resample = src_rate != self.target_rate
             ratio = self.target_rate / float(src_rate)
             resampler = StreamingResampler(src_channels, self.converter) if needs_resample else None
 

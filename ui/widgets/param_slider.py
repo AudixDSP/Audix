@@ -1,8 +1,9 @@
 """Reusable labelled parameter slider with float precision, numeric-only value input, and configurable steps."""
+
 from __future__ import annotations
 
-from PyQt6.QtCore import QRegularExpression, Qt, pyqtSignal
-from PyQt6.QtGui import QFocusEvent, QKeyEvent, QRegularExpressionValidator
+from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtGui import QKeyEvent
 from PyQt6.QtWidgets import (
     QHBoxLayout,
     QLabel,
@@ -235,7 +236,7 @@ class ParamSlider(QWidget):
         self._updating = False  # guard against re-entrant emission
         self._nav_container = nav_container
 
-        self._scale = 10 ** decimals  # float → int mapping factor
+        self._scale = 10**decimals  # float → int mapping factor
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 2, 0, 2)

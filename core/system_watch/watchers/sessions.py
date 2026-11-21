@@ -1,10 +1,11 @@
 """Audio sessions watcher tracking running applications with active audio sessions."""
+
 from __future__ import annotations
 
 from typing import Mapping
 
 from core.app_audio import enumerate_audio_processes
-from core.system_watch.types import AudioSessionItem, WATCHER_AUDIO_SESSIONS
+from core.system_watch.types import WATCHER_AUDIO_SESSIONS, AudioSessionItem
 from core.system_watch.watcher import Watcher
 from utils.logger import get_logger
 

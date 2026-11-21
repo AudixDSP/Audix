@@ -1,8 +1,9 @@
 """Reusable spare runtime manager for zero-allocation Tier-2 resets."""
+
 from __future__ import annotations
 
 import logging
-from typing import Any, Callable, Optional, Protocol, runtime_checkable, TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, Callable, Optional, Protocol, runtime_checkable
 
 if TYPE_CHECKING:
     from dsp.base_filter import BaseFilter
@@ -62,7 +63,7 @@ class SpareRuntimeManager:
         if spare is not None and destroy_fn is not None:
             try:
                 destroy_fn(spare)
-            except Exception as exc:
+            except Exception:
                 logger = logging.getLogger("dsp.spare_runtime")
                 logger.error("Failed to destroy retired DSP runtime for %s", self.filter_id or "SpareRuntimeManager", exc_info=True)
 
@@ -117,6 +118,7 @@ class SpareRuntimeManager:
         else:
             filter_instance = generation_or_filter
             from dsp.base_filter import FilterState
+
             if filter_instance.state == FilterState.RELEASED or self.has_spare:
                 return
             generation = filter_instance.prepare_generation
@@ -137,7 +139,7 @@ class SpareRuntimeManager:
             if destroy_fn is not None:
                 try:
                     destroy_fn(old_spare)
-                except Exception as exc:
+                except Exception:
                     logger.error("Failed to destroy retired DSP runtime for %s", self.filter_id or "SpareRuntimeManager", exc_info=True)
 
         try:
@@ -157,8 +159,9 @@ class SpareRuntimeManager:
 def __getattr__(name: str) -> Any:
     if name == "SpareRuntimeFilter":
         from dsp.base_filter import SpareRuntimeFilter
+
         return SpareRuntimeFilter
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
-__all__ = ["SpareRuntimeManager", "SpareRuntimeFilter", "ResettableRuntime"]
+__all__ = ["SpareRuntimeManager", "ResettableRuntime"]

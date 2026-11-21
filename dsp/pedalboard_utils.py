@@ -1,4 +1,5 @@
 """Shared thread-safe Pedalboard loader and asset name sanitization helpers."""
+
 from __future__ import annotations
 
 import re
@@ -22,6 +23,7 @@ def get_pedalboard() -> Any:
             return _PEDALBOARD_MODULE
         try:
             import pedalboard
+
             _PEDALBOARD_MODULE = pedalboard
         except Exception as exc:
             _logger.debug("Pedalboard unavailable: %s", exc)

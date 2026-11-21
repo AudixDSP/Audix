@@ -1,5 +1,3 @@
-from __future__ import annotations
-from utils.paths import bundled_root
 """Integration test suite for Audix multi-bus architecture without audio hardware.
 
 Verifies two AudioEngines (bus_1 mono input, bus_2 stereo input) sharing one
@@ -12,18 +10,22 @@ BackgroundAudioController and one ConfigManager across:
 (f) Global factory_reset preserving Tier-2 worker thread liveliness.
 """
 
+from __future__ import annotations
+
 import json
-from pathlib import Path
 import shutil
 import tempfile
 import time
 import unittest
+from pathlib import Path
 from unittest.mock import MagicMock
+
 import numpy as np
 
 from core.background_audio import BackgroundAudioController, LoadedTrackAudio, PlaylistItem
 from core.engine import AudioEngine
 from utils.config import ConfigManager
+from utils.paths import bundled_root
 from utils.preset_mgr import PresetManager
 
 
@@ -47,9 +49,7 @@ class TestMultiBusIntegration(unittest.TestCase):
 
         # Shared BackgroundAudioController across both engines
         self.device_mgr = MagicMock()
-        self.bg_controller = BackgroundAudioController(
-            target_rate=48000, channels=2, config=self.config
-        )
+        self.bg_controller = BackgroundAudioController(target_rate=48000, channels=2, config=self.config)
 
         # Bus 1: mono input (1 channel), stereo output (2 channels)
         self.stream_cfg_bus1 = {
@@ -104,21 +104,19 @@ class TestMultiBusIntegration(unittest.TestCase):
         if hasattr(self, "temp_dir") and self.temp_dir.exists():
             shutil.rmtree(self.temp_dir, ignore_errors=True)
 
-    def _process_frame(
-        self, engine: AudioEngine, block: np.ndarray, timeout: float = 1.0
-    ) -> np.ndarray:
+    def _process_frame(self, engine: AudioEngine, block: np.ndarray, timeout: float = 1.0) -> np.ndarray:
         """Feed a block into engine.input_callback and read output from output_queue."""
         engine.input_callback(block, 480, None, 0)
         slot, valid = engine.output_queue.get(timeout=timeout)
         return slot[:valid, :].copy()
 
-    def _warm_up_engine(
-        self, engine: AudioEngine, block: np.ndarray, count: int = 3
-    ) -> np.ndarray:
+    def _warm_up_engine(self, engine: AudioEngine, block: np.ndarray, count: int = 3) -> np.ndarray:
         """Feed several frames to settle any filter crossfades or ramps."""
-        out = None
+        out: np.ndarray = block
         for _ in range(count):
-            out = self._process_frame(engine, block)
+            res = self._process_frame(engine, block)
+            if res is not None:
+                out = res
         return out
 
     def test_a_different_chains_different_outputs(self) -> None:
@@ -176,9 +174,7 @@ class TestMultiBusIntegration(unittest.TestCase):
         self.config.set(f"buses.{self.bus_2_id}.dsp.chain", ["highpass", "limiter"])
 
         t = np.arange(480, dtype=np.float32) / 48000.0
-        sig = (
-            0.9 * np.sin(2.0 * np.pi * 100.0 * t) + 0.1 * np.sin(2.0 * np.pi * 3000.0 * t)
-        ).astype(np.float32)
+        sig = (0.9 * np.sin(2.0 * np.pi * 100.0 * t) + 0.1 * np.sin(2.0 * np.pi * 3000.0 * t)).astype(np.float32)
         block_mono = sig[:, np.newaxis]
         block_stereo = np.column_stack([sig, sig])
 
@@ -265,9 +261,7 @@ class TestMultiBusIntegration(unittest.TestCase):
             num_samples=num_samples,
         )
         self.bg_controller._current_index = 0
-        self.bg_controller._playlist = [
-            PlaylistItem(path=Path("test_music.mp3"), title="Test Music", duration_seconds=5.0)
-        ]
+        self.bg_controller._playlist = [PlaylistItem(path=Path("test_music.mp3"), title="Test Music", duration_seconds=5.0)]
         self.bg_controller._position = 0
         self.bg_controller._volume = 1.0
         self.bg_controller._last_volume = 1.0
@@ -354,6 +348,7 @@ class TestAppContextIntegration(unittest.TestCase):
 
     def test_app_context_wiring_and_shutdown(self) -> None:
         from core.app_context import AppContext
+
         mock_cfg = MagicMock()
         mock_dm = MagicMock()
         mock_bg = MagicMock()
@@ -383,7 +378,6 @@ class TestAppContextIntegration(unittest.TestCase):
         self.assertIn("dm", close_calls)
         self.assertIn("cfg", close_calls)
         mock_st.close.assert_called_once()
-
 
 
 if __name__ == "__main__":

@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Sequence
+from typing import TYPE_CHECKING, Any
+
 from PyQt6.QtCore import QCoreApplication, QEvent, QObject, Qt, pyqtSignal
 from PyQt6.QtWidgets import (
     QAbstractButton,
-    QAbstractScrollArea,
     QComboBox,
     QDialog,
     QDialogButtonBox,
@@ -59,6 +59,7 @@ def _get_speaker():
     if _speaker is None:
         try:
             import accessible_output2.outputs.auto
+
             _speaker = accessible_output2.outputs.auto.Auto()
         except Exception as exc:
             _logger.debug("accessible_output2 init error: %s", exc)
@@ -74,6 +75,7 @@ def announce(text: str, widget: QWidget | None = None) -> None:
     try:
         try:
             import pythoncom
+
             pythoncom.CoInitialize()
         except (ImportError, OSError, RuntimeError) as exc:
             # Boundary: pythoncom already initialized on thread or not installed
@@ -91,9 +93,6 @@ def announce(text: str, widget: QWidget | None = None) -> None:
                 spk.speak(text, interrupt=True)
     except Exception as exc:
         _logger.debug("Screen reader announcement error: %s", exc)
-
-
-
 
 
 class ComboBoxNavigationFilter(QObject):
@@ -253,14 +252,7 @@ class StandardButtonNavigationFilter(QObject):
             if isinstance(watched, QAbstractButton):
                 key = event.key()
                 if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
-                    if not event.isAutoRepeat() and not (
-                        event.modifiers()
-                        & (
-                            Qt.KeyboardModifier.ControlModifier
-                            | Qt.KeyboardModifier.AltModifier
-                            | Qt.KeyboardModifier.MetaModifier
-                        )
-                    ):
+                    if not event.isAutoRepeat() and not (event.modifiers() & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier | Qt.KeyboardModifier.MetaModifier)):
                         if watched.isEnabled():
                             watched.click()
                     event.accept()
@@ -327,19 +319,13 @@ class StandardButtonNavigationFilter(QObject):
 
         # 1. Dialog button boxes (QMessageBox, QDialogButtonBox)
         if isinstance(parent, QDialogButtonBox):
-            btns = [
-                b for b in parent.buttons()
-                if isinstance(b, (QPushButton, QToolButton)) and not b.isHidden() and b.isEnabled()
-            ]
+            btns = [b for b in parent.buttons() if isinstance(b, (QPushButton, QToolButton)) and not b.isHidden() and b.isEnabled()]
             btns.sort(key=lambda b: (b.y(), b.x()))
             return btns
 
         win = parent.window()
         if isinstance(win, QMessageBox):
-            btns = [
-                b for b in win.findChildren((QPushButton, QToolButton))
-                if not b.isHidden() and b.isEnabled()
-            ]
+            btns = [b for b in win.findChildren((QPushButton, QToolButton)) if not b.isHidden() and b.isEnabled()]
             btns.sort(key=lambda b: (b.y(), b.x()))
             return btns
 
@@ -584,9 +570,7 @@ class AccessibilityManager(QObject):
     def __init__(self, bridge: ConfigBridge, parent: QObject | None = None) -> None:
         super().__init__(parent)
         self._bridge = bridge
-        self._show_focus_indicator = bool(
-            bridge.get("ui", "accessibility", "show_focus_indicator")
-        )
+        self._show_focus_indicator = bool(bridge.get("ui", "accessibility", "show_focus_indicator"))
 
         # Install button navigation event filter on QApplication instance
         self._button_nav_filter = StandardButtonNavigationFilter(self)

@@ -1,12 +1,13 @@
 """Unit tests for Multi-Application App Audio (WASAPI Process Loopback) source and enumeration."""
+
 from __future__ import annotations
 
-import sys
 import time
 import unittest
 from unittest.mock import MagicMock, patch
 
 import numpy as np
+import psutil  # noqa: F401
 
 from core.app_audio import (
     AppAudioSource,
@@ -31,14 +32,14 @@ class TestAppAudio(unittest.TestCase):
             self.assertIn("Windows", reason)
 
     def test_feature_detection_old_windows_build(self) -> None:
-        """Verify feature detection rejects Windows 10 builds older than 20438."""
+        """Verify feature detection rejects Windows 10 builds older than 20348."""
         mock_winver = MagicMock()
         mock_winver.major = 10
-        mock_winver.build = 19041  # 2004 base build < 20438
-        with patch("sys.platform", "win32"), patch("sys.getwindowsversion", return_value=mock_winver):
+        mock_winver.build = 19041  # 2004 base build < 20348
+        with patch("sys.platform", "win32"), patch("sys.getwindowsversion", create=True, return_value=mock_winver):
             supported, reason = is_app_audio_supported()
             self.assertFalse(supported)
-            self.assertIn("20438+", reason)
+            self.assertIn("20348+", reason)
 
     def test_feature_detection_missing_proctap(self) -> None:
         """Verify feature detection handles missing proctap cleanly."""
@@ -47,7 +48,7 @@ class TestAppAudio(unittest.TestCase):
         mock_winver.build = 22000
         with (
             patch("sys.platform", "win32"),
-            patch("sys.getwindowsversion", return_value=mock_winver),
+            patch("sys.getwindowsversion", create=True, return_value=mock_winver),
             patch.dict("sys.modules", {"proctap": None}),
         ):
             supported, reason = is_app_audio_supported()
@@ -310,8 +311,7 @@ class TestAppAudio(unittest.TestCase):
             ch._status = "idle"
             active_stops -= 1
 
-        with patch.object(ch, "_do_start_capture", side_effect=fake_start), \
-             patch.object(ch, "_do_stop_capture", side_effect=fake_stop):
+        with patch.object(ch, "_do_start_capture", side_effect=fake_start), patch.object(ch, "_do_stop_capture", side_effect=fake_stop):
             for i in range(50):
                 ch.request_state(capturing=(i % 2 == 1), root_pid=8888)
             # End with capturing=True

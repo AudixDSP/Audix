@@ -1,4 +1,5 @@
 """Shared Windows Core Audio (pycaw) endpoint enumeration helpers."""
+
 from __future__ import annotations
 
 import sys

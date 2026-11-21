@@ -1,9 +1,11 @@
 """Stateful RBJ high-pass biquad with independent channel histories."""
+
 from __future__ import annotations
 
-from dataclasses import dataclass
 import math
+from dataclasses import dataclass
 from typing import Any, Optional
+
 import numpy as np
 from numba import njit
 
@@ -92,9 +94,7 @@ class HighPassFilter(NumbaFilter):
             np.float32(self._params.a2),
         )
 
-    def _process_active(
-        self, rt: Any, frame: np.ndarray, far_end_ref: Optional[np.ndarray] = None
-    ) -> tuple[np.ndarray, Optional[float]]:
+    def _process_active(self, rt: Any, frame: np.ndarray, far_end_ref: Optional[np.ndarray] = None) -> tuple[np.ndarray, Optional[float]]:
         params = self._params
         matrix, mono = self._matrix(frame)
         _highpass_frame(

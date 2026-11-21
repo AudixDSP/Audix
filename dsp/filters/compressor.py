@@ -1,9 +1,11 @@
 """Downward dynamic range compressor with soft knee and independent channels."""
+
 from __future__ import annotations
 
-from dataclasses import dataclass
 import math
+from dataclasses import dataclass
 from typing import Any, Optional
+
 import numpy as np
 from numba import njit
 
@@ -64,9 +66,7 @@ def _create_compressor_params(enabled: bool, settings: dict, sample_rate: int) -
 
 
 @njit(fastmath=True, cache=True, nogil=True)
-def _compressor_frame(
-    matrix, output, rms_squared, gain, threshold, attack, release, compression_slope, knee_half, makeup_gain, rms_response, knee_width
-):
+def _compressor_frame(matrix, output, rms_squared, gain, threshold, attack, release, compression_slope, knee_half, makeup_gain, rms_response, knee_width):
     rows = matrix.shape[0]
     channels = matrix.shape[1]
     for index in range(rows):
@@ -123,9 +123,7 @@ class Compressor(NumbaFilter):
             np.float32(self._params.knee_width_db),
         )
 
-    def _process_active(
-        self, rt: Any, frame: np.ndarray, far_end_ref: Optional[np.ndarray] = None
-    ) -> tuple[np.ndarray, Optional[float]]:
+    def _process_active(self, rt: Any, frame: np.ndarray, far_end_ref: Optional[np.ndarray] = None) -> tuple[np.ndarray, Optional[float]]:
         params = self._params
         matrix, mono = self._matrix(frame)
         _compressor_frame(

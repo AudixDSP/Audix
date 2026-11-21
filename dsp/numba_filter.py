@@ -1,12 +1,11 @@
 """Unified base class for preallocated Numba JIT-accelerated DSP filters."""
+
 from __future__ import annotations
 
-from abc import abstractmethod
 import dataclasses
 import threading
-from typing import Any, Optional, Set, Tuple
-
-import numpy as np
+from abc import abstractmethod
+from typing import Any, Set, Tuple
 
 from dsp.base_filter import PreallocatedFrameFilter
 
@@ -59,7 +58,7 @@ class NumbaFilter(PreallocatedFrameFilter):
 
     def _apply_parameters(self, params: dict[str, Any]) -> None:
         """Declaratively apply parameter updates without per-key manual dictionary unpacking."""
-        if dataclasses.is_dataclass(self._params):
+        if dataclasses.is_dataclass(self._params) and not isinstance(self._params, type):
             current = dataclasses.asdict(self._params)
             current.update(params)
             current["enabled"] = self.enabled

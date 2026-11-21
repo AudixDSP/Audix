@@ -1,11 +1,12 @@
 """Impulse Response (IR) Convolution DSP filter node with pre-allocated buffers and zero-allocation execution."""
+
 from __future__ import annotations
 
 import os
-from pathlib import Path
 import threading
-import time
+from pathlib import Path
 from typing import Any
+
 import numpy as np
 
 from dsp.base_filter import PreallocatedFrameFilter
@@ -22,10 +23,12 @@ def _get_pedalboard():
         _pedalboard_attempted = True
         try:
             import pedalboard
+
             _pedalboard = pedalboard
         except Exception:
             _pedalboard = None
     return _pedalboard
+
 
 MAX_IR_DURATION_SECONDS: float = 10.0
 
@@ -68,6 +71,7 @@ def validate_ir_file(
 
     try:
         from pedalboard.io import AudioFile
+
         with AudioFile(os.fspath(p)) as f:
             frames = f.frames
             samplerate = f.samplerate
@@ -82,9 +86,7 @@ def validate_ir_file(
         return False, f"IR file has invalid samplerate ({samplerate}): {p.name}"
 
     if duration > max_duration_sec:
-        return False, (
-            f"IR duration ({duration:.2f}s) exceeds maximum allowed ({max_duration_sec:.1f}s): {p.name}"
-        )
+        return False, (f"IR duration ({duration:.2f}s) exceeds maximum allowed ({max_duration_sec:.1f}s): {p.name}")
 
     if not np.all(np.isfinite(data)):
         return False, f"IR file contains NaN or Inf values: {p.name}"
@@ -129,6 +131,7 @@ def is_user_profile(path_or_name: str | Path | None) -> bool:
 def sanitize_ir_name(name: str) -> str:
     """Strip illegal characters and normalize name for filesystem storage."""
     import re
+
     clean = re.sub(r'[\\/*?:"<>|]', "", name)
     clean = re.sub(r"\s+", " ", clean).strip()
     return clean if clean else "Untitled IR"
@@ -317,8 +320,8 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
 
         if "mix" in params:
             new_mix = float(np.clip(float(params["mix"]), 0.0, 1.0))
-            was_zero = (self.mix <= 0.0)
-            now_positive = (new_mix > 0.0)
+            was_zero = self.mix <= 0.0
+            now_positive = new_mix > 0.0
             if was_zero and now_positive:
                 self.request_reset()
             self.mix = new_mix
@@ -347,6 +350,7 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
             raise RuntimeError("pedalboard library is not available")
         probe = pb.Convolution(path, sample_rate=self.sample_rate)
         from pedalboard.io import AudioFile
+
         with AudioFile(path) as f:
             frames = f.frames
             samplerate = f.samplerate
@@ -391,10 +395,7 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
         test_buf = np.zeros((self.channels, self.frame_samples), dtype=np.float32)
         test_out = conv.process(test_buf, float(self.sample_rate), reset=False)
         if test_out is None or test_out.shape[1] != self.frame_samples:
-            raise ValueError(
-                f"Pedalboard convolution output shape mismatch: expected (*, {self.frame_samples}), "
-                f"got {getattr(test_out, 'shape', None)}"
-            )
+            raise ValueError(f"Pedalboard convolution output shape mismatch: expected (*, {self.frame_samples}), got {getattr(test_out, 'shape', None)}")
         if hasattr(conv, "reset"):
             conv.reset()
 
@@ -425,9 +426,7 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
         np.copyto(self._output, matrix)
         return self._result(mono, sanitize=False), None
 
-    def _process_active(
-        self, rt: Any, frame: np.ndarray, far_end_ref: np.ndarray | None = None
-    ) -> tuple[np.ndarray, None]:
+    def _process_active(self, rt: Any, frame: np.ndarray, far_end_ref: np.ndarray | None = None) -> tuple[np.ndarray, None]:
         matrix, mono = self._matrix(frame)
         if not isinstance(rt, IRRuntime) or rt.conv is None or self.mix <= 0.0:
             np.copyto(self._output, matrix)

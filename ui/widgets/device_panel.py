@@ -4,11 +4,12 @@ Provides a clean, space-efficient 2-column layout for the top of DSP Core:
 - Left Column: Audio Devices (Input Device, Output Device, Input Gain)
 - Right Column: Controls & Presets (Preset Combo + Edit Dialog, Force Mono, Sidetone)
 """
+
 from __future__ import annotations
 
 from typing import Any
-import qtawesome as qta
-from PyQt6.QtCore import QSize, Qt, pyqtSignal
+
+from PyQt6.QtCore import QSize, pyqtSignal
 from PyQt6.QtWidgets import (
     QComboBox,
     QFrame,
@@ -312,7 +313,6 @@ class AudioDevicesCard(BaseSettingsCard):
                             self._out_gain.set_value(float(eng["output_gain"]))
             self._populate()
 
-
     def selected_input_device(self) -> int | None:
         data = self._in_combo.currentData()
         if isinstance(data, int):
@@ -469,9 +469,7 @@ class ControlsAndPresetsCard(BaseSettingsCard):
             display_as_percent=True,
         )
         self._sidetone_volume.setAccessibleName("Sidetone Volume")
-        self._sidetone_volume.value_changed.connect(
-            lambda v: self._bridge.set("sidetone.volume", v)
-        )
+        self._sidetone_volume.value_changed.connect(lambda v: self._bridge.set("sidetone.volume", v))
         card_lay.addWidget(self._sidetone_volume)
 
         card_lay.addStretch()
@@ -672,13 +670,9 @@ class DeviceSettingsPanel(QWidget):
 
         self._watch_bridge = watch_bridge or bridge.watch_bridge
         self._bus_id = bus_id or bridge.get_active_bus()
-        self.device_card = AudioDevicesCard(
-            device_manager, bridge, self, bus_id=self._bus_id, watch_bridge=self._watch_bridge
-        )
+        self.device_card = AudioDevicesCard(device_manager, bridge, self, bus_id=self._bus_id, watch_bridge=self._watch_bridge)
         self.device_card.device_changed.connect(self.device_changed)
-        self.controls_card = ControlsAndPresetsCard(
-            bridge, device_manager, self, bus_id=self._bus_id, watch_bridge=self._watch_bridge
-        )
+        self.controls_card = ControlsAndPresetsCard(bridge, device_manager, self, bus_id=self._bus_id, watch_bridge=self._watch_bridge)
 
         layout.addWidget(self.device_card, stretch=1)
         layout.addWidget(self.controls_card, stretch=1)
@@ -717,6 +711,7 @@ class DeviceSettingsPanel(QWidget):
         """Propagate theme update to both child cards."""
         self.device_card.update_theme(theme_mode)
         self.controls_card.update_theme(theme_mode)
+
 
 # Alias for backwards compatibility
 DevicePanel = DeviceSettingsPanel

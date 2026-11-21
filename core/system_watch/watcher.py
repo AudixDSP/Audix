@@ -1,4 +1,5 @@
 """Watcher interface for system state observation."""
+
 from __future__ import annotations
 
 from abc import ABC, abstractmethod

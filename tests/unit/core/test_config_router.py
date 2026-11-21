@@ -1,7 +1,7 @@
 """Unit tests for ConfigRouter and AudioEngine configuration routing."""
 
 import unittest
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 from core.config_router import ConfigRouter
 from dsp.pipeline import DSPPipeline
@@ -43,6 +43,7 @@ class TestConfigRouter(unittest.TestCase):
 
     def test_no_private_engine_attribute_access(self):
         """ConfigRouter must never access _pipelines or _sync_loopback_reference_state."""
+
         # Delete or ensure private attributes raise AttributeError if touched
         class StrictEngine:
             def __init__(self, pipeline):
@@ -126,6 +127,7 @@ class TestConfigRouter(unittest.TestCase):
     def test_route_change_error_is_logged_and_raised(self):
         """Exceptions during routing must be logged and not silently swallowed."""
         from unittest.mock import PropertyMock
+
         type(self.mock_engine).pipelines = PropertyMock(side_effect=RuntimeError("Boom"))
         try:
             with self.assertLogs("core.config_router", level="ERROR") as cm:

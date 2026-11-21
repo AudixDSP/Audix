@@ -1,7 +1,9 @@
 """WebRTC Noise Suppression UI card."""
+
 from __future__ import annotations
 
 from typing import Any
+
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QCursor
 from PyQt6.QtWidgets import (
@@ -51,9 +53,7 @@ class WebRTCNSCard(BaseFilterCard):
 
         binding = get_webrtc_binding()
         if binding is None:
-            self._warning_label = QLabel(
-                "WebRTC APM library not found. Filter is disabled.", self._body
-            )
+            self._warning_label = QLabel("WebRTC APM library not found. Filter is disabled.", self._body)
             self._warning_label.setObjectName("CardStatusLabel")
             self._warning_label.setStyleSheet("color: #f85149; font-size: 11px;")
             self._body_layout.addWidget(self._warning_label)

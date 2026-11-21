@@ -1,7 +1,8 @@
 """WebRTC Noise Suppression (NS) filter node conforming to unified lifecycle."""
+
 from __future__ import annotations
 
-from typing import Any, Optional
+from typing import Any
 
 from dsp.filters.webrtc_apm import (
     WapConfig,

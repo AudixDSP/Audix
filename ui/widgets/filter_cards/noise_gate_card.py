@@ -1,4 +1,5 @@
 """Smart Noise Gate UI card."""
+
 from __future__ import annotations
 
 from PyQt6.QtWidgets import QWidget

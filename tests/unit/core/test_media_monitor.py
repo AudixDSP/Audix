@@ -1,7 +1,10 @@
 """Unit tests for MediaMonitor and BackgroundAudioController local monitoring."""
+
 import time
 import unittest
+from typing import Any
 from unittest.mock import MagicMock, patch
+
 import numpy as np
 
 from core.background_audio import BackgroundAudioController, LoadedTrackAudio
@@ -13,7 +16,7 @@ class TestMediaMonitor(unittest.TestCase):
     """Test suite for MediaMonitor stream management, volume control, and queue routing."""
 
     def setUp(self) -> None:
-        self.mock_config = {
+        self.mock_config: dict[str, Any] = {
             "audio": {
                 "frame_ms": 10,
                 "target_rate": 48000,
@@ -30,9 +33,7 @@ class TestMediaMonitor(unittest.TestCase):
             },
         }
         self.config_mgr = MagicMock()
-        self.config_mgr.get.side_effect = lambda section, key, default=None: (
-            self.mock_config.get(section, {}).get(key, default)
-        )
+        self.config_mgr.get.side_effect = lambda section, key, default=None: self.mock_config.get(section, {}).get(key, default)
         self.device_mgr = MagicMock()
         self.device_mgr.default_output_device_index.return_value = 1
 
@@ -123,7 +124,7 @@ class TestMediaMonitor(unittest.TestCase):
         self.monitor._queue = queue
         self.monitor._enabled = True
         for _ in range(10):
-            slot = queue.reserve_write()
+            queue.reserve_write()
             queue.commit_write(480)
         self.assertEqual(queue.size, 10)
 

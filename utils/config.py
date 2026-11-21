@@ -1,4 +1,5 @@
 """Startup-only configuration loading and asynchronous user-setting persistence."""
+
 from __future__ import annotations
 
 import copy
@@ -217,18 +218,13 @@ class ConfigManager:
     ) -> None:
         self._logger = get_logger(__name__)
         self._defaults = copy.deepcopy(defaults)
-        self._default_bus_template: dict[str, Any] = copy.deepcopy(
-            self._defaults.get("buses", {}).get("bus_1", {})
-        )
+        self._default_bus_template: dict[str, Any] = copy.deepcopy(self._defaults.get("buses", {}).get("bus_1", {}))
         if initial_settings is not None:
             base = copy.deepcopy(defaults)
             if "buses" in initial_settings:
                 del base["buses"]
                 template = self._default_bus_template
-                base["buses"] = {
-                    bus_id: _merge(template, bus_data) if isinstance(bus_data, dict) else copy.deepcopy(template)
-                    for bus_id, bus_data in initial_settings["buses"].items()
-                }
+                base["buses"] = {bus_id: _merge(template, bus_data) if isinstance(bus_data, dict) else copy.deepcopy(template) for bus_id, bus_data in initial_settings["buses"].items()}
             self._settings = _merge(base, initial_settings)
             if "buses" in initial_settings:
                 self._settings["buses"] = base["buses"]
@@ -237,6 +233,7 @@ class ConfigManager:
         self.path = path
         if preset_mgr is None:
             from utils.preset_mgr import PresetManager
+
             preset_mgr = PresetManager(path.parent / "presets")
         self._preset_mgr = preset_mgr
         self._listeners: list[Callable[[str, Any], None]] = []
@@ -273,6 +270,7 @@ class ConfigManager:
             target_path = user_config_path(application_name)
         if preset_mgr is None:
             from utils.preset_mgr import PresetManager
+
             preset_mgr = PresetManager(target_path.parent / "presets")
         overrides: dict[str, Any] = {}
         if target_path.exists():
@@ -288,10 +286,7 @@ class ConfigManager:
 
         overrides_buses = overrides.get("buses")
         if isinstance(overrides_buses, dict) and overrides_buses:
-            settings["buses"] = {
-                bus_id: _merge(template, bus_override) if isinstance(bus_override, dict) else copy.deepcopy(template)
-                for bus_id, bus_override in overrides_buses.items()
-            }
+            settings["buses"] = {bus_id: _merge(template, bus_override) if isinstance(bus_override, dict) else copy.deepcopy(template) for bus_id, bus_override in overrides_buses.items()}
         else:
             settings["buses"] = {"bus_1": copy.deepcopy(template)}
 
@@ -335,10 +330,7 @@ class ConfigManager:
 
             val = curr
             # In Python, bool is a subclass of int. Reject bool when int/float is expected.
-            expects_int = (
-                rule.expected_type is int
-                or (isinstance(rule.expected_type, tuple) and int in rule.expected_type)
-            )
+            expects_int = rule.expected_type is int or (isinstance(rule.expected_type, tuple) and int in rule.expected_type)
             if expects_int and isinstance(val, bool):
                 raise ValueError(rule.error_msg)
             if not isinstance(val, rule.expected_type):
@@ -363,12 +355,12 @@ class ConfigManager:
                 if d_found and isinstance(d_curr, (int, float)):
                     min_boundary = d_curr
 
-            if min_boundary is not None and val < min_boundary:
-                raise ValueError(rule.error_msg)
+            if isinstance(val, (int, float)):
+                if min_boundary is not None and val < min_boundary:
+                    raise ValueError(rule.error_msg)
 
-            if rule.max_val is not None and val > rule.max_val:
-                raise ValueError(rule.error_msg)
-
+                if rule.max_val is not None and val > rule.max_val:
+                    raise ValueError(rule.error_msg)
 
     def get(self, section: str, key: str | None = None, *extra: str) -> Any:
         with self._lock:
@@ -545,6 +537,7 @@ class ConfigManager:
                 raise KeyError(f"Bus '{target_bus}' does not exist.")
             bus_cfg = buses[target_bus]
             from utils.preset_mgr import extract_bus_preset
+
             payload = extract_bus_preset(bus_cfg, name=target_name, description=description)
 
         saved_name = self._preset_mgr.save_preset(target_name, payload, description=description)
@@ -565,6 +558,7 @@ class ConfigManager:
                 raise KeyError(f"Bus '{target_bus}' does not exist.")
             bus_cfg = buses[target_bus]
             from utils.preset_mgr import extract_bus_preset
+
             payload = extract_bus_preset(bus_cfg, name=name, description=description)
 
         created_name = self._preset_mgr.create_preset(name, payload, description=description)
@@ -833,5 +827,3 @@ class ConfigManager:
             self._closing = True
             self._persist_cv.notify()
         self._worker.join(timeout=self.get("persistence", "shutdown_timeout_ms") / 1000)
-
-

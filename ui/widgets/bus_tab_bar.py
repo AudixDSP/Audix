@@ -1,9 +1,11 @@
 """Horizontal Bus Tab Bar with dynamic add/delete controls and dynamic limit."""
+
 from __future__ import annotations
 
 from typing import Any
+
 from PyQt6.QtCore import QPoint, QSize, Qt, pyqtSignal
-from PyQt6.QtGui import QContextMenuEvent, QCursor, QFont, QMouseEvent
+from PyQt6.QtGui import QContextMenuEvent, QCursor, QMouseEvent
 from PyQt6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -11,11 +13,10 @@ from PyQt6.QtWidgets import (
     QLabel,
     QMenu,
     QMessageBox,
-    QSizePolicy,
     QWidget,
 )
 
-from ui.accessibility import FocusContainerMixin, announce
+from ui.accessibility import FocusContainerMixin
 from ui.config_bridge import ConfigBridge
 from ui.theme import get_icon, get_theme_color
 from utils.config import MAX_BUSES
@@ -260,9 +261,7 @@ class AddBusTabItem(QFrame):
                 background: transparent;
             }}
         """)
-        self._icon_lbl.setPixmap(
-            get_icon("fa5s.plus", color=text_col, theme_mode=theme_mode).pixmap(QSize(12, 12))
-        )
+        self._icon_lbl.setPixmap(get_icon("fa5s.plus", color=text_col, theme_mode=theme_mode).pixmap(QSize(12, 12)))
 
 
 class BusTabBar(QFrame, FocusContainerMixin):
@@ -359,7 +358,7 @@ class BusTabBar(QFrame, FocusContainerMixin):
         # Build bus tabs
         for b_id, b_info in buses.items():
             name = b_info.get("name", b_id)
-            is_active = (b_id == active_id)
+            is_active = b_id == active_id
             is_running = b_id in self._running_buses
             tab_item = BusTabItem(b_id, name, is_active, can_delete, is_running=is_running, parent=self._tabs_container)
             tab_item.selected.connect(self._on_tab_selected)

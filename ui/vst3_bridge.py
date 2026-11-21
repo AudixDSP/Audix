@@ -1,7 +1,9 @@
 """Thread-safe bridge: marshals callbacks to the Qt main thread."""
+
 from __future__ import annotations
 
 from typing import Any
+
 from PyQt6.QtCore import QObject, pyqtSignal
 
 from dsp.filters.vst3 import VST3Manager

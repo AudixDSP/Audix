@@ -1,10 +1,11 @@
 """DSP Core: scrollable container for the device/preset settings and dynamic signal chain."""
+
 from __future__ import annotations
 
 from pathlib import Path
 from typing import Any, Callable
 
-from PyQt6.QtCore import QPoint, QSize, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QPoint, QSize, Qt, pyqtSignal
 from PyQt6.QtGui import QCursor
 from PyQt6.QtWidgets import (
     QFileDialog,
@@ -20,6 +21,7 @@ from PyQt6.QtWidgets import (
 )
 
 from core.device_mgr import AudioDeviceManager
+from dsp.filters.ir_convolution import validate_ir_file
 from dsp.filters.vst3 import (
     VST3Manager,
     import_vst3,
@@ -28,7 +30,6 @@ from dsp.filters.vst3 import (
     resolve_vst3_path,
     validate_vst3_path,
 )
-from dsp.filters.ir_convolution import validate_ir_file
 from dsp.registry import (
     CANONICAL_FILTER_SPECS,
     get_filter_spec,
@@ -116,9 +117,7 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
 
         # ── 1. Device Settings Cards Row ─────
         if device_manager is not None:
-            self._device_settings = DeviceSettingsPanel(
-                device_manager, bridge, self, bus_id=self._bus_id, watch_bridge=self._watch_bridge
-            )
+            self._device_settings = DeviceSettingsPanel(device_manager, bridge, self, bus_id=self._bus_id, watch_bridge=self._watch_bridge)
             self._device_settings.device_changed.connect(self.device_changed)
             layout.addWidget(self._device_settings)
         else:
@@ -283,7 +282,7 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
         if self._device_settings is not None:
             self._device_settings.set_bus_id(bus_id)
 
-        for fid, card in list(self._cards_by_id.items()):
+        for _fid, card in list(self._cards_by_id.items()):
             DynamicFocusManager.safe_remove_widget(self._cards_layout, card)
         self._cards_by_id.clear()
         self._sync_chain_layout()
@@ -350,11 +349,7 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
     def sync_focus_chain(self) -> None:
         """Dynamically link keyboard Tab navigation order across all focusable controls."""
         chain = self._get_chain()
-        active_cards = [
-            self._cards_by_id[cid]
-            for cid in chain
-            if cid in self._cards_by_id and not self._cards_by_id[cid].isHidden()
-        ]
+        active_cards = [self._cards_by_id[cid] for cid in chain if cid in self._cards_by_id and not self._cards_by_id[cid].isHidden()]
 
         self.sync_dynamic_focus_chain(
             self._device_settings,
@@ -391,9 +386,7 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
 
         menu.addSeparator()
         add_all_action = menu.addAction("Add All Standard Filters")
-        all_present = all(
-            s.filter_id in current_chain for s in CANONICAL_FILTER_SPECS if not s.is_multi_instance
-        )
+        all_present = all(s.filter_id in current_chain for s in CANONICAL_FILTER_SPECS if not s.is_multi_instance)
         if all_present:
             add_all_action.setEnabled(False)
         else:
@@ -404,11 +397,13 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
     def _browse_ir_file(self) -> None:
         """Open file dialog for selecting an impulse response file (.wav)."""
         dialog = QFileDialog(self.window(), "Select Impulse Response (IR) File")
-        dialog.setNameFilters([
-            "Audio Files (*.wav *.flac *.aiff *.aif *.mp3)",
-            "WAV Files (*.wav)",
-            "All Files (*.*)",
-        ])
+        dialog.setNameFilters(
+            [
+                "Audio Files (*.wav *.flac *.aiff *.aif *.mp3)",
+                "WAV Files (*.wav)",
+                "All Files (*.*)",
+            ]
+        )
         dialog.setFileMode(QFileDialog.FileMode.ExistingFile)
         if dialog.exec() == QFileDialog.DialogCode.Accepted:
             files = dialog.selectedFiles()
@@ -565,10 +560,7 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
     def _add_all_filters(self) -> None:
         """Append all remaining registered standard filters to the chain."""
         current_chain = self._get_chain()
-        to_add = [
-            s.filter_id for s in CANONICAL_FILTER_SPECS
-            if not s.is_multi_instance and s.filter_id not in current_chain
-        ]
+        to_add = [s.filter_id for s in CANONICAL_FILTER_SPECS if not s.is_multi_instance and s.filter_id not in current_chain]
         if not to_add:
             return
 
@@ -663,11 +655,7 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
     def get_ordered_cards(self) -> list[BaseFilterCard]:
         """Return ordered list of visible filter cards in the current chain."""
         chain = self._get_chain()
-        return [
-            self._cards_by_id[cid]
-            for cid in chain
-            if cid in self._cards_by_id and not self._cards_by_id[cid].isHidden()
-        ]
+        return [self._cards_by_id[cid] for cid in chain if cid in self._cards_by_id and not self._cards_by_id[cid].isHidden()]
 
     @property
     def cards(self) -> list[BaseFilterCard]:
@@ -717,15 +705,9 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
         self._theme_mode = theme_mode
         if self._device_settings is not None:
             self._device_settings.update_theme(theme_mode)
-        self._sort_btn.setIcon(
-            get_icon("fa5s.sort-amount-down", color=get_theme_color("text_secondary", theme_mode=theme_mode), theme_mode=theme_mode)
-        )
-        self._add_btn.setIcon(
-            get_icon("fa5s.plus", color="#ffffff", theme_mode=theme_mode)
-        )
-        self._empty_icon.setPixmap(
-            get_icon("fa5s.stream", color=get_theme_color("text_muted", theme_mode=theme_mode), theme_mode=theme_mode).pixmap(32, 32)
-        )
+        self._sort_btn.setIcon(get_icon("fa5s.sort-amount-down", color=get_theme_color("text_secondary", theme_mode=theme_mode), theme_mode=theme_mode))
+        self._add_btn.setIcon(get_icon("fa5s.plus", color="#ffffff", theme_mode=theme_mode))
+        self._empty_icon.setPixmap(get_icon("fa5s.stream", color=get_theme_color("text_muted", theme_mode=theme_mode), theme_mode=theme_mode).pixmap(32, 32))
         for card in self._cards_by_id.values():
             if isinstance(card, Themable):
                 card.update_theme(theme_mode)

@@ -1,12 +1,13 @@
 """Unit tests for centralized logging and exception hooks."""
+
 from __future__ import annotations
 
 import logging
-from logging.handlers import RotatingFileHandler
 import os
 import shutil
 import tempfile
 import unittest
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -30,7 +31,8 @@ class TestLogging(unittest.TestCase):
         self.assertGreater(len(file_handlers), 0)
 
         rfh = file_handlers[0]
-        self.assertIn("%(threadName)s", rfh.formatter._fmt)
+        fmt_str = getattr(rfh.formatter, "_fmt", "") or ""
+        self.assertIn("%(threadName)s", fmt_str)
 
         test_logger = logging.getLogger("audix.test")
         test_logger.info("Test message for logging verification")
@@ -54,6 +56,7 @@ class TestLogging(unittest.TestCase):
     def test_excepthooks_log_critical_without_terminating(self) -> None:
         """Verify sys.excepthook and threading.excepthook log at CRITICAL level."""
         from utils.logger import _sys_excepthook, _thread_excepthook
+
         with patch("utils.logger._logger.critical") as mock_crit:
             try:
                 raise ValueError("Simulated unhandled error")
@@ -83,7 +86,9 @@ if __name__ == "__main__":
         """Second setup_logging(config) with logging.debug=True upgrades existing handlers to DEBUG."""
         import logging
         from unittest.mock import MagicMock
+
         from utils.logger import setup_logging
+
         with tempfile.TemporaryDirectory() as tmp:
             setup_logging(log_dir=tmp, default_level=logging.INFO)
             cfg = MagicMock()

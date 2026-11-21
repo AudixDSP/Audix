@@ -1,9 +1,10 @@
 """Centralized system watch service managing background monitoring, diffing, and subscriptions."""
+
 from __future__ import annotations
 
 import threading
 import time
-from typing import Any, Callable, Generic, Mapping, TypeVar
+from typing import Any, Callable, Mapping, TypeVar
 
 from core.system_watch.diff import compute_changeset
 from core.system_watch.platform.base import PlatformWakeHintProvider

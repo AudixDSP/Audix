@@ -1,0 +1,44 @@
+[tool.ruff]
+target-version = "py313"
+line-length = 200
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B"]
+ignore = ["E501", "B024", "B027", "B008", "B905", "W293"]
+
+[tool.ruff.lint.per-file-ignores]
+"main.py" = ["E402"]
+"ui/widgets/base_filter_card.py" = ["E402"]
+
+[tool.mypy]
+python_version = "3.13"
+ignore_missing_imports = true
+warn_unused_ignores = false
+check_untyped_defs = false
+
+[[tool.mypy.overrides]]
+module = ["ui.*"]
+disable_error_code = [
+    "override",
+    "union-attr",
+    "attr-defined",
+    "type-abstract",
+    "no-redef",
+    "call-arg",
+    "arg-type",
+    "method-assign",
+    "return-value",
+    "assignment",
+    "misc",
+    "var-annotated",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+python_classes = ["Test*"]
+python_functions = ["test_*"]
+addopts = "-ra --durations=10"
+filterwarnings = [
+    "ignore::DeprecationWarning",
+]

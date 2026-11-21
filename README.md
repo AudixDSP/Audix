@@ -177,7 +177,15 @@ Audix provides low-level configuration for real-time Windows scheduling, worker 
 
 ### Prerequisites
 - Python 3.11+ (time.sleep uses high-resolution timers on Windows from 3.11)
-- Virtual environment with required dependencies installed (`requirements.txt`).
+- Virtual environment with required dependencies installed (`requirements/base.txt` or `requirements/dev.txt` for development).
+
+```powershell
+# Core runtime dependencies
+pip install -r requirements/base.txt
+
+# Or for development and testing
+pip install -r requirements/dev.txt
+```
 
 ### Running the Application
 ```powershell

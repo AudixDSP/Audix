@@ -1,8 +1,10 @@
 """Application context and root dependency container."""
+
 from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
+
 from utils.logger import get_logger
 
 if TYPE_CHECKING:

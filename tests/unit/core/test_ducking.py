@@ -1,10 +1,12 @@
 """Unit tests for DuckingProcessor."""
+
 from __future__ import annotations
 
 import unittest
+
 import numpy as np
 
-from core.ducking import DuckingProcessor, AutoDucker
+from core.ducking import AutoDucker, DuckingProcessor
 
 
 class TestDuckingProcessor(unittest.TestCase):

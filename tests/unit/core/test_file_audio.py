@@ -1,8 +1,9 @@
 """Unit tests for FileAudioSource background playback engine."""
+
 from __future__ import annotations
 
-from pathlib import Path
 import unittest
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import numpy as np
@@ -86,7 +87,6 @@ class TestFileAudioSource(unittest.TestCase):
 
     def test_move_track_preserves_active_audio_playback(self) -> None:
         """Moving another track above or past playing track must keep active audio synchronized."""
-        from unittest.mock import patch
         from core.file_audio import LoadedTrackAudio
 
         items = [
@@ -128,6 +128,7 @@ class TestFileAudioSource(unittest.TestCase):
     def test_pull_frame_lock_contention_non_blocking(self) -> None:
         """When UI thread holds the lock, pull_frame must immediately return False and zero out."""
         import threading
+
         buf = np.ones((480, 2), dtype=np.float32)
         lock_held = threading.Event()
         release_lock = threading.Event()
@@ -150,6 +151,7 @@ class TestFileAudioSource(unittest.TestCase):
 
     def test_loaded_track_audio_no_mono_field(self) -> None:
         from core.file_audio import LoadedTrackAudio
+
         loaded = LoadedTrackAudio(
             index=0,
             path=Path("track.wav"),

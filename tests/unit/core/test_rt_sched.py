@@ -1,13 +1,14 @@
 """Unit tests for Windows real-time scheduling (core/rt_sched.py)."""
+
 from __future__ import annotations
 
 import copy
 import ctypes
-import queue
 import sys
 import threading
 import time
 import unittest
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 from core import rt_sched
@@ -39,7 +40,7 @@ class FakeWinApi:
         av_revert_ret: int = 1,
         set_thread_pri_ret: int = 1,
     ) -> None:
-        self.calls: list[tuple[str, ...]] = []
+        self.calls: list[tuple[Any, ...]] = []
         self.time_begin_period_ret = time_begin_period_ret
         self.time_end_period_ret = time_end_period_ret
         self.set_proc_info_ret = set_proc_info_ret
@@ -185,11 +186,13 @@ class TestRealTimeScheduling(unittest.TestCase):
         fake_api = FakeWinApi(av_set_char_ret=777)
         mock_win_api.return_value = fake_api
 
-        rt_sched.configure({
-            "mmcss_enabled": True,
-            "mmcss_task": "Pro Audio",
-            "mmcss_priority": "high",
-        })
+        rt_sched.configure(
+            {
+                "mmcss_enabled": True,
+                "mmcss_task": "Pro Audio",
+                "mmcss_priority": "high",
+            }
+        )
 
         with rt_sched.register_current_thread("audio-core-bus_1") as reg:
             self.assertEqual(reg.handle, 777)
@@ -282,8 +285,8 @@ class TestRealTimeScheduling(unittest.TestCase):
         # All calls return failure codes
         fake_api = FakeWinApi(
             time_begin_period_ret=97,  # error code
-            set_proc_info_ret=0,       # failure
-            set_pri_class_ret=0,       # failure
+            set_proc_info_ret=0,  # failure
+            set_pri_class_ret=0,  # failure
         )
         mock_win_api.return_value = fake_api
 
@@ -302,7 +305,7 @@ class TestRealTimeScheduling(unittest.TestCase):
         self.assertEqual(report.gil_switch_interval, "applied (1.0 ms)")
 
     def test_config_validation_rejects_out_of_range(self) -> None:
-        valid_settings = {
+        valid_settings: dict[str, Any] = {
             "audio": {"target_rate": 48000, "frame_ms": 10, "queue_capacity": 64},
             "performance": {
                 "timer_resolution_ms": 1,

@@ -1,16 +1,17 @@
 """Sidetone (monitoring) audio endpoint management and frame routing."""
+
 from __future__ import annotations
 
 import contextlib
 import threading
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
 try:
     import sounddevice as sd
 except ImportError as exc:
-    raise RuntimeError("sounddevice module missing. Please install requirements.txt.") from exc
+    raise RuntimeError("sounddevice module missing. Please install requirements/base.txt.") from exc
 
 from core.buffer import BoundedFrameQueue, OutputQueueDrainer
 from core.device_mgr import AudioDeviceManager
@@ -24,7 +25,7 @@ if TYPE_CHECKING:
 
 class SidetoneMonitor:
     """Dedicated monitoring output stream for real-time sidetone listening.
-    
+
     Architecture & Threading Guarantees:
     - Lazy resolution (ARCHITECTURE.md §10): Does not open or query audio devices
       until explicitly enabled by the user.
@@ -229,6 +230,7 @@ class SidetoneMonitor:
                 if self._pending_command is None and self._closing:
                     self._close_stream()
                     return
+                assert self._pending_command is not None
                 command, target_device = self._pending_command
                 self._pending_command = None
 
@@ -292,7 +294,7 @@ class SidetoneMonitor:
             out_channels = int(device_info["max_output_channels"])
             if out_channels <= 0:
                 raise ValueError(f"Device {device_index} ({device_info.get('name')}) has no output channels.")
-            
+
             channels = min(2, out_channels)
             rate = float(device_info["default_samplerate"])
             frame_ms = self._config.get("audio", "frame_ms")
@@ -322,11 +324,7 @@ class SidetoneMonitor:
             self._pending_length = 0
             self._pending_offset = 0
 
-            gate_ctx = (
-                self._device_manager.shared_gate()
-                if isinstance(self._device_manager, AudioDeviceManager)
-                else contextlib.nullcontext()
-            )
+            gate_ctx = self._device_manager.shared_gate() if isinstance(self._device_manager, AudioDeviceManager) else contextlib.nullcontext()
             with gate_ctx:
                 stream = sd.OutputStream(
                     device=device_index,
@@ -373,7 +371,7 @@ class SidetoneMonitor:
     # ------------------------------------------------------------------
     def push_frame(self, processed: np.ndarray, mono: bool) -> None:
         """Push a processed canonical 48kHz audio frame to the sidetone queue.
-        
+
         Called exclusively by Tier-2 processing loop. Must never block.
         """
         if not self._enabled or self._stream is None or self._queue is None:
@@ -382,10 +380,10 @@ class SidetoneMonitor:
         try:
             if mono:
                 mono_frame = processed[:, 0] if processed.ndim > 1 else processed
-                if self._stream_rate != self._target_rate:
-                    self._mono_resampler_input[:self._frame_samples, 0] = mono_frame
+                if self._stream_rate != self._target_rate and self._mono_resampler_input is not None and self._mono_resampler is not None and self._mono_resampler_output is not None:
+                    self._mono_resampler_input[: self._frame_samples, 0] = mono_frame
                     resampled = self._mono_resampler.process(
-                        self._mono_resampler_input[:self._frame_samples, :],
+                        self._mono_resampler_input[: self._frame_samples, :],
                         self._48k_to_output,
                         out=self._mono_resampler_output,
                     )
@@ -406,10 +404,10 @@ class SidetoneMonitor:
                 in_channels = processed.shape[1] if processed.ndim > 1 else 1
                 ch_count = min(in_channels, self._stream_channels)
                 proc_2d = processed[:, np.newaxis] if processed.ndim == 1 else processed
-                if self._stream_rate != self._target_rate:
-                    self._resampler_input[:self._frame_samples, :ch_count] = proc_2d[:self._frame_samples, :ch_count]
+                if self._stream_rate != self._target_rate and self._resampler_input is not None and self._resampler is not None and self._resampler_output is not None:
+                    self._resampler_input[: self._frame_samples, :ch_count] = proc_2d[: self._frame_samples, :ch_count]
                     resampled = self._resampler.process(
-                        self._resampler_input[:self._frame_samples, :ch_count],
+                        self._resampler_input[: self._frame_samples, :ch_count],
                         self._48k_to_output,
                         out=self._resampler_output,
                     )

@@ -1,8 +1,11 @@
 """WebRTC Acoustic Echo Cancellation (AEC) filter node conforming to unified lifecycle."""
+
 from __future__ import annotations
 
 import ctypes
 from typing import Any, Optional
+
+import numpy as np
 
 from dsp.filters.webrtc_apm import (
     WapConfig,
@@ -40,7 +43,8 @@ class WebRTCAECFilter(WebRTCAPMFilter):
         )
         self._enforce_high_pass = bool(settings["enforce_high_pass"])
         self._stream_delay_ms = int(settings["stream_delay_ms"])
-        self._reference_device = str(settings["reference_device"])
+        self._reference_device: str | None = str(settings["reference_device"]) if settings.get("reference_device") is not None else None
+        self._pending_delay_ms: int | None = None
 
         if self.enabled:
             self.request_prepare()
@@ -54,8 +58,12 @@ class WebRTCAECFilter(WebRTCAPMFilter):
         return self._stream_delay_ms
 
     @property
-    def reference_device(self) -> str:
+    def reference_device(self) -> str | None:
         return self._reference_device
+
+    @reference_device.setter
+    def reference_device(self, value: str | None) -> None:
+        self._reference_device = value
 
     def get_statistics(self) -> Optional[WapStats]:
         """Return the latest Tier-2 published APM statistics snapshot (thread-safe)."""

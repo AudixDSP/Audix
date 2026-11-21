@@ -4,6 +4,7 @@ Strictly decoupled from UI/Qt frameworks per ARCHITECTURE.md invariants.
 Serializes engine start, stop, and stop-all operations on a dedicated
 background thread ('engine-lifecycle') with command coalescing.
 """
+
 from __future__ import annotations
 
 import queue
@@ -11,12 +12,12 @@ import threading
 from dataclasses import dataclass
 from typing import Any, Callable
 
+import sounddevice as sd
+
 from core.device_monitor import InputDeviceMonitor
 from core.engine import AudioEngine
 from utils.audio_streams import stop_and_close
 from utils.logger import get_logger
-
-import sounddevice as sd
 
 
 def default_engine_factory(
@@ -76,11 +77,7 @@ class EngineLifecycle:
         self._on_started = on_started
         self._on_failed = on_failed
         self._on_stopped = on_stopped
-        self._watch_service = (
-            watch_service
-            if watch_service is not None
-            else (background_audio.watch_service if background_audio is not None else None)
-        )
+        self._watch_service = watch_service if watch_service is not None else (background_audio.watch_service if background_audio is not None else None)
 
         # Registries guarded by lock
         self._lock = threading.Lock()
@@ -398,6 +395,7 @@ class EngineLifecycle:
 
             # Construct engine via injectable factory
             import inspect
+
             sig = inspect.signature(self._engine_factory)
             factory_kwargs: dict[str, Any] = {
                 "background_audio": self._bg_audio,

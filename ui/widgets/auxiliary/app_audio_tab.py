@@ -1,10 +1,11 @@
 """App Audio tab for Auxiliary Inputs panel."""
+
 from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
 
-from PyQt6.QtCore import QSize, Qt
+from PyQt6.QtCore import QSize
 from PyQt6.QtWidgets import (
     QFrame,
     QHBoxLayout,

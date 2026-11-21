@@ -1,7 +1,10 @@
 """WebRTC Automatic Gain Control (AGC2) filter node conforming to unified lifecycle."""
+
 from __future__ import annotations
 
 from typing import Any, Optional
+
+import numpy as np
 
 from dsp.filters.webrtc_apm import (
     WapConfig,
@@ -42,6 +45,7 @@ class WebRTCAGCFilter(WebRTCAPMFilter):
         self._initial_gain_db = float(settings["initial_gain_db"])
         self._max_gain_change_db_per_sec = float(settings["max_gain_change_db_per_sec"])
         self._max_output_noise_dbfs = float(settings["max_output_noise_dbfs"])
+        self._pending_fixed_gain_db: float | None = None
 
         if self.enabled:
             self.request_prepare()

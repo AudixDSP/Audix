@@ -1,19 +1,21 @@
 """Concrete DSP filter implementations."""
 
-from .rnnoise import RNNoiseFilter, discover_models as discover_rnnoise_models
 from .agc import AutoGainControl
 from .compressor import Compressor
-from .deepfilter import DeepFilterNet, discover_models as discover_deepfilter_models
+from .deepfilter import DeepFilterNet
+from .deepfilter import discover_models as discover_deepfilter_models
 from .deesser import DeEsser
 from .highpass import HighPassFilter
+from .ir_convolution import IRConvolutionFilter
 from .limiter import SoftLimiter
 from .noise_gate import SmartNoiseGate
+from .rnnoise import RNNoiseFilter
+from .rnnoise import discover_models as discover_rnnoise_models
 from .transient_removal import TransientRemoval
 from .vst3 import VST3Filter, VST3Manager
-from .ir_convolution import IRConvolutionFilter
 from .webrtc_aec import WebRTCAECFilter
-from .webrtc_ns import WebRTCNoiseSuppressionFilter
 from .webrtc_agc import WebRTCAGCFilter
+from .webrtc_ns import WebRTCNoiseSuppressionFilter
 
 __all__ = [
     "RNNoiseFilter",
@@ -34,4 +36,3 @@ __all__ = [
     "WebRTCNoiseSuppressionFilter",
     "WebRTCAGCFilter",
 ]
-

@@ -7,16 +7,20 @@ Validates:
 - RingReader fractional cubic interpolation and cursor advancement
 - Hypothesis property invariants (FIFO integrity, bounded size, no memory corruption)
 """
+
 from __future__ import annotations
 
 import threading
 import time
 import unittest
-import numpy as np
-from hypothesis import given, settings as hyp_settings, strategies as st
 
-from core.broadcast_ring import BroadcastRing, RingEpoch, RingReader
-from core.buffer import BoundedFrameQueue, OutputQueueDrainer
+import numpy as np
+from hypothesis import given
+from hypothesis import settings as hyp_settings
+from hypothesis import strategies as st
+
+from core.broadcast_ring import BroadcastRing, RingReader
+from core.buffer import BoundedFrameQueue
 
 
 class TestBoundedFrameQueue(unittest.TestCase):
@@ -56,7 +60,7 @@ class TestBoundedFrameQueue(unittest.TestCase):
     def test_signal_consumer_no_lost_wakeups(self) -> None:
         q = BoundedFrameQueue(capacity=16, frame_shape=(480, 1), signal_consumer=True)
         total_frames = 100
-        received = []
+        received: list[float] = []
 
         def consumer() -> None:
             while len(received) < total_frames:

@@ -4,6 +4,7 @@ Implements a 3-stage temporal envelope (Attack, Hold, Release) driven by
 a sidechain RMS energy detector on the incoming microphone frame.
 Guarantees zero memory allocation and lock-free execution during real-time frame processing.
 """
+
 from __future__ import annotations
 
 import math

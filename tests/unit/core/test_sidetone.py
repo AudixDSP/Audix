@@ -1,16 +1,12 @@
-import os
-import sys
 import time
 import unittest
 from unittest.mock import MagicMock, patch
+
 import numpy as np
 
-
-
-
+from core.buffer import BoundedFrameQueue
 from core.device_mgr import AudioDeviceManager
 from core.engine import AudioEngine
-from core.buffer import BoundedFrameQueue
 from core.sidetone import SidetoneMonitor
 from utils.config import ConfigManager
 
@@ -20,9 +16,12 @@ class TestSidetoneMonitor(unittest.TestCase):
         self.config = ConfigManager.load()
         self.config.factory_reset()
         self.device_mgr = AudioDeviceManager(self.config)
+        self._dev_patch = patch.object(self.device_mgr, "default_output_device_index", return_value=0)
+        self._dev_patch.start()
         self.monitor = SidetoneMonitor(self.device_mgr, self.config)
 
     def tearDown(self):
+        self._dev_patch.stop()
         self.monitor.close()
         self.config.factory_reset()
         self.config.close()
@@ -160,7 +159,7 @@ class TestSidetoneMonitor(unittest.TestCase):
         queue = BoundedFrameQueue(capacity=16, frame_shape=(480, 2))
         self.monitor._queue = queue
         for _ in range(10):
-            slot = queue.reserve_write()
+            queue.reserve_write()
             queue.commit_write(480)
         self.assertEqual(queue.size, 10)
 

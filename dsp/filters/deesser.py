@@ -1,9 +1,11 @@
 """Frequency-selective dynamic de-esser with RBJ band-pass sidechain."""
+
 from __future__ import annotations
 
-from dataclasses import dataclass
 import math
+from dataclasses import dataclass
 from typing import Any, Optional
+
 import numpy as np
 from numba import njit
 
@@ -88,9 +90,7 @@ def _create_deesser_params(enabled: bool, settings: dict, sample_rate: int) -> D
 
 
 @njit(fastmath=True, cache=True, nogil=True)
-def _deesser_frame(
-    matrix, output, z1, z2, band_power, gain, b0, b2, a1, a2, threshold, ratio_exponent, attack, release, env_coeff
-):
+def _deesser_frame(matrix, output, z1, z2, band_power, gain, b0, b2, a1, a2, threshold, ratio_exponent, attack, release, env_coeff):
     rows = matrix.shape[0]
     channels = matrix.shape[1]
     for index in range(rows):
@@ -156,9 +156,7 @@ class DeEsser(NumbaFilter):
             np.float32(self._params.env_coeff),
         )
 
-    def _process_active(
-        self, rt: Any, frame: np.ndarray, far_end_ref: Optional[np.ndarray] = None
-    ) -> tuple[np.ndarray, Optional[float]]:
+    def _process_active(self, rt: Any, frame: np.ndarray, far_end_ref: Optional[np.ndarray] = None) -> tuple[np.ndarray, Optional[float]]:
         params = self._params
         matrix, mono = self._matrix(frame)
         _deesser_frame(

@@ -6,27 +6,25 @@ Validates:
 - stop_and_close safe teardown resilience for sounddevice and loopback streams
 - Centralized path resolution, side-effect freedom, and atomic file replace
 """
+
 from __future__ import annotations
 
-import os
-from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import MagicMock, patch
+from pathlib import Path
+from unittest.mock import MagicMock
+
 import numpy as np
 
 from utils.audio_streams import stop_and_close
 from utils.frame_accumulator import FrameAccumulator
 from utils.gain_ramp import GainRamp
 from utils.paths import (
-    app_data_dir,
     atomic_replace,
     bundled_ir_dir,
     bundled_root,
     bundled_vst3_dir,
-    ensure_dir,
     get_application_name,
-    user_config_path,
 )
 
 

@@ -1,4 +1,5 @@
 """Animated pill-shaped toggle switch widget for enable / disable controls."""
+
 from __future__ import annotations
 
 from PyQt6.QtCore import (
@@ -156,8 +157,7 @@ class ToggleSwitch(QAbstractButton):
 
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(QBrush(QColor(r, g, b)))
-        p.drawRoundedRect(QRectF(0, 0, self._TRACK_W, self._TRACK_H),
-                          self._TRACK_H / 2, self._TRACK_H / 2)
+        p.drawRoundedRect(QRectF(0, 0, self._TRACK_W, self._TRACK_H), self._TRACK_H / 2, self._TRACK_H / 2)
 
         # High-contrast focus outline when keyboard-focused (if enabled)
         if self.hasFocus() and ToggleSwitch.show_focus_indicator:

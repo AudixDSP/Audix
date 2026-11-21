@@ -1,8 +1,10 @@
 """Media Player tab for Auxiliary Inputs panel."""
+
 from __future__ import annotations
 
 from pathlib import Path
 
+import qtawesome as qta
 from PyQt6.QtCore import QObject, QSize, Qt, pyqtSignal
 from PyQt6.QtWidgets import (
     QFileDialog,
@@ -14,7 +16,6 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-import qtawesome as qta
 
 from core.background_audio import BackgroundAudioController
 from core.file_audio import RepeatMode
@@ -127,9 +128,7 @@ class MediaPlayerTab(QWidget, FocusContainerMixin):
             on_move_up_callback=self._on_move_up_idx,
             on_move_down_callback=self._on_move_down_idx,
         )
-        self._table.itemDoubleClicked.connect(
-            lambda item: self._on_track_toggle_play(self._table.row(item))
-        )
+        self._table.itemDoubleClicked.connect(lambda item: self._on_track_toggle_play(self._table.row(item)))
         layout.addWidget(self._table, stretch=1)
 
         # ── 3. Transport Card ─────────────────────────────────────────
@@ -413,7 +412,7 @@ class MediaPlayerTab(QWidget, FocusContainerMixin):
                 continue
 
             dur_str = format_time(orig_dur) if orig_dur else "--:--"
-            is_active = (r == curr_idx)
+            is_active = r == curr_idx
             if is_active:
                 if status["is_playing"] and not status["is_paused"]:
                     prefix = "[Playing] "
@@ -470,7 +469,7 @@ class MediaPlayerTab(QWidget, FocusContainerMixin):
         for i, track in enumerate(playlist):
             dur = track.duration_seconds
             dur_str = format_time(dur) if dur > 0.0 else "--:--"
-            is_active = (i == curr_idx)
+            is_active = i == curr_idx
             if is_active:
                 if is_playing and not is_paused:
                     prefix = "[Playing] "

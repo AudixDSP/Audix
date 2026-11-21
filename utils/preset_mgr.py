@@ -3,6 +3,7 @@
 Allows creating, loading, modifying, saving, and deleting custom audio DSP
 configurations with non-blocking atomic file writes and built-in starting templates.
 """
+
 from __future__ import annotations
 
 import copy
@@ -126,11 +127,16 @@ def _build_default_presets() -> dict[str, dict[str, Any]]:
 DEFAULT_PRESETS: dict[str, dict[str, Any]] = _build_default_presets()
 
 
-_WINDOWS_RESERVED_NAMES = frozenset({
-    "CON", "PRN", "AUX", "NUL",
-    *(f"COM{i}" for i in range(1, 10)),
-    *(f"LPT{i}" for i in range(1, 10)),
-})
+_WINDOWS_RESERVED_NAMES = frozenset(
+    {
+        "CON",
+        "PRN",
+        "AUX",
+        "NUL",
+        *(f"COM{i}" for i in range(1, 10)),
+        *(f"LPT{i}" for i in range(1, 10)),
+    }
+)
 
 
 def sanitize_preset_name(name: str) -> str:
@@ -295,4 +301,3 @@ class PresetManager:
             if old_path.is_file() and old_path.resolve() != new_path.resolve():
                 old_path.unlink()
         return clean_new
-

@@ -6,6 +6,7 @@ Validates:
 - Debounced asynchronous file persistence (rapid mutations coalesce into single write)
 - Schema validation: bounds, types, and disallowed keys
 """
+
 from __future__ import annotations
 
 import json
@@ -178,4 +179,3 @@ class TestAuxiliaryAudioConfig(unittest.TestCase):
 
         self.config.set("background_audio.app_audio.enabled", True)
         self.assertTrue(self.config.get("background_audio.app_audio.enabled"))
-

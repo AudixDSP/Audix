@@ -1,11 +1,12 @@
 """Unit tests for core.system_watch: types, diff, service, watchers, and lifecycle."""
+
 from __future__ import annotations
 
 import time
 import unittest
 from dataclasses import dataclass
 from typing import Mapping
-from unittest.mock import MagicMock, call, patch
+from unittest.mock import MagicMock, patch
 
 from core.system_watch import (
     AudioDeviceItem,
@@ -53,7 +54,8 @@ class TestSystemWatchDiff(unittest.TestCase):
     """Test generic snapshot diffing and ChangeSet production."""
 
     def test_empty_snapshots(self) -> None:
-        cs = compute_changeset({}, {})
+        empty: dict[str, MockItem] = {}
+        cs = compute_changeset(empty, empty)
         self.assertFalse(cs.has_changes)
         self.assertEqual(len(cs.added), 0)
         self.assertEqual(len(cs.removed), 0)
@@ -290,12 +292,23 @@ class TestConcreteWatchers(unittest.TestCase):
 
         mock_dm.resolve_portaudio_index.return_value = 5
 
+        mock_pycaw = MagicMock()
+        mock_pycaw.AudioUtilities.GetAllDevices.return_value = [dev_active, dev_unplugged]
+        mock_pycaw.AudioUtilities.GetEndpointDataFlow.return_value = "eRender"
+
+        mock_constants = MagicMock()
+        mock_constants.AudioDeviceState.Active.value = 1
+        mock_constants.AudioDeviceState.Disabled.value = 2
+        mock_constants.AudioDeviceState.Unplugged.value = 8
+        mock_constants.AudioDeviceState.NotPresent.value = 4
+        mock_constants.EDataFlow.eRender.value = 0
+        mock_constants.EDataFlow.eCapture.value = 1
+        mock_constants.ERole.eConsole.value = 0
+
         with (
             patch("sys.platform", "win32"),
             patch("core.system_watch.platform.com.init_mta_com"),
-            patch("pycaw.pycaw.AudioUtilities.GetDeviceEnumerator"),
-            patch("pycaw.pycaw.AudioUtilities.GetAllDevices", return_value=[dev_active, dev_unplugged]),
-            patch("pycaw.pycaw.AudioUtilities.GetEndpointDataFlow", return_value="eRender"),
+            patch.dict("sys.modules", {"pycaw.pycaw": mock_pycaw, "pycaw.constants": mock_constants}),
         ):
             snap = watcher.snapshot()
             mock_dm.reinitialize_portaudio_if_idle.assert_not_called()
@@ -314,6 +327,7 @@ class TestConcreteWatchers(unittest.TestCase):
     def test_mta_com_helper_idempotent(self) -> None:
         """Verify init_mta_com is idempotent and safely callable repeatedly."""
         from core.system_watch.platform.com import init_mta_com
+
         res1 = init_mta_com()
         res2 = init_mta_com()
         self.assertEqual(res1, res2)

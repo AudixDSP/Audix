@@ -3,9 +3,12 @@
 Provides a minimal, fast, and accessible card container for DSP filters
 without layout jumping, lag, or visual clutter.
 """
+
 from __future__ import annotations
 
 from typing import Any
+
+import qtawesome as qta
 from PyQt6.QtCore import (
     QEasingCurve,
     QParallelAnimationGroup,
@@ -24,22 +27,19 @@ from PyQt6.QtGui import (
     QPen,
 )
 from PyQt6.QtWidgets import (
+    QWIDGETSIZE_MAX,
     QAbstractButton,
     QAbstractScrollArea,
     QFrame,
     QHBoxLayout,
     QLabel,
-    QLayout,
     QPushButton,
     QSizePolicy,
     QStyle,
     QStyleOption,
     QVBoxLayout,
     QWidget,
-    QWIDGETSIZE_MAX,
 )
-
-import qtawesome as qta
 
 from ui.accessibility import DynamicFocusManager, FocusContainerMixin, announce
 from ui.config_bridge import ConfigBridge
@@ -752,7 +752,7 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
             return
         prefix = f"{self._config_prefix}."
         if path.startswith(prefix):
-            param = path[len(prefix):]
+            param = path[len(prefix) :]
             if param in self._sliders:
                 self._sliders[param].set_value(float(value))
 

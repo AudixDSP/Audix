@@ -6,6 +6,7 @@ Validates:
 - Input device disconnect detection and reconnection state machine
 - Automatic fallback device selection and seamless restoration to original mic
 """
+
 from __future__ import annotations
 
 import unittest

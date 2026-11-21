@@ -1,12 +1,13 @@
 """Unified interface contract for canonical-frame DSP nodes with standard lifecycle."""
+
 from __future__ import annotations
 
-from abc import ABC, abstractmethod
 import concurrent.futures
-from enum import Enum
 import queue
 import threading
 import time
+from abc import ABC
+from enum import Enum
 from typing import Any, Optional, Protocol, runtime_checkable
 
 import numpy as np
@@ -58,7 +59,7 @@ _STOP_SENTINEL = object()
 
 class PrepareExecutor:
     """Shared worker pool executor for background preparation, compiling, and asset loading.
-    
+
     Adheres strictly to the single-writer invariant and real-time audio constraints:
     - Background prepare jobs run on dedicated worker threads, never on Tier-2 audio thread.
     - Coalesces rapid prepare requests using generation tokens and per-filter exclusivity.
@@ -368,11 +369,11 @@ class BaseFilter(ABC):
         self._retiring: bool = False
 
         # Generation counters (Single-Writer rule)
-        self._cfg_gen: int = 0       # Written only by control thread
-        self._pending_rt: Any = None # Written only by control/PrepareExecutor
-        self._rt: Any = None         # Written only by Tier-2 audio thread
-        self._reset_gen: int = 0     # Written only by control thread
-        self._reset_seen: int = 0    # Written only by Tier-2 audio thread
+        self._cfg_gen: int = 0  # Written only by control thread
+        self._pending_rt: Any = None  # Written only by control/PrepareExecutor
+        self._rt: Any = None  # Written only by Tier-2 audio thread
+        self._reset_gen: int = 0  # Written only by control thread
+        self._reset_seen: int = 0  # Written only by Tier-2 audio thread
 
         self._lifecycle_state: FilterState = FilterState.UNPREPARED
         self._error_code: int = 0
@@ -642,14 +643,11 @@ class BaseFilter(ABC):
                     if target_gen == self._cfg_gen and self._lifecycle_state != FilterState.RELEASED:
                         self._lifecycle_state = FilterState.FAILED
                         self._last_error = str(exc)
-                        self._logger.exception(
-                            "Prepare failed for %s (gen %d): %s",
-                            self.__class__.__name__, target_gen, exc
-                        )
+                        self._logger.exception("Prepare failed for %s (gen %d): %s", self.__class__.__name__, target_gen, exc)
                 return
 
             with self._state_lock:
-                is_released = (self._lifecycle_state == FilterState.RELEASED)
+                is_released = self._lifecycle_state == FilterState.RELEASED
                 if target_gen != self._cfg_gen or is_released:
                     if rt is not None:
                         self._graveyard.put(rt)
@@ -750,10 +748,10 @@ class BaseFilter(ABC):
         elif path in (f"dsp.{key}.enabled", f"dsp.instances.{key}.enabled"):
             self.apply_setting("enabled", value)
         elif path.startswith(f"dsp.{key}."):
-            param_name = path[len(f"dsp.{key}."):]
+            param_name = path[len(f"dsp.{key}.") :]
             self.apply_setting(param_name, value)
         elif path.startswith(f"dsp.instances.{key}."):
-            param_name = path[len(f"dsp.instances.{key}."):]
+            param_name = path[len(f"dsp.instances.{key}.") :]
             self.apply_setting(param_name, value)
 
     def _apply_parameters(self, params: dict[str, Any]) -> None:
@@ -761,11 +759,9 @@ class BaseFilter(ABC):
 
     # --- Real-Time Audio Context (Tier-2) ---
 
-    def process(
-        self, frame: np.ndarray, far_end_ref: Optional[np.ndarray] = None
-    ) -> tuple[np.ndarray, Optional[float]]:
+    def process(self, frame: np.ndarray, far_end_ref: Optional[np.ndarray] = None) -> tuple[np.ndarray, Optional[float]]:
         """Process one canonical frame on Tier-2.
-        
+
         Strict invariants:
         - No locks, no heap allocations, no native create/destroy, no uncaught exceptions.
         - Steady-state bypass remains bit-exact identity pass-through.
@@ -853,7 +849,7 @@ class BaseFilter(ABC):
 
     def _crossfade_frames(self, dry: np.ndarray, wet: np.ndarray, fade_in: bool) -> np.ndarray:
         """Linearly crossfade between dry and wet over one canonical frame.
-        
+
         Zero allocations when shapes match pre-allocated scratch buffers.
         """
         if dry.shape == self._fade_scratch.shape and wet.shape == self._fade_scratch.shape:
@@ -903,9 +899,7 @@ class BaseFilter(ABC):
         """Compile kernels or load native assets off the audio thread."""
         return True
 
-    def _process_active(
-        self, rt: Any, frame: np.ndarray, far_end_ref: Optional[np.ndarray] = None
-    ) -> tuple[np.ndarray, Optional[float]]:
+    def _process_active(self, rt: Any, frame: np.ndarray, far_end_ref: Optional[np.ndarray] = None) -> tuple[np.ndarray, Optional[float]]:
         """Process active frame when runtime is present and filter is enabled."""
         return frame, None
 
@@ -940,7 +934,7 @@ class PreallocatedFrameFilter(BaseFilter):
         matrix = frame[:, None] if frame.ndim == 1 else frame
         if matrix.shape != self._output.shape or matrix.dtype != np.float32:
             raise ValueError("Filters require configured contiguous float32 canonical frames.")
-        if not matrix.flags['C_CONTIGUOUS']:
+        if not matrix.flags["C_CONTIGUOUS"]:
             raise ValueError("Filters require configured contiguous float32 canonical frames.")
         return matrix, mono
 

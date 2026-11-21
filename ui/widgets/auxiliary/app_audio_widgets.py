@@ -1,15 +1,14 @@
 """Accessible application audio capture table and row widgets for Auxiliary Inputs."""
+
 from __future__ import annotations
 
 import os
-from pathlib import Path
 from typing import Any, Callable
 
 from PyQt6.QtCore import QFileInfo, QModelIndex, QSize, Qt
-from PyQt6.QtGui import QColor, QFocusEvent, QIcon, QKeyEvent, QPainter
+from PyQt6.QtGui import QFocusEvent, QIcon, QKeyEvent, QPainter
 from PyQt6.QtWidgets import (
     QFileIconProvider,
-    QFrame,
     QHBoxLayout,
     QLabel,
     QListWidget,
@@ -282,9 +281,7 @@ class AppAudioRowWidget(QWidget):
 class AppAudioRowDelegate(QStyledItemDelegate):
     """Delegate ensuring full row coverage for AppAudioRowWidget without default checkbox indicator margin."""
 
-    def updateEditorGeometry(
-        self, editor: QWidget, option: QStyleOptionViewItem, index: QModelIndex
-    ) -> None:
+    def updateEditorGeometry(self, editor: QWidget, option: QStyleOptionViewItem, index: QModelIndex) -> None:
         editor.setGeometry(option.rect)
 
     def paint(self, painter: QPainter, option: QStyleOptionViewItem, index: QModelIndex) -> None:
@@ -346,14 +343,11 @@ class AppAudioTable(QListWidget):
     def focusOutEvent(self, event: QFocusEvent) -> None:  # noqa: N802
         super().focusOutEvent(event)
 
-    def _on_current_item_changed(
-        self, current: QListWidgetItem | None, previous: QListWidgetItem | None
-    ) -> None:
+    def _on_current_item_changed(self, current: QListWidgetItem | None, previous: QListWidgetItem | None) -> None:
         pass
 
     def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802
         key = event.key()
-        modifiers = event.modifiers()
 
         # 1. Up / Down: Move between apps
         if key == Qt.Key.Key_Up:
