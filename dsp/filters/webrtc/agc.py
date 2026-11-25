@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from dsp.filters.webrtc_apm import (
+from dsp.filters.webrtc.apm import (
     WapConfig,
     WebRTCAPMFilter,
     WebRTCAPMRuntime,

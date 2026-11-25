@@ -165,7 +165,7 @@ class TestDSPFilterProcessing:
         np.testing.assert_array_equal(out_safe, frame[:, 0])
 
     def test_webrtc_filters_instantiation_and_process(self) -> None:
-        from dsp.filters.webrtc_apm import get_webrtc_binding
+        from dsp.filters.webrtc import get_webrtc_binding
 
         binding = get_webrtc_binding()
         if binding is None:
@@ -440,7 +440,7 @@ class TestNativeFilterBindings(unittest.TestCase):
         self.assertIsNone(non_existent)
 
     def test_webrtc_apm_structures_and_runtime(self) -> None:
-        from dsp.filters.webrtc_apm import (
+        from dsp.filters.webrtc import (
             WapConfig,
             WapDownmixMethod,
             WapNoiseSuppressionLevel,

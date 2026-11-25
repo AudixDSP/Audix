@@ -9,7 +9,7 @@ from typing import Any
 import numpy as np
 
 from dsp.base_filter import BaseFilter, FilterState
-from dsp.filters.webrtc_apm import WebRTCAPMFilter, WebRTCAPMSession
+from dsp.filters.webrtc import WebRTCAPMFilter, WebRTCAPMSession
 from dsp.registry import (
     CANONICAL_ORDER,
     FILTER_REGISTRY,

@@ -6,7 +6,7 @@ from typing import Any
 
 from PyQt6.QtWidgets import QHBoxLayout, QLabel, QWidget
 
-from dsp.filters.webrtc_apm import get_webrtc_binding
+from dsp.filters.webrtc import get_webrtc_binding
 from ui.config_bridge import ConfigBridge
 from ui.widgets.base_filter_card import BaseFilterCard
 from ui.widgets.toggle_switch import ToggleSwitch

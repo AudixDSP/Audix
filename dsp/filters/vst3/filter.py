@@ -7,7 +7,7 @@ from typing import Any
 import numpy as np
 
 from dsp.base_filter import PreallocatedFrameFilter
-from dsp.filters.vst3_manager import (
+from dsp.filters.vst3.manager import (
     VST3Manager,
     _get_pedalboard,
     get_bundled_vst3_dir,

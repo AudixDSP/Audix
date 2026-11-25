@@ -5,7 +5,7 @@ from __future__ import annotations
 import ctypes
 from typing import Any, Optional
 
-from dsp.filters.webrtc_apm import (
+from dsp.filters.webrtc.apm import (
     WapConfig,
     WapStats,
     WebRTCAPMBinding,

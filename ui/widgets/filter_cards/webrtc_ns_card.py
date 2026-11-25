@@ -14,7 +14,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from dsp.filters.webrtc_apm import get_webrtc_binding
+from dsp.filters.webrtc import get_webrtc_binding
 from ui.accessibility import install_combo_navigation_filter
 from ui.config_bridge import ConfigBridge
 from ui.widgets.base_filter_card import BaseFilterCard
