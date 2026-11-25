@@ -8,6 +8,7 @@ from typing import Any, Callable
 from PyQt6.QtCore import QFileInfo, QModelIndex, QSize, Qt
 from PyQt6.QtGui import QFocusEvent, QIcon, QKeyEvent, QPainter
 from PyQt6.QtWidgets import (
+    QApplication,
     QFileIconProvider,
     QHBoxLayout,
     QLabel,
@@ -27,11 +28,20 @@ from ui.widgets.toggle_switch import ToggleSwitch
 
 _ICON_CACHE: dict[str, QIcon] = {}
 _ICON_PROVIDER: QFileIconProvider | None = None
+_CLEANUP_CONNECTED: bool = False
+
+
+def _clear_icon_cache() -> None:
+    """Release cached Qt GUI icon objects before QApplication teardown."""
+    global _ICON_PROVIDER, _CLEANUP_CONNECTED
+    _ICON_CACHE.clear()
+    _ICON_PROVIDER = None
+    _CLEANUP_CONNECTED = False
 
 
 def get_app_icon(exe_path: str, theme_mode: str | None = None) -> QIcon:
     """Retrieve application icon from executable file with theme-icon fallback (cached)."""
-    global _ICON_PROVIDER
+    global _ICON_PROVIDER, _CLEANUP_CONNECTED
     if exe_path:
         norm_path = os.path.normcase(os.path.normpath(exe_path))
         if norm_path in _ICON_CACHE:
@@ -39,6 +49,11 @@ def get_app_icon(exe_path: str, theme_mode: str | None = None) -> QIcon:
         if os.path.isfile(norm_path):
             if _ICON_PROVIDER is None:
                 _ICON_PROVIDER = QFileIconProvider()
+                if not _CLEANUP_CONNECTED:
+                    app = QApplication.instance()
+                    if app is not None:
+                        app.aboutToQuit.connect(_clear_icon_cache)
+                        _CLEANUP_CONNECTED = True
             icon = _ICON_PROVIDER.icon(QFileInfo(norm_path))
             if not icon.isNull():
                 _ICON_CACHE[norm_path] = icon

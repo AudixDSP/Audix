@@ -62,9 +62,9 @@ class NavItemDelegate(QStyledItemDelegate):
             is_active = self._sidebar.is_item_active(index)
 
         # Dynamically resolve background colors based on current active theme
-        from ui.theme import _CURRENT_THEME, THEME_DARK
+        from ui.theme import THEME_DARK, get_current_theme
 
-        if _CURRENT_THEME == THEME_DARK:
+        if get_current_theme() == THEME_DARK:
             selected_bg = self._selected_bg
             hover_bg = self._hover_bg
         else:

@@ -133,7 +133,6 @@ class AudixMainWindow(QMainWindow):
         # 2. Right: Dynamic Engine Controls
         status_box = QHBoxLayout()
         status_box.setSpacing(10)
-        self._status = QLabel()  # Internal state tracking without visual/accessibility clutter
 
         # Engine controls container (Fixed width 150px to prevent layout shift)
         self._engine_btn_stack = QStackedWidget()
@@ -282,8 +281,6 @@ class AudixMainWindow(QMainWindow):
     def _on_bus_added(self, bus_id: str) -> None:
         """Handle newly added bus."""
         self._rack.switch_bus(bus_id)
-        self._status.setText("Engine: Stopped")
-        self._status.setStyleSheet("color: #8b949e; font-weight: 600; font-size: 12px;")
         self._set_engine_running_ui(False)
         self._sidebar.select_page(0)
         self._auxiliary_panel.set_active(False)
@@ -306,15 +303,9 @@ class AudixMainWindow(QMainWindow):
         self._refresh_engine_status_ui(active_bus)
 
     def _refresh_engine_status_ui(self, bus_id: str) -> None:
-        """Refresh header engine status label and running UI for the given bus."""
+        """Refresh header engine running UI for the given bus."""
         is_running = self._engine_controller.is_bus_running(bus_id)
         self._set_engine_running_ui(is_running)
-        if is_running:
-            self._status.setText("Engine: Running")
-            self._status.setStyleSheet("color: #2ea043; font-weight: bold; font-size: 12px;")
-        else:
-            self._status.setText("Engine: Stopped")
-            self._status.setStyleSheet("color: #8b949e; font-weight: 600; font-size: 12px;")
 
     # ── Engine Start / Restart Click ──────────────────────────────────
 
@@ -523,10 +514,8 @@ class AudixMainWindow(QMainWindow):
 
         active_bus = self._bridge.get_active_bus()
         if bus_id == active_bus:
-            self._status.setText("Engine: Error")
-            self._status.setStyleSheet("color: #e94560; font-weight: bold; font-size: 12px;")
             self._set_engine_running_ui(False)
-            announce("Engine Error", self._status)
+            announce("Engine Error", self)
 
         QMessageBox.critical(
             self,

@@ -1,0 +1,116 @@
+"""Theme mode constants and color palettes for the Audix GUI."""
+
+from __future__ import annotations
+
+THEME_DARK = "dark"
+THEME_LIGHT = "light"
+THEME_AUTO = "auto"
+
+# ---------------------------------------------------------------------------
+# Colour palettes — reference tokens
+# ---------------------------------------------------------------------------
+
+DARK_COLORS: dict[str, str] = {
+    "bg_darkest": "#0d1117",
+    "bg_dark": "#161b22",
+    "bg_card": "#1c2333",
+    "bg_input": "#0d1117",
+    "border": "#30363d",
+    "border_hover": "#484f58",
+    "text_primary": "#e6edf3",
+    "text_secondary": "#8b949e",
+    "text_muted": "#484f58",
+    "accent": "#e94560",
+    "accent_hover": "#ff6b81",
+    "toggle_on": "#2ea043",
+    "toggle_off": "#484f58",
+    "slider_groove": "#30363d",
+    "slider_handle": "#e94560",
+    "bg_master_bar": "#131921",
+    "bg_btn_pressed": "#161b22",
+    "bg_btn_disabled": "#161b22",
+    "bg_selected": "#1c2333",
+    "border_disabled": "#21262d",
+    "border_disabled_card_btn": "#21262d",
+    "bg_hover": "#21262d",
+    "bg_hover_subtle": "#21262d",
+    "bg_button": "#21262d",
+    "bg_settings_btn": "#21262d",
+    "bg_start_btn": "#238636",
+    "border_active_card": "#2ea043",
+    "bg_button_hover": "#30363d",
+    "bg_settings_btn_hover": "#30363d",
+    "scrollbar_handle": "#484f58",
+    "border_focus": "#58a6ff",
+    "scrollbar_hover": "#6e7681",
+    "text_emphasis": "#8b949e",
+    "text_chain": "#8b949e",
+    "border_btn_hover": "#8b949e",
+    "text_tab_hover": "#c9d1d9",
+    "bg_stop_btn": "#da3633",
+    "remove_btn_hover_border": "#e94560",
+    "bg_stop_btn_hover": "#f85149",
+    "bg_primary_hover": "#ff5270",
+    "info_frame_bg": "rgba(233, 69, 96, 0.08)",
+    "remove_btn_hover_bg": "rgba(233, 69, 96, 0.15)",
+    "hint_frame_bg": "rgba(255, 255, 255, 0.02)",
+    "card_header_hover": "rgba(255, 255, 255, 0.04)",
+    "card_header_focus": "rgba(255, 255, 255, 0.06)",
+    "hint_frame_border": "rgba(255, 255, 255, 0.06)",
+    "border_active_glow": "rgba(46, 160, 67, 0.45)",
+}
+
+LIGHT_COLORS: dict[str, str] = {
+    "bg_darkest": "#f6f8fa",
+    "bg_dark": "#ffffff",
+    "bg_card": "#ffffff",
+    "bg_input": "#ffffff",
+    "border": "#d0d7de",
+    "border_hover": "#8c959f",
+    "text_primary": "#1f2328",
+    "text_secondary": "#656d76",
+    "text_muted": "#8c959f",
+    "accent": "#e94560",
+    "accent_hover": "#d73a49",
+    "toggle_on": "#1f883d",
+    "toggle_off": "#8c959f",
+    "slider_groove": "#d0d7de",
+    "slider_handle": "#e94560",
+    "bg_master_bar": "#f0f2f5",
+    "bg_btn_pressed": "#d0d7de",
+    "bg_btn_disabled": "#f6f8fa",
+    "bg_selected": "#ffebe9",
+    "border_disabled": "#d0d7de",
+    "border_disabled_card_btn": "#e1e4e8",
+    "bg_hover": "#eaeef2",
+    "bg_hover_subtle": "#f0f2f5",
+    "bg_button": "#f6f8fa",
+    "bg_settings_btn": "#ffffff",
+    "bg_start_btn": "#1f883d",
+    "border_active_card": "#1f883d",
+    "bg_button_hover": "#eaeef2",
+    "bg_settings_btn_hover": "#f0f2f5",
+    "scrollbar_handle": "#d0d7de",
+    "border_focus": "#0969da",
+    "scrollbar_hover": "#8c959f",
+    "text_emphasis": "#1f2328",
+    "text_chain": "#57606a",
+    "border_btn_hover": "#8c959f",
+    "text_tab_hover": "#24292f",
+    "bg_stop_btn": "#cf222e",
+    "remove_btn_hover_border": "#cf222e",
+    "bg_stop_btn_hover": "#a40e26",
+    "bg_primary_hover": "#d13650",
+    "info_frame_bg": "rgba(233, 69, 96, 0.06)",
+    "remove_btn_hover_bg": "rgba(207, 34, 46, 0.12)",
+    "hint_frame_bg": "rgba(0, 0, 0, 0.02)",
+    "card_header_hover": "rgba(0, 0, 0, 0.03)",
+    "card_header_focus": "rgba(0, 0, 0, 0.05)",
+    "hint_frame_border": "rgba(0, 0, 0, 0.08)",
+    "border_active_glow": "rgba(31, 136, 61, 0.45)",
+}
+
+
+def get_colors(theme_mode: str = THEME_DARK) -> dict[str, str]:
+    """Return the color palette dictionary for the resolved theme mode."""
+    return DARK_COLORS if theme_mode == THEME_DARK else LIGHT_COLORS

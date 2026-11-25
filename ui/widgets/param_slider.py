@@ -272,7 +272,6 @@ class ParamSlider(QWidget):
         self._value_box = ValueBox(self)
         self._value_box.setAccessibleName("")
         self._value_box.setAccessibleDescription("")
-        self._value_label = self._value_box  # alias for backwards compatibility
         val_row.addWidget(self._value_box)
 
         trimmed_suffix = self._suffix.strip()

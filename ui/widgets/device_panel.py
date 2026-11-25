@@ -137,7 +137,6 @@ class AudioDevicesCard(BaseSettingsCard):
         self._out_gain.setAccessibleName("Output Volume")
         self._out_gain.value_changed.connect(self._on_output_gain_changed)
         out_col.addWidget(self._out_gain)
-        self._gain = self._out_gain  # alias for backwards compatibility
         card_lay.addLayout(out_col)
 
         card_lay.addStretch()
@@ -718,6 +717,3 @@ class DeviceSettingsPanel(QWidget):
         self.device_card.update_theme(theme_mode)
         self.controls_card.update_theme(theme_mode)
 
-
-# Alias for backwards compatibility
-DevicePanel = DeviceSettingsPanel
