@@ -57,7 +57,7 @@ class TestDSPFilterStateLifecycle:
     def test_all_filters_reset_generation_on_toggle(self) -> None:
         """Every filter must increment reset_gen on enable toggle and clear it upon process()."""
         filters = [
-            AutoGainControl(480, 1, 48000, {"enabled": True, "target_db": -16.0, "max_gain_db": 12.0, "attack_ms": 10.0, "release_ms": 200.0, "freeze_floor_db": -80.0, "noise_gate_floor_db": -80.0}),
+            AutoGainControl(480, 1, 48000, {"enabled": True, "target_db": -16.0, "max_gain_db": 12.0, "attack_ms": 10.0, "release_ms": 200.0, "freeze_floor_db": -80.0}),
             Compressor(480, 1, 48000, {"enabled": True, "threshold_db": -20.0, "ratio": 4.0, "knee_width_db": 6.0, "makeup_gain_db": 0.0, "attack_ms": 5.0, "release_ms": 50.0, "rms_window_ms": 10.0}),
             SoftLimiter(480, 1, 48000, {"enabled": True, "threshold": 0.5, "release_ms": 20.0}),
             SmartNoiseGate(480, 1, 48000, {"enabled": True, "threshold_db": -40.0, "floor_db": -60.0, "attack_ms": 5.0, "hold_ms": 50.0, "release_ms": 100.0}),
