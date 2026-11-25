@@ -2,13 +2,10 @@
 
 from __future__ import annotations
 
-from typing import Any, Optional
-
-import numpy as np
+from typing import Any
 
 from dsp.filters.webrtc_apm import (
     WapConfig,
-    WebRTCAPMBinding,
     WebRTCAPMFilter,
     WebRTCAPMRuntime,
 )
@@ -66,8 +63,7 @@ class WebRTCAGCFilter(WebRTCAPMFilter):
     def max_gain_db(self) -> float:
         return self._max_gain_db
 
-    def _build_wap_config(self, binding: WebRTCAPMBinding) -> WapConfig:
-        cfg = binding.wap_config_default()
+    def _apply_wap_config(self, cfg: WapConfig) -> None:
         cfg.gain_controller2_enabled = True
         cfg.gain_controller2_fixed_digital_gain_db = float(self._fixed_gain_db)
         cfg.gain_controller2_adaptive_digital_enabled = bool(self._adaptive_digital)
@@ -76,7 +72,6 @@ class WebRTCAGCFilter(WebRTCAPMFilter):
         cfg.gain_controller2_adaptive_digital_initial_gain_db = float(self._initial_gain_db)
         cfg.gain_controller2_adaptive_digital_max_gain_change_db_per_second = float(self._max_gain_change_db_per_sec)
         cfg.gain_controller2_adaptive_digital_max_output_noise_level_dbfs = float(self._max_output_noise_dbfs)
-        return cfg
 
     def _apply_parameters(self, params: dict[str, Any]) -> None:
         needs_reprepare = False
@@ -117,17 +112,10 @@ class WebRTCAGCFilter(WebRTCAPMFilter):
                 needs_reprepare = True
 
         if needs_reprepare:
-            self._spare_mgr.invalidate(self._destroy_runtime)
-            self.request_prepare(force=True)
+            self._notify_config_changed()
 
-    def _process_active(
-        self,
-        rt: WebRTCAPMRuntime,
-        frame: np.ndarray,
-        far_end_ref: Optional[np.ndarray] = None,
-    ) -> tuple[np.ndarray, Optional[float]]:
-        pending_gain = getattr(self, "_pending_fixed_gain_db", None)
+    def _pre_process_runtime(self, rt: WebRTCAPMRuntime) -> None:
+        pending_gain = self._pending_fixed_gain_db
         if pending_gain is not None:
             self._pending_fixed_gain_db = None
             rt.set_capture_fixed_post_gain(pending_gain)
-        return super()._process_active(rt, frame, far_end_ref)

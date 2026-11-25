@@ -7,7 +7,6 @@ from typing import Any
 from dsp.filters.webrtc_apm import (
     WapConfig,
     WapNoiseSuppressionLevel,
-    WebRTCAPMBinding,
     WebRTCAPMFilter,
 )
 
@@ -57,12 +56,10 @@ class WebRTCNoiseSuppressionFilter(WebRTCAPMFilter):
     def level(self) -> int:
         return self._level
 
-    def _build_wap_config(self, binding: WebRTCAPMBinding) -> WapConfig:
-        cfg = binding.wap_config_default()
+    def _apply_wap_config(self, cfg: WapConfig) -> None:
         cfg.noise_suppression_enabled = True
         cfg.noise_suppression_level = self._level
         cfg.noise_suppression_analyze_linear_aec_output_when_available = self._analyze_linear_aec
-        return cfg
 
     def _apply_parameters(self, params: dict[str, Any]) -> None:
         needs_reprepare = False
@@ -80,5 +77,4 @@ class WebRTCNoiseSuppressionFilter(WebRTCAPMFilter):
                 needs_reprepare = True
 
         if needs_reprepare:
-            self._spare_mgr.invalidate(self._destroy_runtime)
-            self.request_prepare(force=True)
+            self._notify_config_changed()

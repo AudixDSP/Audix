@@ -5,8 +5,6 @@ from __future__ import annotations
 import ctypes
 from typing import Any, Optional
 
-import numpy as np
-
 from dsp.filters.webrtc_apm import (
     WapConfig,
     WapStats,
@@ -17,7 +15,6 @@ from dsp.filters.webrtc_apm import (
 
 
 class WebRTCAECFilter(WebRTCAPMFilter):
-    consumes_far_end_ref: bool = True
     """WebRTC Acoustic Echo Canceller (AEC3) filter.
 
     Operates in canonical 48000 Hz 10 ms frames (480 samples).
@@ -25,6 +22,7 @@ class WebRTCAECFilter(WebRTCAPMFilter):
     Zero allocations on Tier-2 real-time audio thread.
     """
 
+    consumes_far_end_ref: bool = True
     filter_key: str = "webrtc_aec"
 
     def __init__(
@@ -45,6 +43,8 @@ class WebRTCAECFilter(WebRTCAPMFilter):
         self._stream_delay_ms = int(settings["stream_delay_ms"])
         self._reference_device: str | None = str(settings["reference_device"]) if settings.get("reference_device") is not None else None
         self._pending_delay_ms: int | None = None
+        self._stats_frame_counter: int = 0
+        self._last_stats: Optional[WapStats] = None
 
         if self.enabled:
             self.request_prepare()
@@ -67,13 +67,11 @@ class WebRTCAECFilter(WebRTCAPMFilter):
 
     def get_statistics(self) -> Optional[WapStats]:
         """Return the latest Tier-2 published APM statistics snapshot (thread-safe)."""
-        return getattr(self, "_last_stats", None)
+        return self._last_stats
 
-    def _build_wap_config(self, binding: WebRTCAPMBinding) -> WapConfig:
-        cfg = binding.wap_config_default()
+    def _apply_wap_config(self, cfg: WapConfig) -> None:
         cfg.echo_canceller_enabled = True
         cfg.echo_canceller_enforce_high_pass_filtering = self._enforce_high_pass
-        return cfg
 
     def _init_runtime_instance(self, binding: WebRTCAPMBinding, handle: ctypes.c_void_p) -> None:
         if self._stream_delay_ms > 0:
@@ -95,24 +93,16 @@ class WebRTCAECFilter(WebRTCAPMFilter):
             self._reference_device = str(params["reference_device"] or "")
 
         if needs_reprepare:
-            self._spare_mgr.invalidate(self._destroy_runtime)
-            self.request_prepare(force=True)
+            self._notify_config_changed()
 
-    def _process_active(
-        self,
-        rt: WebRTCAPMRuntime,
-        frame: np.ndarray,
-        far_end_ref: Optional[np.ndarray] = None,
-    ) -> tuple[np.ndarray, Optional[float]]:
-        pending_delay = getattr(self, "_pending_delay_ms", None)
+    def _pre_process_runtime(self, rt: WebRTCAPMRuntime) -> None:
+        pending_delay = self._pending_delay_ms
         if pending_delay is not None:
             self._pending_delay_ms = None
             rt.set_delay_ms(pending_delay)
-        out, vad = super()._process_active(rt, frame, far_end_ref)
-        stats_ctr = getattr(self, "_stats_frame_counter", 0) + 1
-        if stats_ctr >= 20:
+
+    def _post_process_runtime(self, rt: WebRTCAPMRuntime) -> None:
+        self._stats_frame_counter += 1
+        if self._stats_frame_counter >= 20:
             self._stats_frame_counter = 0
             self._last_stats = rt.get_statistics()
-        else:
-            self._stats_frame_counter = stats_ctr
-        return out, vad

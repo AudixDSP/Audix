@@ -188,12 +188,4 @@ class SpareRuntimeManager:
                 logger.error("Failed to destroy retired DSP runtime for %s", self.filter_id or "SpareRuntimeManager", exc_info=True)
 
 
-def __getattr__(name: str) -> Any:
-    if name == "SpareRuntimeFilter":
-        from dsp.base_filter import SpareRuntimeFilter
-
-        return SpareRuntimeFilter
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-
-
 __all__ = ["SpareRuntimeManager", "ResettableRuntime"]

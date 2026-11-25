@@ -9,6 +9,7 @@ from typing import Any
 import numpy as np
 
 from dsp.base_filter import BaseFilter, FilterState
+from dsp.filters.webrtc_apm import WebRTCAPMFilter, WebRTCAPMSession
 from dsp.registry import (
     CANONICAL_ORDER,
     FILTER_REGISTRY,
@@ -62,6 +63,7 @@ class DSPPipeline:
         self._vst3_manager = vst3_manager
 
         self._graveyard_filters: queue.SimpleQueue[BaseFilter] = queue.SimpleQueue()
+        self._webrtc_session: WebRTCAPMSession | None = None
 
         if filters is None:
             self._filters_by_id: dict[str, BaseFilter] = {}
@@ -128,6 +130,30 @@ class DSPPipeline:
         self._zero_1d = np.zeros((frame_samples,), dtype=np.float32)
         self._zero_2d = np.zeros((frame_samples, channels), dtype=np.float32)
 
+        self._attach_webrtc_session()
+
+    def _attach_webrtc_session(self) -> None:
+        """Attach a shared WebRTCAPMSession when 2+ WebRTCAPMFilter nodes belong to this pipeline."""
+        webrtc_members = [f for f in self._filters_by_id.values() if isinstance(f, WebRTCAPMFilter)]
+        if len(webrtc_members) < 2:
+            self._webrtc_session = None
+            return
+        session = WebRTCAPMSession(
+            frame_samples=self._frame_samples,
+            channels=self._channels,
+            sample_rate=self._sample_rate,
+        )
+        for member in webrtc_members:
+            session.attach(member)
+        self._webrtc_session = session
+        if session.enabled:
+            session.request_prepare()
+
+    @property
+    def webrtc_session(self) -> WebRTCAPMSession | None:
+        """Shared WebRTC APM session for this pipeline channel, if multiple WebRTC filters exist."""
+        return self._webrtc_session
+
     @property
     def dsp_prefix(self) -> str:
         return self._dsp_prefix
@@ -139,6 +165,9 @@ class DSPPipeline:
 
     @filters.setter
     def filters(self, new_filters: list[BaseFilter]) -> None:
+        if self._webrtc_session is not None:
+            self._webrtc_session.release()
+            self._webrtc_session = None
         self._filters_by_id = {}
         for i, f in enumerate(new_filters):
             fid = f.filter_key if f.filter_key else f"{f.__class__.__name__.lower()}_{i}"
@@ -146,6 +175,7 @@ class DSPPipeline:
         self._active_chain = tuple(new_filters)
         self._target_chain = self._active_chain
         self._planned_chain = self._active_chain
+        self._attach_webrtc_session()
 
     @property
     def active_chain(self) -> tuple[BaseFilter, ...]:
@@ -341,6 +371,8 @@ class DSPPipeline:
 
     def prepare(self) -> None:
         """Prepare filters in the active chain that are enabled or explicitly marked for is_prewarm."""
+        if self._webrtc_session is not None and self._webrtc_session.enabled and self._webrtc_session.state == FilterState.UNPREPARED:
+            self._webrtc_session.request_prepare()
         for audio_filter in self._active_chain:
             if (audio_filter.enabled or audio_filter.is_prewarm) and audio_filter.state == FilterState.UNPREPARED:
                 audio_filter.request_prepare()
@@ -350,7 +382,16 @@ class DSPPipeline:
 
     def warm_up(self, wait: bool = False) -> None:
         """Trigger preparation across pipeline filters."""
+        if self._webrtc_session is not None and self._webrtc_session.enabled:
+            try:
+                self._webrtc_session.warm_up()
+                if wait:
+                    self._webrtc_session.wait_until_ready()
+            except Exception as exc:
+                _logger.warning("Failed to warm up shared WebRTC APM session: %s", exc)
         for audio_filter in self._filters_by_id.values():
+            if isinstance(audio_filter, WebRTCAPMFilter) and audio_filter.apm_session is self._webrtc_session and self._webrtc_session is not None:
+                continue
             try:
                 audio_filter.warm_up()
                 if wait:
@@ -449,11 +490,18 @@ class DSPPipeline:
             return frame, None
         result = frame
         vad_sum, vad_count = 0.0, 0
-        for audio_filter in self._active_chain:
-            result, filter_probability = audio_filter.process(result, far_end_ref)
-            if audio_filter.reports_vad and audio_filter.is_active and filter_probability is not None:
-                vad_sum += filter_probability
-                vad_count += 1
+        webrtc_session = self._webrtc_session
+        if webrtc_session is not None:
+            webrtc_session.begin_frame()
+        try:
+            for audio_filter in self._active_chain:
+                result, filter_probability = audio_filter.process(result, far_end_ref)
+                if audio_filter.reports_vad and audio_filter.is_active and filter_probability is not None:
+                    vad_sum += filter_probability
+                    vad_count += 1
+        finally:
+            if webrtc_session is not None:
+                webrtc_session.end_frame()
         probability = (vad_sum / vad_count) if vad_count > 0 else None
         if apply_vad_gate and self.vad_gate_enabled and probability is not None and probability < self.vad_threshold:
             if result.shape == self._zero_1d.shape:
@@ -475,5 +523,8 @@ class DSPPipeline:
     def release(self) -> None:
         for audio_filter in list(self._filters_by_id.values()):
             audio_filter.release()
+        if self._webrtc_session is not None:
+            self._webrtc_session.release()
+            self._webrtc_session = None
         self._filters_by_id.clear()
         self.prune_retired_filters()
