@@ -478,10 +478,9 @@ class AppCaptureChannel:
 
             backend = getattr(capture, "_backend", None)
             native = getattr(backend, "_native", None)
-            if native is not None and hasattr(native, "is_process_specific"):
-                if not native.is_process_specific():
-                    _safe_close_proctap_capture(capture)
-                    raise RuntimeError("Process-specific loopback unavailable")
+            if native is not None and hasattr(native, "is_process_specific") and not native.is_process_specific():
+                _safe_close_proctap_capture(capture)
+                raise RuntimeError("Process-specific loopback unavailable")
 
             capture.start()
             with self._lock:
@@ -598,7 +597,7 @@ class AppCaptureChannel:
                             break
                     self._accumulator.push(samples)
             finally:
-                try:
+                try:  # noqa: SIM105
                     self._queue.commit_read()
                 except queue.Empty:
                     pass
@@ -913,9 +912,8 @@ class AppAudioSource(AudioSource):
         mixed_any = False
 
         for channel in channels_snapshot.values():
-            if channel.enabled and channel.is_capturing:
-                if channel.pull_and_mix(out):
-                    mixed_any = True
+            if channel.enabled and channel.is_capturing and channel.pull_and_mix(out):
+                mixed_any = True
 
         return mixed_any
 

@@ -85,15 +85,16 @@ class TestAppAudio(unittest.TestCase):
             mock_proc_gpu.parent.return_value = mock_proc_root
             mock_proc_root.parent.return_value = mock_proc_explorer
 
+            proc_map = {
+                300: mock_proc_audio,
+                200: mock_proc_gpu,
+                100: mock_proc_root,
+                50: mock_proc_explorer,
+            }
+
             def fake_process(pid: int):
-                if pid == 300:
-                    return mock_proc_audio
-                elif pid == 200:
-                    return mock_proc_gpu
-                elif pid == 100:
-                    return mock_proc_root
-                elif pid == 50:
-                    return mock_proc_explorer
+                if pid in proc_map:
+                    return proc_map[pid]
                 raise ValueError(f"Unknown PID {pid}")
 
             with patch("psutil.Process", side_effect=fake_process):

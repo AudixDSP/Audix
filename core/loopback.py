@@ -6,18 +6,24 @@ import ctypes
 import queue
 import sys
 import threading
+from collections.abc import Callable
 from ctypes import wintypes
-from typing import Any, Callable
+from typing import Any
 
 import numpy as np
 
 try:
-    import comtypes
-    import pycaw.pycaw as pc
+    import comtypes as _comtypes
+    import pycaw.pycaw as _pc
     from comtypes import COMMETHOD, GUID, HRESULT, IUnknown
+
+    comtypes: Any = _comtypes
+    pc: Any = _pc
 except ImportError:
     comtypes = None
     pc = None
+
+import contextlib
 
 from core.buffer import BoundedFrameQueue
 from utils.audio_streams import stop_and_close
@@ -444,10 +450,8 @@ class LoopbackReference:
 
                 self._accum.push(samples)
             finally:
-                try:
+                with contextlib.suppress(queue.Empty):
                     self.queue.commit_read()
-                except queue.Empty:
-                    pass
 
         # Keep backlog bounded to maintain fresh time-alignment
         while self._accum.length > 2 * self.frame_samples:

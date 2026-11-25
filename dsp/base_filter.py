@@ -7,7 +7,7 @@ import threading
 import time
 from abc import ABC
 from enum import Enum
-from typing import Any, Optional, Protocol, runtime_checkable
+from typing import Any, Protocol, runtime_checkable
 
 import numpy as np
 
@@ -112,7 +112,7 @@ class BaseFilter(ABC):
 
         self._lifecycle_state: FilterState = FilterState.UNPREPARED
         self._error_code: int = 0
-        self._last_error: Optional[str] = None
+        self._last_error: str | None = None
 
         # Graveyard queue for non-realtime destruction off audio thread
         self._graveyard: queue.SimpleQueue[Any] = queue.SimpleQueue()
@@ -121,7 +121,7 @@ class BaseFilter(ABC):
         # In-flight prepare concurrency protection
         self._prepare_in_flight: bool = False
         self._prepare_dirty: bool = False
-        self._prepare_thread_id: Optional[int] = None
+        self._prepare_thread_id: int | None = None
         self.last_prepare_ms: float = 0.0
 
     @property
@@ -191,7 +191,7 @@ class BaseFilter(ABC):
         self._lifecycle_state = FilterState.ERROR
 
     @property
-    def last_error(self) -> Optional[str]:
+    def last_error(self) -> str | None:
         """Return description of the most recent error, or None if healthy."""
         return self._last_error
 
@@ -273,7 +273,7 @@ class BaseFilter(ABC):
                     break
             time.sleep(0.002)
 
-        resubmit_gen: Optional[int] = None
+        resubmit_gen: int | None = None
         try:
             t0 = time.perf_counter()
             rt = self._build_runtime(gen)
@@ -511,7 +511,7 @@ class BaseFilter(ABC):
 
     # --- Real-Time Audio Context (Tier-2) ---
 
-    def process(self, frame: np.ndarray, far_end_ref: Optional[np.ndarray] = None) -> tuple[np.ndarray, Optional[float]]:
+    def process(self, frame: np.ndarray, far_end_ref: np.ndarray | None = None) -> tuple[np.ndarray, float | None]:
         """Process one canonical frame on Tier-2.
 
         Strict invariants:
@@ -684,7 +684,7 @@ class BaseFilter(ABC):
         """Reset the active runtime on Tier-2."""
         reset_fn = getattr(rt, "reset", None)
         if callable(reset_fn):
-            try:
+            try:  # noqa: SIM105
                 reset_fn()
             except (RuntimeError, ValueError, OSError):
                 # Real-time audio boundary: do not interrupt audio processing on runtime reset failure
@@ -694,7 +694,7 @@ class BaseFilter(ABC):
         """Subclasses maintaining spare runtimes override this."""
         pass
 
-    def _process_bypass(self, frame: np.ndarray) -> tuple[np.ndarray, Optional[float]]:
+    def _process_bypass(self, frame: np.ndarray) -> tuple[np.ndarray, float | None]:
         """Bit-exact pass-through in bypass state (§7.4)."""
         return frame, None
 
@@ -704,7 +704,7 @@ class BaseFilter(ABC):
         """Compile kernels or load native assets off the audio thread."""
         return True
 
-    def _process_active(self, rt: Any, frame: np.ndarray, far_end_ref: Optional[np.ndarray] = None) -> tuple[np.ndarray, Optional[float]]:
+    def _process_active(self, rt: Any, frame: np.ndarray, far_end_ref: np.ndarray | None = None) -> tuple[np.ndarray, float | None]:
         """Process active frame when runtime is present and filter is enabled."""
         return frame, None
 
@@ -748,7 +748,7 @@ class PreallocatedFrameFilter(BaseFilter):
             np.nan_to_num(self._output, copy=False, nan=0.0, posinf=0.0, neginf=0.0)
         return self._output[:, 0] if mono else self._output
 
-    def _process_bypass(self, frame: np.ndarray) -> tuple[np.ndarray, Optional[float]]:
+    def _process_bypass(self, frame: np.ndarray) -> tuple[np.ndarray, float | None]:
         if self.channels == 1 and frame.ndim == 2 and frame.shape[1] == 1:
             return frame[:, 0], None
         return frame, None
@@ -762,7 +762,7 @@ class SpareRuntimeFilter(PreallocatedFrameFilter):
         frame_samples: int = 480,
         channels: int = 1,
         sample_rate: int = 48000,
-        settings: Optional[dict[str, Any]] = None,
+        settings: dict[str, Any] | None = None,
     ) -> None:
         super().__init__(frame_samples=frame_samples, channels=channels)
         self.sample_rate = sample_rate
@@ -835,7 +835,7 @@ class SpareRuntimeFilter(PreallocatedFrameFilter):
     def _reset_in_place(self, rt: Any) -> None:
         """Fallback in-place state zeroing when spare is not yet available."""
         if rt is not None and hasattr(rt, "reset"):
-            try:
+            try:  # noqa: SIM105
                 rt.reset()
             except (RuntimeError, ValueError, OSError):
                 pass

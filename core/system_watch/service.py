@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import threading
 import time
-from typing import Any, Callable, Mapping, TypeVar
+from collections.abc import Callable, Mapping
+from typing import Any, TypeVar
 
 from core.system_watch.diff import compute_changeset
 from core.system_watch.platform.base import PlatformWakeHintProvider
@@ -207,9 +208,8 @@ class SystemWatchService:
                     due = self._due_times.get(key, 0.0)
                     timeout = max(0.0, due - now)
 
-            if wake_event is not None:
-                if wake_event.wait(timeout=timeout):
-                    wake_event.clear()
+            if wake_event is not None and wake_event.wait(timeout=timeout):
+                wake_event.clear()
 
             if self._stop_event.is_set():
                 break

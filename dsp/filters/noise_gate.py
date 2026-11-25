@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import Any, Optional
+from typing import Any
 
 import numpy as np
 from numba import njit
@@ -121,7 +121,7 @@ class SmartNoiseGate(NumbaFilter):
             np.float32(self._params.rms_coeff),
         )
 
-    def _process_active(self, rt: Any, frame: np.ndarray, far_end_ref: Optional[np.ndarray] = None) -> tuple[np.ndarray, Optional[float]]:
+    def _process_active(self, rt: Any, frame: np.ndarray, far_end_ref: np.ndarray | None = None) -> tuple[np.ndarray, float | None]:
         params = self._params
         matrix, mono = self._matrix(frame)
         _noise_gate_frame(

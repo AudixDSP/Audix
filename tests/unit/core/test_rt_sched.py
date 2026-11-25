@@ -238,9 +238,8 @@ class TestRealTimeScheduling(unittest.TestCase):
         fake_api = FakeWinApi(av_set_char_ret=999)
         mock_win_api.return_value = fake_api
 
-        with self.assertRaises(RuntimeError):
-            with rt_sched.register_current_thread("audio-core-bus_1"):
-                raise RuntimeError("Worker exploded")
+        with self.assertRaises(RuntimeError), rt_sched.register_current_thread("audio-core-bus_1"):
+            raise RuntimeError("Worker exploded")
 
         revert_calls = [c for c in fake_api.calls if c[0] == "AvRevertMmThreadCharacteristics"]
         self.assertEqual(len(revert_calls), 1)

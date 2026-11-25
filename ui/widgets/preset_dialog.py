@@ -118,8 +118,9 @@ class PresetManagerDialog(BaseModalDialog):
     def _populate_list(self) -> None:
         """Populate preset list and select active one."""
         selected_text = None
-        if self._preset_list.currentItem() is not None:
-            selected_text = self._preset_list.currentItem().data(Qt.ItemDataRole.UserRole)
+        current_item = self._preset_list.currentItem()
+        if current_item is not None:
+            selected_text = current_item.data(Qt.ItemDataRole.UserRole)
 
         self._preset_list.blockSignals(True)
         self._preset_list.clear()
@@ -138,9 +139,7 @@ class PresetManagerDialog(BaseModalDialog):
                 item.setIcon(get_icon("fa5s.file-audio", color=get_theme_color("text_muted")))
             self._preset_list.addItem(item)
 
-            if selected_text and name == selected_text:
-                target_row = i
-            elif not selected_text and is_active:
+            if selected_text and name == selected_text or not selected_text and is_active:
                 target_row = i
 
         if self._preset_list.count() > 0:
@@ -163,8 +162,10 @@ class PresetManagerDialog(BaseModalDialog):
         preset_count = self._preset_list.count()
 
         self._apply_btn.setEnabled(has_sel)
-        self._save_btn.setEnabled(has_sel)
-        self._rename_btn.setEnabled(has_sel)
+        if self._save_btn is not None:
+            self._save_btn.setEnabled(has_sel)
+        if self._rename_btn is not None:
+            self._rename_btn.setEnabled(has_sel)
         self._delete_btn.setEnabled(has_sel and preset_count > 1)
 
     def _on_apply_clicked(self, *args) -> None:

@@ -207,10 +207,7 @@ class AppAudioTab(QWidget, FocusContainerMixin):
             summary_text = "No applications enabled for capture"
         else:
             app_word = "app" if enabled == 1 else "apps"
-            if not master_enabled:
-                summary_text = f"App Audio master disabled in footer ({enabled} {app_word} armed)"
-            else:
-                summary_text = f"Capturing {capturing} of {enabled} enabled {app_word}"
+            summary_text = f"App Audio master disabled in footer ({enabled} {app_word} armed)" if not master_enabled else f"Capturing {capturing} of {enabled} enabled {app_word}"
 
         if self._status_summary.text() != summary_text:
             self._status_summary.setText(summary_text)

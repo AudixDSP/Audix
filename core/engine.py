@@ -335,7 +335,7 @@ class AudioEngine:
             high_watermark = self._out_target + self._output_trim_headroom_frames
             if self.output_queue.size > high_watermark:
                 if self._holding_output_slot:
-                    try:
+                    try:  # noqa: SIM105
                         self.output_queue.commit_read()
                     except queue.Empty:
                         pass
@@ -475,7 +475,7 @@ class AudioEngine:
                     self._processing_errors += 1
                     self._fill_output_silence()
                 finally:
-                    try:
+                    try:  # noqa: SIM105
                         self.input_queue.commit_read()
                     except queue.Empty:
                         pass

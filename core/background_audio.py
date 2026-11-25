@@ -14,9 +14,10 @@ from __future__ import annotations
 
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 import numpy as np
 
@@ -407,15 +408,13 @@ class BackgroundAudioController:
         file_active = self._file_source.is_enabled and self._file_source.is_playing and not self._file_source.is_paused and bool(self._file_source.playlist)
         app_active = self._app_source.is_enabled
 
-        if file_active:
-            if self._file_source.pull_frame(self._file_frame):
-                self._file_gain_ramp.apply(self._file_frame, self._file_source.volume)
-                self._rendered_frame += self._file_frame
+        if file_active and self._file_source.pull_frame(self._file_frame):
+            self._file_gain_ramp.apply(self._file_frame, self._file_source.volume)
+            self._rendered_frame += self._file_frame
 
-        if app_active:
-            if self._app_source.pull_frame(self._app_frame):
-                self._app_gain_ramp.apply(self._app_frame, self._app_source.volume)
-                self._rendered_frame += self._app_frame
+        if app_active and self._app_source.pull_frame(self._app_frame):
+            self._app_gain_ramp.apply(self._app_frame, self._app_source.volume)
+            self._rendered_frame += self._app_frame
 
         np.nan_to_num(self._rendered_frame, copy=False, nan=0.0, posinf=0.0, neginf=0.0)
         return self._rendered_frame
@@ -522,10 +521,7 @@ class BackgroundAudioController:
             if voice is not None and voice.epoch_seen is epoch:
                 active_read_pos.append(voice.read_pos)
 
-        if active_read_pos:
-            abs_pos = max(active_read_pos)
-        else:
-            abs_pos = ring.write_pos - _TARGET_LAG_FRAMES * self._target_frame_samples
+        abs_pos = max(active_read_pos) if active_read_pos else ring.write_pos - _TARGET_LAG_FRAMES * self._target_frame_samples
 
         playhead = epoch.track_origin + (abs_pos - epoch.base_pos)
         return max(0, int(round(playhead)))
@@ -957,39 +953,38 @@ class BackgroundAudioController:
             self._ducker.set_release_ms(val)
             for voice in self._bus_voices.values():
                 voice.ducker.set_release_ms(val)
-        elif path == "":
-            if isinstance(value, dict):
-                bg = value.get("background_audio")
-                if isinstance(bg, dict):
-                    if "volume" in bg:
-                        self.set_volume(float(bg["volume"]))
-                    if "media_player" in bg and isinstance(bg["media_player"], dict):
-                        mp = bg["media_player"]
-                        if "enabled" in mp:
-                            self.set_media_player_enabled(bool(mp["enabled"]))
-                        if "volume" in mp:
-                            self.set_media_player_volume(float(mp["volume"]))
-                    if "app_audio" in bg and isinstance(bg["app_audio"], dict):
-                        app = bg["app_audio"]
-                        if "enabled" in app:
-                            self.set_app_audio_enabled(bool(app["enabled"]))
-                        if "volume" in app:
-                            self.set_app_audio_volume(float(app["volume"]))
-                        apps_dict = app.get("apps", {})
-                        if isinstance(apps_dict, dict):
-                            self._app_source.reset_apps(apps_dict)
-                    if "monitor_volume" in bg:
-                        self.set_monitor_volume(float(bg["monitor_volume"]))
-                    if "monitor_device_index" in bg:
-                        self.set_monitor_device(bg["monitor_device_index"])
-                    if "monitor_enabled" in bg:
-                        menabled = bool(bg["monitor_enabled"])
-                        dev_idx = bg.get("monitor_device_index")
-                        self.set_monitor_enabled(menabled, dev_idx)
-                    if "ducking" in bg and isinstance(bg["ducking"], dict):
-                        self.configure_ducking(bg["ducking"])
-                    if "target_buses" in bg and isinstance(bg["target_buses"], list):
-                        self.set_target_buses(list(bg["target_buses"]))
+        elif path == "" and isinstance(value, dict):
+            bg = value.get("background_audio")
+            if isinstance(bg, dict):
+                if "volume" in bg:
+                    self.set_volume(float(bg["volume"]))
+                if "media_player" in bg and isinstance(bg["media_player"], dict):
+                    mp = bg["media_player"]
+                    if "enabled" in mp:
+                        self.set_media_player_enabled(bool(mp["enabled"]))
+                    if "volume" in mp:
+                        self.set_media_player_volume(float(mp["volume"]))
+                if "app_audio" in bg and isinstance(bg["app_audio"], dict):
+                    app = bg["app_audio"]
+                    if "enabled" in app:
+                        self.set_app_audio_enabled(bool(app["enabled"]))
+                    if "volume" in app:
+                        self.set_app_audio_volume(float(app["volume"]))
+                    apps_dict = app.get("apps", {})
+                    if isinstance(apps_dict, dict):
+                        self._app_source.reset_apps(apps_dict)
+                if "monitor_volume" in bg:
+                    self.set_monitor_volume(float(bg["monitor_volume"]))
+                if "monitor_device_index" in bg:
+                    self.set_monitor_device(bg["monitor_device_index"])
+                if "monitor_enabled" in bg:
+                    menabled = bool(bg["monitor_enabled"])
+                    dev_idx = bg.get("monitor_device_index")
+                    self.set_monitor_enabled(menabled, dev_idx)
+                if "ducking" in bg and isinstance(bg["ducking"], dict):
+                    self.configure_ducking(bg["ducking"])
+                if "target_buses" in bg and isinstance(bg["target_buses"], list):
+                    self.set_target_buses(list(bg["target_buses"]))
 
     def close(self) -> None:
         """Shut down background worker threads, close monitor and app capture streams, and clear memory."""

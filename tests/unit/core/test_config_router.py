@@ -62,7 +62,7 @@ class TestConfigRouter(unittest.TestCase):
                 return super().__getattribute__(name)
 
         strict = StrictEngine(self.mock_pipeline)
-        router = ConfigRouter(strict, bus_id="bus_1")
+        router = ConfigRouter(strict, bus_id="bus_1")  # type: ignore[arg-type]
         router.apply_filter_node("webrtc_aec", {"enabled": True})
         self.assertTrue(strict.sync_called)
 
@@ -130,9 +130,8 @@ class TestConfigRouter(unittest.TestCase):
 
         type(self.mock_engine).pipelines = PropertyMock(side_effect=RuntimeError("Boom"))
         try:
-            with self.assertLogs("core.config_router", level="ERROR") as cm:
-                with self.assertRaises(RuntimeError):
-                    self.router.route_change("buses.bus_1.dsp.highpass.enabled", True)
+            with self.assertLogs("core.config_router", level="ERROR") as cm, self.assertRaises(RuntimeError):
+                self.router.route_change("buses.bus_1.dsp.highpass.enabled", True)
             self.assertTrue(any("Failed to apply config change" in msg for msg in cm.output))
         finally:
             del type(self.mock_engine).pipelines

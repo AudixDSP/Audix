@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import sys
-from typing import Callable
+from collections.abc import Callable
 
 from PyQt6.QtCore import QAbstractNativeEventFilter, QObject, pyqtSignal
 from PyQt6.QtWidgets import QApplication

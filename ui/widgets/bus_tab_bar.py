@@ -34,9 +34,8 @@ def _get_tab_siblings(widget: QWidget) -> list[QWidget]:
     for i in range(layout.count()):
         item = layout.itemAt(i)
         w = item.widget() if item else None
-        if isinstance(w, QFrame) and not w.isHidden() and w.isEnabled():
-            if w.focusPolicy() & Qt.FocusPolicy.TabFocus:
-                siblings.append(w)
+        if isinstance(w, QFrame) and not w.isHidden() and w.isEnabled() and w.focusPolicy() & Qt.FocusPolicy.TabFocus:
+            siblings.append(w)
     return siblings
 
 
@@ -114,22 +113,24 @@ class BusTabItem(QFrame):
         self._title_lbl.setText(name)
         self.setAccessibleName(name)
 
-    def mousePressEvent(self, event: QMouseEvent) -> None:
-        if event.button() == Qt.MouseButton.LeftButton:
+    def mousePressEvent(self, event: QMouseEvent | None) -> None:
+        if event is not None and event.button() == Qt.MouseButton.LeftButton:
             self.selected.emit(self.bus_id)
         super().mousePressEvent(event)
 
-    def contextMenuEvent(self, event: QContextMenuEvent) -> None:
+    def contextMenuEvent(self, event: QContextMenuEvent | None) -> None:
         """Right-click opens contextual menu with Rename and Delete options."""
         menu = QMenu(self)
         menu.setObjectName("BusTabContextMenu")
 
         rename_action = menu.addAction("Rename Bus")
-        rename_action.triggered.connect(lambda: self.rename_requested.emit(self.bus_id))
+        if rename_action is not None:
+            rename_action.triggered.connect(lambda: self.rename_requested.emit(self.bus_id))
 
         delete_action = menu.addAction("Delete Bus")
-        delete_action.setEnabled(self._can_delete)
-        delete_action.triggered.connect(lambda: self.close_requested.emit(self.bus_id))
+        if delete_action is not None:
+            delete_action.setEnabled(self._can_delete)
+            delete_action.triggered.connect(lambda: self.close_requested.emit(self.bus_id))
 
         menu.exec(self.mapToGlobal(QPoint(0, self.height() + 2)))
 
@@ -216,8 +217,8 @@ class AddBusTabItem(QFrame):
 
         self.update_style()
 
-    def mousePressEvent(self, event: QMouseEvent) -> None:
-        if event.button() == Qt.MouseButton.LeftButton:
+    def mousePressEvent(self, event: QMouseEvent | None) -> None:
+        if event is not None and event.button() == Qt.MouseButton.LeftButton:
             self.clicked.emit()
         super().mousePressEvent(event)
 
@@ -350,7 +351,7 @@ class BusTabBar(QFrame, FocusContainerMixin):
         # Clear existing bus tabs
         while self._tabs_box.count() > 0:
             item = self._tabs_box.takeAt(0)
-            w = item.widget()
+            w = item.widget() if item is not None else None
             if w:
                 w.deleteLater()
         self._tab_items.clear()

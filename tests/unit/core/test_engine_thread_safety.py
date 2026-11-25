@@ -65,7 +65,7 @@ class TestEngineEncapsulationAndThreadSafety(unittest.TestCase):
             self.stream_config,
             self.config,
             device_manager=self.mock_dm,
-            background_audio=strict_bg,
+            background_audio=strict_bg,  # type: ignore[arg-type]
             bus_id="bus_1",
         )
         try:
@@ -153,9 +153,8 @@ class TestEngineEncapsulationAndThreadSafety(unittest.TestCase):
             device_manager=self.mock_dm,
             bus_id="bus_1",
         )
-        with patch.object(engine._config, "unsubscribe", side_effect=RuntimeError("Unsubscribe failure")):
-            with self.assertLogs("core.engine", level="ERROR") as cm:
-                engine.stop()
+        with patch.object(engine._config, "unsubscribe", side_effect=RuntimeError("Unsubscribe failure")), self.assertLogs("core.engine", level="ERROR") as cm:
+            engine.stop()
         self.assertTrue(any("Error unsubscribing" in msg for msg in cm.output))
         self.assertFalse(engine.running.is_set())
 
@@ -168,7 +167,7 @@ class TestEngineEncapsulationAndThreadSafety(unittest.TestCase):
             bus_id="bus_1",
         )
         try:
-            engine.input_queue.reserve_write = MagicMock(side_effect=RuntimeError("Queue corruption"))
+            engine.input_queue.reserve_write = MagicMock(side_effect=RuntimeError("Queue corruption"))  # type: ignore[method-assign]
             indata = np.zeros((480, 1), dtype=np.float32)
             before = engine._callback_errors
             engine.input_callback(indata, 480, None, 0)
@@ -185,8 +184,8 @@ class TestEngineEncapsulationAndThreadSafety(unittest.TestCase):
             bus_id="bus_1",
         )
         try:
-            engine.output_queue.empty = MagicMock(return_value=False)
-            engine.output_queue.reserve_read = MagicMock(side_effect=RuntimeError("Output failure"))
+            engine.output_queue.empty = MagicMock(return_value=False)  # type: ignore[method-assign]
+            engine.output_queue.reserve_read = MagicMock(side_effect=RuntimeError("Output failure"))  # type: ignore[method-assign]
             engine._out_primed = True
             engine._pending_output = None
             outdata = np.ones((480, 1), dtype=np.float32)

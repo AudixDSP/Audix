@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import json
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable
+from typing import TYPE_CHECKING, Any
 
 from utils.dict_ops import diff_dicts as _diff
 from utils.dict_ops import merge_dicts as _merge
@@ -455,12 +457,9 @@ class ConfigManager:
                 self._listeners.append(listener)
 
     def unsubscribe(self, listener: Callable[[str, Any], None]) -> None:
-        with self._lock:
-            try:
-                self._listeners.remove(listener)
-            except ValueError:
-                # Boundary: listener already unsubscribed or not present; idempotent no-op
-                pass
+        with self._lock, contextlib.suppress(ValueError):
+            # Boundary: listener already unsubscribed or not present; idempotent no-op
+            self._listeners.remove(listener)
 
     def set(self, path: str, value: Any) -> None:
         """Apply a runtime setting immediately and schedule a durable write."""

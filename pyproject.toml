@@ -3,7 +3,7 @@ target-version = "py313"
 line-length = 200
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "I", "B"]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "C4"]
 ignore = ["E501", "B024", "B027", "B008", "B905", "W293"]
 
 [tool.ruff.lint.per-file-ignores]
@@ -14,24 +14,7 @@ ignore = ["E501", "B024", "B027", "B008", "B905", "W293"]
 python_version = "3.13"
 ignore_missing_imports = true
 warn_unused_ignores = true
-check_untyped_defs = false
-
-[[tool.mypy.overrides]]
-module = ["ui.*"]
-disable_error_code = [
-    "override",
-    "union-attr",
-    "attr-defined",
-    "type-abstract",
-    "no-redef",
-    "call-arg",
-    "arg-type",
-    "method-assign",
-    "return-value",
-    "assignment",
-    "misc",
-    "var-annotated",
-]
+check_untyped_defs = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

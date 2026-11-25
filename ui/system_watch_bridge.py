@@ -8,7 +8,8 @@ invariant. Widgets receive the current snapshot immediately on connect via repla
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Mapping
+from collections.abc import Mapping
+from typing import TYPE_CHECKING
 
 from PyQt6 import sip
 from PyQt6.QtCore import QObject, pyqtSignal

@@ -65,20 +65,19 @@ class SidetoneMonitor(AudioOutputMonitor):
             self.set_device(dev_idx)
         elif path == "sidetone.volume":
             self.volume = float(value)
-        elif path == "":
-            if isinstance(value, dict):
-                st_conf = value.get("sidetone")
-                if isinstance(st_conf, dict):
-                    if "volume" in st_conf:
-                        self.volume = float(st_conf["volume"])
-                    dev_idx = st_conf.get("device_index")
-                    dev_idx = int(dev_idx) if dev_idx is not None else None
-                    if dev_idx != self._active_device_index:
-                        self.set_device(dev_idx)
-                    if bool(st_conf.get("enabled")):
-                        self.enable(dev_idx)
-                    else:
-                        self.disable()
+        elif path == "" and isinstance(value, dict):
+            st_conf = value.get("sidetone")
+            if isinstance(st_conf, dict):
+                if "volume" in st_conf:
+                    self.volume = float(st_conf["volume"])
+                dev_idx = st_conf.get("device_index")
+                dev_idx = int(dev_idx) if dev_idx is not None else None
+                if dev_idx != self._active_device_index:
+                    self.set_device(dev_idx)
+                if bool(st_conf.get("enabled")):
+                    self.enable(dev_idx)
+                else:
+                    self.disable()
 
     def _is_stream_active(self) -> bool:
         """Check if sidetone output stream is alive and actively running."""
@@ -89,9 +88,7 @@ class SidetoneMonitor(AudioOutputMonitor):
             return False
         try:
             active = getattr(stream, "active", True)
-            if active is False:
-                return False
-            return True
+            return active is not False
         except Exception as exc:
             self._logger.warning("Sidetone stream health check failed (%s); treating as inactive", exc)
             return False

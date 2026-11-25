@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import Any, Optional
+from typing import Any
 
 import numpy as np
 from numba import njit
@@ -41,14 +41,8 @@ def _limiter_frame(matrix, output, gain, threshold, release):
             sample = matrix[index, channel]
             if not math.isfinite(sample):
                 sample = 0.0
-            if sample >= 0.0:
-                sample_abs = sample
-            else:
-                sample_abs = -sample
-            if sample_abs > threshold:
-                desired = threshold / sample_abs
-            else:
-                desired = 1.0
+            sample_abs = sample if sample >= 0.0 else -sample
+            desired = threshold / sample_abs if sample_abs > threshold else 1.0
             if desired < gain[channel]:
                 gain[channel] = desired
             else:
@@ -85,7 +79,7 @@ class SoftLimiter(NumbaFilter):
             np.float32(self._params.release),
         )
 
-    def _process_active(self, rt: Any, frame: np.ndarray, far_end_ref: Optional[np.ndarray] = None) -> tuple[np.ndarray, Optional[float]]:
+    def _process_active(self, rt: Any, frame: np.ndarray, far_end_ref: np.ndarray | None = None) -> tuple[np.ndarray, float | None]:
         params = self._params
         matrix, mono = self._matrix(frame)
         _limiter_frame(

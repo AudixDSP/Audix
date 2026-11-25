@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
-from typing import Callable
 
 from PyQt6.QtCore import QPoint, QRect, Qt
 from PyQt6.QtGui import (
@@ -52,10 +52,10 @@ class PlaylistTable(QListWidget):
         self._on_delete_track = on_delete_track_callback
         self._on_move_up = on_move_up_callback
         self._on_move_down = on_move_down_callback
-        if self._on_move_up is None and self._on_move_track is not None:
-            self._on_move_up = lambda r: self._on_move_track(r, r - 1)
-        if self._on_move_down is None and self._on_move_track is not None:
-            self._on_move_down = lambda r: self._on_move_track(r, r + 1)
+        if self._on_move_up is None and on_move_track_callback is not None:
+            self._on_move_up = lambda r: on_move_track_callback(r, r - 1)
+        if self._on_move_down is None and on_move_track_callback is not None:
+            self._on_move_down = lambda r: on_move_track_callback(r, r + 1)
 
         self.setAcceptDrops(True)
         self.setDragEnabled(True)
@@ -87,7 +87,9 @@ class PlaylistTable(QListWidget):
     def item(self, row: int, col: int | None = None) -> QListWidgetItem | None:  # noqa: N802
         return super().item(row)
 
-    def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802
+    def keyPressEvent(self, event: QKeyEvent | None) -> None:  # noqa: N802
+        if event is None:
+            return
         key = event.key()
         modifiers = event.modifiers()
 
@@ -124,22 +126,31 @@ class PlaylistTable(QListWidget):
 
         super().keyPressEvent(event)
 
-    def dragEnterEvent(self, event: QDragEnterEvent) -> None:  # noqa: N802
-        if event.mimeData().hasUrls():
+    def dragEnterEvent(self, event: QDragEnterEvent | None) -> None:  # noqa: N802
+        if event is None:
+            return
+        mime = event.mimeData()
+        if mime is not None and mime.hasUrls():
             event.acceptProposedAction()
         else:
             super().dragEnterEvent(event)
 
-    def dragMoveEvent(self, event: QDragMoveEvent) -> None:  # noqa: N802
-        if event.mimeData().hasUrls():
+    def dragMoveEvent(self, event: QDragMoveEvent | None) -> None:  # noqa: N802
+        if event is None:
+            return
+        mime = event.mimeData()
+        if mime is not None and mime.hasUrls():
             event.acceptProposedAction()
         else:
             super().dragMoveEvent(event)
 
-    def dropEvent(self, event: QDropEvent) -> None:  # noqa: N802
-        if event.mimeData().hasUrls():
+    def dropEvent(self, event: QDropEvent | None) -> None:  # noqa: N802
+        if event is None:
+            return
+        mime = event.mimeData()
+        if mime is not None and mime.hasUrls():
             paths = []
-            for url in event.mimeData().urls():
+            for url in mime.urls():
                 p = Path(url.toLocalFile())
                 if p.suffix.lower() in (".wav", ".mp3", ".flac", ".ogg", ".aiff", ".aif", ".m4a", ".aac"):
                     paths.append(str(p))
@@ -150,13 +161,12 @@ class PlaylistTable(QListWidget):
 
         if event.source() is self:
             source_row = self.currentRow()
-            pos = event.position().toPoint() if hasattr(event, "position") else event.pos()
+            pos = event.position().toPoint()
             target_item = self.itemAt(pos)
             target_row = self.row(target_item) if target_item is not None else self.count() - 1
 
-            if source_row >= 0 and target_row >= 0 and source_row != target_row:
-                if self._on_move_track:
-                    self._on_move_track(source_row, target_row)
+            if source_row >= 0 and target_row >= 0 and source_row != target_row and self._on_move_track:
+                self._on_move_track(source_row, target_row)
             event.acceptProposedAction()
             return
 
@@ -201,7 +211,7 @@ class PlaybackSeekSlider(QWidget):
         self._dur = dur
         self.update()
 
-    def focusInEvent(self, event: QFocusEvent) -> None:  # noqa: N802
+    def focusInEvent(self, event: QFocusEvent | None) -> None:  # noqa: N802
         super().focusInEvent(event)
         if self._get_time_callback:
             pos, dur = self._get_time_callback()
@@ -210,7 +220,9 @@ class PlaybackSeekSlider(QWidget):
             else:
                 announce(format_time(pos), self)
 
-    def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802
+    def keyPressEvent(self, event: QKeyEvent | None) -> None:  # noqa: N802
+        if event is None:
+            return
         key = event.key()
         modifiers = event.modifiers()
 
@@ -221,55 +233,49 @@ class PlaybackSeekSlider(QWidget):
             Qt.Key.Key_PageDown,
             Qt.Key.Key_Home,
             Qt.Key.Key_End,
-        ):
-            if self._get_time_callback and self._seek_callback:
-                pos, dur = self._get_time_callback()
-                if dur > 0.0:
-                    if key == Qt.Key.Key_Home:
-                        new_pos = 0.0
-                    elif key == Qt.Key.Key_End:
-                        new_pos = dur
+        ) and self._get_time_callback and self._seek_callback:
+            pos, dur = self._get_time_callback()
+            if dur > 0.0:
+                if key == Qt.Key.Key_Home:
+                    new_pos = 0.0
+                elif key == Qt.Key.Key_End:
+                    new_pos = dur
+                else:
+                    if bool(modifiers & Qt.KeyboardModifier.ShiftModifier):
+                        step = 1.0
+                    elif key in (Qt.Key.Key_PageUp, Qt.Key.Key_PageDown) or bool(modifiers & Qt.KeyboardModifier.ControlModifier):
+                        step = 20.0
                     else:
-                        if bool(modifiers & Qt.KeyboardModifier.ShiftModifier):
-                            step = 1.0
-                        elif key in (Qt.Key.Key_PageUp, Qt.Key.Key_PageDown) or bool(modifiers & Qt.KeyboardModifier.ControlModifier):
-                            step = 20.0
-                        else:
-                            step = 5.0
+                        step = 5.0
 
-                        if key in (Qt.Key.Key_Left, Qt.Key.Key_PageDown):
-                            new_pos = max(0.0, pos - step)
-                        else:
-                            new_pos = min(dur, pos + step)
+                    new_pos = max(0.0, pos - step) if key in (Qt.Key.Key_Left, Qt.Key.Key_PageDown) else min(dur, pos + step)
 
-                    self._seek_callback(new_pos)
-                    self.update_position(new_pos, dur, force=True)
-                    # ONLY speak the current time, no extra labels or duration
-                    announce(format_time(new_pos), self)
-                    event.accept()
-                    return
+                self._seek_callback(new_pos)
+                self.update_position(new_pos, dur, force=True)
+                # ONLY speak the current time, no extra labels or duration
+                announce(format_time(new_pos), self)
+                event.accept()
+                return
 
         super().keyPressEvent(event)
 
-    def mousePressEvent(self, event: QMouseEvent) -> None:  # noqa: N802
-        if event.button() == Qt.MouseButton.LeftButton:
+    def mousePressEvent(self, event: QMouseEvent | None) -> None:  # noqa: N802
+        if event is not None and event.button() == Qt.MouseButton.LeftButton:
             self._is_scrubbing = True
-            pos_x = event.position().x() if hasattr(event, "position") else event.x()
-            self._seek_from_pixel(pos_x)
+            self._seek_from_pixel(event.position().x())
             event.accept()
             return
         super().mousePressEvent(event)
 
-    def mouseMoveEvent(self, event: QMouseEvent) -> None:  # noqa: N802
-        if self._is_scrubbing:
-            pos_x = event.position().x() if hasattr(event, "position") else event.x()
-            self._seek_from_pixel(pos_x)
+    def mouseMoveEvent(self, event: QMouseEvent | None) -> None:  # noqa: N802
+        if event is not None and self._is_scrubbing:
+            self._seek_from_pixel(event.position().x())
             event.accept()
             return
         super().mouseMoveEvent(event)
 
-    def mouseReleaseEvent(self, event: QMouseEvent) -> None:  # noqa: N802
-        if event.button() == Qt.MouseButton.LeftButton:
+    def mouseReleaseEvent(self, event: QMouseEvent | None) -> None:  # noqa: N802
+        if event is not None and event.button() == Qt.MouseButton.LeftButton:
             self._is_scrubbing = False
             event.accept()
             return
@@ -284,7 +290,7 @@ class PlaybackSeekSlider(QWidget):
             self.update_position(target_sec, self._dur, force=True)
             announce(format_time(target_sec), self)
 
-    def paintEvent(self, event: QPaintEvent) -> None:  # noqa: N802
+    def paintEvent(self, event: QPaintEvent | None) -> None:  # noqa: N802
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 

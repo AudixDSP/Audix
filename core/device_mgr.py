@@ -177,10 +177,7 @@ class AudioDeviceManager:
         if host_api_name:
             needle = str(host_api_name).lower()
             exact = next((a["index"] for a in host_apis_list if a["name"].lower() == needle), None)
-            if exact is not None:
-                def_host_api_idx = exact
-            else:
-                def_host_api_idx = next((a["index"] for a in host_apis_list if needle in a["name"].lower()), None)
+            def_host_api_idx = exact if exact is not None else next((a["index"] for a in host_apis_list if needle in a["name"].lower()), None)
 
         # Default indices
         def_in_idx: int | None = None
@@ -399,9 +396,8 @@ class AudioDeviceManager:
             return live_found
 
         # 3. Gated re-initialization (only if explicitly allowed on lifecycle thread)
-        if allow_reinit and not self.has_active_streams:
-            if self.reinitialize_portaudio_if_idle():
-                return _find_in_catalog(self._cached_catalog) or _find_live()
+        if allow_reinit and not self.has_active_streams and self.reinitialize_portaudio_if_idle():
+            return _find_in_catalog(self._cached_catalog) or _find_live()
 
         return None
 
@@ -459,16 +455,16 @@ class AudioDeviceManager:
                 raise ValueError("Selected devices must have at least one channel.")
             input_rate = float(input_info["default_samplerate"])
             output_rate = float(output_info["default_samplerate"])
-            return dict(
-                input_device=input_device,
-                output_device=output_device,
-                in_channels=input_channels,
-                out_channels=output_channels,
-                input_rate=input_rate,
-                output_rate=output_rate,
-                input_block=int(round(input_rate * frame_ms / 1000)),
-                output_block=int(round(output_rate * frame_ms / 1000)),
-            )
+            return {
+                "input_device": input_device,
+                "output_device": output_device,
+                "in_channels": input_channels,
+                "out_channels": output_channels,
+                "input_rate": input_rate,
+                "output_rate": output_rate,
+                "input_block": int(round(input_rate * frame_ms / 1000)),
+                "output_block": int(round(output_rate * frame_ms / 1000)),
+            }
 
     def create_input_stream(self, device, config, callback, finished_callback=None):
         with self._pa_gate.shared_access():

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 from typing import Any
 
 from PyQt6.QtCore import Qt
@@ -193,8 +194,6 @@ class WebRTCAECCard(BaseFilterCard):
 
     def cleanup(self) -> None:
         if self._watch_bridge is not None:
-            try:
+            with contextlib.suppress(TypeError, RuntimeError):
                 self._watch_bridge.devices_changed.disconnect(self._populate_devices)
-            except (TypeError, RuntimeError):
-                pass
         super().cleanup()

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import Any, Optional
+from typing import Any
 
 import numpy as np
 from numba import njit
@@ -105,10 +105,7 @@ def _deesser_frame(matrix, output, z1, z2, band_power, gain, b0, b2, a1, a2, thr
             band_power[channel] = env_coeff * band_power[channel] + (1.0 - env_coeff) * (band_sample * band_sample)
             level = math.sqrt(max(0.0, band_power[channel]))
 
-            if level > threshold:
-                desired = (threshold / level) ** ratio_exponent
-            else:
-                desired = 1.0
+            desired = (threshold / level) ** ratio_exponent if level > threshold else 1.0
 
             coefficient = attack if desired < gain[channel] else release
             gain[channel] = desired + coefficient * (gain[channel] - desired)
@@ -158,7 +155,7 @@ class DeEsser(NumbaFilter):
             np.float32(self._params.env_coeff),
         )
 
-    def _process_active(self, rt: Any, frame: np.ndarray, far_end_ref: Optional[np.ndarray] = None) -> tuple[np.ndarray, Optional[float]]:
+    def _process_active(self, rt: Any, frame: np.ndarray, far_end_ref: np.ndarray | None = None) -> tuple[np.ndarray, float | None]:
         params = self._params
         matrix, mono = self._matrix(frame)
         _deesser_frame(

@@ -6,7 +6,7 @@ import concurrent.futures
 import queue
 import threading
 import weakref
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any
 
 from utils.logger import get_logger
 
@@ -31,7 +31,7 @@ class PrepareExecutor:
     - Periodically drains and frees retired runtime assets from the graveyard queue off Tier-2.
     """
 
-    _instance: Optional["PrepareExecutor"] = None
+    _instance: PrepareExecutor | None = None
     _lock = threading.RLock()
     _configured_workers: int = 1
 
@@ -43,7 +43,7 @@ class PrepareExecutor:
                 cls._instance._set_worker_count(cls._configured_workers)
 
     @classmethod
-    def shared(cls) -> "PrepareExecutor":
+    def shared(cls) -> PrepareExecutor:
         with cls._lock:
             if cls._instance is None:
                 cls._instance = PrepareExecutor(workers=cls._configured_workers)
@@ -57,7 +57,7 @@ class PrepareExecutor:
                 inst._registered_filters.discard(flt)
 
     def __init__(self, workers: int = 1) -> None:
-        self._queue: queue.Queue[tuple[Optional[BaseFilter], Any]] = queue.Queue()
+        self._queue: queue.Queue[tuple[BaseFilter | None, Any]] = queue.Queue()
         self._registered_filters: weakref.WeakSet[Any] = weakref.WeakSet()
         self._reg_lock = threading.Lock()
         self._drain_lock = threading.Lock()
@@ -247,7 +247,7 @@ class PrepareExecutor:
             if PrepareExecutor._instance is self:
                 PrepareExecutor._instance = None
 
-    def _run_loop(self, stop_event: Optional[threading.Event] = None) -> None:
+    def _run_loop(self, stop_event: threading.Event | None = None) -> None:
         while self._running and (stop_event is None or not stop_event.is_set()):
             try:
                 item = self._queue.get(timeout=0.05)

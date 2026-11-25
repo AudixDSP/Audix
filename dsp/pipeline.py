@@ -88,10 +88,7 @@ class DSPPipeline:
                 ids = sanitize_chain(active_chain_ids)
             elif config is not None:
                 raw_chain = config.get(dsp_prefix, "chain")
-                if isinstance(raw_chain, list):
-                    ids = sanitize_chain(raw_chain)
-                else:
-                    ids = list(CANONICAL_ORDER)
+                ids = sanitize_chain(raw_chain) if isinstance(raw_chain, list) else list(CANONICAL_ORDER)
             else:
                 ids = list(CANONICAL_ORDER)
 
@@ -334,7 +331,7 @@ class DSPPipeline:
         dsp_prefix: str = "buses.bus_1.dsp",
         channel_idx: int = 0,
         vst3_manager: Any | None = None,
-    ) -> "DSPPipeline":
+    ) -> DSPPipeline:
         """Create the pre-instantiated static filter registry and initial active execution chain."""
         overrides: dict[str, BaseFilter] = {}
         if rnnoise is not None:

@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from typing import Any, Callable, Generic, Mapping, TypeVar
-
-T = TypeVar("T")
+from typing import Any
 
 WATCHER_AUDIO_DEVICES = "audio_devices"
 WATCHER_AUDIO_SESSIONS = "audio_sessions"
@@ -38,7 +37,7 @@ class AudioSessionItem:
 
 
 @dataclass(frozen=True)
-class ChangeSet(Generic[T]):
+class ChangeSet[T]:
     """Generic diff result comparing previous and current snapshots."""
 
     added: Mapping[str, T] = field(default_factory=dict)

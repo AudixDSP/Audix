@@ -8,8 +8,9 @@ and filter class associations.
 from __future__ import annotations
 
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Callable
+from typing import Any
 
 from dsp.base_filter import BaseFilter
 from dsp.filters import (

@@ -69,7 +69,7 @@ class VST3Runtime:
 
     def reset(self) -> None:
         if self.plugin is not None and hasattr(self.plugin, "reset"):
-            try:
+            try:  # noqa: SIM105
                 self.plugin.reset()
             except (RuntimeError, ValueError, OSError):
                 pass
@@ -86,10 +86,7 @@ class VST3Runtime:
         if self.plugin is None:
             return False
 
-        if frame.ndim == 1:
-            frame_in = frame[:, np.newaxis]
-        else:
-            frame_in = frame
+        frame_in = frame[:, np.newaxis] if frame.ndim == 1 else frame
 
         if frame_in.shape[0] != self.frame_samples:
             return False

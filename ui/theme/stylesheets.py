@@ -1130,9 +1130,9 @@ _FOCUS_INDICATOR_LIGHT_QSS: str = _render_template(_FOCUS_INDICATOR_TEMPLATE, LI
 def is_system_dark() -> bool:
     """Detect whether the host operating system is in Dark mode."""
     app = QGuiApplication.instance()
-    if app is not None:
+    if isinstance(app, QGuiApplication):
         hints = app.styleHints()
-        if hasattr(hints, "colorScheme"):
+        if hints is not None and hasattr(hints, "colorScheme"):
             return hints.colorScheme() == Qt.ColorScheme.Dark
     return True
 
@@ -1189,7 +1189,7 @@ def apply_theme(
         stylesheet += _FOCUS_INDICATOR_DARK_QSS if active_theme == THEME_DARK else _FOCUS_INDICATOR_LIGHT_QSS
 
     app = QApplication.instance()
-    if app is not None:
+    if isinstance(app, QApplication):
         if app.font().pointSize() <= 0:
             app.setFont(QFont("Segoe UI", 10))
         app.setStyleSheet(stylesheet)

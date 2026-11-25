@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from PyQt6.QtCore import QPoint, QSize, Qt, pyqtSignal
 from PyQt6.QtGui import QCursor
@@ -116,6 +117,7 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
         layout.setSpacing(12)
 
         # ── 1. Device Settings Cards Row ─────
+        self._device_settings: DeviceSettingsPanel | None
         if device_manager is not None:
             self._device_settings = DeviceSettingsPanel(device_manager, bridge, self, bus_id=self._bus_id, watch_bridge=self._watch_bridge)
             self._device_settings.device_changed.connect(self.device_changed)
@@ -220,7 +222,7 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
 
     def _create_card(self, filter_id: str) -> BaseFilterCard | None:
         """Instantiate a UI filter card on-demand for the given filter_id or instance_id."""
-        cls = get_card_class(filter_id)
+        cls: Any = get_card_class(filter_id)
         if not cls:
             return None
 
@@ -333,23 +335,23 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
 
         # 5. Position, instantiate on demand, and show active cards in exact chain order
         for idx, fid in enumerate(chain):
-            card = self._cards_by_id.get(fid)
-            if card is None:
-                card = self._create_card(fid)
-                if card is None:
+            active_card = self._cards_by_id.get(fid)
+            if active_card is None:
+                active_card = self._create_card(fid)
+                if active_card is None:
                     continue
 
-                card.move_up_requested.connect(lambda target_id=fid: self._move_card(target_id, -1))
-                card.move_down_requested.connect(lambda target_id=fid: self._move_card(target_id, 1))
-                card.remove_requested.connect(lambda target_id=fid: self._remove_card(target_id))
-                card.expansion_changed.connect(lambda _: self.sync_focus_chain())
-                card.set_rack(self)
-                self._cards_by_id[fid] = card
+                active_card.move_up_requested.connect(lambda target_id=fid: self._move_card(target_id, -1))
+                active_card.move_down_requested.connect(lambda target_id=fid: self._move_card(target_id, 1))
+                active_card.remove_requested.connect(lambda target_id=fid: self._remove_card(target_id))
+                active_card.expansion_changed.connect(lambda _: self.sync_focus_chain())
+                active_card.set_rack(self)
+                self._cards_by_id[fid] = active_card
 
-            card.set_chain_position(idx, total)
-            card.setVisible(True)
-            self._cards_layout.removeWidget(card)
-            self._cards_layout.insertWidget(idx, card)
+            active_card.set_chain_position(idx, total)
+            active_card.setVisible(True)
+            self._cards_layout.removeWidget(active_card)
+            self._cards_layout.insertWidget(idx, active_card)
 
         # 6. Dynamically rebuild sequential Tab focus chain in exact visual order
         self.sync_focus_chain()
@@ -373,11 +375,15 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
 
         for category, specs in grouped.items():
             sub_menu = menu.addMenu(category)
+            if sub_menu is None:
+                continue
             for spec in specs:
                 if spec.is_multi_instance:
                     continue
                 title = FILTER_DISPLAY_NAMES.get(spec.filter_id, spec.filter_id)
                 action = sub_menu.addAction(title)
+                if action is None:
+                    continue
                 if spec.filter_id in current_chain:
                     action.setEnabled(False)
                     action.setCheckable(True)
@@ -388,17 +394,20 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
             if category == "Effects & Plugins":
                 sub_menu.addSeparator()
                 vst_act = sub_menu.addAction(get_icon("fa5s.plug"), "VST3 Plugin...")
-                vst_act.triggered.connect(self._browse_vst3_file)
+                if vst_act is not None:
+                    vst_act.triggered.connect(self._browse_vst3_file)
                 ir_act = sub_menu.addAction(get_icon("fa5s.wave-square"), "IR Filter...")
-                ir_act.triggered.connect(self._browse_ir_file)
+                if ir_act is not None:
+                    ir_act.triggered.connect(self._browse_ir_file)
 
         menu.addSeparator()
         add_all_action = menu.addAction("Add All Standard Filters")
-        all_present = all(s.filter_id in current_chain for s in CANONICAL_FILTER_SPECS if not s.is_multi_instance)
-        if all_present:
-            add_all_action.setEnabled(False)
-        else:
-            add_all_action.triggered.connect(self._add_all_filters)
+        if add_all_action is not None:
+            all_present = all(s.filter_id in current_chain for s in CANONICAL_FILTER_SPECS if not s.is_multi_instance)
+            if all_present:
+                add_all_action.setEnabled(False)
+            else:
+                add_all_action.triggered.connect(self._add_all_filters)
 
         menu.exec(self._add_btn.mapToGlobal(QPoint(0, self._add_btn.height() + 4)))
 
@@ -615,10 +624,7 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
 
         adj_cid: str | None = None
         if len(raw_chain) > 1:
-            if idx + 1 < len(raw_chain):
-                adj_cid = raw_chain[idx + 1]
-            else:
-                adj_cid = raw_chain[idx - 1]
+            adj_cid = raw_chain[idx + 1] if idx + 1 < len(raw_chain) else raw_chain[idx - 1]
 
         card = self._cards_by_id.get(card_id)
         title = card.short_title if card else card_id

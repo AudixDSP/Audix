@@ -231,7 +231,7 @@ class AuxiliaryFooter(QWidget, FocusContainerMixin):
         self._bus_checkboxes_layout = QHBoxLayout(self._bus_checkboxes_container)
         self._bus_checkboxes_layout.setContentsMargins(0, 4, 0, 4)
         self._bus_checkboxes_layout.setSpacing(8)
-        self._bus_checkboxes: dict[str, QCheckBox] = {}
+        self._bus_checkboxes.clear()
         routing_col.addWidget(self._bus_checkboxes_container)
         routing_col.addStretch()
         top_row.addLayout(routing_col)
@@ -343,7 +343,7 @@ class AuxiliaryFooter(QWidget, FocusContainerMixin):
             return
         while self._bus_checkboxes_layout.count() > 0:
             item = self._bus_checkboxes_layout.takeAt(0)
-            w = item.widget()
+            w = item.widget() if item is not None else None
             if w:
                 w.deleteLater()
         self._bus_checkboxes.clear()
@@ -362,7 +362,8 @@ class AuxiliaryFooter(QWidget, FocusContainerMixin):
             cb.toggled.connect(lambda checked, b=bus_id: self._on_bus_routing_toggled(b, checked))
             self._bus_checkboxes[bus_id] = cb
             self._bus_checkboxes_layout.addWidget(cb)
-        self._bus_checkboxes_layout.addStretch(1)
+        if isinstance(self._bus_checkboxes_layout, QHBoxLayout):
+            self._bus_checkboxes_layout.addStretch(1)
         self._sync_footer_focus()
 
     def _on_config_changed(self, path: str, value: Any) -> None:

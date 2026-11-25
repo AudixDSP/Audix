@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import unittest
+from typing import Any
 from unittest.mock import MagicMock
 
 import numpy as np
@@ -52,7 +53,7 @@ class TestAuxiliaryMixer(unittest.TestCase):
         self.mock_config.get.side_effect = self._get_config
 
     def _get_config(self, *keys, default=None):
-        curr = self.mock_config_data
+        curr: Any = self.mock_config_data
         for k in keys:
             if not isinstance(curr, dict) or k not in curr:
                 return default

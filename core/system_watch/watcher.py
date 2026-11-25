@@ -3,12 +3,10 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import Generic, Mapping, TypeVar
-
-T = TypeVar("T")
+from collections.abc import Mapping
 
 
-class Watcher(ABC, Generic[T]):
+class Watcher[T](ABC):
     """Abstract watcher producing immutable snapshots of system state.
 
     Snapshots are always executed off the UI, audio-callback, and mixer threads.

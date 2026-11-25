@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PyQt6.QtCore import (
+from PyQt6.QtCore import (  # type: ignore[attr-defined]
     QEasingCurve,
     QPropertyAnimation,
     QRectF,
@@ -62,7 +62,7 @@ class ToggleSwitch(QAbstractButton):
     def handle_position(self) -> float:  # noqa: D401
         return self._pos
 
-    @handle_position.setter
+    @handle_position.setter  # type: ignore[no-redef]
     def handle_position(self, value: float) -> None:
         self._pos = value
         self.update()
@@ -112,7 +112,9 @@ class ToggleSwitch(QAbstractButton):
         self._update_accessibility_state()
         self.update()
 
-    def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802
+    def keyPressEvent(self, event: QKeyEvent | None) -> None:  # noqa: N802
+        if event is None:
+            return
         if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
             self.toggle()
             self._on_clicked()
@@ -120,16 +122,14 @@ class ToggleSwitch(QAbstractButton):
             return
         elif event.key() == Qt.Key.Key_Down:
             container = self.nav_container
-            if isinstance(container, KeyboardNavigable):
-                if container.navigate_option_down(self):
-                    event.accept()
-                    return
+            if isinstance(container, KeyboardNavigable) and container.navigate_option_down(self):
+                event.accept()
+                return
         elif event.key() == Qt.Key.Key_Up:
             container = self.nav_container
-            if isinstance(container, KeyboardNavigable):
-                if container.navigate_option_up(self):
-                    event.accept()
-                    return
+            if isinstance(container, KeyboardNavigable) and container.navigate_option_up(self):
+                event.accept()
+                return
         super().keyPressEvent(event)
 
     def set_nav_container(self, container: KeyboardNavigable | None) -> None:

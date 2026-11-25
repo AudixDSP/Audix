@@ -6,7 +6,7 @@ import ctypes
 import os
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 import numpy as np
 
@@ -304,7 +304,7 @@ class DeepFilterNet(SpareRuntimeFilter):
         if isinstance(rt, DeepFilterRuntime):
             rt.reset()
 
-    def _process_active(self, rt: Any, frame: np.ndarray, far_end_ref: Optional[np.ndarray] = None) -> tuple[np.ndarray, Optional[float]]:
+    def _process_active(self, rt: Any, frame: np.ndarray, far_end_ref: np.ndarray | None = None) -> tuple[np.ndarray, float | None]:
         if frame.shape[0] != self._frame_samples:
             self._enter_error_state(-1)
             return frame, None

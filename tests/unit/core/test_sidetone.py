@@ -282,7 +282,7 @@ class TestSidetoneEngineIntegration(unittest.TestCase):
             engine.input_gain = 2.0
             engine.last_input_gain = 2.0
 
-            engine._pipelines[0].process = MagicMock(return_value=(np.ones(480, dtype=np.float32) * 0.1, None))
+            engine._pipelines[0].process = MagicMock(return_value=(np.ones(480, dtype=np.float32) * 0.1, None))  # type: ignore[method-assign]
 
             def mock_mix(output, mono, *args, **kwargs):
                 output += 0.5

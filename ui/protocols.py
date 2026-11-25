@@ -2,11 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Any, Protocol, TypeVar, runtime_checkable
+from typing import Any, Protocol, runtime_checkable
 
 from PyQt6.QtWidgets import QWidget
-
-T = TypeVar("T")
 
 
 @runtime_checkable
@@ -101,7 +99,7 @@ class DSPRackProtocol(Protocol):
     def get_ordered_cards(self) -> list[Any]: ...
 
 
-def find_typed_ancestor(widget: QWidget, target_type: type[T]) -> T | None:
+def find_typed_ancestor(widget: QWidget, target_type: Any) -> Any:
     """Traverse parent hierarchy with explicit type checking rather than duck typing."""
     w = widget.parentWidget()
     while w is not None:

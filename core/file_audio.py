@@ -15,9 +15,9 @@ import itertools
 import queue
 import random
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
 
 import numpy as np
 
@@ -809,10 +809,7 @@ class FileAudioSource(AudioSource):
         """Returns a snapshot of the playback state for GUI updates."""
         with self._lock:
             track = self.current_track
-            if self._playing:
-                pos_samples = playhead_samples if playhead_samples is not None else self._position
-            else:
-                pos_samples = self._position
+            pos_samples = (playhead_samples if playhead_samples is not None else self._position) if self._playing else self._position
             pos_sec = pos_samples / float(self._target_rate) if self._target_rate else 0.0
             dur_sec = track.duration_seconds if track else 0.0
             if dur_sec == 0.0 and self._active_audio is not None and self._active_audio.index == self._current_index:

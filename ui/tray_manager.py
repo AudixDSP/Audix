@@ -90,28 +90,33 @@ class TrayManager(QObject):
         self._menu.clear()
 
         title_action = self._menu.addAction(f"{self._app_name} DSP")
-        title_action.setEnabled(False)
+        if title_action is not None:
+            title_action.setEnabled(False)
         self._menu.addSeparator()
 
         self._show_hide_action = self._menu.addAction("Hide Window")
-        self._show_hide_action.setIcon(get_icon("fa5s.window-minimize"))
-        self._show_hide_action.triggered.connect(self.toggle_window_requested.emit)
+        if self._show_hide_action is not None:
+            self._show_hide_action.setIcon(get_icon("fa5s.window-minimize"))
+            self._show_hide_action.triggered.connect(self.toggle_window_requested.emit)
 
         self._mute_action = self._menu.addAction("Mute Mic")
-        self._mute_action.setIcon(get_icon("fa5s.microphone-slash"))
-        self._mute_action.triggered.connect(self.toggle_mute_requested.emit)
+        if self._mute_action is not None:
+            self._mute_action.setIcon(get_icon("fa5s.microphone-slash"))
+            self._mute_action.triggered.connect(self.toggle_mute_requested.emit)
 
         self._menu.addSeparator()
 
         self._settings_action = self._menu.addAction("Settings...")
-        self._settings_action.setIcon(get_icon("fa5s.cog"))
-        self._settings_action.triggered.connect(self.open_settings_requested.emit)
+        if self._settings_action is not None:
+            self._settings_action.setIcon(get_icon("fa5s.cog"))
+            self._settings_action.triggered.connect(self.open_settings_requested.emit)
 
         self._menu.addSeparator()
 
         self._quit_action = self._menu.addAction(f"Quit {self._app_name}")
-        self._quit_action.setIcon(qta.icon("fa5s.power-off", color="#e94560"))
-        self._quit_action.triggered.connect(self.quit_requested.emit)
+        if self._quit_action is not None:
+            self._quit_action.setIcon(qta.icon("fa5s.power-off", color="#e94560"))
+            self._quit_action.triggered.connect(self.quit_requested.emit)
 
     def _on_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
         if reason in (

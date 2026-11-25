@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import shutil
@@ -32,10 +33,8 @@ class TestLogging(unittest.TestCase):
         for h in list(root.handlers):
             if h not in self._orig_handlers:
                 root.removeHandler(h)
-                try:
+                with contextlib.suppress(OSError):
                     h.close()
-                except OSError:
-                    pass
         root.handlers[:] = self._orig_handlers
         root.setLevel(self._orig_level)
         if logger_mod._file_handler not in self._orig_handlers:

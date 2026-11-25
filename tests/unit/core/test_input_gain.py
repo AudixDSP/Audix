@@ -45,7 +45,7 @@ class TestInputGain(unittest.TestCase):
 
         # Mock pipeline and background audio
         processed_frame = np.ones(480, dtype=np.float32) * 0.1
-        self.engine._pipelines[0].process = MagicMock(return_value=(processed_frame, None))
+        self.engine._pipelines[0].process = MagicMock(return_value=(processed_frame, None))  # type: ignore[method-assign]
 
         mix_into_called_with = []
 
@@ -80,7 +80,7 @@ class TestInputGain(unittest.TestCase):
             engine_multi.last_input_gain = 3.0
 
             for p in engine_multi._pipelines:
-                p.process = MagicMock(return_value=(np.ones(480, dtype=np.float32) * 0.1, None))
+                p.process = MagicMock(return_value=(np.ones(480, dtype=np.float32) * 0.1, None))  # type: ignore[method-assign]
 
             mix_into_called_with = []
 
@@ -161,7 +161,7 @@ class TestInputGain(unittest.TestCase):
             pipeline_input_frames.append(frame.copy())
             return frame.copy(), None
 
-        self.engine._pipelines[0].process = MagicMock(side_effect=mock_process)
+        self.engine._pipelines[0].process = MagicMock(side_effect=mock_process)  # type: ignore[method-assign]
 
         # Feed 0.2 amplitude raw mono chunk
         chunk = np.ones((480, 1), dtype=np.float32) * 0.2
@@ -202,7 +202,7 @@ class TestInputGain(unittest.TestCase):
         self.engine.last_output_gain = 2.0
 
         processed_frame = np.ones(480, dtype=np.float32) * 0.1
-        self.engine._pipelines[0].process = MagicMock(return_value=(processed_frame, None))
+        self.engine._pipelines[0].process = MagicMock(return_value=(processed_frame, None))  # type: ignore[method-assign]
 
         def mock_mix_into(output, mono, *args, **kwargs):
             output += 0.4

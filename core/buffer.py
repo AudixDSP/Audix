@@ -5,7 +5,7 @@ from __future__ import annotations
 import queue
 import threading
 import time
-from typing import Any, Tuple
+from typing import Any
 
 import numpy as np
 
@@ -16,7 +16,7 @@ class BoundedFrameQueue:
     def __init__(
         self,
         capacity: int,
-        frame_shape: Tuple[int, ...],
+        frame_shape: tuple[int, ...],
         dtype: Any = np.float32,
         signal_consumer: bool = False,
     ) -> None:
@@ -51,7 +51,7 @@ class BoundedFrameQueue:
 
     def _signal(self) -> None:
         if self._wake is not None and self._wake.locked():
-            try:
+            try:  # noqa: SIM105
                 self._wake.release()
             except RuntimeError:
                 # Boundary: lock was concurrently released by waiting thread; safe no-op
@@ -181,7 +181,7 @@ class OutputQueueDrainer:
         q_size = queue_obj.size if isinstance(queue_obj.size, int) else 0
         if q_size > self.backlog_high:
             if self._holding_slot:
-                try:
+                try:  # noqa: SIM105
                     queue_obj.commit_read()
                 except queue.Empty:
                     pass

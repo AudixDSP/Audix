@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import time
 import unittest
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Mapping
 from unittest.mock import MagicMock, patch
 
 from core.system_watch import (

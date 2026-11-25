@@ -7,8 +7,9 @@ import re
 import shutil
 import threading
 import weakref
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 import numpy as np
 
@@ -102,8 +103,8 @@ def get_vst3_search_paths() -> list[Path]:
         get_user_vst3_dir(create=False),
         get_bundled_vst3_dir(),
     ]
-    prog_files = os.environ.get("ProgramFiles", r"C:\Program Files")
-    prog_files_x86 = os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")
+    prog_files = os.environ.get("PROGRAMFILES", r"C:\Program Files")
+    prog_files_x86 = os.environ.get("PROGRAMFILES(X86)", r"C:\Program Files (x86)")
     local_appdata = os.environ.get("LOCALAPPDATA", "")
 
     search_dirs.append(Path(prog_files) / "Common Files" / "VST3")
@@ -236,7 +237,7 @@ def scan_standard_paths() -> list[Path]:
             logger = get_logger(__name__)
             logger.debug("Failed scanning directory '%s': %s", d, exc)
 
-    return sorted(list(set(found_plugins)))
+    return sorted(set(found_plugins))
 
 
 # --- VST3 Manager Service ---
@@ -616,10 +617,8 @@ class VST3Manager:
     def close_plugin_editor(self, instance_id: str | None = None) -> None:
         """Programmatically signal close for currently open plugin GUI window."""
         with self._gui_lock:
-            if self._active_gui_id is not None:
-                if instance_id is None or self._active_gui_id == instance_id:
-                    if self._active_gui_event is not None:
-                        self._active_gui_event.set()
+            if self._active_gui_id is not None and (instance_id is None or self._active_gui_id == instance_id) and self._active_gui_event is not None:
+                self._active_gui_event.set()
 
     def is_editor_open(self, instance_id: str | None = None) -> bool:
         with self._gui_lock:

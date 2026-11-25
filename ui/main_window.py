@@ -9,6 +9,7 @@ to respect the COW lock-free contract described in ARCHITECTURE.md §4.2.
 
 from __future__ import annotations
 
+import contextlib
 from typing import Any
 
 import qtawesome as qta
@@ -242,8 +243,8 @@ class AudixMainWindow(QMainWindow):
         # ── Listener for Config and System Theme Changes ──────────────
         self._bridge.config_changed.connect(self._on_config_changed)
         app = QGuiApplication.instance()
-        if app is not None and hasattr(app.styleHints(), "colorSchemeChanged"):
-            app.styleHints().colorSchemeChanged.connect(self._on_system_color_scheme_changed)
+        if isinstance(app, QGuiApplication) and (hints := app.styleHints()) is not None and hasattr(hints, "colorSchemeChanged"):
+            hints.colorSchemeChanged.connect(self._on_system_color_scheme_changed)
 
     # ── VST3 Manager Resolution ───────────────────────────────────────
 
@@ -453,11 +454,11 @@ class AudixMainWindow(QMainWindow):
         if self._tray_manager is not None:
             self._tray_manager.update_window_state(False)
 
-    def showEvent(self, event: QShowEvent) -> None:  # noqa: N802
+    def showEvent(self, event: QShowEvent | None) -> None:  # noqa: N802
         super().showEvent(event)
         self._tray_manager.update_window_state(True)
 
-    def hideEvent(self, event: QHideEvent) -> None:  # noqa: N802
+    def hideEvent(self, event: QHideEvent | None) -> None:  # noqa: N802
         super().hideEvent(event)
         self._tray_manager.update_window_state(False)
 
@@ -541,8 +542,10 @@ class AudixMainWindow(QMainWindow):
         if app is not None:
             app.quit()
 
-    def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802
+    def closeEvent(self, event: QCloseEvent | None) -> None:  # noqa: N802
         """Intercept window close: minimize to tray or perform full graceful shutdown."""
+        if event is None:
+            return
         if self._is_quitting:
             self._cleanup_and_shutdown()
             event.accept()
@@ -579,11 +582,9 @@ class AudixMainWindow(QMainWindow):
         self._bridge.close()
         self._auxiliary_panel.cleanup()
         app = QGuiApplication.instance()
-        if app is not None and hasattr(app.styleHints(), "colorSchemeChanged"):
-            try:
-                app.styleHints().colorSchemeChanged.disconnect(self._on_system_color_scheme_changed)
-            except (TypeError, RuntimeError):
-                pass
+        if isinstance(app, QGuiApplication) and (hints := app.styleHints()) is not None and hasattr(hints, "colorSchemeChanged"):
+            with contextlib.suppress(TypeError, RuntimeError):
+                hints.colorSchemeChanged.disconnect(self._on_system_color_scheme_changed)
         if self._accessibility_mgr is not None:
             self._accessibility_mgr.close()
         self._watch_bridge.close()

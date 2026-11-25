@@ -102,7 +102,9 @@ class ValueBox(QStackedWidget):
         if self.currentIndex() == 1:
             self.finish_edit()
 
-    def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802
+    def keyPressEvent(self, event: QKeyEvent | None) -> None:  # noqa: N802
+        if event is None:
+            return
         if event.key() == Qt.Key.Key_Escape:
             self.cancel_edit()
             event.accept()
@@ -144,7 +146,9 @@ class AccessibleSlider(QSlider):
             return parent.nav_container
         return find_typed_ancestor(self, KeyboardNavigable)
 
-    def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802
+    def keyPressEvent(self, event: QKeyEvent | None) -> None:  # noqa: N802
+        if event is None:
+            return
         if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             parent = self.parentWidget()
             if isinstance(parent, ParamSlider):
@@ -153,16 +157,14 @@ class AccessibleSlider(QSlider):
                 return
         elif event.key() == Qt.Key.Key_Down:
             card = self.nav_container
-            if isinstance(card, KeyboardNavigable):
-                if card.navigate_option_down(self):
-                    event.accept()
-                    return
+            if isinstance(card, KeyboardNavigable) and card.navigate_option_down(self):
+                event.accept()
+                return
         elif event.key() == Qt.Key.Key_Up:
             card = self.nav_container
-            if isinstance(card, KeyboardNavigable):
-                if card.navigate_option_up(self):
-                    event.accept()
-                    return
+            if isinstance(card, KeyboardNavigable) and card.navigate_option_up(self):
+                event.accept()
+                return
         super().keyPressEvent(event)
 
     def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802
@@ -293,14 +295,14 @@ class ParamSlider(QWidget):
         self._slider.valueChanged.connect(self._on_slider_changed)
         self._value_box.editingFinished.connect(self._on_text_edited)
 
-    def setAccessibleName(self, name: str) -> None:  # noqa: N802
+    def setAccessibleName(self, name: str | None) -> None:  # noqa: N802
         super().setAccessibleName("")
         self._slider.setAccessibleName(name)
 
     def accessibleName(self) -> str:  # noqa: N802
         return ""
 
-    def setAccessibleDescription(self, desc: str) -> None:  # noqa: N802
+    def setAccessibleDescription(self, desc: str | None) -> None:  # noqa: N802
         super().setAccessibleDescription("")
         self._slider.setAccessibleDescription(desc)
 

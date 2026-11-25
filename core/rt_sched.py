@@ -333,9 +333,8 @@ def apply_process_settings(perf_cfg: Any | None = None) -> SchedulingReport:
         try:
             target_ms = timer_ms
             caps = TIMECAPS()
-            if api.timeGetDevCaps(ctypes.byref(caps), ctypes.sizeof(TIMECAPS)) == TIMERR_NOERROR:
-                if caps.wPeriodMin <= caps.wPeriodMax:
-                    target_ms = max(int(caps.wPeriodMin), min(timer_ms, int(caps.wPeriodMax)))
+            if api.timeGetDevCaps(ctypes.byref(caps), ctypes.sizeof(TIMECAPS)) == TIMERR_NOERROR and caps.wPeriodMin <= caps.wPeriodMax:
+                target_ms = max(int(caps.wPeriodMin), min(timer_ms, int(caps.wPeriodMax)))
             with _state_lock:
                 prev_period = _active_timer_period
             if prev_period == target_ms:

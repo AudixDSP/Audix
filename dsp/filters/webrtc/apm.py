@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import ctypes
 import threading
-from typing import Any, Optional
+from typing import Any
 
 import numpy as np
 
@@ -249,11 +249,11 @@ class WebRTCAPMBinding:
             return "unknown"
 
 
-_binding: Optional[WebRTCAPMBinding] = None
+_binding: WebRTCAPMBinding | None = None
 _binding_lock = threading.Lock()
 
 
-def get_webrtc_binding() -> Optional[WebRTCAPMBinding]:
+def get_webrtc_binding() -> WebRTCAPMBinding | None:
     """Retrieve the shared WebRTC APM native binding, or None if unavailable."""
     global _binding
     with _binding_lock:
@@ -390,7 +390,7 @@ class WebRTCAPMRuntime:
         )
         return err
 
-    def get_statistics(self) -> Optional[WapStats]:
+    def get_statistics(self) -> WapStats | None:
         if self._closed or not self.handle:
             return None
         stats = self._stats_bufs[self._stats_idx]
@@ -532,8 +532,8 @@ class WebRTCAPMSession(SpareRuntimeFilter):
         self,
         member: WebRTCAPMFilter,
         frame: np.ndarray,
-        far_end_ref: Optional[np.ndarray] = None,
-    ) -> tuple[np.ndarray, Optional[float]]:
+        far_end_ref: np.ndarray | None = None,
+    ) -> tuple[np.ndarray, float | None]:
         """Execute shared APM once per frame on Tier-2; subsequent members pass through in O(1)."""
         if self._frame_active and self._processed_frame_seq == self._frame_seq:
             return frame, None
@@ -542,7 +542,7 @@ class WebRTCAPMSession(SpareRuntimeFilter):
             self._processed_frame_seq = self._frame_seq
         return out, prob
 
-    def _build_runtime(self, *args: Any, **kwargs: Any) -> Optional[WebRTCAPMRuntime]:
+    def _build_runtime(self, *args: Any, **kwargs: Any) -> WebRTCAPMRuntime | None:
         enabled_members = [m for m in self._members if m.enabled and m._lifecycle_state != FilterState.RELEASED]
         if not enabled_members:
             return None
@@ -595,8 +595,8 @@ class WebRTCAPMSession(SpareRuntimeFilter):
         self,
         rt: WebRTCAPMRuntime,
         frame: np.ndarray,
-        far_end_ref: Optional[np.ndarray] = None,
-    ) -> tuple[np.ndarray, Optional[float]]:
+        far_end_ref: np.ndarray | None = None,
+    ) -> tuple[np.ndarray, float | None]:
         consumes_ref = False
         for member in self._members:
             if member.enabled and not member._retiring and member._lifecycle_state != FilterState.RELEASED:
@@ -634,7 +634,7 @@ class WebRTCAPMFilter(SpareRuntimeFilter):
         frame_samples: int = 480,
         channels: int = 1,
         sample_rate: int = 48000,
-        settings: Optional[dict[str, Any]] = None,
+        settings: dict[str, Any] | None = None,
     ) -> None:
         super().__init__(
             frame_samples=frame_samples,
@@ -642,10 +642,10 @@ class WebRTCAPMFilter(SpareRuntimeFilter):
             sample_rate=sample_rate,
             settings=settings,
         )
-        self._apm_session: Optional[WebRTCAPMSession] = None
+        self._apm_session: WebRTCAPMSession | None = None
 
     @property
-    def apm_session(self) -> Optional[WebRTCAPMSession]:
+    def apm_session(self) -> WebRTCAPMSession | None:
         return self._apm_session
 
     def _attach_session(self, session: WebRTCAPMSession) -> None:
@@ -694,7 +694,7 @@ class WebRTCAPMFilter(SpareRuntimeFilter):
         return self.enabled and self._rt is not None and not self._retiring
 
     @property
-    def last_error(self) -> Optional[str]:
+    def last_error(self) -> str | None:
         if self._apm_session is not None:
             return self._apm_session.last_error
         return self._last_error
@@ -828,7 +828,7 @@ class WebRTCAPMFilter(SpareRuntimeFilter):
     def _destroy_runtime(self, rt: Any) -> None:
         self._free_runtime(rt)
 
-    def process(self, frame: np.ndarray, far_end_ref: Optional[np.ndarray] = None) -> tuple[np.ndarray, Optional[float]]:
+    def process(self, frame: np.ndarray, far_end_ref: np.ndarray | None = None) -> tuple[np.ndarray, float | None]:
         session = self._apm_session
         if session is not None:
             if self._lifecycle_state == FilterState.RELEASED or not self.enabled or self._retiring:
@@ -840,8 +840,8 @@ class WebRTCAPMFilter(SpareRuntimeFilter):
         self,
         rt: WebRTCAPMRuntime,
         frame: np.ndarray,
-        far_end_ref: Optional[np.ndarray] = None,
-    ) -> tuple[np.ndarray, Optional[float]]:
+        far_end_ref: np.ndarray | None = None,
+    ) -> tuple[np.ndarray, float | None]:
         self._pre_process_runtime(rt)
         if self.consumes_far_end_ref and far_end_ref is not None:
             err = rt.process_reverse_stream(far_end_ref)

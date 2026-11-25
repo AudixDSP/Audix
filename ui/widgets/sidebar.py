@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from PyQt6.QtCore import (
+from PyQt6.QtCore import (  # type: ignore[attr-defined]
     QEasingCurve,
     QPropertyAnimation,
     QRectF,
@@ -50,7 +50,9 @@ class NavItemDelegate(QStyledItemDelegate):
         self._selected_bg = QColor(28, 35, 51)
         self._hover_bg = QColor(33, 38, 45)
 
-    def paint(self, painter: QPainter, option, index) -> None:  # noqa: N802
+    def paint(self, painter: QPainter | None, option, index) -> None:  # noqa: N802
+        if painter is None:
+            return
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 
@@ -110,7 +112,9 @@ class SidebarNavList(QListWidget):
         if self.currentRow() < 0 and self.count() > 0:
             self.setCurrentRow(0)
 
-    def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802
+    def keyPressEvent(self, event: QKeyEvent | None) -> None:  # noqa: N802
+        if event is None:
+            return
         if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
             item = self.currentItem()
             if item is not None:
@@ -249,7 +253,7 @@ class Sidebar(QWidget):
     def sidebar_width(self) -> int:
         return self._width
 
-    @sidebar_width.setter
+    @sidebar_width.setter  # type: ignore[no-redef]
     def sidebar_width(self, w: int) -> None:
         self._width = w
         self.setFixedWidth(w)
@@ -271,13 +275,16 @@ class Sidebar(QWidget):
             self._anim.setEndValue(target_width)
             self._anim.start()
         else:
-            self.sidebar_width = target_width
+            self._width = target_width
+            self.setFixedWidth(target_width)
 
         self._brand_label.setVisible(not collapsed)
 
         # Update primary navigation items text and tooltips
         for i, item_data in enumerate(self._primary_items):
             item = self._primary_nav.item(i)
+            if item is None:
+                continue
             item.setIcon(get_icon(item_data.icon_name))
             if collapsed:
                 item.setText("")
@@ -290,6 +297,8 @@ class Sidebar(QWidget):
         # Update bottom navigation items text and tooltips
         for i, item_data in enumerate(self._bottom_items):
             item = self._bottom_nav.item(i)
+            if item is None:
+                continue
             item.setIcon(get_icon(item_data.icon_name))
             if collapsed:
                 item.setText("")
@@ -343,5 +352,7 @@ class Sidebar(QWidget):
                     break
         elif page_index == 2:
             self._bottom_nav.setCurrentRow(0)
-        self._primary_nav.viewport().update()
-        self._bottom_nav.viewport().update()
+        if (vp := self._primary_nav.viewport()) is not None:
+            vp.update()
+        if (vp := self._bottom_nav.viewport()) is not None:
+            vp.update()

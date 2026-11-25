@@ -10,7 +10,7 @@ from typing import Any
 
 import qtawesome as qta
 from PyQt6 import sip
-from PyQt6.QtCore import (
+from PyQt6.QtCore import (  # type: ignore[attr-defined]
     QEasingCurve,
     QParallelAnimationGroup,
     QPropertyAnimation,
@@ -30,11 +30,12 @@ from PyQt6.QtGui import (
 from PyQt6.QtWidgets import (
     QWIDGETSIZE_MAX,
     QAbstractButton,
-    QAbstractScrollArea,
     QFrame,
     QHBoxLayout,
     QLabel,
+    QLayout,
     QPushButton,
+    QScrollArea,
     QSizePolicy,
     QStyle,
     QStyleOption,
@@ -49,6 +50,8 @@ from ui.theme import get_icon, get_theme_color
 from utils.logger import get_logger
 
 _logger = get_logger(__name__)
+import contextlib
+
 from ui.widgets.param_slider import ParamSlider
 from ui.widgets.toggle_switch import ToggleSwitch
 
@@ -68,7 +71,7 @@ class RotatingChevron(QWidget):
     def angle(self) -> float:
         return self._angle
 
-    @angle.setter
+    @angle.setter  # type: ignore[no-redef]
     def angle(self, val: float) -> None:
         self._angle = val
         self.update()
@@ -116,10 +119,14 @@ class CardHeaderWidget(QAbstractButton):
         opt = QStyleOption()
         opt.initFrom(self)
         p = QPainter(self)
-        self.style().drawPrimitive(QStyle.PrimitiveElement.PE_Widget, opt, p, self)
+        if (st := self.style()) is not None:
+            st.drawPrimitive(QStyle.PrimitiveElement.PE_Widget, opt, p, self)
 
-    def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802
-        card = self._card or (self.parentWidget() if isinstance(self.parentWidget(), BaseFilterCard) else None)
+    def keyPressEvent(self, event: QKeyEvent | None) -> None:  # noqa: N802
+        if event is None:
+            return
+        parent_w = self.parentWidget()
+        card = self._card if isinstance(self._card, BaseFilterCard) else (parent_w if isinstance(parent_w, BaseFilterCard) else None)
         if card is None:
             super().keyPressEvent(event)
             return
@@ -167,16 +174,24 @@ class CardHeaderWidget(QAbstractButton):
             return
         elif event.key() == Qt.Key.Key_Home:
             parent = card.parentWidget() if card else None
-            if parent and parent.layout() is not None:
-                cards = [w for w in (parent.layout().itemAt(i).widget() for i in range(parent.layout().count())) if isinstance(w, BaseFilterCard)]
+            if parent is not None and (p_layout := parent.layout()) is not None:
+                cards = [
+                    w
+                    for i in range(p_layout.count())
+                    if (item := p_layout.itemAt(i)) is not None and isinstance((w := item.widget()), BaseFilterCard)
+                ]
                 if cards:
                     cards[0].header.setFocus(Qt.FocusReason.TabFocusReason)
                     event.accept()
                     return
         elif event.key() == Qt.Key.Key_End:
             parent = card.parentWidget() if card else None
-            if parent and parent.layout() is not None:
-                cards = [w for w in (parent.layout().itemAt(i).widget() for i in range(parent.layout().count())) if isinstance(w, BaseFilterCard)]
+            if parent is not None and (p_layout := parent.layout()) is not None:
+                cards = [
+                    w
+                    for i in range(p_layout.count())
+                    if (item := p_layout.itemAt(i)) is not None and isinstance((w := item.widget()), BaseFilterCard)
+                ]
                 if cards:
                     cards[-1].header.setFocus(Qt.FocusReason.TabFocusReason)
                     event.accept()
@@ -374,10 +389,8 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
                 self._anim_group.stop()
                 self._anim_group.deleteLater()
             self._anim_group = None
-        try:
+        with contextlib.suppress(TypeError, RuntimeError):
             self._bridge.config_changed.disconnect(self._on_config_changed)
-        except (TypeError, RuntimeError):
-            pass
 
     def set_filter_enabled(self, enabled: bool) -> None:
         """Set filter enabled state updating header and toggle without feedback signal."""
@@ -447,7 +460,7 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
         if self._remove_btn is not None:
             self._remove_btn.setIcon(qta.icon("fa5s.trash-alt", color="#e94560"))
 
-    def sync_tab_order(self) -> None:
+    def sync_tab_order(self, root_layout: QLayout | None = None, initial_previous: QWidget | None = None) -> None:
         """Automatically configure navigation container for child sliders."""
         for slider in self._sliders.values():
             slider.set_nav_container(self)
@@ -539,11 +552,11 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
         if rack is not None:
             return rack.get_ordered_cards()
         parent = self.parentWidget()
-        if not parent or parent.layout() is None:
+        if parent is None or (p_layout := parent.layout()) is None:
             return []
         cards: list[BaseFilterCard] = []
-        for i in range(parent.layout().count()):
-            item = parent.layout().itemAt(i)
+        for i in range(p_layout.count()):
+            item = p_layout.itemAt(i)
             w = item.widget() if item else None
             if isinstance(w, BaseFilterCard) and not w.isHidden():
                 cards.append(w)
@@ -568,7 +581,7 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
     def body_height(self) -> int:
         return self._content_wrapper.maximumHeight()
 
-    @body_height.setter
+    @body_height.setter  # type: ignore[no-redef]
     def body_height(self, h: int) -> None:
         self._content_wrapper.setMaximumHeight(h)
         self._sync_parent_container()
@@ -621,7 +634,8 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
             self._sep.setVisible(True)
             self._body.setVisible(True)
             self._content_wrapper.setVisible(True)
-            target_h = self._content_wrapper.layout().sizeHint().height()
+            cw_layout = self._content_wrapper.layout()
+            target_h = cw_layout.sizeHint().height() if cw_layout is not None else 0
             if target_h <= 0:
                 target_h = self._content_wrapper.sizeHint().height()
 
@@ -666,27 +680,28 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
             self._main_layout.activate()
 
         parent = self.parentWidget()
-        if parent is not None and parent.layout() is not None:
+        if parent is not None and (p_layout := parent.layout()) is not None:
             parent.updateGeometry()
-            parent.layout().activate()
+            p_layout.activate()
 
         # Find enclosing QScrollArea (e.g. DSPCore) using the project-standard helper.
-        scroll_area = find_typed_ancestor(self, QAbstractScrollArea)
+        scroll_area = find_typed_ancestor(self, QScrollArea)
 
-        if scroll_area is not None:
+        if isinstance(scroll_area, QScrollArea):
             scroll_widget = scroll_area.widget()
-            if scroll_widget is not None and scroll_widget.layout() is not None:
+            if scroll_widget is not None and (sw_layout := scroll_widget.layout()) is not None:
                 scroll_widget.updateGeometry()
-                viewport_h = scroll_area.viewport().height()
-                target_h = max(scroll_widget.layout().sizeHint().height(), viewport_h)
+                vp = scroll_area.viewport()
+                viewport_h = vp.height() if vp is not None else 0
+                target_h = max(sw_layout.sizeHint().height(), viewport_h)
                 if scroll_widget.height() != target_h:
                     scroll_widget.resize(scroll_widget.width(), target_h)
-                    scroll_widget.layout().activate()
-        elif parent is not None and parent.layout() is not None:
-            target_h = parent.layout().sizeHint().height()
+                    sw_layout.activate()
+        elif parent is not None and (p_layout := parent.layout()) is not None:
+            target_h = p_layout.sizeHint().height()
             if parent.height() != target_h:
                 parent.resize(parent.width(), target_h)
-                parent.layout().activate()
+                p_layout.activate()
 
     @property
     def header(self) -> CardHeaderWidget:

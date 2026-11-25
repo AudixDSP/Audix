@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Mapping
+from collections.abc import Mapping
 
 from core.app_audio import enumerate_audio_processes
 from core.system_watch.types import WATCHER_AUDIO_SESSIONS, AudioSessionItem

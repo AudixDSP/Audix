@@ -5,7 +5,7 @@ from __future__ import annotations
 import dataclasses
 import threading
 from abc import abstractmethod
-from typing import Any, Set, Tuple
+from typing import Any
 
 from dsp.base_filter import PreallocatedFrameFilter
 
@@ -21,7 +21,7 @@ class NumbaFilter(PreallocatedFrameFilter):
     """
 
     is_prewarm: bool = False
-    _COMPILED_KERNELS: Set[Tuple[str, int, int]] = set()
+    _COMPILED_KERNELS: set[tuple[str, int, int]] = set()
     _COMPILE_LOCK = threading.Lock()
 
     def __init__(

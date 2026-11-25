@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import os
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 from PyQt6.QtCore import QFileInfo, QModelIndex, QSize, Qt
 from PyQt6.QtGui import QFocusEvent, QIcon, QKeyEvent, QPainter
@@ -296,10 +297,11 @@ class AppAudioRowWidget(QWidget):
 class AppAudioRowDelegate(QStyledItemDelegate):
     """Delegate ensuring full row coverage for AppAudioRowWidget without default checkbox indicator margin."""
 
-    def updateEditorGeometry(self, editor: QWidget, option: QStyleOptionViewItem, index: QModelIndex) -> None:
-        editor.setGeometry(option.rect)
+    def updateEditorGeometry(self, editor: QWidget | None, option: QStyleOptionViewItem, index: QModelIndex) -> None:
+        if editor is not None:
+            editor.setGeometry(option.rect)
 
-    def paint(self, painter: QPainter, option: QStyleOptionViewItem, index: QModelIndex) -> None:
+    def paint(self, painter: QPainter | None, option: QStyleOptionViewItem, index: QModelIndex) -> None:
         pass
 
 
@@ -350,18 +352,20 @@ class AppAudioTable(QListWidget):
                 return w
         return None
 
-    def focusInEvent(self, event: QFocusEvent) -> None:  # noqa: N802
+    def focusInEvent(self, event: QFocusEvent | None) -> None:  # noqa: N802
         super().focusInEvent(event)
         if self.currentRow() < 0 and self.count() > 0:
             self.setCurrentRow(0)
 
-    def focusOutEvent(self, event: QFocusEvent) -> None:  # noqa: N802
+    def focusOutEvent(self, event: QFocusEvent | None) -> None:  # noqa: N802
         super().focusOutEvent(event)
 
     def _on_current_item_changed(self, current: QListWidgetItem | None, previous: QListWidgetItem | None) -> None:
         pass
 
-    def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802
+    def keyPressEvent(self, event: QKeyEvent | None) -> None:  # noqa: N802
+        if event is None:
+            return
         key = event.key()
 
         # 1. Up / Down: Move between apps
@@ -506,9 +510,10 @@ class AppAudioTable(QListWidget):
                         on_volume_callback=self._on_volume,
                         parent=self,
                     )
-                    self.insertItem(target_idx, taken_item)
-                    self.setItemWidget(taken_item, new_widget)
-                    existing[aid] = (target_idx, taken_item, new_widget)
+                    if taken_item is not None:
+                        self.insertItem(target_idx, taken_item)
+                        self.setItemWidget(taken_item, new_widget)
+                        existing[aid] = (target_idx, taken_item, new_widget)
                 else:
                     widget.set_state(
                         is_running=is_running,

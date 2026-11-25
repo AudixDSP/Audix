@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import contextlib
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
 from PyQt6.QtCore import QCoreApplication, QEvent, QObject, Qt, pyqtSignal
+from PyQt6.QtGui import QKeyEvent
 from PyQt6.QtWidgets import (
     QAbstractButton,
     QComboBox,
@@ -109,31 +112,33 @@ class ComboBoxNavigationFilter(QObject):
         self._combo = combo
         self._container = container
 
-    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+    def eventFilter(self, watched: QObject | None, event: QEvent | None) -> bool:
+        if watched is None or event is None:
+            return False
         try:
             combo = self._combo
             if combo is None or watched != combo:
                 return False
+            if event.type() not in (QEvent.Type.Wheel, QEvent.Type.KeyPress):
+                return super().eventFilter(watched, event)
 
-            if event.type() == QEvent.Type.Wheel:
-                if not combo.view().isVisible():
+            view = combo.view()
+            if view is None or not view.isVisible():
+                if event.type() == QEvent.Type.Wheel:
                     event.ignore()
                     return True
 
-            elif event.type() == QEvent.Type.KeyPress:
-                if not combo.view().isVisible():
+                if isinstance(event, QKeyEvent):
                     if event.key() == Qt.Key.Key_Down:
                         card = self._container or find_typed_ancestor(combo, KeyboardNavigable)
-                        if isinstance(card, KeyboardNavigable):
-                            if card.navigate_option_down(combo):
-                                return True
+                        if isinstance(card, KeyboardNavigable) and card.navigate_option_down(combo):
+                            return True
                         combo.focusNextPrevChild(True)
                         return True
                     elif event.key() == Qt.Key.Key_Up:
                         card = self._container or find_typed_ancestor(combo, KeyboardNavigable)
-                        if isinstance(card, KeyboardNavigable):
-                            if card.navigate_option_up(combo):
-                                return True
+                        if isinstance(card, KeyboardNavigable) and card.navigate_option_up(combo):
+                            return True
                         combo.focusNextPrevChild(False)
                         return True
 
@@ -168,8 +173,8 @@ class ModalDimmerOverlay(QWidget):
         parent.installEventFilter(self)
         self.show()
 
-    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
-        if watched == self.parentWidget() and event.type() == QEvent.Type.Resize:
+    def eventFilter(self, watched: QObject | None, event: QEvent | None) -> bool:
+        if event is not None and watched == self.parentWidget() and event.type() == QEvent.Type.Resize:
             parent = self.parentWidget()
             if isinstance(parent, QWidget):
                 self.setGeometry(parent.rect())
@@ -196,8 +201,8 @@ def exec_modal_with_dimmer(dialog: QWidget, parent: QWidget | None = None) -> in
 class _WheelIgnoreFilter(QObject):
     """Event filter that ignores mouse wheel events without monkey-patching widget methods."""
 
-    def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802
-        if event.type() == QEvent.Type.Wheel:
+    def eventFilter(self, watched: QObject | None, event: QEvent | None) -> bool:  # noqa: N802
+        if event is not None and event.type() == QEvent.Type.Wheel:
             event.ignore()
             return True
         return super().eventFilter(watched, event)
@@ -205,9 +210,9 @@ class _WheelIgnoreFilter(QObject):
 
 def block_wheel_scroll(widget: QWidget) -> None:
     """Block mouse wheel adjustments on any widget via a standard Qt event filter."""
-    if getattr(widget, "_audix_wheel_filter", None) is None:
+    if widget.property("_audix_wheel_filter") is None:
         flt = _WheelIgnoreFilter(widget)
-        widget._audix_wheel_filter = flt
+        widget.setProperty("_audix_wheel_filter", flt)
         widget.installEventFilter(flt)
 
 
@@ -233,7 +238,9 @@ class StandardButtonNavigationFilter(QObject):
       focus to action buttons outside the card body.
     """
 
-    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+    def eventFilter(self, watched: QObject | None, event: QEvent | None) -> bool:
+        if watched is None or event is None:
+            return False
         if event.type() == QEvent.Type.FocusIn and isinstance(watched, QWidget):
             # Auto-scroll the nearest enclosing QScrollArea to keep the focused
             # widget visible.  Uses find_typed_ancestor — the project-standard
@@ -244,7 +251,7 @@ class StandardButtonNavigationFilter(QObject):
                 if scroll_content is not None and scroll_content.isAncestorOf(watched):
                     scroll_area.ensureWidgetVisible(watched)
 
-        if event.type() == QEvent.Type.KeyPress:
+        if event.type() == QEvent.Type.KeyPress and isinstance(event, QKeyEvent):
             # Accordion and card headers implement their own complete keyboard navigation.
             if watched.objectName() == "CardHeader" or isinstance(watched, KeyboardNavigable):
                 return super().eventFilter(watched, event)
@@ -252,9 +259,12 @@ class StandardButtonNavigationFilter(QObject):
             if isinstance(watched, QAbstractButton):
                 key = event.key()
                 if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
-                    if not event.isAutoRepeat() and not (event.modifiers() & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier | Qt.KeyboardModifier.MetaModifier)):
-                        if watched.isEnabled():
-                            watched.click()
+                    if (
+                        not event.isAutoRepeat()
+                        and not (event.modifiers() & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier | Qt.KeyboardModifier.MetaModifier))
+                        and watched.isEnabled()
+                    ):
+                        watched.click()
                     event.accept()
                     return True
                 if key in (
@@ -269,9 +279,8 @@ class StandardButtonNavigationFilter(QObject):
                         if key in (Qt.Key.Key_Right, Qt.Key.Key_Down):
                             if idx < len(siblings) - 1:
                                 siblings[idx + 1].setFocus(Qt.FocusReason.TabFocusReason)
-                        elif key in (Qt.Key.Key_Left, Qt.Key.Key_Up):
-                            if idx > 0:
-                                siblings[idx - 1].setFocus(Qt.FocusReason.TabFocusReason)
+                        elif key in (Qt.Key.Key_Left, Qt.Key.Key_Up) and idx > 0:
+                            siblings[idx - 1].setFocus(Qt.FocusReason.TabFocusReason)
                         event.accept()
                         return True
 
@@ -319,15 +328,15 @@ class StandardButtonNavigationFilter(QObject):
 
         # 1. Dialog button boxes (QMessageBox, QDialogButtonBox)
         if isinstance(parent, QDialogButtonBox):
-            btns = [b for b in parent.buttons() if isinstance(b, (QPushButton, QToolButton)) and not b.isHidden() and b.isEnabled()]
+            btns: list[QAbstractButton] = [b for b in parent.buttons() if isinstance(b, (QPushButton, QToolButton)) and not b.isHidden() and b.isEnabled()]
             btns.sort(key=lambda b: (b.y(), b.x()))
             return btns
 
         win = parent.window()
         if isinstance(win, QMessageBox):
-            btns = [b for b in win.findChildren((QPushButton, QToolButton)) if not b.isHidden() and b.isEnabled()]
-            btns.sort(key=lambda b: (b.y(), b.x()))
-            return btns
+            msg_btns: list[QAbstractButton] = [b for b in win.findChildren((QPushButton, QToolButton)) if not b.isHidden() and b.isEnabled()]
+            msg_btns.sort(key=lambda b: (b.y(), b.x()))
+            return msg_btns
 
         # 2. Direct layout or nested sub-layout containing this button (standard push / tool buttons only)
         if not isinstance(btn, (QPushButton, QToolButton)):
@@ -374,10 +383,8 @@ class DynamicFocusManager:
             target = item.slider_widget
             if (include_hidden or not target.isHidden()) and target.isEnabled():
                 return [target]
-        if isinstance(item, QWidget):
-            if (include_hidden or not item.isHidden()) and item.isEnabled():
-                if (item.focusPolicy() & (Qt.FocusPolicy.TabFocus | Qt.FocusPolicy.StrongFocus)) != 0:
-                    return [item]
+        if isinstance(item, QWidget) and (include_hidden or not item.isHidden()) and item.isEnabled() and (item.focusPolicy() & (Qt.FocusPolicy.TabFocus | Qt.FocusPolicy.StrongFocus)) != 0:
+            return [item]
         return []
 
     @staticmethod
@@ -413,7 +420,7 @@ class DynamicFocusManager:
 
     @staticmethod
     def navigate_card_down(
-        cards: list[QWidget],
+        cards: Sequence[QWidget],
         current_card: QWidget,
     ) -> bool:
         """Focus the next card's header in the ordered card list."""
@@ -428,7 +435,7 @@ class DynamicFocusManager:
 
     @staticmethod
     def navigate_card_up(
-        cards: list[QWidget],
+        cards: Sequence[QWidget],
         current_card: QWidget,
         to_last_option: bool = True,
     ) -> bool:
@@ -438,9 +445,8 @@ class DynamicFocusManager:
             if idx - 1 >= 0:
                 prev_card = cards[idx - 1]
                 is_expanded = prev_card.is_expanded if isinstance(prev_card, FilterCardProtocol) else False
-                if to_last_option and isinstance(prev_card, CardOptionContainer) and is_expanded:
-                    if prev_card.focus_last_option():
-                        return True
+                if to_last_option and isinstance(prev_card, CardOptionContainer) and is_expanded and prev_card.focus_last_option():
+                    return True
                 target = prev_card.header_widget if isinstance(prev_card, FilterCardProtocol) else prev_card
                 target.setFocus(Qt.FocusReason.TabFocusReason)
                 return True
@@ -519,8 +525,8 @@ class FocusContainerMixin(DynamicFocusChainMixin):
                             focusables.append(target)
                     elif (w.focusPolicy() & Qt.FocusPolicy.TabFocus) and w not in focusables:
                         focusables.append(w)
-                elif item.layout() is not None:
-                    collect(item.layout())
+                elif (sub_layout := item.layout()) is not None:
+                    collect(sub_layout)
 
         collect(layout)
         return focusables
@@ -573,7 +579,7 @@ class AccessibilityManager(QObject):
         self._show_focus_indicator = bool(bridge.get("ui", "accessibility", "show_focus_indicator"))
 
         # Install button navigation event filter on QApplication instance
-        self._button_nav_filter = StandardButtonNavigationFilter(self)
+        self._button_nav_filter: StandardButtonNavigationFilter | None = StandardButtonNavigationFilter(self)
         app = QCoreApplication.instance()
         if app is not None:
             app.installEventFilter(self._button_nav_filter)
@@ -593,11 +599,10 @@ class AccessibilityManager(QObject):
         if path == "ui.accessibility.show_focus_indicator":
             self._show_focus_indicator = bool(value)
             self.accessibility_changed.emit()
-        elif path == "":  # full snapshot reload
-            if isinstance(value, dict):
-                acc = value.get("ui", {}).get("accessibility", {})
-                self._show_focus_indicator = bool(acc.get("show_focus_indicator", False))
-                self.accessibility_changed.emit()
+        elif path == "" and isinstance(value, dict):  # full snapshot reload
+            acc = value.get("ui", {}).get("accessibility", {})
+            self._show_focus_indicator = bool(acc.get("show_focus_indicator", False))
+            self.accessibility_changed.emit()
 
     def close(self) -> None:
         """Remove application event filter and disconnect config listener."""
@@ -606,7 +611,5 @@ class AccessibilityManager(QObject):
             if app is not None:
                 app.removeEventFilter(self._button_nav_filter)
             self._button_nav_filter = None
-        try:
+        with contextlib.suppress(TypeError, RuntimeError):
             self._bridge.config_changed.disconnect(self._on_config_changed)
-        except (TypeError, RuntimeError):
-            pass

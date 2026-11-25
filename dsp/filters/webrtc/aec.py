@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import ctypes
-from typing import Any, Optional
+from typing import Any
 
 from dsp.filters.webrtc.apm import (
     WapConfig,
@@ -44,7 +44,7 @@ class WebRTCAECFilter(WebRTCAPMFilter):
         self._reference_device: str | None = str(settings["reference_device"]) if settings.get("reference_device") is not None else None
         self._pending_delay_ms: int | None = None
         self._stats_frame_counter: int = 0
-        self._last_stats: Optional[WapStats] = None
+        self._last_stats: WapStats | None = None
 
         if self.enabled:
             self.request_prepare()
@@ -65,7 +65,7 @@ class WebRTCAECFilter(WebRTCAPMFilter):
     def reference_device(self, value: str | None) -> None:
         self._reference_device = value
 
-    def get_statistics(self) -> Optional[WapStats]:
+    def get_statistics(self) -> WapStats | None:
         """Return the latest Tier-2 published APM statistics snapshot (thread-safe)."""
         return self._last_stats
 

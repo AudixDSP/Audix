@@ -58,6 +58,7 @@ class BaseModalDialog(QDialog):
         self._header_layout = QHBoxLayout()
         self._header_layout.setSpacing(10)
 
+        self._header_icon: QLabel | None
         if icon_name:
             effective_color = icon_color or get_theme_color("accent")
             self._header_icon = QLabel(self)

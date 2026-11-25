@@ -147,7 +147,7 @@ def list_available_ir_profiles() -> list[str]:
             for f in d.iterdir():
                 if f.is_file() and f.suffix.lower() == ".wav":
                     profiles.add(f.name)
-    return sorted(list(profiles), key=lambda s: s.lower())
+    return sorted(profiles, key=lambda s: s.lower())
 
 
 def resolve_ir_path(path_or_name: str | Path | None) -> Path | None:
@@ -233,7 +233,7 @@ class IRRuntime:
 
     def reset(self) -> None:
         if self.conv is not None and hasattr(self.conv, "reset"):
-            try:
+            try:  # noqa: SIM105
                 self.conv.reset()
             except (RuntimeError, ValueError, OSError):
                 pass

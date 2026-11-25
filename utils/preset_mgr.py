@@ -243,10 +243,7 @@ class PresetManager:
             engine_in = settings.get("engine", {})
 
         engine_fallback = _get_default_bus_template().get("engine", {})
-        if isinstance(engine_in, dict):
-            engine_payload = {**engine_fallback, **copy.deepcopy(engine_in)}
-        else:
-            engine_payload = copy.deepcopy(engine_fallback)
+        engine_payload = {**engine_fallback, **copy.deepcopy(engine_in)} if isinstance(engine_in, dict) else copy.deepcopy(engine_fallback)
 
         payload = {
             "name": clean_name,

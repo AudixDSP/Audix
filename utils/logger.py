@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import atexit
+import contextlib
 import faulthandler
 import logging
 import os
@@ -21,14 +22,10 @@ _crash_file_path: Path | None = None
 def _close_crash_file() -> None:
     global _crash_file_handle, _crash_file_path
     if _crash_file_handle is not None:
-        try:
+        with contextlib.suppress(OSError, RuntimeError, ValueError):
             faulthandler.disable()
-        except (OSError, RuntimeError, ValueError):
-            pass
-        try:
+        with contextlib.suppress(OSError):
             _crash_file_handle.close()
-        except OSError:
-            pass
         _crash_file_handle = None
         _crash_file_path = None
 
@@ -47,10 +44,8 @@ def _sys_excepthook(exc_type: type[BaseException], exc_value: BaseException, exc
         return
     _logger.critical("Unhandled system exception:", exc_info=(exc_type, exc_value, exc_tb))
     for h in logging.root.handlers:
-        try:
+        with contextlib.suppress(OSError):
             h.flush()
-        except OSError:
-            pass
 
 
 def _thread_excepthook(args: Any) -> None:
@@ -61,10 +56,8 @@ def _thread_excepthook(args: Any) -> None:
         exc_info=(args.exc_type, args.exc_value, args.exc_traceback),
     )
     for h in logging.root.handlers:
-        try:
+        with contextlib.suppress(OSError):
             h.flush()
-        except OSError:
-            pass
 
 
 def _unraisable_hook(unraisable: Any) -> None:
@@ -76,10 +69,8 @@ def _unraisable_hook(unraisable: Any) -> None:
         exc_info=(unraisable.exc_type, unraisable.exc_value, unraisable.exc_traceback),
     )
     for h in logging.root.handlers:
-        try:
+        with contextlib.suppress(OSError):
             h.flush()
-        except OSError:
-            pass
 
 
 def setup_logging(
@@ -132,10 +123,8 @@ def setup_logging(
         if _file_handler is not None:
             if _file_handler in root.handlers:
                 root.removeHandler(_file_handler)
-            try:
+            with contextlib.suppress(OSError):
                 _file_handler.close()
-            except OSError:
-                pass
             _file_handler = None
         try:
             rfh = RotatingFileHandler(
@@ -162,7 +151,7 @@ def setup_logging(
         if _crash_file_handle is not None and _crash_file_path != crash_file_path:
             _close_crash_file()
         if _crash_file_handle is None:
-            _crash_file_handle = open(str(crash_file_path), "a", encoding="utf-8")
+            _crash_file_handle = open(str(crash_file_path), "a", encoding="utf-8")  # noqa: SIM115
             _crash_file_path = crash_file_path
         faulthandler.enable(file=_crash_file_handle, all_threads=True)
     except (OSError, RuntimeError, ValueError) as exc:

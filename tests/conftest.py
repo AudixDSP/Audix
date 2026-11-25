@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
+from collections.abc import Generator
 from pathlib import Path
-from typing import Any, Generator
+from typing import Any
 
 import numpy as np
 import pytest
@@ -14,10 +16,8 @@ import pytest
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
 # Pre-warm scipy.signal on the main thread so proctap worker threads don't trigger lazy-import race conditions
-try:
+with contextlib.suppress(ImportError):
     import scipy.signal  # noqa: F401
-except ImportError:
-    pass
 
 
 @pytest.fixture(autouse=True)
@@ -41,7 +41,7 @@ def default_config_data() -> dict[str, Any]:
 
 
 @pytest.fixture
-def test_config(tmp_path: Path, default_config_data: dict[str, Any]) -> Generator[Any, None, None]:
+def test_config(tmp_path: Path, default_config_data: dict[str, Any]) -> Generator[Any]:
     """Create a fully isolated ConfigManager instance backed by a temporary file."""
     from utils.config import ConfigManager
     from utils.preset_mgr import PresetManager

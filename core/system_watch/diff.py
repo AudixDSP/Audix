@@ -2,15 +2,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from types import MappingProxyType
-from typing import Mapping, TypeVar
 
 from core.system_watch.types import ChangeSet
 
-T = TypeVar("T")
 
-
-def compute_changeset(old_snapshot: Mapping[str, T], new_snapshot: Mapping[str, T]) -> ChangeSet[T]:
+def compute_changeset[T](old_snapshot: Mapping[str, T], new_snapshot: Mapping[str, T]) -> ChangeSet[T]:
     """Compute generic diff between previous and current snapshots.
 
     Compares dictionary items by identity and equality.

@@ -36,7 +36,9 @@ class TabItemDelegate(QStyledItemDelegate):
         super().__init__(panel)
         self._panel = panel
 
-    def paint(self, painter: QPainter, option, index) -> None:  # noqa: N802
+    def paint(self, painter: QPainter | None, option, index) -> None:  # noqa: N802
+        if painter is None:
+            return
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 
@@ -86,7 +88,9 @@ class AuxiliaryTabNavList(QListWidget):
         if self.currentRow() < 0 and self.count() > 0:
             self.setCurrentRow(0)
 
-    def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802
+    def keyPressEvent(self, event: QKeyEvent | None) -> None:  # noqa: N802
+        if event is None:
+            return
         if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
             item = self.currentItem()
             if item is not None:
@@ -241,16 +245,17 @@ class AuxiliaryInputsPanel(QWidget, FocusContainerMixin):
         if row in (0, 1):
             self._active_tab_index = row
             self._tab_nav.setCurrentRow(row)
-            self._tab_nav.viewport().update()
+            if (vp := self._tab_nav.viewport()) is not None:
+                vp.update()
             self._stack.setCurrentIndex(row)
             self._sync_panel_focus()
 
-    def showEvent(self, event: QShowEvent) -> None:  # noqa: N802
+    def showEvent(self, event: QShowEvent | None) -> None:  # noqa: N802
         super().showEvent(event)
         if not self._timer.isActive():
             self._timer.start()
 
-    def hideEvent(self, event: QHideEvent) -> None:  # noqa: N802
+    def hideEvent(self, event: QHideEvent | None) -> None:  # noqa: N802
         if self._timer.isActive():
             self._timer.stop()
         super().hideEvent(event)
@@ -281,7 +286,8 @@ class AuxiliaryInputsPanel(QWidget, FocusContainerMixin):
             if item is not None:
                 item.setIcon(get_icon(icon_name, theme_mode=theme_mode))
         self._update_pane_style(theme_mode)
-        self._tab_nav.viewport().update()
+        if (vp := self._tab_nav.viewport()) is not None:
+            vp.update()
         self._media_tab.update_theme(theme_mode)
         self._app_tab.update_theme(theme_mode)
         self._footer.update_theme(theme_mode)

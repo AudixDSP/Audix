@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import sys
-from typing import TYPE_CHECKING, Any, Mapping
+from collections.abc import Mapping
+from typing import TYPE_CHECKING, Any
 
 from core.system_watch.platform.com import init_mta_com
 from core.system_watch.types import WATCHER_AUDIO_DEVICES, AudioDeviceItem

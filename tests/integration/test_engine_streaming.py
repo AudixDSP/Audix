@@ -246,7 +246,7 @@ class TestLoopbackReferenceLifecycle(unittest.TestCase):
         try:
             self.assertTrue(self._wait_until(lambda: engine._loopback_ref is not None))
             ref = engine._loopback_ref
-            self.assertIsNotNone(ref)
+            assert ref is not None
             # Empty queue returns None
             self.assertIsNone(ref.fetch_frame())
 
@@ -254,14 +254,14 @@ class TestLoopbackReferenceLifecycle(unittest.TestCase):
             ref_input = np.ones((480, 1), dtype=np.float32) * 0.3
             ref.on_audio(ref_input, 480, None, 0)
             fetched = ref.fetch_frame()
-            self.assertIsNotNone(fetched)
+            assert fetched is not None
             np.testing.assert_allclose(fetched, 0.3, atol=1e-4)
 
             # Multiple chunks in queue should not overflow accumulator
             for _ in range(6):
                 ref.on_audio(ref_input, 480, None, 0)
             fetched_burst = ref.fetch_frame()
-            self.assertIsNotNone(fetched_burst)
+            assert fetched_burst is not None
             self.assertEqual(fetched_burst.shape, (480,))
 
             # Push another chunk and verify reset clears state
@@ -568,8 +568,8 @@ class TestEngineChainTransitionAtomicity(unittest.TestCase):
             check_chains()
             return orig_process_1(frame, *args, **kwargs)
 
-        p0.process = wrapped_process_0
-        p1.process = wrapped_process_1
+        p0.process = wrapped_process_0  # type: ignore[method-assign]
+        p1.process = wrapped_process_1  # type: ignore[method-assign]
 
         stop_feeding = threading.Event()
 

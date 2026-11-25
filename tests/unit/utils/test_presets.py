@@ -116,9 +116,8 @@ class TestPresetManager(unittest.TestCase):
         )
         staging = self.preset_dir / ".Podcast.rename.tmp"
 
-        with patch.object(self.mgr, "save_preset", side_effect=OSError("disk full")):
-            with self.assertRaises(OSError):
-                self.mgr.rename_preset("podcast", "Podcast")
+        with patch.object(self.mgr, "save_preset", side_effect=OSError("disk full")), self.assertRaises(OSError):
+            self.mgr.rename_preset("podcast", "Podcast")
 
         self.assertTrue(self.mgr.has_preset("podcast"))
         self.assertFalse(staging.exists())

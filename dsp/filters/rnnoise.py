@@ -5,7 +5,7 @@ from __future__ import annotations
 import ctypes
 import os
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 import numpy as np
 
@@ -97,10 +97,7 @@ class RNNoiseRuntime:
             self.pcm_out.fill(0.0)
             probability = 0.0
 
-        if not np.isfinite(probability):
-            probability = 0.0
-        else:
-            probability = min(1.0, max(0.0, float(probability)))
+        probability = 0.0 if not np.isfinite(probability) else min(1.0, max(0.0, float(probability)))
 
         np.multiply(self.pcm_out, 1.0 / 32767.0, out=self.pcm_out)
         np.nan_to_num(self.pcm_out, copy=False, nan=0.0, posinf=0.0, neginf=0.0)
@@ -293,7 +290,7 @@ class RNNoiseFilter(SpareRuntimeFilter):
         if isinstance(rt, RNNoiseRuntime):
             rt.reset()
 
-    def _process_active(self, rt: Any, frame: np.ndarray, far_end_ref: Optional[np.ndarray] = None) -> tuple[np.ndarray, Optional[float]]:
+    def _process_active(self, rt: Any, frame: np.ndarray, far_end_ref: np.ndarray | None = None) -> tuple[np.ndarray, float | None]:
         if frame.shape[0] != self._frame_samples:
             self._enter_error_state(-1)
             return frame, None

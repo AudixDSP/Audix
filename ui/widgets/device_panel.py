@@ -641,9 +641,8 @@ class ControlsAndPresetsCard(BaseSettingsCard):
                         if isinstance(eng, dict) and "force_mono" in eng:
                             self._mono_toggle.set_checked_no_signal(bool(eng["force_mono"]))
                 st_conf = value.get("sidetone", {})
-                if isinstance(st_conf, dict):
-                    if "volume" in st_conf:
-                        self._sidetone_volume.set_value(float(st_conf["volume"]))
+                if isinstance(st_conf, dict) and "volume" in st_conf:
+                    self._sidetone_volume.set_value(float(st_conf["volume"]))
             self._update_sidetone_toggle()
             self._populate_presets()
 

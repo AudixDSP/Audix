@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import logging
 import threading
-from typing import TYPE_CHECKING, Any, Callable, Optional, Protocol, runtime_checkable
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 if TYPE_CHECKING:
     from dsp.base_filter import BaseFilter
@@ -58,7 +59,7 @@ class SpareRuntimeManager:
                 return spare
         return None
 
-    def invalidate(self, destroy_fn: Optional[Callable[[Any], None]] = None) -> None:
+    def invalidate(self, destroy_fn: Callable[[Any], None] | None = None) -> None:
         """Invalidate and release any existing spare runtime safely off Tier-2."""
         with self._lock:
             spare = self._spare_rt
@@ -114,7 +115,7 @@ class SpareRuntimeManager:
     def replenish(
         self,
         generation_or_filter: Any,
-        factory_fn: Optional[Callable[[], Any]] = None,
+        factory_fn: Callable[[], Any] | None = None,
         destroy_or_logger: Any = None,
     ) -> None:
         """Build the next spare runtime on the PrepareExecutor worker thread.
@@ -124,7 +125,7 @@ class SpareRuntimeManager:
         - replenish(filter_instance: BaseFilter, factory_fn: Callable[[], Any], logger: logging.Logger)
         """
         logger = logging.getLogger("dsp.spare_runtime")
-        filter_instance: Optional[BaseFilter] = None
+        filter_instance: BaseFilter | None = None
         if isinstance(generation_or_filter, int):
             generation = generation_or_filter
             destroy_fn = destroy_or_logger if callable(destroy_or_logger) else None

@@ -232,10 +232,7 @@ class AudioOutputMonitor:
 
         sd_mod = self._get_sd()
         try:
-            if isinstance(self._device_manager, AudioDeviceManager):
-                device_info = self._device_manager.query_devices_safe(device_index)
-            else:
-                device_info = sd_mod.query_devices(device_index)
+            device_info = self._device_manager.query_devices_safe(device_index) if isinstance(self._device_manager, AudioDeviceManager) else sd_mod.query_devices(device_index)
             out_channels = int(device_info["max_output_channels"])
             if out_channels <= 0:
                 raise ValueError(f"Device {device_index} ({device_info.get('name')}) has no output channels.")
