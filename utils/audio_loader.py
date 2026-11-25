@@ -39,6 +39,9 @@ def load_audio_file(path: Path, target_rate: int, channels: int, converter: str 
         data = samplerate.resample(data, ratio, converter)
         data = np.ascontiguousarray(data, dtype=np.float32)
 
+    if data.ndim == 1:
+        data = data[:, np.newaxis]
+
     source_channels = data.shape[1]
     if source_channels == channels:
         multi = data
@@ -178,29 +181,31 @@ class AudioStreamReader:
                     raw = np.empty((0, src_channels), dtype=np.float32)
 
                 if len(raw) == 0:
-                    if needs_resample and resampler is not None and resampler._resampler is not None:
+                    if needs_resample and resampler is not None:
                         try:
-                            tail = resampler._resampler.process(
-                                np.empty((0, src_channels), dtype=np.float32),
-                                ratio,
-                                end_of_input=True,
-                            )
-                        except Exception:
+                            tail = resampler.flush(ratio)
+                        except (OSError, RuntimeError, ValueError) as exc:
+                            _logger.warning("Failed flushing resampler for %s: %s", self.path, exc)
                             tail = np.empty((0, src_channels), dtype=np.float32)
                         if len(tail) > 0:
-                            resampled = np.ascontiguousarray(tail, dtype=np.float32)
+                            resampled = tail
                         else:
                             with self._cv:
-                                self._eof = True
+                                if self._pending_seek is None:
+                                    self._eof = True
                             continue
                     else:
                         with self._cv:
-                            self._eof = True
+                            if self._pending_seek is None:
+                                self._eof = True
                         continue
                 elif needs_resample and resampler is not None:
                     resampled = resampler.process(raw, ratio)
                 else:
                     resampled = raw
+
+                if resampled.ndim == 1:
+                    resampled = resampled[:, np.newaxis]
 
                 curr_ch = resampled.shape[1]
                 if curr_ch == self.channels:
@@ -241,7 +246,8 @@ class AudioStreamReader:
 
                 if len(raw) == 0:
                     with self._cv:
-                        self._eof = True
+                        if self._pending_seek is None:
+                            self._eof = True
         finally:
             try:
                 sfile.close()
@@ -286,6 +292,10 @@ class AudioStreamReader:
                 clamped = max(0, min(int(sample_pos), self.num_samples))
                 self._pending_seek = clamped
                 self._current_sample_pos = clamped
+                self._eof = False
+                self._size = 0
+                self._read_pos = 0
+                self._write_pos = 0
                 self._cv.notify()
         except (OSError, RuntimeError, ValueError) as exc:
             _logger.warning("Error seeking in audio stream %s: %s", self.path, exc)

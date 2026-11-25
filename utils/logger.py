@@ -13,21 +13,24 @@ from pathlib import Path
 from typing import Any
 
 _logger = logging.getLogger("audix")
+_file_handler: RotatingFileHandler | None = None
 _crash_file_handle: Any = None
+_crash_file_path: Path | None = None
 
 
 def _close_crash_file() -> None:
-    global _crash_file_handle
+    global _crash_file_handle, _crash_file_path
     if _crash_file_handle is not None:
         try:
             faulthandler.disable()
-        except Exception:
+        except (OSError, RuntimeError, ValueError):
             pass
         try:
             _crash_file_handle.close()
         except OSError:
             pass
         _crash_file_handle = None
+        _crash_file_path = None
 
 
 atexit.register(_close_crash_file)
@@ -72,6 +75,11 @@ def _unraisable_hook(unraisable: Any) -> None:
         unraisable.exc_value,
         exc_info=(unraisable.exc_type, unraisable.exc_value, unraisable.exc_traceback),
     )
+    for h in logging.root.handlers:
+        try:
+            h.flush()
+        except OSError:
+            pass
 
 
 def setup_logging(
@@ -80,7 +88,7 @@ def setup_logging(
     default_level: int = logging.INFO,
 ) -> None:
     """Initialize structured rotating file logging, stderr console logging, and fault handlers."""
-    global _crash_file_handle
+    global _file_handler, _crash_file_handle, _crash_file_path
 
     level = default_level
     if os.environ.get("AUDIX_DEBUG", "").strip() in ("1", "true", "True") or os.environ.get("DEBUG", "").strip() in ("1", "true", "True"):
@@ -97,8 +105,8 @@ def setup_logging(
     target_dir = Path(log_dir) if log_dir is not None else ensure_user_logs_dir()
     target_dir.mkdir(parents=True, exist_ok=True)
 
-    log_file = target_dir / "audix.log"
-    crash_file_path = target_dir / "crash.log"
+    log_file = (target_dir / "audix.log").resolve()
+    crash_file_path = (target_dir / "crash.log").resolve()
 
     root = logging.getLogger()
     root.setLevel(level)
@@ -112,9 +120,23 @@ def setup_logging(
         if isinstance(handler, (RotatingFileHandler, logging.StreamHandler)):
             handler.setLevel(level)
 
-    existing_types = {type(h) for h in root.handlers}
-
-    if RotatingFileHandler not in existing_types:
+    reuse_file_handler = (
+        _file_handler is not None
+        and _file_handler in root.handlers
+        and Path(_file_handler.baseFilename).resolve() == log_file
+    )
+    if reuse_file_handler and _file_handler is not None:
+        _file_handler.setLevel(level)
+        _file_handler.setFormatter(formatter)
+    else:
+        if _file_handler is not None:
+            if _file_handler in root.handlers:
+                root.removeHandler(_file_handler)
+            try:
+                _file_handler.close()
+            except OSError:
+                pass
+            _file_handler = None
         try:
             rfh = RotatingFileHandler(
                 str(log_file),
@@ -125,7 +147,8 @@ def setup_logging(
             rfh.setLevel(level)
             rfh.setFormatter(formatter)
             root.addHandler(rfh)
-        except Exception as exc:
+            _file_handler = rfh
+        except OSError as exc:
             print(f"Warning: Failed to setup rotating file log at {log_file}: {exc}", file=sys.stderr)
 
     has_stream_handler = any(isinstance(h, logging.StreamHandler) and not isinstance(h, RotatingFileHandler) for h in root.handlers)
@@ -136,10 +159,13 @@ def setup_logging(
         root.addHandler(sh)
 
     try:
+        if _crash_file_handle is not None and _crash_file_path != crash_file_path:
+            _close_crash_file()
         if _crash_file_handle is None:
             _crash_file_handle = open(str(crash_file_path), "a", encoding="utf-8")
+            _crash_file_path = crash_file_path
         faulthandler.enable(file=_crash_file_handle, all_threads=True)
-    except Exception as exc:
+    except (OSError, RuntimeError, ValueError) as exc:
         _logger.warning("Failed enabling faulthandler: %s", exc)
 
     sys.excepthook = _sys_excepthook

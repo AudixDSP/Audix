@@ -6,7 +6,8 @@ samplerate==0.2.4
 sounddevice==0.5.5
 pedalboard>=0.9.26
 accessible-output2>=0.17
-proc-tap==1.1.1
-pycaw==20260927
+proc-tap==1.1.1; sys_platform == "win32"
+pycaw==20260927; sys_platform == "win32"
 psutil==7.2.2
-comtypes==1.4.17
+comtypes==1.4.17; sys_platform == "win32"
+pywin32; sys_platform == "win32"

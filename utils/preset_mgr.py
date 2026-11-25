@@ -141,7 +141,7 @@ _WINDOWS_RESERVED_NAMES = frozenset(
 
 def sanitize_preset_name(name: str) -> str:
     """Strip illegal characters and normalize name for filesystem storage."""
-    clean = re.sub(r'[\\/*?:"<>|]', "", name)
+    clean = re.sub(r'[\x00-\x1f\\/*?:"<>|]', "", name)
     clean = re.sub(r"\s+", " ", clean).strip(" .")
     if not clean or clean.upper() in _WINDOWS_RESERVED_NAMES:
         return "Untitled Preset"
@@ -220,8 +220,11 @@ class PresetManager:
             active_bus = settings.get("active_bus", "bus_1")
             bus_data = settings.get("buses", {}).get(active_bus, {})
             dsp_data = bus_data.get("dsp", {})
-        elif dsp_data is None:
-            dsp_data = {}
+            engine_in = bus_data.get("engine", {})
+        else:
+            if dsp_data is None:
+                dsp_data = {}
+            engine_in = settings.get("engine", {})
 
         engine_fallback = {
             "raw_input_gain": 1.0,
@@ -229,7 +232,6 @@ class PresetManager:
             "output_gain": 1.0,
             "force_mono": False,
         }
-        engine_in = settings.get("engine", {})
         if isinstance(engine_in, dict):
             engine_payload = {**engine_fallback, **copy.deepcopy(engine_in)}
         else:
@@ -282,20 +284,27 @@ class PresetManager:
             return clean_new
         if not self.has_preset(clean_old):
             raise FileNotFoundError(f"Preset '{clean_old}' not found.")
+        is_case_only = clean_old.lower() == clean_new.lower()
+        if not is_case_only and self.has_preset(clean_new):
+            raise FileExistsError(f"Preset '{clean_new}' already exists.")
         old_path = self._dir / f"{clean_old}.json"
         new_path = self._dir / f"{clean_new}.json"
         data = self.load_preset(clean_old)
         data["name"] = clean_new
-        is_case_only = clean_old.lower() == clean_new.lower()
         if is_case_only:
             staging = self._dir / f".{clean_new}.rename.tmp"
+            moved_to_staging = False
             if old_path.is_file():
                 old_path.rename(staging)
+                moved_to_staging = True
             try:
                 self.save_preset(clean_new, data, description=data.get("description", ""))
-            finally:
-                if staging.is_file():
-                    staging.unlink()
+            except Exception:
+                if moved_to_staging and staging.is_file() and not old_path.exists():
+                    staging.rename(old_path)
+                raise
+            if staging.is_file():
+                staging.unlink()
         else:
             self.save_preset(clean_new, data, description=data.get("description", ""))
             if old_path.is_file() and old_path.resolve() != new_path.resolve():

@@ -31,7 +31,20 @@ class StreamingResampler:
             return out[:valid_rows]
         return processed
 
+    def flush(self, ratio: float) -> np.ndarray:
+        """Flush buffered samples from the converter at end of input."""
+        if self._resampler is None:
+            return np.empty((0, self.channels), dtype=np.float32)
+        empty = np.empty((0, self.channels), dtype=np.float32)
+        tail = self._resampler.process(empty, ratio, end_of_input=True)
+        arr = np.ascontiguousarray(tail, dtype=np.float32)
+        if arr.ndim == 1:
+            arr = arr[:, np.newaxis]
+        return arr
+
     def reset(self) -> None:
+        if self._resampler is None:
+            return
         if hasattr(self._resampler, "reset"):
             self._resampler.reset()
         else:

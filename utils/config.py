@@ -10,39 +10,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 
+from utils.dict_ops import diff_dicts as _diff
+from utils.dict_ops import merge_dicts as _merge
 from utils.logger import get_logger
 from utils.paths import atomic_replace, bundled_root, ensure_dir, user_config_path
 
 if TYPE_CHECKING:
     from utils.preset_mgr import PresetManager
-
-
-def _merge(defaults: dict[str, Any], overrides: dict[str, Any]) -> dict[str, Any]:
-    result = copy.deepcopy(defaults)
-    for key, value in overrides.items():
-        if isinstance(value, dict) and isinstance(result.get(key), dict):
-            result[key] = _merge(result[key], value)
-        else:
-            result[key] = copy.deepcopy(value)
-    return result
-
-
-def _diff(defaults: dict[str, Any], current: dict[str, Any]) -> dict[str, Any]:
-    """Recursively compute delta overrides between baseline defaults and current settings.
-
-    Only keys with modified values or new keys not present in defaults are returned.
-    """
-    delta: dict[str, Any] = {}
-    for key, val in current.items():
-        if key not in defaults:
-            delta[key] = copy.deepcopy(val)
-        elif isinstance(val, dict) and isinstance(defaults.get(key), dict):
-            sub_diff = _diff(defaults[key], val)
-            if sub_diff:
-                delta[key] = sub_diff
-        elif val != defaults[key]:
-            delta[key] = copy.deepcopy(val)
-    return delta
 
 
 _PersistCommand = tuple[str, dict[str, Any] | None]
@@ -195,6 +169,9 @@ _VALIDATION_RULES: tuple[_ValidationRule, ...] = (
         error_msg="background_audio.app_audio.volume must be a float between 0.0 and 2.0.",
     ),
 )
+_VALIDATION_RULE_BY_PATH: dict[tuple[str, ...], _ValidationRule] = {
+    rule.path: rule for rule in _VALIDATION_RULES
+}
 
 
 def app_id_from_process_name(name: str) -> str:
@@ -241,10 +218,12 @@ class ConfigManager:
         self._persist_lock = threading.Lock()
         self._persist_cv = threading.Condition(self._persist_lock)
         self._pending_command: _PersistCommand | None = None
+        self._reset_pending: bool = False
         self._closing = False
         self._first_write_time: float | None = None
         self._last_write_time: float | None = None
         self._persist_write_count: int = 0
+        self._persist_debounce_s, self._persist_max_delay_s = self._extract_persist_timings(self._settings)
         self._worker = threading.Thread(target=self._persist_loop, name="config-persist", daemon=True)
         self._worker.start()
 
@@ -311,13 +290,48 @@ class ConfigManager:
         return instance
 
     @staticmethod
-    def _validate(settings: dict[str, Any]) -> None:
+    def _validate_rule(rule: _ValidationRule, val: Any, settings: dict[str, Any]) -> None:
+        # In Python, bool is a subclass of int. Reject bool when int/float is expected.
+        expects_int = rule.expected_type is int or (isinstance(rule.expected_type, tuple) and int in rule.expected_type)
+        if expects_int and isinstance(val, bool):
+            raise ValueError(rule.error_msg)
+        if not isinstance(val, rule.expected_type):
+            raise ValueError(rule.error_msg)
+
+        if isinstance(val, str) and not rule.allow_empty_str and not val.strip():
+            raise ValueError(rule.error_msg)
+
+        if rule.allowed is not None and val not in rule.allowed:
+            raise ValueError(rule.error_msg)
+
+        min_boundary = rule.min_val
+        if rule.dynamic_min_path is not None:
+            d_curr: Any = settings
+            d_found = True
+            for d_part in rule.dynamic_min_path:
+                if isinstance(d_curr, dict) and d_part in d_curr:
+                    d_curr = d_curr[d_part]
+                else:
+                    d_found = False
+                    break
+            if d_found and isinstance(d_curr, (int, float)) and not isinstance(d_curr, bool):
+                min_boundary = d_curr
+
+        if isinstance(val, (int, float)):
+            if min_boundary is not None and val < min_boundary:
+                raise ValueError(rule.error_msg)
+
+            if rule.max_val is not None and val > rule.max_val:
+                raise ValueError(rule.error_msg)
+
+    @classmethod
+    def _validate(cls, settings: dict[str, Any]) -> None:
         audio = settings.get("audio", {})
         if audio.get("target_rate") != 48_000 or audio.get("frame_ms") != 10:
             raise ValueError("The canonical audio format must remain 48 kHz with 10 ms frames.")
 
         for rule in _VALIDATION_RULES:
-            curr = settings
+            curr: Any = settings
             found = True
             for part in rule.path:
                 if isinstance(curr, dict) and part in curr:
@@ -328,39 +342,29 @@ class ConfigManager:
             if not found:
                 continue
 
-            val = curr
-            # In Python, bool is a subclass of int. Reject bool when int/float is expected.
-            expects_int = rule.expected_type is int or (isinstance(rule.expected_type, tuple) and int in rule.expected_type)
-            if expects_int and isinstance(val, bool):
-                raise ValueError(rule.error_msg)
-            if not isinstance(val, rule.expected_type):
-                raise ValueError(rule.error_msg)
+            cls._validate_rule(rule, curr, settings)
 
-            if isinstance(val, str) and not rule.allow_empty_str and not val.strip():
-                raise ValueError(rule.error_msg)
+    def _extract_persist_timings(self, settings: dict[str, Any]) -> tuple[float, float]:
+        default_perf = self._defaults.get("performance", {})
+        perf = settings.get("performance", {})
+        if not isinstance(perf, dict):
+            perf = {}
+        default_debounce_s = float(default_perf.get("persist_debounce_ms", 400)) / 1000.0
+        default_max_delay_s = float(default_perf.get("persist_max_delay_ms", 2000)) / 1000.0
+        try:
+            debounce_s = max(0.0, float(perf.get("persist_debounce_ms", default_perf.get("persist_debounce_ms", 400))) / 1000.0)
+        except (TypeError, ValueError):
+            debounce_s = default_debounce_s
+        try:
+            max_delay_s = max(debounce_s, float(perf.get("persist_max_delay_ms", default_perf.get("persist_max_delay_ms", 2000))) / 1000.0)
+        except (TypeError, ValueError):
+            max_delay_s = max(debounce_s, default_max_delay_s)
+        return debounce_s, max_delay_s
 
-            if rule.allowed is not None and val not in rule.allowed:
-                raise ValueError(rule.error_msg)
-
-            min_boundary = rule.min_val
-            if rule.dynamic_min_path is not None:
-                d_curr = settings
-                d_found = True
-                for d_part in rule.dynamic_min_path:
-                    if isinstance(d_curr, dict) and d_part in d_curr:
-                        d_curr = d_curr[d_part]
-                    else:
-                        d_found = False
-                        break
-                if d_found and isinstance(d_curr, (int, float)):
-                    min_boundary = d_curr
-
-            if isinstance(val, (int, float)):
-                if min_boundary is not None and val < min_boundary:
-                    raise ValueError(rule.error_msg)
-
-                if rule.max_val is not None and val > rule.max_val:
-                    raise ValueError(rule.error_msg)
+    def _update_persist_timings(self, debounce_s: float, max_delay_s: float) -> None:
+        with self._persist_cv:
+            self._persist_debounce_s = debounce_s
+            self._persist_max_delay_s = max_delay_s
 
     def get(self, section: str, key: str | None = None, *extra: str) -> Any:
         with self._lock:
@@ -461,7 +465,17 @@ class ConfigManager:
     def set(self, path: str, value: Any) -> None:
         """Apply a runtime setting immediately and schedule a durable write."""
         keys = path.split(".")
+        key_tuple = tuple(keys)
+        updated_timings: tuple[float, float] | None = None
         with self._lock:
+            if key_tuple == ("audio", "target_rate") and (isinstance(value, bool) or value != 48_000):
+                raise ValueError("The canonical audio format must remain 48 kHz with 10 ms frames.")
+            if key_tuple == ("audio", "frame_ms") and (isinstance(value, bool) or value != 10):
+                raise ValueError("The canonical audio format must remain 48 kHz with 10 ms frames.")
+            rule = _VALIDATION_RULE_BY_PATH.get(key_tuple)
+            if rule is not None:
+                self._validate_rule(rule, value, self._settings)
+
             target = self._settings
             for key in keys[:-1]:
                 if key not in target or not isinstance(target[key], dict):
@@ -469,6 +483,11 @@ class ConfigManager:
                 target = target[key]
             target[keys[-1]] = value
 
+            if keys[0] == "performance":
+                updated_timings = self._extract_persist_timings(self._settings)
+
+        if updated_timings is not None:
+            self._update_persist_timings(*updated_timings)
         self._notify(path, value)
         self._enqueue_persist(("write", None))
 
@@ -733,14 +752,20 @@ class ConfigManager:
             self._settings = copy.deepcopy(self._defaults)
             self._settings["active_bus"] = "bus_1"
             snapshot = copy.deepcopy(self._settings)
-        self._notify("", copy.deepcopy(snapshot))
+            timings = self._extract_persist_timings(self._settings)
+        self._update_persist_timings(*timings)
         self._enqueue_persist(("reset", None))
+        self._notify("", copy.deepcopy(snapshot))
 
     def _enqueue_persist(self, command: _PersistCommand) -> None:
         action, _ = command
         with self._persist_cv:
+            if self._closing:
+                self._logger.warning("Ignoring persistence action %r after ConfigManager.close().", action)
+                return
             if action == "reset":
-                self._pending_command = command
+                self._reset_pending = True
+                self._pending_command = None
                 self._first_write_time = None
                 self._last_write_time = None
             else:
@@ -755,22 +780,14 @@ class ConfigManager:
         while True:
             with self._persist_cv:
                 while True:
-                    if self._closing:
+                    if self._closing or self._reset_pending:
                         break
                     if self._pending_command is None:
                         self._persist_cv.wait()
                         continue
 
-                    action, _ = self._pending_command
-                    if action == "reset":
-                        break
-
-                    try:
-                        debounce_s = float(self.get("performance", "persist_debounce_ms")) / 1000.0
-                        max_delay_s = float(self.get("performance", "persist_max_delay_ms")) / 1000.0
-                    except (KeyError, TypeError, ValueError):
-                        debounce_s = 0.25
-                        max_delay_s = 1.0
+                    debounce_s = self._persist_debounce_s
+                    max_delay_s = self._persist_max_delay_s
                     now = time.monotonic()
                     deadline = min(
                         (self._last_write_time or now) + debounce_s,
@@ -782,13 +799,18 @@ class ConfigManager:
 
                     self._persist_cv.wait(timeout=wait_time)
 
-                if self._closing and self._pending_command is None:
+                if self._reset_pending:
+                    self._reset_pending = False
+                    command: _PersistCommand | None = ("reset", None)
+                elif self._pending_command is not None:
+                    command = self._pending_command
+                    self._pending_command = None
+                    self._first_write_time = None
+                    self._last_write_time = None
+                elif self._closing:
                     return
-
-                command = self._pending_command
-                self._pending_command = None
-                self._first_write_time = None
-                self._last_write_time = None
+                else:
+                    continue
 
             if command is None:
                 continue
@@ -826,4 +848,10 @@ class ConfigManager:
         with self._persist_cv:
             self._closing = True
             self._persist_cv.notify()
-        self._worker.join(timeout=self.get("persistence", "shutdown_timeout_ms") / 1000)
+        try:
+            timeout_s = float(self.get("persistence", "shutdown_timeout_ms")) / 1000.0
+            if timeout_s <= 0:
+                timeout_s = 2.0
+        except (KeyError, TypeError, ValueError):
+            timeout_s = 2.0
+        self._worker.join(timeout=timeout_s)

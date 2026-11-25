@@ -51,7 +51,8 @@
     },
     "app_audio": {
       "enabled": false,
-      "volume": 1.0
+      "volume": 1.0,
+      "apps": {}
     },
     "ducking": {
       "enabled": false,
@@ -102,10 +103,7 @@
           "max_gain_db": 12.0,
           "attack_ms": 10.0,
           "release_ms": 200.0,
-          "freeze_floor_db": -65.0,
-          "freeze_floor_db_min": -90.0,
-          "freeze_floor_db_max": -20.0,
-          "freeze_floor_db_step": 1.0
+          "freeze_floor_db": -65.0
         },
         "webrtc_agc": {"enabled": false, "fixed_gain_db": 0.0, "adaptive_digital": true, "headroom_db": 5.0, "max_gain_db": 30.0, "initial_gain_db": 15.0, "max_gain_change_db_per_sec": 6.0, "max_output_noise_dbfs": -50.0},
         "limiter": {"enabled": false, "threshold": 0.95, "release_ms": 50.0},
@@ -126,9 +124,7 @@
     "output_gain_step": 0.01,
     "output_gain_min": 0.0,
     "output_gain_max": 2.0,
-    "input_gain_step": 0.01,
-    "input_gain_min": 0.0,
-    "input_gain_max": 2.0
+    "input_gain_step": 0.01
   },
   "persistence": {"shutdown_timeout_ms": 2000},
   "sidetone": {

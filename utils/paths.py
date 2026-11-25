@@ -26,18 +26,24 @@ def get_application_name() -> str:
     return str(data["application"]["name"])
 
 
+def _user_data_base() -> Path:
+    """Return the platform-specific base directory for user application data."""
+    if sys.platform == "win32":
+        return Path(os.environ.get("APPDATA") or (Path.home() / "AppData" / "Roaming"))
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support"
+    return Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config"))
+
+
 def app_data_dir() -> Path:
-    """Return the Windows user application data directory (side-effect free)."""
-    app_name = get_application_name()
-    base = Path(os.environ.get("APPDATA") or (Path.home() / "AppData" / "Roaming"))
-    return base / app_name
+    """Return the platform-specific user application data directory (side-effect free)."""
+    return _user_data_base() / get_application_name()
 
 
 def user_config_path(application_name: str | None = None) -> Path:
-    """Resolve the writable Windows configuration file location (side-effect free)."""
+    """Resolve the writable user configuration file location (side-effect free)."""
     if application_name is not None:
-        base = Path(os.environ.get("APPDATA") or (Path.home() / "AppData" / "Roaming"))
-        return base / application_name / "config.json"
+        return _user_data_base() / application_name / "config.json"
     return app_data_dir() / "config.json"
 
 
