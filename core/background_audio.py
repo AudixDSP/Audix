@@ -65,13 +65,18 @@ class BackgroundAudioController:
         config=None,
         device_manager=None,
         start_producer: bool = True,
-        frame_ms: int = 10,
+        frame_ms: int | None = None,
         watch_service=None,
     ) -> None:
         self._logger = get_logger(__name__)
         self._target_rate = target_rate
         self._channels = max(1, channels)
-        self._target_frame_samples = int(self._target_rate * (frame_ms / 1000.0))
+        if frame_ms is None:
+            cfg_ms = config.get("audio", "frame_ms") if config is not None else None
+            resolved_frame_ms = int(cfg_ms) if isinstance(cfg_ms, (int, float)) else 10
+        else:
+            resolved_frame_ms = int(frame_ms)
+        self._target_frame_samples = int(self._target_rate * (resolved_frame_ms / 1000.0))
         self._watch_service = watch_service
         self._sessions_subscription: Any = None
 
@@ -354,8 +359,14 @@ class BackgroundAudioController:
     def subscribe_playlist_changed(self, callback: Callable[[], None]) -> None:
         self._file_source.subscribe_playlist_changed(callback)
 
+    def unsubscribe_playlist_changed(self, callback: Callable[[], None]) -> None:
+        self._file_source.unsubscribe_playlist_changed(callback)
+
     def subscribe_track_changed(self, callback: Callable[[int], None]) -> None:
         self._file_source.subscribe_track_changed(callback)
+
+    def unsubscribe_track_changed(self, callback: Callable[[int], None]) -> None:
+        self._file_source.unsubscribe_track_changed(callback)
 
     def enqueue_file(self, path: str | Path, play_when_ready: bool = False) -> None:
         self._file_source.enqueue_file(path, play_when_ready=play_when_ready)
@@ -389,10 +400,6 @@ class BackgroundAudioController:
 
     def seek(self, position_seconds: float) -> None:
         self._file_source.seek(position_seconds)
-        if self._ring is not None:
-            new_origin = self._file_source.check_epoch_request()
-            if new_origin is not None:
-                self._ring.start_new_epoch(track_origin=new_origin)
 
     def _mix_sources(self, num_samples: int | None = None) -> np.ndarray:
         """Mix enabled sources into rendered scratch frame."""
@@ -595,13 +602,20 @@ class BackgroundAudioController:
     def _mixer_loop(self) -> None:
         from core import rt_sched
 
+        last_err_log = 0.0
         with rt_sched.register_current_thread("bg-audio-mixer"):
             while not self._closing:
                 if self._mixer_stop_event.wait(_PRODUCER_POLL_S):
                     break
                 if self._closing:
                     break
-                self._tick_once()
+                try:
+                    self._tick_once()
+                except Exception as exc:
+                    now = time.monotonic()
+                    if now - last_err_log >= 5.0:
+                        self._logger.warning("Transient error in bg-audio-mixer tick: %s", exc)
+                        last_err_log = now
 
     def _tick_once(self) -> None:
         if self._file_source.is_seek_requested:
@@ -645,21 +659,20 @@ class BackgroundAudioController:
 
     def _render_into_ring(self) -> bool:
         """Mix enabled auxiliary sources into BroadcastRing in-place."""
-        # 1. Handle epoch synchronization from file source (track transition or seek)
-        new_track_origin = self._file_source.check_epoch_request()
-        if new_track_origin is not None:
-            self._ring.start_new_epoch(track_origin=new_track_origin)
-
         file_active = self._file_source.is_enabled and self._file_source.is_playing and not self._file_source.is_paused and bool(self._file_source.playlist)
         app_active = self._app_source.is_enabled
 
         if not file_active and not app_active:
+            if self._file_source.is_seek_requested:
+                new_track_origin = self._file_source.check_epoch_request()
+                if new_track_origin is not None:
+                    self._ring.start_new_epoch(track_origin=new_track_origin)
             return False
 
         self._rendered_frame.fill(0.0)
         mixed_any = False
 
-        # 2. Pull from File Source (Media Player)
+        # 1. Pull from File Source (Media Player)
         if file_active:
             got_file = self._file_source.pull_frame(self._file_frame)
             if got_file:
@@ -669,7 +682,7 @@ class BackgroundAudioController:
             else:
                 self._file_gain_ramp.reset(self._file_source.volume)
 
-        # 3. Pull from App Audio Source (WASAPI Process Loopback)
+        # 2. Pull from App Audio Source (WASAPI Process Loopback)
         if app_active:
             got_app = self._app_source.pull_frame(self._app_frame)
             if got_app:
@@ -679,6 +692,11 @@ class BackgroundAudioController:
                 self._app_gain_ramp.reset(self._app_source.volume)
             # Even on underrun (silence), app source is active so mixer must pace frames
             mixed_any = True
+
+        # 3. Handle epoch synchronization after pull_frame() and before ring.write()
+        new_track_origin = self._file_source.check_epoch_request()
+        if new_track_origin is not None:
+            self._ring.start_new_epoch(track_origin=new_track_origin)
 
         if not mixed_any:
             return False

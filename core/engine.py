@@ -141,6 +141,9 @@ class AudioEngine:
         self._pending_offset = 0
         self._holding_output_slot = False
         self._callback_errors = 0
+        self._processing_errors = 0
+        self._reset_errors = 0
+        self._ref_fetch_errors = 0
 
         # Speaker Loopback Reference Stream (WASAPI loopback for WebRTC AEC)
         self._zero_ref_frame = np.zeros((self._frame_samples,), dtype=np.float32)
@@ -331,6 +334,15 @@ class AudioEngine:
 
             high_watermark = self._out_target + self._output_trim_headroom_frames
             if self.output_queue.size > high_watermark:
+                if self._holding_output_slot:
+                    try:
+                        self.output_queue.commit_read()
+                    except queue.Empty:
+                        pass
+                    self._pending_output = None
+                    self._pending_length = 0
+                    self._pending_offset = 0
+                    self._holding_output_slot = False
                 trim_target = self._out_target + 1
                 while self.output_queue.size > trim_target:
                     try:
@@ -375,6 +387,9 @@ class AudioEngine:
                 if self._holding_output_slot and self._pending_offset >= self._pending_length:
                     self.output_queue.commit_read()
                     self._holding_output_slot = False
+
+            if offset < frames:
+                outdata[offset:frames].fill(0.0)
 
             if underrun_occurred:
                 self._output_underruns += 1
@@ -436,15 +451,17 @@ class AudioEngine:
                             pipeline.reset()
                         if self._background_audio is not None:
                             self._background_audio.reset_ducking(self._bus_id)
-                    except Exception as exc:
-                        self._logger.exception(f"Error resetting engine state: {exc}")
+                    except Exception:
+                        self._reset_errors += 1
                     finally:
                         self._reset_requested.clear()
                         # Signal the output callback to perform its part of the reset.
                         self._reset_output_requested.set()
+                self._process_input_backlog()
+                if not self.input_queue.wait_for_data(timeout=self._worker_poll_timeout):
+                    continue
                 try:
-                    self._process_input_backlog()
-                    chunk, chunk_rows = self.input_queue.get(timeout=self._worker_poll_timeout)
+                    chunk, chunk_rows = self.input_queue.reserve_read()
                 except queue.Empty:
                     continue
                 mono = self.force_mono or self.input_channels == 1 or self.output_channels == 1
@@ -454,10 +471,14 @@ class AudioEngine:
                     elapsed_ms = (time.perf_counter() - t0) * 1000.0
                     if elapsed_ms > self._max_process_ms:
                         self._max_process_ms = elapsed_ms
-                except Exception as e:
-                    self._logger.exception(f"Audio processing error in engine loop: {e}")
+                except Exception:
+                    self._processing_errors += 1
                     self._fill_output_silence()
-                    continue
+                finally:
+                    try:
+                        self.input_queue.commit_read()
+                    except queue.Empty:
+                        pass
 
     def _process_input_backlog(self) -> None:
         if self.input_queue.size > self._input_backlog_max_frames:
@@ -625,6 +646,9 @@ class AudioEngine:
         return ref
 
     def _loopback_open_worker(self, token: int, device_index=None) -> None:
+        from core.system_watch.platform.com import init_mta_com
+
+        init_mta_com()
         ref: _LoopbackReference | None = None
         try:
             ref = self._build_loopback_reference(device_index)
@@ -643,6 +667,8 @@ class AudioEngine:
             self._loopback_failed = True
         finally:
             if ref is not None:
+                if self._device_manager is not None and ref.stream is not None:
+                    self._device_manager.unregister_stream(ref.stream)
                 ref.close()
             self._loopback_opening = False
 
@@ -687,12 +713,12 @@ class AudioEngine:
             try:
                 frame = ref.fetch_frame()
                 return frame if frame is not None else self._zero_ref_frame
-            except Exception as exc:
-                self._logger.warning("Error fetching loopback reference frame: %s", exc)
+            except Exception:
+                self._ref_fetch_errors += 1
                 try:
                     ref.reset()
-                except Exception as reset_exc:
-                    self._logger.error("Error resetting loopback reference frame: %s", reset_exc, exc_info=True)
+                except Exception:
+                    self._ref_fetch_errors += 1
                 return self._zero_ref_frame
         finally:
             self._ref_in_use = False
@@ -908,3 +934,6 @@ class AudioEngine:
         self._output_underruns = 0
         self._input_overflow_drops = 0
         self._output_trim_drops = 0
+        self._processing_errors = 0
+        self._reset_errors = 0
+        self._ref_fetch_errors = 0

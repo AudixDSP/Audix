@@ -14,6 +14,9 @@ def enumerate_active_render_devices() -> list[Any]:
     """Return all active Windows Core Audio render (output) endpoints."""
     if sys.platform != "win32":
         return []
+    from core.system_watch.platform.com import init_mta_com
+
+    init_mta_com()
     try:
         from pycaw import pycaw as pc
     except ImportError:

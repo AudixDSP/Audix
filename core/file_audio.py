@@ -255,20 +255,34 @@ class FileAudioSource(AudioSource):
     # ------------------------------------------------------------------
 
     def subscribe_playlist_changed(self, callback: Callable[[], None]) -> None:
-        self._on_playlist_changed_callbacks.append(callback)
+        with self._lock:
+            self._on_playlist_changed_callbacks.append(callback)
+
+    def unsubscribe_playlist_changed(self, callback: Callable[[], None]) -> None:
+        with self._lock:
+            self._on_playlist_changed_callbacks = [cb for cb in self._on_playlist_changed_callbacks if cb != callback]
 
     def subscribe_track_changed(self, callback: Callable[[int], None]) -> None:
-        self._on_track_changed_callbacks.append(callback)
+        with self._lock:
+            self._on_track_changed_callbacks.append(callback)
+
+    def unsubscribe_track_changed(self, callback: Callable[[int], None]) -> None:
+        with self._lock:
+            self._on_track_changed_callbacks = [cb for cb in self._on_track_changed_callbacks if cb != callback]
 
     def _notify_playlist_changed(self) -> None:
-        for cb in self._on_playlist_changed_callbacks:
+        with self._lock:
+            callbacks = list(self._on_playlist_changed_callbacks)
+        for cb in callbacks:
             try:
                 cb()
             except Exception as exc:
                 _logger.debug("Playlist callback failed: %s", exc)
 
     def _notify_track_changed(self, index: int) -> None:
-        for cb in self._on_track_changed_callbacks:
+        with self._lock:
+            callbacks = list(self._on_track_changed_callbacks)
+        for cb in callbacks:
             try:
                 cb(index)
             except Exception as exc:
@@ -378,6 +392,7 @@ class FileAudioSource(AudioSource):
         """Clear all track references and immediately free active audio buffer memory."""
         self.stop()
         with self._lock:
+            self._current_load_id = next(self._load_id_gen)
             self._clear_active_audio_memory()
             self._playlist = []
             self._current_index = -1
@@ -405,33 +420,43 @@ class FileAudioSource(AudioSource):
     # Playback Controls with Lazy Loading
     # ------------------------------------------------------------------
 
+    def _play_locked(self, index: int | None = None) -> int | None:
+        """Locked core of play(); returns track index to notify after releasing self._lock."""
+        if not self._playlist:
+            return None
+
+        if index is not None and 0 <= index < len(self._playlist):
+            self._current_index = index
+            self._position = 0
+            self._pending_seek_position = 0
+            self._paused = False
+            self._playing = True
+
+            if self._active_audio is not None and self._active_audio.index == index:
+                self._seek_requested.set()
+                return index
+            self._request_lazy_load(index, play_immediately=True, seek_pos=0)
+            return None
+
+        if self._current_index < 0 and self._playlist:
+            self._current_index = 0
+            self._position = 0
+            self._pending_seek_position = 0
+            self._playing = True
+            self._paused = False
+            self._request_lazy_load(0, play_immediately=True, seek_pos=0)
+            return None
+
+        self._paused = False
+        self._playing = True
+        if self._active_audio is None and 0 <= self._current_index < len(self._playlist):
+            self._request_lazy_load(self._current_index, play_immediately=True, seek_pos=self._position)
+        return None
+
     def play(self, index: int | None = None) -> None:
         """Start or resume playback with lazy loading of the requested track."""
-        notify_idx = None
         with self._lock:
-            if not self._playlist:
-                return
-
-            if index is not None and 0 <= index < len(self._playlist):
-                self._current_index = index
-                self._position = 0
-                self._pending_seek_position = 0
-                self._paused = False
-                self._playing = True
-
-                if self._active_audio is not None and self._active_audio.index == index:
-                    self._seek_requested.set()
-                    notify_idx = index
-                else:
-                    self._request_lazy_load(index, play_immediately=True, seek_pos=0)
-            else:
-                if self._current_index < 0 and self._playlist:
-                    self._request_lazy_load(0, play_immediately=True, seek_pos=0)
-                else:
-                    self._paused = False
-                    self._playing = True
-                    if self._active_audio is None and 0 <= self._current_index < len(self._playlist):
-                        self._request_lazy_load(self._current_index, play_immediately=True, seek_pos=self._position)
+            notify_idx = self._play_locked(index)
 
         if notify_idx is not None:
             self._notify_track_changed(notify_idx)
@@ -447,15 +472,18 @@ class FileAudioSource(AudioSource):
                 self._paused = False
 
     def toggle_play_pause(self) -> None:
+        notify_idx: int | None = None
         with self._lock:
             if not self._playing:
                 idx = self._current_index if self._current_index >= 0 else 0
                 if self._playlist:
-                    self.play(idx)
+                    notify_idx = self._play_locked(idx)
             elif self._paused:
-                self.resume()
+                self._paused = False
             else:
-                self.pause()
+                self._paused = True
+        if notify_idx is not None:
+            self._notify_track_changed(notify_idx)
 
     def stop(self) -> None:
         with self._lock:
@@ -583,27 +611,31 @@ class FileAudioSource(AudioSource):
                     empty_multi = np.empty((0, self._channels), dtype=np.float32)
                     multi = empty_multi
 
-                if req_id == self._current_load_id:
-                    loaded = LoadedTrackAudio(
-                        index=index,
-                        path=path,
-                        multi=multi,
-                        duration_seconds=duration_sec,
-                        num_samples=num_samples,
-                        sample_rate=self._target_rate,
-                        reader=reader,
-                    )
-                    with self._lock:
+                loaded = LoadedTrackAudio(
+                    index=index,
+                    path=path,
+                    multi=multi,
+                    duration_seconds=duration_sec,
+                    num_samples=num_samples,
+                    sample_rate=self._target_rate,
+                    reader=reader,
+                )
+                with self._lock:
+                    if req_id == self._current_load_id and not self._closing:
                         self._active_audio = loaded
+                        self._current_index = index
                         self._position = seek_pos
                         if play_imm:
                             self._playing = True
                             self._paused = False
+                        should_notify = True
+                    else:
+                        should_notify = False
 
+                if should_notify:
                     self._notify_track_changed(index)
-                else:
-                    if reader is not None:
-                        reader.close()
+                elif reader is not None:
+                    reader.close()
             except Exception as exc:
                 _logger.exception("Failed to lazily load audio '%s': %s", path, exc)
             finally:
@@ -644,6 +676,8 @@ class FileAudioSource(AudioSource):
             out.fill(0.0)
             return False
 
+        notify_idx: int | None = None
+        result = False
         try:
             loaded = self._active_audio
 
@@ -679,84 +713,92 @@ class FileAudioSource(AudioSource):
 
                 if take <= 0:
                     if reader.is_finished() or self._position >= loaded.num_samples:
-                        self._advance_track()
+                        _, notify_idx = self._advance_track_locked()
                     out.fill(0.0)
-                    return False
+                    result = False
+                else:
+                    out[:take, :] = self._stream_buf_multi[:take, :]
+                    if take < frame_len:
+                        out[take:, :].fill(0.0)
 
-                out[:take, :] = self._stream_buf_multi[:take, :]
-                if take < frame_len:
-                    out[take:, :].fill(0.0)
-
-                if reader.is_finished() or self._position >= loaded.num_samples:
-                    self._advance_track()
-                return True
+                    if reader.is_finished() or self._position >= loaded.num_samples:
+                        _, notify_idx = self._advance_track_locked()
+                    result = True
             else:
                 source = loaded.multi
                 remaining = source.shape[0] - self._position
 
                 if remaining <= 0:
-                    if not self._advance_track():
-                        out.fill(0.0)
-                        return False
+                    _, notify_idx = self._advance_track_locked()
                     out.fill(0.0)
-                    return False
-
-                take = min(frame_len, remaining)
-                if source.ndim == 1:
-                    for ch in range(self._channels):
-                        out[:take, ch] = source[self._position : self._position + take]
-                elif source.shape[1] < self._channels:
-                    for ch in range(self._channels):
-                        src_ch = min(ch, source.shape[1] - 1)
-                        out[:take, ch] = source[self._position : self._position + take, src_ch]
+                    result = False
                 else:
-                    out[:take, :] = source[self._position : self._position + take, : self._channels]
+                    take = min(frame_len, remaining)
+                    if source.ndim == 1:
+                        for ch in range(self._channels):
+                            out[:take, ch] = source[self._position : self._position + take]
+                    elif source.shape[1] < self._channels:
+                        for ch in range(self._channels):
+                            src_ch = min(ch, source.shape[1] - 1)
+                            out[:take, ch] = source[self._position : self._position + take, src_ch]
+                    else:
+                        out[:take, :] = source[self._position : self._position + take, : self._channels]
 
-                if take < frame_len:
-                    out[take:, :].fill(0.0)
+                    if take < frame_len:
+                        out[take:, :].fill(0.0)
 
-                self._position += take
-                if self._position >= source.shape[0]:
-                    self._advance_track()
+                    self._position += take
+                    if self._position >= source.shape[0]:
+                        _, notify_idx = self._advance_track_locked()
 
-                return True
+                    result = True
         finally:
             self._lock.release()
 
-    def _advance_track(self) -> bool:
-        """Advance cursor to next track upon track completion."""
+        if notify_idx is not None:
+            self._notify_track_changed(notify_idx)
+        return result
+
+    def _advance_track_locked(self) -> tuple[bool, int | None]:
+        """Advance cursor to next track while holding self._lock; returns (advanced, notify_idx)."""
         if self._repeat_mode == RepeatMode.ONE:
             self._position = 0
+            self._epoch_needed = True
+            self._epoch_track_origin = 0
             if self._active_audio is not None and self._active_audio.reader is not None:
                 self._active_audio.reader.seek(0)
-            return True
+            return True, None
 
         if self._shuffle and self._shuffle_order:
             try:
                 curr_pos = self._shuffle_order.index(self._current_index)
                 if curr_pos + 1 < len(self._shuffle_order):
                     next_index = self._shuffle_order[curr_pos + 1]
-                    self.play(next_index)
-                    return True
+                    return True, self._play_locked(next_index)
                 elif self._repeat_mode == RepeatMode.ALL and self._shuffle_order:
                     self._update_shuffle_order()
                     next_index = self._shuffle_order[0]
-                    self.play(next_index)
-                    return True
+                    return True, self._play_locked(next_index)
             except ValueError:
                 pass
         else:
             next_index = self._current_index + 1
             if next_index < len(self._playlist):
-                self.play(next_index)
-                return True
+                return True, self._play_locked(next_index)
             elif self._repeat_mode == RepeatMode.ALL and self._playlist:
-                self.play(0)
-                return True
+                return True, self._play_locked(0)
 
         self._playing = False
         self._position = 0
-        return False
+        return False, None
+
+    def _advance_track(self) -> bool:
+        """Advance cursor to next track upon track completion."""
+        with self._lock:
+            advanced, notify_idx = self._advance_track_locked()
+        if notify_idx is not None:
+            self._notify_track_changed(notify_idx)
+        return advanced
 
     def reset(self) -> None:
         self.stop()

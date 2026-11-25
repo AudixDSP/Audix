@@ -539,8 +539,8 @@ class AudioDeviceManager:
                             if ep.GetDataFlow() == pc.EDataFlow.eRender.value:
                                 loopback_devices[idx] = getattr(d, "FriendlyName", f"Speaker {idx}")
                                 idx += 1
-                        except Exception:
-                            pass
+                        except Exception as exc:
+                            self._logger.debug("Skipping non-endpoint Core Audio device in loopback discovery: %s", exc)
                 if loopback_devices:
                     return loopback_devices
             except Exception as exc:
@@ -570,8 +570,8 @@ class AudioDeviceManager:
                                 if spk_id and getattr(d, "id", None) == spk_id:
                                     return idx
                                 idx += 1
-                        except Exception:
-                            pass
+                        except Exception as exc:
+                            self._logger.debug("Skipping non-endpoint Core Audio device in default loopback discovery: %s", exc)
                 if idx > 0:
                     return 0
             except Exception as exc:

@@ -28,7 +28,7 @@ from utils.logger import get_logger
 
 _logger = get_logger(__name__)
 
-# Minimum Windows 10 build for ActivateAudioInterfaceAsync process loopback (20H1 / 2004)
+# Minimum Windows build for AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK / proctap (Windows Build 20348+)
 _MIN_WINDOWS_BUILD = 20348
 _MAX_QUEUE_BACKLOG = 8  # ~80 ms backlog limit before dropping stale packets
 
@@ -419,10 +419,13 @@ class AppCaptureChannel:
             self._status = "not_running"
             self._status_message = f"'{self.process_name}' is not running"
             return False
+        self._desired_capturing = True
+        self._desired_pid = self.root_pid
         return self._do_start_capture(self.root_pid)
 
     def stop_capture(self) -> None:
         """Direct stop call (synchronous execution with timeout)."""
+        self._desired_capturing = False
         self._do_stop_capture()
 
     def close(self, timeout: float = 1.0) -> None:
@@ -432,7 +435,7 @@ class AppCaptureChannel:
         self._request_event.set()
         self._do_stop_capture()
         if self._worker.is_alive():
-            self._worker.join(timeout=0.5)
+            self._worker.join(timeout=timeout)
 
     # ── Channel Serial Worker Loop ────────────────────────────────────
 
@@ -482,8 +485,16 @@ class AppCaptureChannel:
 
             capture.start()
             with self._lock:
-                self._capture = capture
-                self._capture_pid = target_pid
+                if self._closed or not self._desired_capturing or self._desired_pid != target_pid:
+                    cancelled = True
+                else:
+                    self._capture = capture
+                    self._capture_pid = target_pid
+                    cancelled = False
+
+            if cancelled:
+                _safe_close_proctap_capture(capture)
+                return False
 
             self._status = "capturing"
             self._status_message = f"Capturing (PID {target_pid})"
@@ -572,11 +583,25 @@ class AppCaptureChannel:
                 if self._slot_generations[read_idx] != self._generation:
                     self._queue.get_nowait()
                     continue
-                slot, valid_rows = self._queue.get_nowait()
-                if valid_rows > 0:
-                    self._accumulator.push(slot[:valid_rows, :])
+                slot, valid_rows = self._queue.reserve_read()
             except (queue.Empty, RuntimeError):
                 break
+            try:
+                if valid_rows > 0:
+                    samples = slot[:valid_rows, :]
+                    if valid_rows >= self._accumulator.capacity:
+                        samples = samples[-self._accumulator.capacity :]
+                        self._accumulator.reset()
+                    while self._accumulator.length + samples.shape[0] > self._accumulator.capacity:
+                        if not self._accumulator.pop_frame(self._scratch_frame, self._frame_samples):
+                            self._accumulator.reset()
+                            break
+                    self._accumulator.push(samples)
+            finally:
+                try:
+                    self._queue.commit_read()
+                except queue.Empty:
+                    pass
 
         # Pop canonical frame
         popped = self._accumulator.pop_frame(out[:n], n)
@@ -636,6 +661,7 @@ class AppAudioSource(AudioSource):
 
         # Channel registry (app_id -> AppCaptureChannel), replaced Copy-On-Write
         self._channels: dict[str, AppCaptureChannel] = {}
+        self._channels_lock = threading.Lock()
         self._closing = False
 
     @property
@@ -699,29 +725,30 @@ class AppAudioSource(AudioSource):
         if not clean_id or not clean_proc:
             return
 
-        if clean_id in self._channels:
-            channel = self._channels[clean_id]
-            channel.enabled = bool(enabled)
-            channel.volume = float(volume)
-            if display_name:
-                channel.display_name = display_name
-            if exe_path:
-                channel.exe_path = exe_path
-        else:
-            channel = AppCaptureChannel(
-                process_name=clean_proc,
-                app_id=clean_id,
-                display_name=display_name,
-                exe_path=exe_path,
-                enabled=enabled,
-                volume=volume,
-                target_rate=self._target_rate,
-                channels=self._channels_count,
-                frame_samples=self._frame_samples,
-            )
-            new_channels = dict(self._channels)
-            new_channels[clean_id] = channel
-            self._channels = new_channels
+        with self._channels_lock:
+            if clean_id in self._channels:
+                channel = self._channels[clean_id]
+                channel.enabled = bool(enabled)
+                channel.volume = float(volume)
+                if display_name:
+                    channel.display_name = display_name
+                if exe_path:
+                    channel.exe_path = exe_path
+            else:
+                channel = AppCaptureChannel(
+                    process_name=clean_proc,
+                    app_id=clean_id,
+                    display_name=display_name,
+                    exe_path=exe_path,
+                    enabled=enabled,
+                    volume=volume,
+                    target_rate=self._target_rate,
+                    channels=self._channels_count,
+                    frame_samples=self._frame_samples,
+                )
+                new_channels = dict(self._channels)
+                new_channels[clean_id] = channel
+                self._channels = new_channels
 
         should_capture = self._enabled and channel.enabled and (channel.root_pid is not None)
         channel.request_state(should_capture, channel.root_pid)
@@ -761,9 +788,6 @@ class AppAudioSource(AudioSource):
 
     def reset_apps(self, apps_cfg: dict[str, dict[str, Any]]) -> None:
         """Factory reset / full configuration swap."""
-        for channel in self._channels.values():
-            channel.close(timeout=0.2)
-
         new_channels: dict[str, AppCaptureChannel] = {}
         for app_id, entry in apps_cfg.items():
             if isinstance(entry, dict):
@@ -778,7 +802,14 @@ class AppAudioSource(AudioSource):
                         channels=self._channels_count,
                         frame_samples=self._frame_samples,
                     )
-        self._channels = new_channels
+
+        with self._channels_lock:
+            old_channels = list(self._channels.values())
+            self._channels = new_channels
+
+        for channel in old_channels:
+            channel.close(timeout=0.2)
+
         self._sync_all_desired_states()
 
     def get_app_status(self, app_id: str) -> dict[str, Any] | None:
@@ -824,45 +855,46 @@ class AppAudioSource(AudioSource):
             if pname:
                 running_by_name[pname] = (root_pid, display_name, exe_path)
 
-        channels_to_update = dict(self._channels)
-        modified = False
+        with self._channels_lock:
+            channels_to_update = dict(self._channels)
+            modified = False
 
-        for channel in channels_to_update.values():
-            if channel.process_name in running_by_name:
-                root_pid, display_name, exe_path = running_by_name[channel.process_name]
-                channel.root_pid = root_pid
-                if display_name:
-                    channel.display_name = display_name
-                if exe_path:
-                    channel.exe_path = exe_path
+            for channel in channels_to_update.values():
+                if channel.process_name in running_by_name:
+                    root_pid, display_name, exe_path = running_by_name[channel.process_name]
+                    channel.root_pid = root_pid
+                    if display_name:
+                        channel.display_name = display_name
+                    if exe_path:
+                        channel.exe_path = exe_path
 
-                should_capture = self._enabled and channel.enabled and (root_pid is not None)
-                channel.request_state(should_capture, root_pid)
-            else:
-                channel.root_pid = None
-                channel.request_state(False, None)
-                channel.mark_not_running()
+                    should_capture = self._enabled and channel.enabled and (root_pid is not None)
+                    channel.request_state(should_capture, root_pid)
+                else:
+                    channel.root_pid = None
+                    channel.request_state(False, None)
+                    channel.mark_not_running()
 
-        for pname, (root_pid, display_name, exe_path) in running_by_name.items():
-            app_id = app_id_from_process_name(pname)
-            if app_id not in channels_to_update:
-                new_channel = AppCaptureChannel(
-                    process_name=pname,
-                    app_id=app_id,
-                    display_name=display_name,
-                    root_pid=root_pid,
-                    exe_path=exe_path,
-                    enabled=False,
-                    volume=1.0,
-                    target_rate=self._target_rate,
-                    channels=self._channels_count,
-                    frame_samples=self._frame_samples,
-                )
-                channels_to_update[app_id] = new_channel
-                modified = True
+            for pname, (root_pid, display_name, exe_path) in running_by_name.items():
+                app_id = app_id_from_process_name(pname)
+                if app_id not in channels_to_update:
+                    new_channel = AppCaptureChannel(
+                        process_name=pname,
+                        app_id=app_id,
+                        display_name=display_name,
+                        root_pid=root_pid,
+                        exe_path=exe_path,
+                        enabled=False,
+                        volume=1.0,
+                        target_rate=self._target_rate,
+                        channels=self._channels_count,
+                        frame_samples=self._frame_samples,
+                    )
+                    channels_to_update[app_id] = new_channel
+                    modified = True
 
-        if modified:
-            self._channels = channels_to_update
+            if modified:
+                self._channels = channels_to_update
 
     def _sync_all_desired_states(self) -> None:
         for channel in self._channels.values():
@@ -899,12 +931,13 @@ class AppAudioSource(AudioSource):
         self._enabled = False
         deadline = time.monotonic() + 1.8
 
-        channels = list(self._channels.values())
+        with self._channels_lock:
+            channels = list(self._channels.values())
+            self._channels = {}
+
         for channel in channels:
             channel.request_state(False, None)
 
         for channel in channels:
             rem = max(0.05, deadline - time.monotonic())
             channel.close(timeout=rem)
-
-        self._channels = {}

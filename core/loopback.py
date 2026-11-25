@@ -111,11 +111,12 @@ class WasapiLoopbackStream:
             from core.system_watch.platform.com import init_mta_com
 
             init_mta_com()
-        except Exception:
+        except Exception as exc:
+            _logger.debug("init_mta_com failed in loopback worker, falling back to CoInitialize: %s", exc)
             try:
                 comtypes.CoInitialize()
-            except Exception:
-                pass
+            except OSError as co_exc:
+                _logger.debug("comtypes.CoInitialize failed in loopback worker: %s", co_exc)
 
         audio_client = None
         capture_client = None
@@ -159,8 +160,8 @@ class WasapiLoopbackStream:
             finally:
                 try:
                     ctypes.windll.ole32.CoTaskMemFree(wfx_ptr)
-                except Exception:
-                    pass
+                except (OSError, AttributeError) as exc:
+                    _logger.debug("CoTaskMemFree failed for WASAPI loopback mix format: %s", exc)
             if hr != 0:
                 raise RuntimeError(f"IAudioClient.Initialize failed with HRESULT 0x{hr & 0xFFFFFFFF:08X}")
 
@@ -192,8 +193,8 @@ class WasapiLoopbackStream:
             if audio_client is not None:
                 try:
                     audio_client.Stop()
-                except Exception:
-                    pass
+                except (OSError, RuntimeError) as exc:
+                    _logger.debug("IAudioClient.Stop failed during loopback cleanup: %s", exc)
 
     def stop(self) -> None:
         self._active = False
@@ -219,7 +220,12 @@ def open_wasapi_loopback(
     if sys.platform != "win32" or comtypes is None or pc is None:
         raise RuntimeError("Windows Core Audio (comtypes / pycaw) is required for WASAPI loopback capture")
 
+    from core.system_watch.platform.com import init_mta_com
+
+    init_mta_com()
+
     target_id: str | None = None
+    target_dev: Any = None
     if device_index is not None:
         from core.win_audio_utils import enumerate_active_render_devices
 
@@ -227,6 +233,7 @@ def open_wasapi_loopback(
 
         if isinstance(device_index, int) and 0 <= device_index < len(render_devs):
             target_id = render_devs[device_index].id
+            target_dev = getattr(render_devs[device_index], "_dev", render_devs[device_index])
         elif isinstance(device_index, str):
             target_str = device_index.strip().lower()
             for d in render_devs:
@@ -234,14 +241,43 @@ def open_wasapi_loopback(
                 d_id = getattr(d, "id", "").strip().lower()
                 if target_str in d_name or target_str in d_id:
                     target_id = d.id
+                    target_dev = getattr(d, "_dev", d)
                     break
+
+    probed_rate = float(sample_rate) if sample_rate is not None else 48000.0
+    probed_channels = int(channels) if channels is not None else 2
+    if sample_rate is None or channels is None:
+        try:
+            probe_dev = target_dev
+            if probe_dev is None:
+                spk = pc.AudioUtilities.GetSpeakers()
+                probe_dev = getattr(spk, "_dev", spk)
+            if probe_dev is not None:
+                client_p = probe_dev.Activate(pc.IAudioClient._iid_, comtypes.CLSCTX_ALL, None)
+                probe_client = client_p.QueryInterface(pc.IAudioClient)
+                wfx_ptr = probe_client.GetMixFormat()
+                try:
+                    wfx = wfx_ptr.contents
+                    if sample_rate is None:
+                        probed_rate = float(wfx.nSamplesPerSec)
+                    if channels is None:
+                        probed_channels = int(wfx.nChannels)
+                finally:
+                    try:
+                        ctypes.windll.ole32.CoTaskMemFree(wfx_ptr)
+                    except (OSError, AttributeError) as exc:
+                        _logger.debug("CoTaskMemFree failed during loopback format probe: %s", exc)
+        except Exception as exc:
+            _logger.debug("Failed probing WASAPI loopback mix format, using defaults: %s", exc)
+
+    resolved_blocksize = blocksize if blocksize is not None else max(2048, int(probed_rate * 0.05))
 
     stream = WasapiLoopbackStream(
         device_id=target_id,
         callback=callback,
-        samplerate=sample_rate or 48000,
-        channels=channels or 2,
-        blocksize=blocksize or 480,
+        samplerate=probed_rate,
+        channels=probed_channels,
+        blocksize=resolved_blocksize,
     )
     return stream
 
@@ -367,45 +403,51 @@ class LoopbackReference:
 
         while not self.queue.empty():
             try:
-                chunk, chunk_rows = self.queue.get_nowait()
+                chunk, chunk_rows = self.queue.reserve_read()
             except queue.Empty:
                 break
-            if chunk_rows <= 0:
-                continue
+            try:
+                if chunk_rows <= 0:
+                    continue
 
-            if self.channels == 1 or chunk.shape[1] == 1:
-                ref_mono = chunk[:chunk_rows, 0]
-            else:
-                self._mono_convert[:chunk_rows] = chunk[:chunk_rows, 0]
-                for ch in range(1, min(self.channels, chunk.shape[1])):
-                    np.add(self._mono_convert[:chunk_rows], chunk[:chunk_rows, ch], out=self._mono_convert[:chunk_rows])
-                self._mono_convert[:chunk_rows] /= float(self.channels)
-                ref_mono = self._mono_convert[:chunk_rows]
+                if self.channels == 1 or chunk.shape[1] == 1:
+                    ref_mono = chunk[:chunk_rows, 0]
+                else:
+                    self._mono_convert[:chunk_rows] = chunk[:chunk_rows, 0]
+                    for ch in range(1, min(self.channels, chunk.shape[1])):
+                        np.add(self._mono_convert[:chunk_rows], chunk[:chunk_rows, ch], out=self._mono_convert[:chunk_rows])
+                    self._mono_convert[:chunk_rows] /= float(self.channels)
+                    ref_mono = self._mono_convert[:chunk_rows]
 
-            if self.rate != self.target_rate:
-                self._resampler_input[:chunk_rows, 0] = ref_mono
-                ratio = self.target_rate / self.rate
-                resampled = self.resampler.process(
-                    self._resampler_input[:chunk_rows, :],
-                    ratio,
-                    out=self._resampler_output,
-                )
-                resampled_rows = resampled.shape[0]
-                samples = self._resampler_output[:resampled_rows, 0]
-            else:
-                samples = ref_mono
+                if self.rate != self.target_rate:
+                    self._resampler_input[:chunk_rows, 0] = ref_mono
+                    ratio = self.target_rate / self.rate
+                    resampled = self.resampler.process(
+                        self._resampler_input[:chunk_rows, :],
+                        ratio,
+                        out=self._resampler_output,
+                    )
+                    resampled_rows = resampled.shape[0]
+                    samples = self._resampler_output[:resampled_rows, 0]
+                else:
+                    samples = ref_mono
 
-            if samples.shape[0] >= self._accum_capacity:
-                samples = samples[-self._accum_capacity :]
-                self._accum.reset()
-
-            # Discard oldest reference frames if accumulator would overflow
-            while self._accum.length + samples.shape[0] > self._accum_capacity:
-                if not self._accum.pop_frame(self.frame, self.frame_samples):
+                if samples.shape[0] >= self._accum_capacity:
+                    samples = samples[-self._accum_capacity :]
                     self._accum.reset()
-                    break
 
-            self._accum.push(samples)
+                # Discard oldest reference frames if accumulator would overflow
+                while self._accum.length + samples.shape[0] > self._accum_capacity:
+                    if not self._accum.pop_frame(self.frame, self.frame_samples):
+                        self._accum.reset()
+                        break
+
+                self._accum.push(samples)
+            finally:
+                try:
+                    self.queue.commit_read()
+                except queue.Empty:
+                    pass
 
         # Keep backlog bounded to maintain fresh time-alignment
         while self._accum.length > 2 * self.frame_samples:

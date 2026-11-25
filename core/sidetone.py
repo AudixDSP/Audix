@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import threading
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -21,6 +22,20 @@ from utils.resampler import StreamingResampler
 
 if TYPE_CHECKING:
     from core.device_mgr import AudioDeviceManager
+
+
+@dataclass(frozen=True)
+class _SidetoneState:
+    queue: BoundedFrameQueue
+    resampler: StreamingResampler
+    mono_resampler: StreamingResampler
+    resampler_input: np.ndarray
+    resampler_output: np.ndarray
+    mono_resampler_input: np.ndarray
+    mono_resampler_output: np.ndarray
+    stream_rate: float
+    stream_channels: int
+    ratio_48k_to_output: float
 
 
 class SidetoneMonitor:
@@ -58,7 +73,8 @@ class SidetoneMonitor:
         self._stream_block: int = self._frame_samples
         self._48k_to_output: float = 1.0
 
-        # Resamplers and queue
+        # Resamplers and queue (atomically published as _state snapshot for Tier-2 push_frame)
+        self._state: _SidetoneState | None = None
         self._queue: BoundedFrameQueue | None = None
         self._resampler: StreamingResampler | None = None
         self._mono_resampler: StreamingResampler | None = None
@@ -227,16 +243,11 @@ class SidetoneMonitor:
             with self._cv:
                 while self._pending_command is None and not self._closing:
                     self._cv.wait()
-                if self._pending_command is None and self._closing:
-                    self._close_stream()
-                    return
+                if self._closing:
+                    break
                 assert self._pending_command is not None
                 command, target_device = self._pending_command
                 self._pending_command = None
-
-            if self._closing:
-                self._close_stream()
-                return
 
             if command == "enable":
                 self._open_stream(target_device)
@@ -249,6 +260,8 @@ class SidetoneMonitor:
                         self._open_stream(target_device)
                 else:
                     self._active_device_index = target_device
+
+        self._close_stream()
 
     def _open_stream(self, target_device_index: int | None) -> None:
         self._close_stream()
@@ -302,27 +315,45 @@ class SidetoneMonitor:
             dtype = self._config.get("audio", "stream_dtype")
             latency = self._config.get("audio", "stream_latency")
 
+            ratio_48k_to_output = rate / self._target_rate
+            capacity = self._config.get("audio", "queue_capacity")
+            queue_obj = BoundedFrameQueue(capacity, (blocksize + 16, channels))
+
+            converter = self._config.get("audio", "resampler_converter")
+            resampler = StreamingResampler(channels, converter)
+            mono_resampler = StreamingResampler(1, converter)
+
+            max_cap = int(np.ceil(max(blocksize, self._frame_samples) * max(ratio_48k_to_output, 1.0))) + 16
+            resampler_input = np.empty((self._frame_samples, channels), dtype=np.float32)
+            resampler_output = np.empty((max_cap, channels), dtype=np.float32)
+            mono_resampler_input = np.empty((self._frame_samples, 1), dtype=np.float32)
+            mono_resampler_output = np.empty((max_cap, 1), dtype=np.float32)
+
             self._stream_rate = rate
             self._stream_channels = channels
             self._stream_block = blocksize
-            self._48k_to_output = rate / self._target_rate
+            self._48k_to_output = ratio_48k_to_output
+            self._queue = queue_obj
+            self._resampler = resampler
+            self._mono_resampler = mono_resampler
+            self._resampler_input = resampler_input
+            self._resampler_output = resampler_output
+            self._mono_resampler_input = mono_resampler_input
+            self._mono_resampler_output = mono_resampler_output
+            self._state = _SidetoneState(
+                queue=queue_obj,
+                resampler=resampler,
+                mono_resampler=mono_resampler,
+                resampler_input=resampler_input,
+                resampler_output=resampler_output,
+                mono_resampler_input=mono_resampler_input,
+                mono_resampler_output=mono_resampler_output,
+                stream_rate=rate,
+                stream_channels=channels,
+                ratio_48k_to_output=ratio_48k_to_output,
+            )
 
-            capacity = self._config.get("audio", "queue_capacity")
-            self._queue = BoundedFrameQueue(capacity, (blocksize + 16, channels))
-
-            converter = self._config.get("audio", "resampler_converter")
-            self._resampler = StreamingResampler(channels, converter)
-            self._mono_resampler = StreamingResampler(1, converter)
-
-            max_cap = int(np.ceil(max(blocksize, self._frame_samples) * max(self._48k_to_output, 1.0))) + 16
-            self._resampler_input = np.empty((self._frame_samples, channels), dtype=np.float32)
-            self._resampler_output = np.empty((max_cap, channels), dtype=np.float32)
-            self._mono_resampler_input = np.empty((self._frame_samples, 1), dtype=np.float32)
-            self._mono_resampler_output = np.empty((max_cap, 1), dtype=np.float32)
-
-            self._pending_output = None
-            self._pending_length = 0
-            self._pending_offset = 0
+            self._drainer.reset()
 
             gate_ctx = self._device_manager.shared_gate() if isinstance(self._device_manager, AudioDeviceManager) else contextlib.nullcontext()
             with gate_ctx:
@@ -350,21 +381,17 @@ class SidetoneMonitor:
 
     def _close_stream(self) -> None:
         self._enabled = False
+        self._state = None
         stream = self._stream
         self._stream = None
         if stream is not None:
             stop_and_close(stream, name="sidetone output stream")
             if self._device_manager is not None:
                 self._device_manager.unregister_stream(stream)
-        if self._queue is not None:
-            self._queue.clear()
-        self._pending_output = None
-        self._pending_length = 0
-        self._pending_offset = 0
-        if self._resampler is not None:
-            self._resampler.reset()
-        if self._mono_resampler is not None:
-            self._mono_resampler.reset()
+        self._queue = None
+        self._resampler = None
+        self._mono_resampler = None
+        self._drainer.reset()
 
     # ------------------------------------------------------------------
     # Tier-2 Audio Frame Tap (Non-blocking)
@@ -374,59 +401,60 @@ class SidetoneMonitor:
 
         Called exclusively by Tier-2 processing loop. Must never block.
         """
-        if not self._enabled or self._stream is None or self._queue is None:
+        state = self._state
+        if not self._enabled or self._stream is None or state is None:
             return
 
         try:
             if mono:
                 mono_frame = processed[:, 0] if processed.ndim > 1 else processed
-                if self._stream_rate != self._target_rate and self._mono_resampler_input is not None and self._mono_resampler is not None and self._mono_resampler_output is not None:
-                    self._mono_resampler_input[: self._frame_samples, 0] = mono_frame
-                    resampled = self._mono_resampler.process(
-                        self._mono_resampler_input[: self._frame_samples, :],
-                        self._48k_to_output,
-                        out=self._mono_resampler_output,
+                if state.stream_rate != self._target_rate:
+                    state.mono_resampler_input[: self._frame_samples, 0] = mono_frame
+                    resampled = state.mono_resampler.process(
+                        state.mono_resampler_input[: self._frame_samples, :],
+                        state.ratio_48k_to_output,
+                        out=state.mono_resampler_output,
                     )
                     resampled_rows = resampled.shape[0]
-                    native = self._mono_resampler_output[:resampled_rows, 0]
+                    native = state.mono_resampler_output[:resampled_rows, 0]
                 else:
                     native = mono_frame
 
                 rows = native.shape[0]
-                reserved = self._queue.reserve_write()
+                reserved = state.queue.reserve_write()
                 if reserved.shape[0] >= rows:
                     reserved[:rows, 0] = native
-                    if self._stream_channels > 1:
-                        for ch in range(1, self._stream_channels):
+                    if state.stream_channels > 1:
+                        for ch in range(1, state.stream_channels):
                             reserved[:rows, ch] = native
-                    self._queue.commit_write(rows)
+                    state.queue.commit_write(rows)
             else:
                 in_channels = processed.shape[1] if processed.ndim > 1 else 1
-                ch_count = min(in_channels, self._stream_channels)
+                ch_count = min(in_channels, state.stream_channels)
                 proc_2d = processed[:, np.newaxis] if processed.ndim == 1 else processed
-                if self._stream_rate != self._target_rate and self._resampler_input is not None and self._resampler is not None and self._resampler_output is not None:
-                    self._resampler_input[: self._frame_samples, :ch_count] = proc_2d[: self._frame_samples, :ch_count]
-                    resampled = self._resampler.process(
-                        self._resampler_input[: self._frame_samples, :ch_count],
-                        self._48k_to_output,
-                        out=self._resampler_output,
+                if state.stream_rate != self._target_rate:
+                    state.resampler_input[: self._frame_samples, :ch_count] = proc_2d[: self._frame_samples, :ch_count]
+                    resampled = state.resampler.process(
+                        state.resampler_input[: self._frame_samples, :ch_count],
+                        state.ratio_48k_to_output,
+                        out=state.resampler_output,
                     )
                     resampled_rows = resampled.shape[0]
-                    native = self._resampler_output[:resampled_rows, :ch_count]
+                    native = state.resampler_output[:resampled_rows, :ch_count]
                 else:
                     native = proc_2d[:, :ch_count]
 
                 rows = native.shape[0]
-                reserved = self._queue.reserve_write()
+                reserved = state.queue.reserve_write()
                 if reserved.shape[0] >= rows:
                     if native.ndim > 1:
                         reserved[:rows, :ch_count] = native[:, :ch_count]
                     else:
                         reserved[:rows, 0] = native
-                    if self._stream_channels > ch_count:
-                        for ch in range(ch_count, self._stream_channels):
+                    if state.stream_channels > ch_count:
+                        for ch in range(ch_count, state.stream_channels):
                             reserved[:rows, ch] = reserved[:rows, 0]
-                    self._queue.commit_write(rows)
+                    state.queue.commit_write(rows)
         except (ValueError, RuntimeError, IndexError):
             # Real-time audio boundary: drop frame on backpressure/format mismatch without interrupting Tier-2 audio thread
             pass

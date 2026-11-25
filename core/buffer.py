@@ -180,6 +180,15 @@ class OutputQueueDrainer:
 
         q_size = queue_obj.size if isinstance(queue_obj.size, int) else 0
         if q_size > self.backlog_high:
+            if self._holding_slot:
+                try:
+                    queue_obj.commit_read()
+                except queue.Empty:
+                    pass
+                self.pending_output = None
+                self.pending_length = 0
+                self.pending_offset = 0
+                self._holding_slot = False
             while (queue_obj.size if isinstance(queue_obj.size, int) else 0) > self.backlog_target:
                 try:
                     queue_obj.get_nowait()

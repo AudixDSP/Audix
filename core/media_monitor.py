@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import threading
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -22,6 +23,17 @@ from utils.resampler import StreamingResampler
 if TYPE_CHECKING:
     from core.background_audio import BackgroundAudioController
     from core.device_mgr import AudioDeviceManager
+
+
+@dataclass(frozen=True)
+class _MediaMonitorState:
+    queue: BoundedFrameQueue
+    resampler: StreamingResampler
+    resampler_input: np.ndarray
+    resampler_output: np.ndarray
+    stream_rate: float
+    stream_channels: int
+    ratio_48k_to_output: float
 
 
 class MediaMonitor:
@@ -72,7 +84,8 @@ class MediaMonitor:
         self._stream_block: int = self._frame_samples
         self._48k_to_output: float = 1.0
 
-        # Resamplers and queue
+        # Resamplers and queue (atomically published as _state snapshot for push_frame)
+        self._state: _MediaMonitorState | None = None
         self._queue: BoundedFrameQueue | None = None
         self._resampler: StreamingResampler | None = None
         self._resampler_input: np.ndarray | None = None
@@ -177,16 +190,11 @@ class MediaMonitor:
             with self._cv:
                 while self._pending_command is None and not self._closing:
                     self._cv.wait()
-                if self._pending_command is None and self._closing:
-                    self._close_stream()
-                    return
+                if self._closing:
+                    break
                 assert self._pending_command is not None
                 command, target_device = self._pending_command
                 self._pending_command = None
-
-            if self._closing:
-                self._close_stream()
-                return
 
             if command == "enable":
                 self._open_stream(target_device)
@@ -197,6 +205,8 @@ class MediaMonitor:
                     self._open_stream(target_device)
                 else:
                     self._active_device_index = target_device
+
+        self._close_stream()
 
     def _open_stream(self, target_device_index: int | None) -> None:
         self._close_stream()
@@ -243,20 +253,33 @@ class MediaMonitor:
             converter = self._config.get("audio", "resampler_converter")
             blocksize = int(round(rate * frame_ms / 1000))
 
+            ratio_48k_to_output = rate / self._target_rate
+            queue_obj = BoundedFrameQueue(capacity, (blocksize + 16, channels))
+            resampler = StreamingResampler(channels, converter)
+
+            max_cap = int(np.ceil(max(blocksize, self._frame_samples) * max(ratio_48k_to_output, 1.0))) + 16
+            resampler_input = np.empty((self._frame_samples, channels), dtype=np.float32)
+            resampler_output = np.empty((max_cap, channels), dtype=np.float32)
+
             self._stream_rate = rate
             self._stream_channels = channels
             self._stream_block = blocksize
-            self._48k_to_output = rate / self._target_rate
-            self._queue = BoundedFrameQueue(capacity, (blocksize + 16, channels))
-            self._resampler = StreamingResampler(channels, converter)
+            self._48k_to_output = ratio_48k_to_output
+            self._queue = queue_obj
+            self._resampler = resampler
+            self._resampler_input = resampler_input
+            self._resampler_output = resampler_output
+            self._state = _MediaMonitorState(
+                queue=queue_obj,
+                resampler=resampler,
+                resampler_input=resampler_input,
+                resampler_output=resampler_output,
+                stream_rate=rate,
+                stream_channels=channels,
+                ratio_48k_to_output=ratio_48k_to_output,
+            )
 
-            max_cap = int(np.ceil(max(blocksize, self._frame_samples) * max(self._48k_to_output, 1.0))) + 16
-            self._resampler_input = np.empty((self._frame_samples, channels), dtype=np.float32)
-            self._resampler_output = np.empty((max_cap, channels), dtype=np.float32)
-
-            self._pending_output = None
-            self._pending_length = 0
-            self._pending_offset = 0
+            self._drainer.reset()
 
             gate_ctx = self._device_manager.shared_gate() if isinstance(self._device_manager, AudioDeviceManager) else contextlib.nullcontext()
             with gate_ctx:
@@ -284,19 +307,16 @@ class MediaMonitor:
 
     def _close_stream(self) -> None:
         self._enabled = False
+        self._state = None
         stream = self._stream
         self._stream = None
         if stream is not None:
             stop_and_close(stream, name="media monitor output stream")
             if self._device_manager is not None:
                 self._device_manager.unregister_stream(stream)
-        if self._queue is not None:
-            self._queue.clear()
-        self._pending_output = None
-        self._pending_length = 0
-        self._pending_offset = 0
-        if self._resampler is not None:
-            self._resampler.reset()
+        self._queue = None
+        self._resampler = None
+        self._drainer.reset()
 
     # ------------------------------------------------------------------
     # Tier-2 Audio Frame Tap (Non-blocking)
@@ -307,7 +327,8 @@ class MediaMonitor:
 
         Called exclusively by Tier-2 audio thread. Must never block.
         """
-        if not self._enabled or self._stream is None or self._queue is None:
+        state = self._state
+        if not self._enabled or self._stream is None or state is None:
             return
 
         try:
@@ -322,53 +343,51 @@ class MediaMonitor:
                 ch_count = frame.shape[1]
                 mono_slice = None
 
-            target_channels = self._stream_channels
+            target_channels = state.stream_channels
 
-            if self._stream_rate != self._target_rate:
-                if self._resampler_input is None or self._resampler_output is None or self._resampler is None:
-                    return
+            if state.stream_rate != self._target_rate:
                 if mono_slice is not None:
                     for c in range(target_channels):
-                        self._resampler_input[:in_rows, c] = mono_slice
+                        state.resampler_input[:in_rows, c] = mono_slice
                 else:
                     take_ch = min(ch_count, target_channels)
-                    self._resampler_input[:in_rows, :take_ch] = frame[:, :take_ch]
+                    state.resampler_input[:in_rows, :take_ch] = frame[:, :take_ch]
                     if target_channels > take_ch:
                         for c in range(take_ch, target_channels):
-                            self._resampler_input[:in_rows, c] = frame[:, 0]
+                            state.resampler_input[:in_rows, c] = frame[:, 0]
 
-                resampled = self._resampler.process(
-                    self._resampler_input[:in_rows, :target_channels],
-                    self._48k_to_output,
-                    out=self._resampler_output,
+                resampled = state.resampler.process(
+                    state.resampler_input[:in_rows, :target_channels],
+                    state.ratio_48k_to_output,
+                    out=state.resampler_output,
                 )
                 resampled_rows = resampled.shape[0]
-                native = self._resampler_output[:resampled_rows, :target_channels]
+                native = state.resampler_output[:resampled_rows, :target_channels]
             else:
                 if mono_slice is not None:
-                    if self._resampler_input is None or self._resampler_input.shape[0] < in_rows:
+                    if state.resampler_input.shape[0] < in_rows:
                         return
                     for c in range(target_channels):
-                        self._resampler_input[:in_rows, c] = mono_slice
-                    native = self._resampler_input[:in_rows, :target_channels]
+                        state.resampler_input[:in_rows, c] = mono_slice
+                    native = state.resampler_input[:in_rows, :target_channels]
                 else:
                     if ch_count == target_channels:
                         native = frame
                     else:
-                        if self._resampler_input is None or self._resampler_input.shape[0] < in_rows:
+                        if state.resampler_input.shape[0] < in_rows:
                             return
                         take_ch = min(ch_count, target_channels)
-                        self._resampler_input[:in_rows, :take_ch] = frame[:, :take_ch]
+                        state.resampler_input[:in_rows, :take_ch] = frame[:, :take_ch]
                         if target_channels > take_ch:
                             for c in range(take_ch, target_channels):
-                                self._resampler_input[:in_rows, c] = frame[:, 0]
-                        native = self._resampler_input[:in_rows, :target_channels]
+                                state.resampler_input[:in_rows, c] = frame[:, 0]
+                        native = state.resampler_input[:in_rows, :target_channels]
 
             rows = native.shape[0]
-            reserved = self._queue.reserve_write()
+            reserved = state.queue.reserve_write()
             if reserved.shape[0] >= rows:
                 reserved[:rows, :target_channels] = native[:rows, :target_channels]
-                self._queue.commit_write(rows)
+                state.queue.commit_write(rows)
         except (ValueError, RuntimeError, IndexError):
             # Real-time audio boundary: drop frame on backpressure/format mismatch without interrupting audio thread
             pass
