@@ -2,11 +2,7 @@
 
 from __future__ import annotations
 
-import os
 import sys
-
-# Force Qt to eagerly initialize its Windows accessibility/UIA bridge on startup
-os.environ["QT_ACCESSIBILITY"] = "1"
 
 from utils.logger import setup_logging
 
