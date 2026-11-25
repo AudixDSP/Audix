@@ -469,23 +469,41 @@ class AppAudioTable(QListWidget):
 
             if aid in existing:
                 _, item, widget = existing[aid]
-                widget.set_state(
-                    is_running=is_running,
-                    enabled=enabled,
-                    volume=volume,
-                    status=status,
-                    status_message=status_message,
-                    display_name=dname,
-                    exe_path=exe_path,
-                )
                 item.setText(dname)
                 item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
                 item.setCheckState(Qt.CheckState.Checked if enabled else Qt.CheckState.Unchecked)
                 current_idx = self.row(item)
                 if current_idx != target_idx:
+                    self.removeItemWidget(item)
+                    widget.deleteLater()
                     taken_item = self.takeItem(current_idx)
+                    new_widget = AppAudioRowWidget(
+                        app_id=aid,
+                        process_name=pname,
+                        display_name=dname,
+                        exe_path=exe_path,
+                        is_running=is_running,
+                        enabled=enabled,
+                        volume=volume,
+                        status=status,
+                        status_message=status_message,
+                        on_toggle_callback=self._handle_row_toggle,
+                        on_volume_callback=self._on_volume,
+                        parent=self,
+                    )
                     self.insertItem(target_idx, taken_item)
-                    self.setItemWidget(taken_item, widget)
+                    self.setItemWidget(taken_item, new_widget)
+                    existing[aid] = (target_idx, taken_item, new_widget)
+                else:
+                    widget.set_state(
+                        is_running=is_running,
+                        enabled=enabled,
+                        volume=volume,
+                        status=status,
+                        status_message=status_message,
+                        display_name=dname,
+                        exe_path=exe_path,
+                    )
             else:
                 item = QListWidgetItem()
                 item.setData(Qt.ItemDataRole.UserRole, aid)

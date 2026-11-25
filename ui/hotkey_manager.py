@@ -17,6 +17,10 @@ if sys.platform == "win32":
     from ctypes import wintypes
 
     user32 = ctypes.windll.user32
+    user32.RegisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int, wintypes.UINT, wintypes.UINT]
+    user32.RegisterHotKey.restype = wintypes.BOOL
+    user32.UnregisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int]
+    user32.UnregisterHotKey.restype = wintypes.BOOL
 
     # Virtual-Key codes mapping
     _VK_MAP: dict[str, int] = {
@@ -58,6 +62,17 @@ if sys.platform == "win32":
         "f10": 0x79,
         "f11": 0x7A,
         "f12": 0x7B,
+        "-": 0xBD,
+        "=": 0xBB,
+        "[": 0xDB,
+        "]": 0xDD,
+        "\\": 0xDC,
+        ";": 0xBA,
+        "'": 0xDE,
+        ",": 0xBC,
+        ".": 0xBE,
+        "/": 0xBF,
+        "`": 0xC0,
     }
 
     _MOD_ALT = 0x0001
@@ -80,7 +95,7 @@ else:
 class _WindowsHotkeyEventFilter(QAbstractNativeEventFilter):
     """Event filter intercepting native Windows WM_HOTKEY messages on the Qt application event loop."""
 
-    def __init__(self, callback: Callable[[int], None]) -> None:
+    def __init__(self, callback: Callable[[int], bool]) -> None:
         super().__init__()
         self._callback = callback
 
@@ -90,7 +105,8 @@ class _WindowsHotkeyEventFilter(QAbstractNativeEventFilter):
                 msg = wintypes.MSG.from_address(int(message))
                 if msg.message == _WM_HOTKEY:
                     hotkey_id = int(msg.wParam)
-                    self._callback(hotkey_id)
+                    if self._callback(hotkey_id):
+                        return True, 0
             except Exception as exc:
                 _logger.debug("Error processing native Windows hotkey event: %s", exc)
         return False, 0
@@ -135,7 +151,7 @@ class HotkeyManager(QObject):
                 mods |= _MOD_WIN
             elif part in _VK_MAP:
                 key_code = _VK_MAP[part]
-            elif len(part) == 1:
+            elif len(part) == 1 and part.isascii() and part.isalnum():
                 # Alphanumeric character (ASCII code = Virtual Key code for A-Z, 0-9)
                 key_code = ord(part.upper())
             else:
@@ -190,10 +206,12 @@ class HotkeyManager(QObject):
 
         self._current_hotkey = None
 
-    def _on_native_hotkey(self, hotkey_id: int) -> None:
+    def _on_native_hotkey(self, hotkey_id: int) -> bool:
         """Callback invoked when WM_HOTKEY message matches."""
         if hotkey_id == self._HOTKEY_ID:
             self.hotkey_triggered.emit()
+            return True
+        return False
 
     @property
     def current_hotkey(self) -> str | None:

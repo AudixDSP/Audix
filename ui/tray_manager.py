@@ -201,13 +201,30 @@ class TrayManager(QObject):
         if self._is_closed:
             return
         if self._show_hide_action is not None:
-            icon_name = "fa5s.window-minimize" if self._is_window_visible else "fa5s.window-restore"
-            self._show_hide_action.setIcon(get_icon(icon_name, theme_mode=theme_mode))
+            try:
+                if sip.isdeleted(self._show_hide_action):
+                    self._show_hide_action = None
+                else:
+                    icon_name = "fa5s.window-minimize" if self._is_window_visible else "fa5s.window-restore"
+                    self._show_hide_action.setIcon(get_icon(icon_name, theme_mode=theme_mode))
+            except RuntimeError:
+                self._show_hide_action = None
         if self._mute_action is not None:
-            if not self._is_muted:
-                self._mute_action.setIcon(get_icon("fa5s.microphone-slash", theme_mode=theme_mode))
+            try:
+                if sip.isdeleted(self._mute_action):
+                    self._mute_action = None
+                elif not self._is_muted:
+                    self._mute_action.setIcon(get_icon("fa5s.microphone-slash", theme_mode=theme_mode))
+            except RuntimeError:
+                self._mute_action = None
         if self._settings_action is not None:
-            self._settings_action.setIcon(get_icon("fa5s.cog", theme_mode=theme_mode))
+            try:
+                if sip.isdeleted(self._settings_action):
+                    self._settings_action = None
+                else:
+                    self._settings_action.setIcon(get_icon("fa5s.cog", theme_mode=theme_mode))
+            except RuntimeError:
+                self._settings_action = None
 
     @staticmethod
     def is_available() -> bool:
@@ -244,6 +261,7 @@ class TrayManager(QObject):
         try:
             if not sip.isdeleted(self._menu):
                 self._menu.clear()
+                self._menu.deleteLater()
         except RuntimeError as exc:
             # Qt boundary: underlying C++ QMenu deleted during shutdown
             _logger.debug("Tray menu deleted during close: %s", exc)

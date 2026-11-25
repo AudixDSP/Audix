@@ -61,7 +61,7 @@ class RNNoiseCard(BaseFilterCard):
             display_as_percent=True,
         )
         self._body_layout.addWidget(self._vad_threshold)
-        self._sliders["vad_threshold"] = self._vad_threshold
+        self._vad_threshold.set_nav_container(self)
 
         self.sync_tab_order()
 

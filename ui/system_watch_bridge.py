@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Mapping
 
+from PyQt6 import sip
 from PyQt6.QtCore import QObject, pyqtSignal
 
 from core.system_watch.types import (
@@ -40,6 +41,7 @@ class SystemWatchBridge(QObject):
     ) -> None:
         super().__init__(parent)
         self._watch_service = watch_service
+        self._closed = False
         self._device_sub = None
         self._session_sub = None
 
@@ -67,11 +69,15 @@ class SystemWatchBridge(QObject):
 
     def _on_devices_notification(self, changeset: ChangeSet[AudioDeviceItem]) -> None:
         """Callback from background watch scheduler thread."""
+        if self._closed or sip.isdeleted(self):
+            return
         self._current_devices = dict(changeset.current)
         self.devices_changed.emit(changeset)
 
     def _on_sessions_notification(self, changeset: ChangeSet[AudioSessionItem]) -> None:
         """Callback from background watch scheduler thread."""
+        if self._closed or sip.isdeleted(self):
+            return
         self._current_sessions = dict(changeset.current)
         self.sessions_changed.emit(changeset)
 
@@ -125,6 +131,7 @@ class SystemWatchBridge(QObject):
 
     def close(self) -> None:
         """Tear down subscriptions."""
+        self._closed = True
         if self._device_sub is not None:
             try:
                 self._device_sub.unsubscribe()

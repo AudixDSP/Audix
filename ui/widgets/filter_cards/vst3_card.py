@@ -70,6 +70,7 @@ class VST3Card(BaseFilterCard):
             initially_expanded=initially_expanded,
             enable_config_key=f"instances.{instance_id}.enabled",
         )
+        self.setObjectName("VST3Card")
 
         # ── 1. Base Controls: Blend / Mix Slider ─────────────────────
         self._dry_wet_slider = ParamSlider(
@@ -179,6 +180,36 @@ class VST3Card(BaseFilterCard):
             f"{self._dsp_prefix}.instances.{self.instance_id}.parameters.{name}",
             value,
         )
+
+    def _on_config_changed(self, path: str, value: Any) -> None:
+        super()._on_config_changed(path, value)
+        param_prefix = f"{self._config_prefix}.parameters."
+        if path.startswith(param_prefix):
+            p_name = path[len(param_prefix) :]
+            widget = self._param_widgets.get(p_name)
+            if widget is not None and not sip.isdeleted(widget) and value is not None:
+                if isinstance(widget, ToggleSwitch):
+                    widget.set_checked_no_signal(bool(value))
+                elif isinstance(widget, ParamSlider):
+                    widget.set_value(float(value))
+
+    def _refresh_extra(self) -> None:
+        try:
+            params = self._bridge.get(self._dsp_prefix, "instances", self.instance_id, "parameters")
+        except (KeyError, TypeError):
+            return
+        if not isinstance(params, dict):
+            return
+        for p_name, widget in self._param_widgets.items():
+            if sip.isdeleted(widget) or p_name not in params:
+                continue
+            val = params[p_name]
+            if val is None:
+                continue
+            if isinstance(widget, ToggleSwitch):
+                widget.set_checked_no_signal(bool(val))
+            elif isinstance(widget, ParamSlider):
+                widget.set_value(float(val))
 
     def _on_open_gui_clicked(self) -> None:
         if self._manager is None:

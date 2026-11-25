@@ -11,6 +11,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from PyQt6 import sip
 from PyQt6.QtCore import QObject, pyqtSignal
 
 from utils.config import ConfigManager
@@ -45,7 +46,6 @@ class ConfigBridge(QObject):
         self._watch_bridge = watch_bridge
         self._subscribed = True
         config.subscribe(self._on_config_change)
-        self.destroyed.connect(self.close)
 
     @property
     def watch_bridge(self) -> SystemWatchBridge | None:
@@ -79,6 +79,8 @@ class ConfigBridge(QObject):
 
     def _on_config_change(self, path: str, value: Any) -> None:
         """ConfigManager listener → emits a **queued** Qt signal."""
+        if not self._subscribed or sip.isdeleted(self):
+            return
         self.config_changed.emit(path, value)
         if path == "" or path.startswith("preset.") or path == "active_preset" or path.endswith(".active_preset"):
             self.preset_list_changed.emit()

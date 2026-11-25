@@ -302,6 +302,9 @@ class AudioDevicesCard(BaseSettingsCard):
                     self._out_combo.setCurrentIndex(idx)
                     self._out_combo.blockSignals(False)
         elif path == "":
+            active = self._bridge.get_active_bus()
+            if active and self._bus_id != active:
+                self._bus_id = active
             if isinstance(value, dict) and self._bus_id:
                 bus_data = value.get("buses", {}).get(self._bus_id, {})
                 if isinstance(bus_data, dict):
@@ -628,6 +631,9 @@ class ControlsAndPresetsCard(BaseSettingsCard):
         elif path == "active_preset" or (self._bus_id and path == f"buses.{self._bus_id}.active_preset"):
             self._populate_presets()
         elif path == "":
+            active = self._bridge.get_active_bus()
+            if active and self._bus_id != active:
+                self._bus_id = active
             if isinstance(value, dict):
                 if self._bus_id:
                     bus_data = value.get("buses", {}).get(self._bus_id, {})

@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import qtawesome as qta
+from PyQt6 import sip
 from PyQt6.QtCore import QObject, QSize, Qt, pyqtSignal
 from PyQt6.QtWidgets import (
     QFileDialog,
@@ -33,13 +34,26 @@ class BackgroundAudioBridge(QObject):
 
     def __init__(self, controller: BackgroundAudioController, parent: QObject | None = None) -> None:
         super().__init__(parent)
+        self._controller = controller
+        self._subscribed = True
         controller.subscribe_track_changed(self._on_track_changed)
         controller.subscribe_playlist_changed(self._on_playlist_changed)
 
+    def close(self) -> None:
+        """Unsubscribe from controller callbacks before QObject destruction."""
+        if self._subscribed:
+            self._subscribed = False
+            self._controller.unsubscribe_track_changed(self._on_track_changed)
+            self._controller.unsubscribe_playlist_changed(self._on_playlist_changed)
+
     def _on_track_changed(self, index: int) -> None:
+        if not self._subscribed or sip.isdeleted(self):
+            return
         self.track_changed.emit(index)
 
     def _on_playlist_changed(self) -> None:
+        if not self._subscribed or sip.isdeleted(self):
+            return
         self.playlist_changed.emit()
 
 
@@ -55,6 +69,8 @@ class MediaPlayerTab(QWidget, FocusContainerMixin):
         super().__init__(parent)
         self._bridge = bridge
         self._controller = controller
+        self._last_is_playing: bool | None = None
+        self._refresh_cached_icons()
 
         self._setup_ui()
 
@@ -64,6 +80,17 @@ class MediaPlayerTab(QWidget, FocusContainerMixin):
         self._audio_bridge.track_changed.connect(self._on_track_changed)
 
         self._refresh_playlist_table()
+
+    def _refresh_cached_icons(self) -> None:
+        self._icon_play = qta.icon("fa5s.play", color="#ffffff")
+        self._icon_pause = qta.icon("fa5s.pause", color="#ffffff")
+        self._icon_row_playing = qta.icon("fa5s.volume-up", color="#e94560")
+        self._icon_row_paused = qta.icon("fa5s.pause", color="#e94560")
+        self._icon_row_idle = qta.icon("fa5s.music", color="#8b949e")
+
+    def cleanup(self) -> None:
+        """Close background audio callback bridge on shutdown."""
+        self._audio_bridge.close()
 
     def _setup_ui(self) -> None:
         layout = QVBoxLayout(self)
@@ -183,7 +210,12 @@ class MediaPlayerTab(QWidget, FocusContainerMixin):
         controls_row.setSpacing(10)
 
         # Repeat Button
-        self._repeat_btn = QPushButton(" Off")
+        repeat_labels = {
+            RepeatMode.OFF: " Off",
+            RepeatMode.ALL: " All",
+            RepeatMode.ONE: " One",
+        }
+        self._repeat_btn = QPushButton(repeat_labels.get(self._controller.repeat_mode, " Off"))
         self._repeat_btn.setObjectName("SettingsButton")
         self._repeat_btn.setIcon(get_icon("fa5s.redo"))
         self._repeat_btn.setIconSize(QSize(13, 13))
@@ -192,7 +224,7 @@ class MediaPlayerTab(QWidget, FocusContainerMixin):
         controls_row.addWidget(self._repeat_btn)
 
         # Shuffle Button
-        self._shuffle_btn = QPushButton(" Shuffle")
+        self._shuffle_btn = QPushButton(" Shuffle: On" if self._controller.is_shuffle else " Shuffle: Off")
         self._shuffle_btn.setObjectName("SettingsButton")
         self._shuffle_btn.setIcon(get_icon("fa5s.random"))
         self._shuffle_btn.setIconSize(QSize(13, 13))
@@ -215,7 +247,7 @@ class MediaPlayerTab(QWidget, FocusContainerMixin):
         # Play / Pause (Primary Prominent Button)
         self._play_btn = QPushButton()
         self._play_btn.setObjectName("StartButton")
-        self._play_btn.setIcon(qta.icon("fa5s.play", color="#ffffff"))
+        self._play_btn.setIcon(self._icon_play)
         self._play_btn.setIconSize(QSize(16, 16))
         self._play_btn.setMinimumSize(44, 34)
         self._play_btn.setAccessibleName("Play")
@@ -290,10 +322,10 @@ class MediaPlayerTab(QWidget, FocusContainerMixin):
         new_shuffle = not self._controller.is_shuffle
         self._controller.set_shuffle(new_shuffle)
         if new_shuffle:
-            self._shuffle_btn.setText(" On")
+            self._shuffle_btn.setText(" Shuffle: On")
             announce("Shuffle On", self)
         else:
-            self._shuffle_btn.setText(" Off")
+            self._shuffle_btn.setText(" Shuffle: Off")
             announce("Shuffle Off", self)
 
     # -- Playlist Actions ---------------------------------------------------
@@ -325,7 +357,7 @@ class MediaPlayerTab(QWidget, FocusContainerMixin):
         if 0 <= row < self._table.count():
             self._controller.remove_track(row)
             announce("Removed track from playlist", self)
-            next_idx = min(row, self._table.count() - 2)
+            next_idx = min(row, self._table.count() - 1)
             if next_idx >= 0:
                 self._table.focus_track(next_idx)
 
@@ -376,13 +408,16 @@ class MediaPlayerTab(QWidget, FocusContainerMixin):
         """Periodic tick (~12 fps) for transport updates."""
         status = self._controller.get_playback_status()
 
-        # Update Play/Pause button
-        if status["is_playing"]:
-            self._play_btn.setIcon(qta.icon("fa5s.pause", color="#ffffff"))
-            self._play_btn.setAccessibleName("Pause")
-        else:
-            self._play_btn.setIcon(qta.icon("fa5s.play", color="#ffffff"))
-            self._play_btn.setAccessibleName("Play")
+        # Update Play/Pause button only when play state changes
+        is_playing = bool(status["is_playing"])
+        if is_playing != self._last_is_playing:
+            self._last_is_playing = is_playing
+            if is_playing:
+                self._play_btn.setIcon(self._icon_pause)
+                self._play_btn.setAccessibleName("Pause")
+            else:
+                self._play_btn.setIcon(self._icon_play)
+                self._play_btn.setAccessibleName("Play")
 
         # Update Track info
         self._track_title.setText(status["title"])
@@ -416,16 +451,16 @@ class MediaPlayerTab(QWidget, FocusContainerMixin):
             if is_active:
                 if status["is_playing"] and not status["is_paused"]:
                     prefix = "[Playing] "
-                    icon = qta.icon("fa5s.volume-up", color="#e94560")
+                    icon = self._icon_row_playing
                 elif status["is_paused"]:
                     prefix = "[Paused] "
-                    icon = qta.icon("fa5s.pause", color="#e94560")
+                    icon = self._icon_row_paused
                 else:
                     prefix = ""
-                    icon = qta.icon("fa5s.music", color="#8b949e")
+                    icon = self._icon_row_idle
             else:
                 prefix = ""
-                icon = qta.icon("fa5s.music", color="#8b949e")
+                icon = self._icon_row_idle
 
             new_text = f"{prefix}{r + 1}. {orig_title}  ({dur_str})"
             if item.text() != new_text:
@@ -473,16 +508,16 @@ class MediaPlayerTab(QWidget, FocusContainerMixin):
             if is_active:
                 if is_playing and not is_paused:
                     prefix = "[Playing] "
-                    icon = qta.icon("fa5s.volume-up", color="#e94560")
+                    icon = self._icon_row_playing
                 elif is_paused:
                     prefix = "[Paused] "
-                    icon = qta.icon("fa5s.pause", color="#e94560")
+                    icon = self._icon_row_paused
                 else:
                     prefix = ""
-                    icon = qta.icon("fa5s.music", color="#8b949e")
+                    icon = self._icon_row_idle
             else:
                 prefix = ""
-                icon = qta.icon("fa5s.music", color="#8b949e")
+                icon = self._icon_row_idle
 
             text = f"{prefix}{i + 1}. {track.title}  ({dur_str})"
             item = QListWidgetItem(icon, text)
@@ -501,6 +536,9 @@ class MediaPlayerTab(QWidget, FocusContainerMixin):
 
     def update_theme(self, theme_mode: str | None = None) -> None:
         """Refresh media player icons for active theme."""
+        self._refresh_cached_icons()
+        self._last_is_playing = None
+        self._play_btn.setIcon(self._icon_pause if self._controller.is_playing else self._icon_play)
         self._add_files_btn.setIcon(get_icon("fa5s.folder-open", theme_mode=theme_mode))
         self._remove_btn.setIcon(get_icon("fa5s.trash-alt", theme_mode=theme_mode))
         self._move_up_btn.setIcon(get_icon("fa5s.arrow-up", theme_mode=theme_mode))

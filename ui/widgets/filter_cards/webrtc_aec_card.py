@@ -190,3 +190,11 @@ class WebRTCAECCard(BaseFilterCard):
     def load_initial_state(self) -> None:
         super().load_initial_state()
         self._refresh_extra()
+
+    def cleanup(self) -> None:
+        if self._watch_bridge is not None:
+            try:
+                self._watch_bridge.devices_changed.disconnect(self._populate_devices)
+            except (TypeError, RuntimeError):
+                pass
+        super().cleanup()

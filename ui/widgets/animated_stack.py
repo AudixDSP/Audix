@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from PyQt6 import sip
 from PyQt6.QtCore import QEasingCurve, QParallelAnimationGroup, QPropertyAnimation, pyqtSignal
 from PyQt6.QtWidgets import QGraphicsOpacityEffect, QStackedWidget, QWidget
 
@@ -36,7 +37,11 @@ class AnimatedStackedWidget(QStackedWidget):
             self.setCurrentIndex(index)
             return
 
-        if self._anim_group is not None and self._anim_group.state() == QParallelAnimationGroup.State.Running:
+        if (
+            self._anim_group is not None
+            and not sip.isdeleted(self._anim_group)
+            and self._anim_group.state() == QParallelAnimationGroup.State.Running
+        ):
             self._anim_group.stop()
             self._cleanup_effects()
 
@@ -68,7 +73,11 @@ class AnimatedStackedWidget(QStackedWidget):
         self.setCurrentIndex(index)
         next_w.show()
 
+        anim_group = self._anim_group
+
         def _on_finished():
+            if self._anim_group is anim_group:
+                self._anim_group = None
             self._cleanup_effects()
             self.animation_finished.emit()
 

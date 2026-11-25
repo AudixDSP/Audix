@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import Any
 
 import qtawesome as qta
+from PyQt6 import sip
 from PyQt6.QtCore import (
     QEasingCurve,
     QParallelAnimationGroup,
@@ -358,10 +359,32 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
         """Return True if filter toggle switch is checked."""
         return self._toggle.isChecked()
 
+    def _update_active_style(self, enabled: bool) -> None:
+        """Sync dynamic QSS 'active' property and repolish widget."""
+        self.setProperty("active", "true" if enabled else "false")
+        style = self.style()
+        if style is not None:
+            style.unpolish(self)
+            style.polish(self)
+
+    def cleanup(self) -> None:
+        """Disconnect external signals and stop animations before card removal."""
+        if self._anim_group is not None:
+            if not sip.isdeleted(self._anim_group):
+                self._anim_group.stop()
+                self._anim_group.deleteLater()
+            self._anim_group = None
+        try:
+            self._bridge.config_changed.disconnect(self._on_config_changed)
+        except (TypeError, RuntimeError):
+            pass
+
     def set_filter_enabled(self, enabled: bool) -> None:
         """Set filter enabled state updating header and toggle without feedback signal."""
-        self._toggle.set_checked_no_signal(bool(enabled))
-        self._header.setChecked(bool(enabled))
+        state = bool(enabled)
+        self._toggle.set_checked_no_signal(state)
+        self._header.setChecked(state)
+        self._update_active_style(state)
 
     @property
     def short_title(self) -> str:
@@ -494,6 +517,8 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
 
     def toggle_filter(self) -> None:
         """Toggle the filter bypass/enable switch (triggered by Space on header)."""
+        if not self._toggle.isEnabled():
+            return
         new_state = not self._toggle.isChecked()
         self._toggle.set_checked_animated(new_state)
         self._on_toggle(new_state)
@@ -563,9 +588,13 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
 
         target_angle = 90.0 if self._is_expanded else 0.0
 
-        if not animated:
-            if self._anim_group is not None and self._anim_group.state() == QParallelAnimationGroup.State.Running:
+        if self._anim_group is not None:
+            if not sip.isdeleted(self._anim_group):
                 self._anim_group.stop()
+                self._anim_group.deleteLater()
+            self._anim_group = None
+
+        if not animated:
             self._chevron.set_angle(target_angle)
             self._sep.setVisible(self._is_expanded)
             self._body.setVisible(self._is_expanded)
@@ -577,13 +606,10 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
             self._sync_parent_container()
             return
 
-        if self._anim_group is not None and self._anim_group.state() == QParallelAnimationGroup.State.Running:
-            self._anim_group.stop()
-
         self._anim_group = QParallelAnimationGroup(self)
 
         # 1. Rotating Chevron Animation (0° right -> 90° down)
-        anim_chevron = QPropertyAnimation(self._chevron, b"angle", self)
+        anim_chevron = QPropertyAnimation(self._chevron, b"angle", self._anim_group)
         anim_chevron.setDuration(130)
         anim_chevron.setStartValue(self._chevron.angle)
         anim_chevron.setEndValue(target_angle)
@@ -599,7 +625,7 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
             if target_h <= 0:
                 target_h = self._content_wrapper.sizeHint().height()
 
-            anim_body = QPropertyAnimation(self, b"body_height", self)
+            anim_body = QPropertyAnimation(self, b"body_height", self._anim_group)
             anim_body.setDuration(130)
             anim_body.setStartValue(self._content_wrapper.height() if self._content_wrapper.height() > 0 else 0)
             anim_body.setEndValue(target_h)
@@ -614,7 +640,7 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
             self._anim_group.finished.connect(_on_expand_finished)
         else:
             current_h = self._content_wrapper.height()
-            anim_body = QPropertyAnimation(self, b"body_height", self)
+            anim_body = QPropertyAnimation(self, b"body_height", self._anim_group)
             anim_body.setDuration(130)
             anim_body.setStartValue(current_h)
             anim_body.setEndValue(0)
@@ -678,6 +704,7 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
 
     def _on_toggle(self, enabled: bool) -> None:
         self._header.setChecked(enabled)
+        self._update_active_style(enabled)
         self._bridge.set(self._enable_key, enabled)
 
     # -- Path and config helpers --------------------------------------------
@@ -749,6 +776,7 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
             enabled = bool(value)
             self._toggle.set_checked_no_signal(enabled)
             self._header.setChecked(enabled)
+            self._update_active_style(enabled)
             return
         prefix = f"{self._config_prefix}."
         if path.startswith(prefix):
@@ -764,6 +792,7 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
             enabled = bool(self._bridge.get(self._enable_key))
             self._toggle.set_checked_no_signal(enabled)
             self._header.setChecked(enabled)
+            self._update_active_style(enabled)
 
             for param_name, slider in self._sliders.items():
                 val = self._bridge.get(f"{self._config_prefix}.{param_name}")

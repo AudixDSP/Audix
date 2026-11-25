@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from PyQt6.QtCore import QRectF, QSize, Qt, QTimer
-from PyQt6.QtGui import QBrush, QColor, QKeyEvent, QPainter, QPen
+from PyQt6.QtGui import QBrush, QColor, QHideEvent, QKeyEvent, QPainter, QPen, QShowEvent
 from PyQt6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -129,7 +129,8 @@ class AuxiliaryInputsPanel(QWidget, FocusContainerMixin):
         self._timer = QTimer(self)
         self._timer.setInterval(80)
         self._timer.timeout.connect(self._on_tick)
-        self._timer.start()
+        if self.isVisible():
+            self._timer.start()
 
     @property
     def active_tab_index(self) -> int:
@@ -243,6 +244,30 @@ class AuxiliaryInputsPanel(QWidget, FocusContainerMixin):
             self._tab_nav.viewport().update()
             self._stack.setCurrentIndex(row)
             self._sync_panel_focus()
+
+    def showEvent(self, event: QShowEvent) -> None:  # noqa: N802
+        super().showEvent(event)
+        if not self._timer.isActive():
+            self._timer.start()
+
+    def hideEvent(self, event: QHideEvent) -> None:  # noqa: N802
+        if self._timer.isActive():
+            self._timer.stop()
+        super().hideEvent(event)
+
+    def set_active(self, active: bool) -> None:
+        """Start or stop the periodic update timer when navigating to/from this page."""
+        if active:
+            if not self._timer.isActive():
+                self._timer.start()
+        elif self._timer.isActive():
+            self._timer.stop()
+
+    def cleanup(self) -> None:
+        """Stop periodic UI timer and release background audio subscriptions."""
+        if self._timer.isActive():
+            self._timer.stop()
+        self._media_tab.cleanup()
 
     def _on_tick(self) -> None:
         """Periodic tick driving media transport and app audio status updates."""

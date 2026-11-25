@@ -62,11 +62,12 @@ class AudixMainWindow(QMainWindow):
         self._bg_audio = app_context.background_audio
         self._sidetone_monitor = app_context.sidetone_monitor
         self._watch_bridge = SystemWatchBridge(app_context.system_watch, parent=self)
-        self._bridge = ConfigBridge(self._config, watch_bridge=self._watch_bridge)
+        self._bridge = ConfigBridge(self._config, parent=self, watch_bridge=self._watch_bridge)
 
         # Lifecycle & state flags
         self._is_quitting = False
         self._has_shown_tray_hint = False
+        self._cleaned_up = False
 
         # Persistent VST3 Rack & Plugin Managers (with Qt main thread runner for JUCE compatibility)
         self._vst3_bridge = VST3Bridge(parent=self)
@@ -261,6 +262,7 @@ class AudixMainWindow(QMainWindow):
 
     def _on_navigation_page_changed(self, page_index: int) -> None:
         """Switch stacked central content view with smooth cross-fade animation."""
+        self._auxiliary_panel.set_active(page_index == 1)
         if isinstance(self._stack, SlideNavigable):
             self._stack.slide_to_index(page_index)
         else:
@@ -270,6 +272,8 @@ class AudixMainWindow(QMainWindow):
         """Handle routing bus tab selection."""
         self._rack.switch_bus(bus_id)
         self._refresh_engine_status_ui(bus_id)
+        self._sidebar.select_page(0)
+        self._auxiliary_panel.set_active(False)
         if isinstance(self._stack, SlideNavigable):
             self._stack.slide_to_index(0)
         else:
@@ -281,6 +285,12 @@ class AudixMainWindow(QMainWindow):
         self._status.setText("Engine: Stopped")
         self._status.setStyleSheet("color: #8b949e; font-weight: 600; font-size: 12px;")
         self._set_engine_running_ui(False)
+        self._sidebar.select_page(0)
+        self._auxiliary_panel.set_active(False)
+        if isinstance(self._stack, SlideNavigable):
+            self._stack.slide_to_index(0)
+        else:
+            self._stack.setCurrentIndex(0)
 
     def _on_bus_deleted(self, bus_id: str) -> None:
         """Handle deleted bus by stopping its engine synchronously before config deletion."""
@@ -366,6 +376,7 @@ class AudixMainWindow(QMainWindow):
             self.activateWindow()
             self.raise_()
         self._sidebar.select_page(2)
+        self._auxiliary_panel.set_active(False)
         if isinstance(self._stack, SlideNavigable):
             self._stack.slide_to_index(2)
         else:
@@ -398,14 +409,23 @@ class AudixMainWindow(QMainWindow):
             existing = set(self._config.get_buses().keys())
             for bus_id in list(self._engine_controller.running_bus_ids()):
                 if bus_id not in existing:
-                    self._stop_engine(bus_id=bus_id)
+                    self._stop_engine_sync(bus_id)
             for bus_id in list(self._vst3_managers.keys()):
                 if bus_id not in existing:
                     mgr = self._vst3_managers.pop(bus_id, None)
                     if mgr is not None:
                         mgr.close()
             active = self._bridge.get_active_bus()
+            if self._rack.active_bus_id != active:
+                self._rack.switch_bus(active)
+            elif self._rack.device_settings is not None:
+                self._rack.device_settings.set_bus_id(active)
             self._refresh_engine_status_ui(active)
+            self._theme_mode = str(self._bridge.get("ui", "theme"))
+            self._show_focus_indicator = bool(self._bridge.get("ui", "accessibility", "show_focus_indicator"))
+            apply_theme(self, self._theme_mode, self._show_focus_indicator)
+            self.update_theme(self._theme_mode)
+            self._hotkey_manager.register_hotkey(str(self._bridge.get("ui", "mute_hotkey")))
             muted = bool(self._bridge.get("engine", "mic_muted"))
             self._tray_manager.update_mute_state(muted)
         elif path == "ui.theme":
@@ -564,6 +584,19 @@ class AudixMainWindow(QMainWindow):
 
     def _cleanup_and_shutdown(self) -> None:
         """Perform orderly shutdown of background workers, audio threads, and config."""
+        if self._cleaned_up:
+            return
+        self._cleaned_up = True
+        self._bridge.close()
+        self._auxiliary_panel.cleanup()
+        app = QGuiApplication.instance()
+        if app is not None and hasattr(app.styleHints(), "colorSchemeChanged"):
+            try:
+                app.styleHints().colorSchemeChanged.disconnect(self._on_system_color_scheme_changed)
+            except (TypeError, RuntimeError):
+                pass
+        if self._accessibility_mgr is not None:
+            self._accessibility_mgr.close()
         self._watch_bridge.close()
         if self._hotkey_manager:
             self._hotkey_manager.close()

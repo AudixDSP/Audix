@@ -283,6 +283,7 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
             self._device_settings.set_bus_id(bus_id)
 
         for _fid, card in list(self._cards_by_id.items()):
+            card.cleanup()
             DynamicFocusManager.safe_remove_widget(self._cards_layout, card)
         self._cards_by_id.clear()
         self._sync_chain_layout()
@@ -296,7 +297,13 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
                 self.switch_bus(active)
             else:
                 self._sync_chain_layout()
-        elif path in (chain_key, self._dsp_prefix, ""):
+        elif path == "":
+            active = self._bridge.get_active_bus()
+            if self._bus_id != active:
+                self.switch_bus(active)
+            else:
+                self._sync_chain_layout()
+        elif path in (chain_key, self._dsp_prefix):
             self._sync_chain_layout()
 
     def _sync_chain_layout(self) -> None:
@@ -321,6 +328,7 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
         to_delete = [cid for cid in self._cards_by_id if cid not in active_set]
         for cid in to_delete:
             card = self._cards_by_id.pop(cid)
+            card.cleanup()
             DynamicFocusManager.safe_remove_widget(self._cards_layout, card)
 
         # 5. Position, instantiate on demand, and show active cards in exact chain order
@@ -448,6 +456,7 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
     def _browse_vst3_file(self) -> None:
         """Open dialog allowing user to select a .vst3 file or a folder to scan."""
         dialog = QFileDialog(self.window(), "Select VST3 Plugin or Folder")
+        dialog.setOption(QFileDialog.Option.DontUseNativeDialog, True)
         dialog.setNameFilters(["VST3 Plugins (*.vst3)", "All Files (*.*)"])
         dialog.setFileMode(QFileDialog.FileMode.ExistingFile)
 
@@ -624,9 +633,10 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
             if card_id in instances:
                 del instances[card_id]
                 self._bridge.set(f"{self._dsp_prefix}.instances", instances)
-            mgr = self._resolve_vst3_manager()
-            if mgr:
-                mgr.release_instance(card_id)
+            if get_filter_type(card_id) == "vst3":
+                mgr = self._resolve_vst3_manager()
+                if mgr:
+                    mgr.release_instance(card_id)
         else:
             spec = get_filter_spec(card_id)
             if spec:

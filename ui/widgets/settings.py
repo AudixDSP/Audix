@@ -596,7 +596,7 @@ class SettingsPanel(QWidget):
         selected = self._host_api_combo.currentText()
         # If the selected item represents the original configured API (e.g. "Windows WASAPI" matches "WASAPI"),
         # consider them equivalent to avoid false dirty state.
-        if selected.lower() == orig.lower() or orig.lower() in selected.lower():
+        if selected.lower() == orig.lower() or (bool(orig) and orig.lower() in selected.lower()):
             self._mark_dirty("device.host_api_name", orig, orig)
         else:
             self._mark_dirty("device.host_api_name", selected, orig)

@@ -598,3 +598,15 @@ class AccessibilityManager(QObject):
                 acc = value.get("ui", {}).get("accessibility", {})
                 self._show_focus_indicator = bool(acc.get("show_focus_indicator", False))
                 self.accessibility_changed.emit()
+
+    def close(self) -> None:
+        """Remove application event filter and disconnect config listener."""
+        if self._button_nav_filter is not None:
+            app = QCoreApplication.instance()
+            if app is not None:
+                app.removeEventFilter(self._button_nav_filter)
+            self._button_nav_filter = None
+        try:
+            self._bridge.config_changed.disconnect(self._on_config_changed)
+        except (TypeError, RuntimeError):
+            pass

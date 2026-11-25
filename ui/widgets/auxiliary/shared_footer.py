@@ -330,7 +330,6 @@ class AuxiliaryFooter(QWidget, FocusContainerMixin):
         self._bridge.set("background_audio.ducking.enabled", checked)
         self._duck_threshold_slider.setEnabled(checked)
         self._duck_attenuation_slider.setEnabled(checked)
-        self._controller.set_ducking_enabled(checked)
 
     def _on_bus_routing_toggled(self, bus_id: str, checked: bool) -> None:
         selected = [b_id for b_id, cb in self._bus_checkboxes.items() if cb.isChecked()]
@@ -350,8 +349,8 @@ class AuxiliaryFooter(QWidget, FocusContainerMixin):
         self._bus_checkboxes.clear()
 
         buses = self._bridge.get_buses()
-        target_buses = self._controller.target_buses
-        if target_buses is None:
+        target_buses = self._bridge.get("background_audio", "target_buses")
+        if not isinstance(target_buses, list):
             target_buses = []
 
         for bus_id, bus_info in buses.items():
@@ -383,29 +382,21 @@ class AuxiliaryFooter(QWidget, FocusContainerMixin):
             self._app_vol_slider.set_value(float(value))
         elif path == "background_audio.volume":
             self._vol_slider.set_value(float(value))
-            self._controller.set_volume(float(value))
         elif path == "background_audio.monitor_volume":
             self._monitor_vol_slider.set_value(float(value))
-            self._controller.set_monitor_volume(float(value))
         elif path == "background_audio.monitor_enabled":
             checked = bool(value)
             self._monitor_toggle.set_checked_no_signal(checked)
             self._monitor_vol_slider.setEnabled(checked)
-            self._controller.set_monitor_enabled(checked)
         elif path == "background_audio.ducking.enabled":
             checked = bool(value)
             self._duck_toggle.set_checked_no_signal(checked)
             self._duck_threshold_slider.setEnabled(checked)
             self._duck_attenuation_slider.setEnabled(checked)
-            self._controller.set_ducking_enabled(checked)
         elif path == "background_audio.ducking.threshold_db":
-            val = float(value)
-            self._duck_threshold_slider.set_value(val)
-            self._controller.set_ducking_threshold(val)
+            self._duck_threshold_slider.set_value(float(value))
         elif path == "background_audio.ducking.attenuation_db":
-            val = float(value)
-            self._duck_attenuation_slider.set_value(val)
-            self._controller.set_ducking_attenuation(val)
+            self._duck_attenuation_slider.set_value(float(value))
         elif path == "background_audio.target_buses":
             targets = list(value) if isinstance(value, list) else []
             for b_id, cb in self._bus_checkboxes.items():
@@ -439,18 +430,13 @@ class AuxiliaryFooter(QWidget, FocusContainerMixin):
                         cb.setChecked(b_id in targets)
                         cb.blockSignals(False)
                 if "volume" in bg:
-                    vol = float(bg["volume"])
-                    self._vol_slider.set_value(vol)
-                    self._controller.set_volume(vol)
+                    self._vol_slider.set_value(float(bg["volume"]))
                 if "monitor_volume" in bg:
-                    mvol = float(bg["monitor_volume"])
-                    self._monitor_vol_slider.set_value(mvol)
-                    self._controller.set_monitor_volume(mvol)
+                    self._monitor_vol_slider.set_value(float(bg["monitor_volume"]))
                 if "monitor_enabled" in bg:
                     menabled = bool(bg["monitor_enabled"])
                     self._monitor_toggle.set_checked_no_signal(menabled)
                     self._monitor_vol_slider.setEnabled(menabled)
-                    self._controller.set_monitor_enabled(menabled)
                 if "ducking" in bg and isinstance(bg["ducking"], dict):
                     duck = bg["ducking"]
                     if "enabled" in duck:
@@ -458,15 +444,10 @@ class AuxiliaryFooter(QWidget, FocusContainerMixin):
                         self._duck_toggle.set_checked_no_signal(d_enabled)
                         self._duck_threshold_slider.setEnabled(d_enabled)
                         self._duck_attenuation_slider.setEnabled(d_enabled)
-                        self._controller.set_ducking_enabled(d_enabled)
                     if "threshold_db" in duck:
-                        d_thresh = float(duck["threshold_db"])
-                        self._duck_threshold_slider.set_value(d_thresh)
-                        self._controller.set_ducking_threshold(d_thresh)
+                        self._duck_threshold_slider.set_value(float(duck["threshold_db"]))
                     if "attenuation_db" in duck:
-                        d_atten = float(duck["attenuation_db"])
-                        self._duck_attenuation_slider.set_value(d_atten)
-                        self._controller.set_ducking_attenuation(d_atten)
+                        self._duck_attenuation_slider.set_value(float(duck["attenuation_db"]))
             except (KeyError, TypeError) as exc:
                 _logger.debug("Config error restoring ducking config: %s", exc)
 
