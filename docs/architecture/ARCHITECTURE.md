@@ -68,7 +68,7 @@ To maintain clean separation of concerns and eliminate circular dependencies or 
 * **Unified Application Paths (`utils/paths.py`):**
   Serves as the single authority for application directory resolution across platforms (`%APPDATA%/Audix` on Windows, standard XDG/Library paths on POSIX), managing user configuration, presets, logs, and bundled PyInstaller assets (`sys._MEIPASS`).
 * **Explicit Protocols & Accessibility (`ui/protocols.py`):**
-  Declares runtime-checkable `typing.Protocol` interfaces (`Themable`, `KeyboardNavigable`, `CardOptionContainer`, `FilterCardProtocol`, `SlideNavigable`, `DeviceRefreshable`, `DSPRackProtocol`), replacing ad-hoc duck typing and widget hierarchy crawling with strict, typed structural contracts.
+  Declares runtime-checkable `typing.Protocol` interfaces (`Themable`, `KeyboardNavigable`, `CardOptionContainer`, `CompositeSlider`, `FilterCardProtocol`, `SlideNavigable`, `TabWidgetProvider`, `FocusableCollector`, `DSPRackProtocol`), replacing ad-hoc duck typing and widget hierarchy crawling with strict, typed structural contracts.
 
 ---
 

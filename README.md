@@ -138,7 +138,7 @@ Audix maintains configuration through `utils/config.py` (`ConfigManager`).
 The `ConfigManager.factory_reset()` API performs a complete system reset:
 1. **In-Memory Restore:** Instantly restores all settings in memory back to `config-default.json` defaults under a mutex lock.
 2. **Synchronous Observer Notification:** Emits the empty path `""` to notify all registered subscribers (such as `AudioEngine` instances and `DSPPipeline` filters) across all buses so live audio parameters update immediately without latency. (Only `factory_reset()` emits `""`).
-3. **Asynchronous File Unlink:** Places a `("reset", None)` command onto the persistence queue. The dedicated `config-persist` background thread removes `config.json` and any transient `config.json.tmp` files without blocking audio callbacks or UI event loops.
+3. **Asynchronous File Unlink:** Places a `("reset", None)` command onto the persistence queue. The dedicated `config-persist` background thread removes `config.json` and any transient `config.tmp` files without blocking audio callbacks or UI event loops.
 
 ## Performance & Scheduling
 
@@ -176,7 +176,7 @@ Audix provides low-level configuration for real-time Windows scheduling, worker 
 ## Getting Started
 
 ### Prerequisites
-- Python 3.11+ (time.sleep uses high-resolution timers on Windows from 3.11)
+- Python 3.11+ (3.13 targeted; `time.sleep` uses high-resolution timers on Windows from 3.11)
 - Virtual environment with required dependencies installed (`requirements/base.txt` or `requirements/dev.txt` for development).
 
 ```powershell

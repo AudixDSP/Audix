@@ -944,17 +944,16 @@ class BaseFilter(ABC):
                     np.multiply(dry_1d, self._fade_in_ramp, out=self._fade_temp)
                     np.add(self._fade_scratch, self._fade_temp, out=self._fade_scratch)
                 return self._fade_scratch_2d
-        if True:
-            n = dry.shape[0]
-            ramp = np.linspace(0.0, 1.0, n, endpoint=False, dtype=dry.dtype)
-            if dry.ndim > 1:
-                ramp = ramp[:, np.newaxis]
-            if wet.shape != dry.shape:
-                wet = wet.reshape(dry.shape)
-            if fade_in:
-                return dry * (1.0 - ramp) + wet * ramp
-            else:
-                return wet * (1.0 - ramp) + dry * ramp
+        n = dry.shape[0]
+        ramp = np.linspace(0.0, 1.0, n, endpoint=False, dtype=dry.dtype)
+        if dry.ndim > 1:
+            ramp = ramp[:, np.newaxis]
+        if wet.shape != dry.shape:
+            wet = wet.reshape(dry.shape)
+        if fade_in:
+            return dry * (1.0 - ramp) + wet * ramp
+        else:
+            return wet * (1.0 - ramp) + dry * ramp
 
     def _handle_active_reset(self, rt: Any) -> None:
         """Reset the active runtime on Tier-2."""

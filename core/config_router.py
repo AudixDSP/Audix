@@ -35,7 +35,7 @@ class ConfigRouter:
         self._config: ConfigManager | None
         # Support flexible parameter ordering if (engine, config, bus_id) is passed
         if not isinstance(bus_id, str):
-            self._config = bus_id  # type: ignore[assignment]
+            self._config = bus_id
             self._bus_id = str(config) if config is not None else "bus_1"
         else:
             self._bus_id = bus_id

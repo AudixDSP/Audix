@@ -16,8 +16,8 @@ try:
     import pycaw.pycaw as pc
     from comtypes import COMMETHOD, GUID, HRESULT, IUnknown
 except ImportError:
-    comtypes = None  # type: ignore[assignment]
-    pc = None  # type: ignore[assignment,no-redef]
+    comtypes = None
+    pc = None
 
 from core.buffer import BoundedFrameQueue
 from utils.audio_streams import stop_and_close
