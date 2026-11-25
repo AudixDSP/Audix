@@ -235,9 +235,8 @@ class IRRuntime:
         if self.conv is not None and hasattr(self.conv, "reset"):
             try:
                 self.conv.reset()
-            except Exception as exc:
-                logger = get_logger("dsp.ir_convolution")
-                logger.debug("Convolution reset error: %s", exc)
+            except (RuntimeError, ValueError, OSError):
+                pass
 
     def close(self) -> None:
         if self.conv is not None and hasattr(self.conv, "close"):
@@ -422,9 +421,7 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
         self._output.fill(0.0)
 
     def _process_bypass(self, frame: np.ndarray) -> tuple[np.ndarray, None]:
-        matrix, mono = self._matrix(frame)
-        np.copyto(self._output, matrix)
-        return self._result(mono, sanitize=False), None
+        return frame, None
 
     def _process_active(self, rt: Any, frame: np.ndarray, far_end_ref: np.ndarray | None = None) -> tuple[np.ndarray, None]:
         matrix, mono = self._matrix(frame)

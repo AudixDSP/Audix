@@ -58,13 +58,15 @@ def _create_agc_params(enabled: bool, settings: dict, sample_rate: int) -> AGCPa
     )
 
 
-@njit(fastmath=True, cache=True, nogil=True)
+@njit(cache=True, nogil=True)
 def _agc_frame(matrix, output, rms_squared, gain, target, max_gain, attack, release, freeze_floor, rms_coeff):
     rows = matrix.shape[0]
     channels = matrix.shape[1]
     for index in range(rows):
         for channel in range(channels):
             sample = matrix[index, channel]
+            if not math.isfinite(sample):
+                sample = 0.0
             rms_squared[channel] = rms_coeff * rms_squared[channel] + (1.0 - rms_coeff) * (sample * sample)
             rms = math.sqrt(max(0.0, rms_squared[channel]))
             if rms > freeze_floor:

@@ -45,13 +45,15 @@ def _create_highpass_params(enabled: bool, cutoff_hz: float, q: float, sample_ra
     )
 
 
-@njit(fastmath=True, cache=True, nogil=True)
+@njit(cache=True, nogil=True)
 def _highpass_frame(matrix, output, z1, z2, b0, b1, b2, a1, a2):
     rows = matrix.shape[0]
     channels = matrix.shape[1]
     for index in range(rows):
         for channel in range(channels):
             sample = matrix[index, channel]
+            if not math.isfinite(sample):
+                sample = 0.0
             output_sample = b0 * sample + z1[channel]
             z1[channel] = b1 * sample - a1 * output_sample + z2[channel]
             z2[channel] = b2 * sample - a2 * output_sample

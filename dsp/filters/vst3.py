@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import shutil
 import threading
+import weakref
 from pathlib import Path
 from typing import Any, Callable
 
@@ -285,6 +286,9 @@ class VST3Manager:
         self._plugins_lock = threading.Lock()
         self._canonical_plugins: dict[str, Any] = {}
         self._channel_plugins: dict[str, dict[int, Any]] = {}
+        self._plugin_paths: dict[str, str] = {}
+        self._load_locks: dict[tuple[str, int], threading.Lock] = {}
+        self._registered_filters: dict[str, dict[int, weakref.ReferenceType[Any]]] = {}
 
         self._gui_lock = threading.Lock()
         self._active_gui_id: str | None = None
@@ -406,6 +410,20 @@ class VST3Manager:
             raw_state=raw_state,
         )
 
+    def register_filter(self, instance_id: str, channel: int, flt: Any) -> None:
+        """Track a VST3Filter weakly so parameter sync can trigger make-before-break swaps."""
+        with self._plugins_lock:
+            self._registered_filters.setdefault(instance_id, {})[channel] = weakref.ref(flt)
+
+    def _get_load_lock(self, instance_id: str, channel: int) -> threading.Lock:
+        with self._plugins_lock:
+            key = (instance_id, channel)
+            lock = self._load_locks.get(key)
+            if lock is None:
+                lock = threading.Lock()
+                self._load_locks[key] = lock
+            return lock
+
     def get_canonical_plugin(self, instance_id: str) -> Any | None:
         """Fetch canonical (channel 0) plugin instance for metadata and GUI display."""
         with self._plugins_lock:
@@ -426,66 +444,98 @@ class VST3Manager:
             raise FileNotFoundError(f"VST3 plugin not found: {path}")
 
         resolved_str = str(resolved)
-        with self._plugins_lock:
-            if not hasattr(self, "_plugin_paths"):
-                self._plugin_paths: dict[str, str] = {}
-            cached_path = self._plugin_paths.get(instance_id)
-            if cached_path is not None and cached_path != resolved_str:
-                self._canonical_plugins.pop(instance_id, None)
-                self._channel_plugins.pop(instance_id, None)
-            if channel == 0:
-                existing = self._canonical_plugins.get(instance_id)
-                if existing is not None:
-                    return existing
-            else:
-                existing = self._channel_plugins.get(instance_id, {}).get(channel)
-                if existing is not None:
-                    return existing
-
-        if channel == 0:
-            plug = self.instantiate_plugin(
-                resolved_path=resolved,
-                sample_rate=sample_rate,
-                frame_samples=frame_samples,
-                parameter_values=parameter_values,
-            )
+        load_lock = self._get_load_lock(instance_id, channel)
+        with load_lock:
+            stale_to_release: list[Any] = []
             with self._plugins_lock:
-                if not hasattr(self, "_plugin_paths"):
-                    self._plugin_paths = {}
-                self._plugin_paths[instance_id] = resolved_str
-                self._canonical_plugins[instance_id] = plug
-                self._channel_plugins.setdefault(instance_id, {})[0] = plug
-            return plug
-        else:
-            canonical = self.get_canonical_plugin(instance_id)
-            if canonical is None:
-                canonical = self.get_or_load_plugin(
-                    instance_id=instance_id,
-                    path=path,
-                    channel=0,
+                cached_path = self._plugin_paths.get(instance_id)
+                if cached_path is not None and cached_path != resolved_str:
+                    old_canon = self._canonical_plugins.pop(instance_id, None)
+                    old_ch_map = self._channel_plugins.pop(instance_id, None)
+                    reg_map = self._registered_filters.get(instance_id, {})
+                    live_filter_plugs: set[int] = set()
+                    for ref in reg_map.values():
+                        f = ref()
+                        if f is not None:
+                            for rt_obj in (getattr(f, "_rt", None), getattr(f, "_pending_rt", None)):
+                                if rt_obj is not None and getattr(rt_obj, "plugin", None) is not None:
+                                    live_filter_plugs.add(id(rt_obj.plugin))
+                    seen_ids: set[int] = set()
+                    for p in ([old_canon] if old_canon is not None else []) + (list(old_ch_map.values()) if old_ch_map else []):
+                        if p is not None and id(p) not in seen_ids and id(p) not in live_filter_plugs:
+                            seen_ids.add(id(p))
+                            stale_to_release.append(p)
+                if channel == 0:
+                    existing = self._canonical_plugins.get(instance_id)
+                    if existing is not None:
+                        return existing
+                else:
+                    existing = self._channel_plugins.get(instance_id, {}).get(channel)
+                    if existing is not None:
+                        return existing
+
+            for p in stale_to_release:
+                release_plugin(p)
+
+            if channel == 0:
+                plug = self.instantiate_plugin(
+                    resolved_path=resolved,
                     sample_rate=sample_rate,
                     frame_samples=frame_samples,
                     parameter_values=parameter_values,
                 )
-            clone = self.clone_plugin(
-                canonical_plugin=canonical,
-                resolved_path=resolved,
-                sample_rate=sample_rate,
-                frame_samples=frame_samples,
-            )
-            with self._plugins_lock:
-                self._channel_plugins.setdefault(instance_id, {})[channel] = clone
-            return clone
+                duplicate_to_release = None
+                with self._plugins_lock:
+                    existing = self._canonical_plugins.get(instance_id)
+                    if existing is not None and self._plugin_paths.get(instance_id) == resolved_str:
+                        duplicate_to_release = plug
+                        plug = existing
+                    else:
+                        self._plugin_paths[instance_id] = resolved_str
+                        self._canonical_plugins[instance_id] = plug
+                        self._channel_plugins.setdefault(instance_id, {})[0] = plug
+                if duplicate_to_release is not None:
+                    release_plugin(duplicate_to_release)
+                return plug
+            else:
+                canonical = self.get_canonical_plugin(instance_id)
+                if canonical is None:
+                    canonical = self.get_or_load_plugin(
+                        instance_id=instance_id,
+                        path=path,
+                        channel=0,
+                        sample_rate=sample_rate,
+                        frame_samples=frame_samples,
+                        parameter_values=parameter_values,
+                    )
+                clone = self.clone_plugin(
+                    canonical_plugin=canonical,
+                    resolved_path=resolved,
+                    sample_rate=sample_rate,
+                    frame_samples=frame_samples,
+                )
+                duplicate_to_release = None
+                with self._plugins_lock:
+                    ch_map = self._channel_plugins.setdefault(instance_id, {})
+                    existing = ch_map.get(channel)
+                    if existing is not None and self._plugin_paths.get(instance_id) == resolved_str:
+                        duplicate_to_release = clone
+                        clone = existing
+                    else:
+                        ch_map[channel] = clone
+                if duplicate_to_release is not None:
+                    release_plugin(duplicate_to_release)
+                return clone
 
     def release_channel_plugin(self, instance_id: str, channel: int, plugin: Any) -> None:
         """Clean up channel plugin from internal registry."""
         with self._plugins_lock:
             ch_map = self._channel_plugins.get(instance_id)
-            if ch_map and channel in ch_map:
+            if ch_map and ch_map.get(channel) is plugin:
                 del ch_map[channel]
                 if not ch_map:
                     self._channel_plugins.pop(instance_id, None)
-            if channel == 0 and instance_id in self._canonical_plugins:
+            if channel == 0 and self._canonical_plugins.get(instance_id) is plugin:
                 del self._canonical_plugins[instance_id]
         release_plugin(plugin)
 
@@ -494,41 +544,57 @@ class VST3Manager:
         plugs: list[Any] = []
         with self._plugins_lock:
             self._canonical_plugins.pop(instance_id, None)
+            self._plugin_paths.pop(instance_id, None)
+            self._registered_filters.pop(instance_id, None)
             ch_map = self._channel_plugins.pop(instance_id, None)
             if ch_map:
                 plugs.extend(ch_map.values())
-        for p in plugs:
+        for p in set(plugs):
             release_plugin(p)
 
     def sync_channel_plugins(self, instance_id: str) -> None:
-        """Synchronize parameters from canonical plugin (channel 0) to all channel clones."""
+        """Synchronize parameters from canonical plugin (channel 0) to channel 1+ clones via make-before-break."""
+        filters_to_reprepare: list[Any] = []
+        unmanaged_channels: list[int] = []
         with self._plugins_lock:
             canonical = self._canonical_plugins.get(instance_id)
             if canonical is None:
                 return
-            raw_state = None
-            try:
-                raw_state = getattr(canonical, "raw_state", None)
-            except Exception:
-                raw_state = None
-            param_values = None if raw_state else self.snapshot_parameters(canonical)
-
+            resolved_path = self._plugin_paths.get(instance_id)
             channel_dict = self._channel_plugins.get(instance_id, {})
-            for ch, clone in channel_dict.items():
-                if ch == 0 or clone is None:
+            reg_map = self._registered_filters.get(instance_id, {})
+            for ch in list(channel_dict.keys()):
+                if ch == 0:
                     continue
-                if raw_state is not None and hasattr(clone, "raw_state"):
-                    try:
-                        clone.raw_state = raw_state
-                    except Exception as exc:
-                        self._logger.debug("Failed syncing raw_state to clone ch %d: %s", ch, exc)
-                elif param_values and hasattr(clone, "parameters"):
-                    for p_name, p_val in param_values.items():
-                        try:
-                            if hasattr(clone, p_name):
-                                setattr(clone, p_name, p_val)
-                        except Exception as exc:
-                            self._logger.debug("Failed syncing param '%s' to clone ch %d: %s", p_name, ch, exc)
+                flt_ref = reg_map.get(ch)
+                flt = flt_ref() if flt_ref is not None else None
+                if flt is not None:
+                    # Drop cached clone so background prepare builds a fresh clone; Tier-2 retires old via graveyard
+                    channel_dict.pop(ch, None)
+                    filters_to_reprepare.append(flt)
+                else:
+                    unmanaged_channels.append(ch)
+
+        for flt in filters_to_reprepare:
+            flt.request_prepare(force=True)
+
+        # For any unmanaged channel clones (no registered VST3Filter), replace make-before-break if path known
+        if unmanaged_channels and resolved_path:
+            old_unmanaged: list[Any] = []
+            for ch in unmanaged_channels:
+                try:
+                    new_clone = self.clone_plugin(canonical, resolved_path)
+                except Exception as exc:
+                    self._logger.debug("Failed cloning ch %d during sync: %s", ch, exc)
+                    continue
+                with self._plugins_lock:
+                    ch_map = self._channel_plugins.setdefault(instance_id, {})
+                    old_plug = ch_map.get(ch)
+                    ch_map[ch] = new_clone
+                if old_plug is not None and old_plug is not new_clone:
+                    old_unmanaged.append(old_plug)
+            for p in old_unmanaged:
+                release_plugin(p)
 
     def open_plugin_editor(
         self,
@@ -635,9 +701,8 @@ class VST3Runtime:
         if self.plugin is not None and hasattr(self.plugin, "reset"):
             try:
                 self.plugin.reset()
-            except Exception as exc:
-                logger = get_logger("dsp.vst3")
-                logger.debug("Plugin reset error: %s", exc)
+            except (RuntimeError, ValueError, OSError):
+                pass
 
     def close(self) -> None:
         if self.plugin is not None:
@@ -747,6 +812,9 @@ class VST3Filter(PreallocatedFrameFilter):
         self._plugin_input = np.empty((channels, frame_samples), dtype=np.float32)
         self._blend_scratch = np.empty((frame_samples, channels), dtype=np.float32)
 
+        if self._vst3_manager is not None and hasattr(self._vst3_manager, "register_filter"):
+            self._vst3_manager.register_filter(self.filter_key, self.channel, self)
+
         if self.enabled and self.path:
             self.request_prepare()
 
@@ -843,9 +911,12 @@ class VST3Filter(PreallocatedFrameFilter):
         max_val = float(np.max(self._output))
         min_val = float(np.min(self._output))
         if max_val > _AUTO_MUTE_PEAK_LINEAR or min_val < -_AUTO_MUTE_PEAK_LINEAR or not (np.isfinite(max_val) and np.isfinite(min_val)):
+            # Auto-mute excessive or non-finite plugin output by returning zeroed output buffer
             self._output.fill(0.0)
-            self._enter_error_state(-2)
-            return frame, None
+            self._error_code = -2
+            if frame.ndim == 1 and self._output.ndim == 2:
+                return self._output[:, 0], 0.0
+            return self._output, 0.0
 
         if self.dry_wet < 1.0:
             frame_in = frame[:, np.newaxis] if frame.ndim == 1 else frame

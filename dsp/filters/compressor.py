@@ -65,13 +65,15 @@ def _create_compressor_params(enabled: bool, settings: dict, sample_rate: int) -
     )
 
 
-@njit(fastmath=True, cache=True, nogil=True)
+@njit(cache=True, nogil=True)
 def _compressor_frame(matrix, output, rms_squared, gain, threshold, attack, release, compression_slope, knee_half, makeup_gain, rms_response, knee_width):
     rows = matrix.shape[0]
     channels = matrix.shape[1]
     for index in range(rows):
         for channel in range(channels):
             sample = matrix[index, channel]
+            if not math.isfinite(sample):
+                sample = 0.0
             rms_squared[channel] = rms_response * rms_squared[channel] + (1.0 - rms_response) * sample * sample
             level = math.sqrt(max(0.0, rms_squared[channel]))
             level_db = 20.0 * math.log10(max(level, 1e-12))

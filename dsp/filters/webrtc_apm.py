@@ -302,6 +302,10 @@ class WebRTCAPMRuntime:
         self._ret_buf_1d = np.zeros(frame_samples, dtype=np.float32)
         self._ret_buf_2d = np.zeros((frame_samples, channels), dtype=np.float32)
 
+        # Ping-pong WapStats structs for zero-allocation Tier-2 statistics snapshots
+        self._stats_bufs = (WapStats(), WapStats())
+        self._stats_idx = 0
+
         self._closed = False
 
     def reset(self) -> None:
@@ -321,6 +325,8 @@ class WebRTCAPMRuntime:
         """
         if self._closed or not self.handle:
             return frame, WapError.NullPointer
+        if frame.shape[0] != self.frame_samples:
+            return frame, WapError.BadDataLength
 
         if frame.ndim == 1:
             for ch in range(self.channels):
@@ -361,6 +367,8 @@ class WebRTCAPMRuntime:
         """
         if self._closed or not self.handle:
             return WapError.NullPointer
+        if ref_frame.shape[0] != self.frame_samples:
+            return WapError.BadDataLength
 
         if ref_frame.ndim == 1:
             for ch in range(self.channels):
@@ -385,9 +393,12 @@ class WebRTCAPMRuntime:
     def get_statistics(self) -> Optional[WapStats]:
         if self._closed or not self.handle:
             return None
-        stats = WapStats()
+        stats = self._stats_bufs[self._stats_idx]
         err = self._lib.wap_get_statistics(self.handle, ctypes.byref(stats))
-        return stats if err == 0 else None
+        if err != 0:
+            return None
+        self._stats_idx ^= 1
+        return stats
 
     def set_delay_ms(self, delay_ms: int) -> int:
         if self._closed or not self.handle:
@@ -468,6 +479,12 @@ class WebRTCAPMFilter(SpareRuntimeFilter):
         pass
 
     def _create_runtime_instance(self, binding: WebRTCAPMBinding) -> WebRTCAPMRuntime:
+        expected_samples = self.sample_rate // 100
+        if self.frame_samples != expected_samples:
+            raise ValueError(
+                f"WebRTC APM requires 10ms frames ({expected_samples} samples at {self.sample_rate} Hz), "
+                f"got {self.frame_samples}"
+            )
         cfg = self._build_wap_config(binding)
         handle = binding.wap_create_with_config(cfg)
         if not handle:

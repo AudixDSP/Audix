@@ -115,10 +115,15 @@ class DeepFilterRuntime:
         if self._closed or not self.handle or not self.lib:
             return frame, 0.0
 
+        if frame.shape[0] != self.frame_samples:
+            return frame, 0.0
+
         if frame.ndim == 1:
-            np.clip(frame, -0.9999, 0.9999, out=self.pcm_in)
+            np.copyto(self.pcm_in, frame)
         else:
-            np.clip(frame[:, 0], -0.9999, 0.9999, out=self.pcm_in)
+            np.copyto(self.pcm_in, frame[:, 0])
+        np.nan_to_num(self.pcm_in, copy=False, nan=0.0, posinf=0.0, neginf=0.0)
+        np.clip(self.pcm_in, -0.9999, 0.9999, out=self.pcm_in)
 
         try:
             snr = self.lib.df_process_frame(self.handle, self.ptr_in, self.ptr_out)
@@ -300,6 +305,9 @@ class DeepFilterNet(SpareRuntimeFilter):
             rt.reset()
 
     def _process_active(self, rt: Any, frame: np.ndarray, far_end_ref: Optional[np.ndarray] = None) -> tuple[np.ndarray, Optional[float]]:
+        if frame.shape[0] != self._frame_samples:
+            self._enter_error_state(-1)
+            return frame, None
         # Consume non-realtime parameter snapshots lock-free at frame boundary
         rt.sync_params_if_needed(self._pending_params)
         return rt.process(frame)

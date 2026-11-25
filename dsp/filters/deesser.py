@@ -89,13 +89,15 @@ def _create_deesser_params(enabled: bool, settings: dict, sample_rate: int) -> D
     )
 
 
-@njit(fastmath=True, cache=True, nogil=True)
+@njit(cache=True, nogil=True)
 def _deesser_frame(matrix, output, z1, z2, band_power, gain, b0, b2, a1, a2, threshold, ratio_exponent, attack, release, env_coeff):
     rows = matrix.shape[0]
     channels = matrix.shape[1]
     for index in range(rows):
         for channel in range(channels):
             sample = matrix[index, channel]
+            if not math.isfinite(sample):
+                sample = 0.0
             band_sample = b0 * sample + z1[channel]
             z1[channel] = -a1 * band_sample + z2[channel]
             z2[channel] = b2 * sample - a2 * band_sample

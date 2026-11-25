@@ -124,6 +124,9 @@ class DSPPipeline:
         self._planned_chain: tuple[BaseFilter, ...] = self._active_chain
         self._pending_unretire: tuple[BaseFilter, ...] = ()
         self._pending_graveyard: tuple[BaseFilter, ...] = ()
+        self._pending_transition: tuple[tuple[BaseFilter, ...], tuple[BaseFilter, ...], tuple[BaseFilter, ...]] | None = None
+        self._zero_1d = np.zeros((frame_samples,), dtype=np.float32)
+        self._zero_2d = np.zeros((frame_samples, channels), dtype=np.float32)
 
     @property
     def dsp_prefix(self) -> str:
@@ -177,13 +180,16 @@ class DSPPipeline:
         """Atomically swap the active execution chain tuple on Tier-2 (lock-free, zero-alloc)."""
         self._active_chain = chain
         self._planned_chain = chain
-        if chain == self._target_chain:
-            for flt in getattr(self, "_pending_unretire", ()):
+        transition = self._pending_transition
+        if transition is not None and chain == transition[0]:
+            _, pending_unretire, pending_graveyard = transition
+            for flt in pending_unretire:
                 if flt.retiring:
                     flt.unretire()
-            self._pending_unretire = ()
-            for flt in getattr(self, "_pending_graveyard", ()):
+            for flt in pending_graveyard:
                 self._graveyard_filters.put_nowait(flt)
+            self._pending_transition = None
+            self._pending_unretire = ()
             self._pending_graveyard = ()
 
     def prune_retired_filters(self) -> None:
@@ -247,8 +253,22 @@ class DSPPipeline:
         departing = [f for f in baseline if f not in target_set]
         for f in departing:
             f.retire()
-        self._pending_unretire = tuple(departing)
-        self._pending_graveyard = tuple(flt for fid, flt in self._filters_by_id.items() if is_instance_id(fid) and flt not in target_set)
+        prev_transition = self._pending_transition
+        prev_unretire = prev_transition[1] if prev_transition is not None else ()
+        prev_graveyard = prev_transition[2] if prev_transition is not None else ()
+        acc_unretire: list[BaseFilter] = []
+        for flt in (*prev_unretire, *departing):
+            if flt not in target_set and flt not in acc_unretire:
+                acc_unretire.append(flt)
+        acc_graveyard: list[BaseFilter] = []
+        for flt in (
+            *prev_graveyard,
+            *(flt for fid, flt in self._filters_by_id.items() if is_instance_id(fid) and flt not in target_set),
+        ):
+            if flt not in target_set and flt not in acc_graveyard:
+                acc_graveyard.append(flt)
+        pending_unretire = tuple(acc_unretire)
+        pending_graveyard = tuple(acc_graveyard)
         transitional = list(target)
         for d in departing:
             d_idx = baseline.index(d)
@@ -262,8 +282,11 @@ class DSPPipeline:
             if not found:
                 insert_idx = 0
             transitional.insert(insert_idx, d)
+        self._pending_unretire = pending_unretire
+        self._pending_graveyard = pending_graveyard
         self._target_chain = target
         self._planned_chain = tuple(transitional)
+        self._pending_transition = (target, pending_unretire, pending_graveyard)
         return self._planned_chain, target
 
     @classmethod
@@ -332,8 +355,8 @@ class DSPPipeline:
                 audio_filter.warm_up()
                 if wait:
                     audio_filter.wait_until_ready()
-            except Exception:
-                pass
+            except Exception as exc:
+                _logger.warning("Failed to warm up filter %s: %s", audio_filter.filter_id, exc)
 
     def get_filter(self, filter_id: str) -> BaseFilter | None:
         """Retrieve a registered filter instance by ID or filter key."""
@@ -422,6 +445,8 @@ class DSPPipeline:
         far_end_ref: np.ndarray | None = None,
         apply_vad_gate: bool = True,
     ) -> tuple[np.ndarray, float | None]:
+        if not self.enabled:
+            return frame, None
         result = frame
         vad_sum, vad_count = 0.0, 0
         for audio_filter in self._active_chain:
@@ -431,9 +456,16 @@ class DSPPipeline:
                 vad_count += 1
         probability = (vad_sum / vad_count) if vad_count > 0 else None
         if apply_vad_gate and self.vad_gate_enabled and probability is not None and probability < self.vad_threshold:
-            # Zero the existing buffer in-place rather than allocating a new
-            # array, satisfying zero-allocation steady-state rule (§7.4).
-            result.fill(0.0)
+            if result.shape == self._zero_1d.shape:
+                self._zero_1d.fill(0.0)
+                return self._zero_1d, probability
+            if result.shape == self._zero_2d.shape:
+                self._zero_2d.fill(0.0)
+                return self._zero_2d, probability
+            if result is not frame:
+                result.fill(0.0)
+                return result, probability
+            return np.zeros_like(result), probability
         return result, probability
 
     def reset(self) -> None:

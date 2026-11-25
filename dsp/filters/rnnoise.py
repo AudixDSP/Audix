@@ -82,10 +82,14 @@ class RNNoiseRuntime:
         if self._closed or not self.state:
             return frame, 0.0
 
+        if frame.shape[0] != self.frame_samples:
+            return frame, 0.0
+
         if frame.ndim == 1:
             np.multiply(frame, 32767.0, out=self.pcm_in)
         else:
             np.multiply(frame[:, 0], 32767.0, out=self.pcm_in)
+        np.nan_to_num(self.pcm_in, copy=False, nan=0.0, posinf=0.0, neginf=0.0)
 
         try:
             probability = self.fn_process(self.state, self.ptr_out, self.ptr_in)
@@ -99,6 +103,7 @@ class RNNoiseRuntime:
             probability = min(1.0, max(0.0, float(probability)))
 
         np.multiply(self.pcm_out, 1.0 / 32767.0, out=self.pcm_out)
+        np.nan_to_num(self.pcm_out, copy=False, nan=0.0, posinf=0.0, neginf=0.0)
 
         if frame.ndim == 1:
             np.copyto(self._ret_buf_1d, self.pcm_out)
@@ -271,10 +276,8 @@ class RNNoiseFilter(SpareRuntimeFilter):
         if self._fn_get_frame_size:
             expected = self._fn_get_frame_size()
             if expected > 0 and expected != self._frame_samples:
-                get_logger("dsp.rnnoise").warning(
-                    "RNNoise C library frame size is %d, but filter frame_samples is %d",
-                    expected,
-                    self._frame_samples,
+                raise ValueError(
+                    f"RNNoise C library frame size is {expected}, but filter frame_samples is {self._frame_samples}"
                 )
         return self._create_runtime_instance()
 
@@ -292,7 +295,8 @@ class RNNoiseFilter(SpareRuntimeFilter):
 
     def _process_active(self, rt: Any, frame: np.ndarray, far_end_ref: Optional[np.ndarray] = None) -> tuple[np.ndarray, Optional[float]]:
         if frame.shape[0] != self._frame_samples:
-            raise ValueError(f"RNNoise expects {self._frame_samples} samples, got {frame.shape[0]}")
+            self._enter_error_state(-1)
+            return frame, None
         out, prob = rt.process(frame)
         return out, prob
 

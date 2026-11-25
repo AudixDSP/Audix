@@ -80,4 +80,5 @@ class WebRTCNoiseSuppressionFilter(WebRTCAPMFilter):
                 needs_reprepare = True
 
         if needs_reprepare:
+            self._spare_mgr.invalidate(self._destroy_runtime)
             self.request_prepare(force=True)

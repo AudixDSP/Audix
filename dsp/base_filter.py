@@ -6,6 +6,7 @@ import concurrent.futures
 import queue
 import threading
 import time
+import weakref
 from abc import ABC
 from enum import Enum
 from typing import Any, Optional, Protocol, runtime_checkable
@@ -94,13 +95,14 @@ class PrepareExecutor:
 
     def __init__(self, workers: int = 1) -> None:
         self._queue: queue.Queue[tuple[Optional[BaseFilter], Any]] = queue.Queue()
-        self._registered_filters: set[BaseFilter] = set()
+        self._registered_filters: weakref.WeakSet[BaseFilter] = weakref.WeakSet()
         self._reg_lock = threading.Lock()
         self._drain_lock = threading.Lock()
         self._logger = get_logger("dsp.PrepareExecutor")
         self._running = True
         self._workers_lock = threading.Lock()
         self._workers: list[threading.Thread] = []
+        self._worker_stops: list[threading.Event] = []
         self._target_workers = max(1, int(workers))
 
         self._retire_pool = concurrent.futures.ThreadPoolExecutor(
@@ -172,31 +174,24 @@ class PrepareExecutor:
                 return
             if count > len(self._workers):
                 for i in range(len(self._workers), count):
+                    stop_event = threading.Event()
                     worker = threading.Thread(
                         target=self._run_loop,
+                        args=(stop_event,),
                         name=f"PrepareExecutor-worker-{i}",
                         daemon=True,
                     )
                     self._workers.append(worker)
+                    self._worker_stops.append(stop_event)
                     worker.start()
             else:
-                old_workers = list(self._workers)
-                self._running = False
-                for _ in old_workers:
-                    self._queue.put((None, _STOP_SENTINEL))
-                for w in old_workers:
+                excess_workers: list[threading.Thread] = []
+                while len(self._workers) > count:
+                    excess_workers.append(self._workers.pop())
+                    self._worker_stops.pop().set()
+                for w in excess_workers:
                     if w.is_alive() and w is not threading.current_thread():
                         w.join(timeout=1.0)
-                self._workers.clear()
-                self._running = True
-                for i in range(count):
-                    worker = threading.Thread(
-                        target=self._run_loop,
-                        name=f"PrepareExecutor-worker-{i}",
-                        daemon=True,
-                    )
-                    self._workers.append(worker)
-                    worker.start()
 
     def submit(self, flt: BaseFilter, gen: int) -> None:
         """Submit a background prepare task for a specific filter generation."""
@@ -221,6 +216,10 @@ class PrepareExecutor:
             for flt in filters:
                 try:
                     flt._drain_graveyard()
+                    spare_mgr = getattr(flt, "_spare_mgr", None)
+                    if self._running and spare_mgr is not None and getattr(spare_mgr, "_needs_replenish", False):
+                        spare_mgr._needs_replenish = False
+                        self.submit_spare_replenish(flt)
                 except Exception:
                     self._logger.error(
                         "Failed to destroy retired DSP runtime for %s",
@@ -240,6 +239,8 @@ class PrepareExecutor:
         """
         self._running = False
         with self._workers_lock:
+            for stop_event in self._worker_stops:
+                stop_event.set()
             for _ in self._workers:
                 self._queue.put((None, _STOP_SENTINEL))
             if wait:
@@ -247,18 +248,16 @@ class PrepareExecutor:
                     if worker.is_alive() and worker is not threading.current_thread():
                         worker.join(timeout=2.0)
             self._workers.clear()
+            self._worker_stops.clear()
 
         # Drain graveyards for all registered filters
         with self._drain_lock:
             with self._reg_lock:
                 filters = list(self._registered_filters)
+                self._registered_filters.clear()
             for flt in filters:
                 try:
                     flt._drain_graveyard()
-                    spare_mgr = getattr(flt, "_spare_mgr", None)
-                    if spare_mgr is not None and getattr(spare_mgr, "_needs_replenish", False):
-                        spare_mgr._needs_replenish = False
-                        self.submit_spare_replenish(flt)
                 except Exception:
                     self._logger.error(
                         "Failed to destroy retired DSP runtime for %s",
@@ -285,8 +284,8 @@ class PrepareExecutor:
             if PrepareExecutor._instance is self:
                 PrepareExecutor._instance = None
 
-    def _run_loop(self) -> None:
-        while self._running:
+    def _run_loop(self, stop_event: Optional[threading.Event] = None) -> None:
+        while self._running and (stop_event is None or not stop_event.is_set()):
             try:
                 item = self._queue.get(timeout=0.05)
             except queue.Empty:
@@ -364,6 +363,16 @@ class BaseFilter(ABC):
         ramp_1d = np.linspace(0.0, 1.0, frame_samples, endpoint=False, dtype=np.float32)
         self._fade_in_ramp = ramp_1d[:, np.newaxis] if channels > 1 else ramp_1d
         self._fade_out_ramp = (1.0 - ramp_1d)[:, np.newaxis] if channels > 1 else (1.0 - ramp_1d)
+        if channels == 1:
+            self._fade_scratch_2d = self._fade_scratch[:, np.newaxis]
+            self._fade_temp_2d = self._fade_temp[:, np.newaxis]
+            self._fade_in_ramp_2d = ramp_1d[:, np.newaxis]
+            self._fade_out_ramp_2d = (1.0 - ramp_1d)[:, np.newaxis]
+        else:
+            self._fade_scratch_2d = self._fade_scratch
+            self._fade_temp_2d = self._fade_temp
+            self._fade_in_ramp_2d = self._fade_in_ramp
+            self._fade_out_ramp_2d = self._fade_out_ramp
         self._was_active: bool = False
         self._has_processed: bool = False
         self._retiring: bool = False
@@ -371,6 +380,7 @@ class BaseFilter(ABC):
         # Generation counters (Single-Writer rule)
         self._cfg_gen: int = 0  # Written only by control thread
         self._pending_rt: Any = None  # Written only by control/PrepareExecutor
+        self._consumed_pending_rt: Any = None  # Written only by Tier-2 audio thread
         self._rt: Any = None  # Written only by Tier-2 audio thread
         self._reset_gen: int = 0  # Written only by control thread
         self._reset_seen: int = 0  # Written only by Tier-2 audio thread
@@ -407,8 +417,7 @@ class BaseFilter(ABC):
     def swap_active_runtime(self, new_rt: Any, old_rt: Any | None = None) -> None:
         """Atomically update active runtime and enqueue retired runtime to graveyard."""
         self._rt = new_rt
-        self._pending_rt = new_rt
-        if old_rt is not None:
+        if old_rt is not None and old_rt is not new_rt:
             self._graveyard.put_nowait(old_rt)
 
     def destroy_runtime(self, rt: Any) -> None:
@@ -524,45 +533,60 @@ class BaseFilter(ABC):
 
     def warm_up(self) -> None:
         """Synchronously prepare resources, immediately marking the filter ready."""
-        with self._state_lock:
-            self._cfg_gen += 1
-            gen = self._cfg_gen
-            self._lifecycle_state = FilterState.PREPARING
+        curr_thread = threading.get_ident()
+        while True:
+            with self._state_lock:
+                if self._lifecycle_state == FilterState.RELEASED:
+                    return
+                if not self._prepare_in_flight or self._prepare_thread_id == curr_thread:
+                    self._cfg_gen += 1
+                    gen = self._cfg_gen
+                    self._prepare_in_flight = True
+                    self._prepare_dirty = False
+                    self._prepare_thread_id = curr_thread
+                    self._lifecycle_state = FilterState.PREPARING
+                    break
+            time.sleep(0.002)
 
+        resubmit_gen: Optional[int] = None
         try:
             t0 = time.perf_counter()
             rt = self._build_runtime(gen)
             elapsed_ms = (time.perf_counter() - t0) * 1000.0
             with self._state_lock:
                 if gen == self._cfg_gen and self._lifecycle_state != FilterState.RELEASED:
-                    old_rt = self._rt
                     old_pending = self._pending_rt
                     self._pending_rt = rt
-                    self._rt = rt  # Immediately available for synchronous test execution
-                    if old_rt is not None and old_rt is not rt:
-                        self._graveyard.put_nowait(old_rt)
-                    if old_pending is not None and old_pending is not rt and old_pending is not old_rt:
+                    if self._rt is None:
+                        # Safe before stream start for synchronous test execution
+                        self._rt = rt
+                        self._consumed_pending_rt = rt
+                    if old_pending is not None and old_pending is not rt and old_pending is not self._rt:
                         self._graveyard.put_nowait(old_pending)
                     self._lifecycle_state = FilterState.READY
                     self._error_code = 0
                     self._last_error = None
-                    self._was_active = True
-                    self._has_processed = True
                     self.last_prepare_ms = elapsed_ms
-                    self._prepare_in_flight = False
-                    self._prepare_dirty = False
-                    self._prepare_thread_id = None
                 else:
                     if rt is not None:
-                        self._graveyard.put(rt)
+                        self._graveyard.put_nowait(rt)
+                if self._prepare_dirty and self._lifecycle_state != FilterState.RELEASED:
+                    resubmit_gen = self._cfg_gen
+                self._prepare_in_flight = False
+                self._prepare_dirty = False
+                self._prepare_thread_id = None
         except Exception as exc:
             with self._state_lock:
-                self._lifecycle_state = FilterState.FAILED
-                self._last_error = str(exc)
+                if self._lifecycle_state != FilterState.RELEASED:
+                    self._lifecycle_state = FilterState.FAILED
+                    self._last_error = str(exc)
                 self._prepare_in_flight = False
                 self._prepare_dirty = False
                 self._prepare_thread_id = None
             raise
+
+        if resubmit_gen is not None:
+            PrepareExecutor.shared().submit(self, resubmit_gen)
 
     def release(self) -> None:
         """Release allocated resources during pipeline teardown."""
@@ -573,14 +597,13 @@ class BaseFilter(ABC):
             self._prepare_in_flight = False
             self._prepare_dirty = False
             self._prepare_thread_id = None
-        old_rt = None
-        if self._rt is not None:
             old_rt, self._rt = self._rt, None
-            self._free_runtime(old_rt)
-        if self._pending_rt is not None:
             pending, self._pending_rt = self._pending_rt, None
-            if pending is not old_rt:
-                self._free_runtime(pending)
+            self._consumed_pending_rt = None
+            if old_rt is not None:
+                self._graveyard.put_nowait(old_rt)
+            if pending is not None and pending is not old_rt:
+                self._graveyard.put_nowait(pending)
         self._drain_graveyard()
         PrepareExecutor.unregister(self)
 
@@ -663,11 +686,15 @@ class BaseFilter(ABC):
                         self._prepare_thread_id = None
                         should_continue = False
                 else:
+                    old_pending = self._pending_rt
+                    if old_pending is not None and old_pending is not self._rt and old_pending is not rt:
+                        self._graveyard.put_nowait(old_pending)
                     self._prepare_in_flight = False
                     self._prepare_dirty = False
                     self._prepare_thread_id = None
                     self._pending_rt = rt
                     self._lifecycle_state = FilterState.READY
+                    self._error_code = 0
                     self._last_error = None
                     self.last_prepare_ms = elapsed_ms
                     should_continue = False
@@ -768,23 +795,35 @@ class BaseFilter(ABC):
         - 1-frame linear crossfade between bypass and active states.
         - Single-writer swap: _pending_rt read lock-free and retired runtimes put to graveyard.
         """
-        if self._lifecycle_state == FilterState.ERROR:
-            if self._pending_rt is not self._rt and self._pending_rt is not None:
+        if self._lifecycle_state == FilterState.RELEASED:
+            if self._rt is not None:
                 old_rt = self._rt
-                self._rt = self._pending_rt
-                if old_rt is not None:
+                self._rt = None
+                self._graveyard.put_nowait(old_rt)
+            self._was_active = False
+            return self._process_bypass(frame)
+
+        if self._lifecycle_state == FilterState.ERROR:
+            pending = self._pending_rt
+            if pending is not self._consumed_pending_rt and pending is not None:
+                old_rt = self._rt
+                self._rt = pending
+                self._consumed_pending_rt = pending
+                if old_rt is not None and old_rt is not pending:
                     self._graveyard.put_nowait(old_rt)
                 self._error_code = 0
-                self._lifecycle_state = FilterState.READY
+                if self._lifecycle_state == FilterState.ERROR:
+                    self._lifecycle_state = FilterState.READY
             else:
-                return frame, None
+                return self._process_bypass(frame)
 
         # 1. Non-blocking runtime swap (make-before-break)
         pending = self._pending_rt
-        if pending is not self._rt:
+        if pending is not self._consumed_pending_rt:
             old_rt = self._rt
             self._rt = pending
-            if old_rt is not None:
+            self._consumed_pending_rt = pending
+            if old_rt is not None and old_rt is not pending:
                 self._graveyard.put_nowait(old_rt)
 
         # 2. Reset check using generation counter (no lost updates)
@@ -803,7 +842,12 @@ class BaseFilter(ABC):
             self._has_processed = True
             if is_active:
                 self._was_active = True
-                res = self._process_active(self._rt, frame, far_end_ref)
+                try:
+                    res = self._process_active(self._rt, frame, far_end_ref)
+                except Exception:
+                    self._enter_error_state(-1)
+                    self._was_active = False
+                    return self._process_bypass(frame)
                 if self._lifecycle_state == FilterState.ERROR:
                     self._was_active = False
                     return self._process_bypass(frame)
@@ -818,7 +862,12 @@ class BaseFilter(ABC):
 
         # 4. Steady-state active processing
         if is_active and self._was_active:
-            res = self._process_active(self._rt, frame, far_end_ref)
+            try:
+                res = self._process_active(self._rt, frame, far_end_ref)
+            except Exception:
+                self._enter_error_state(-1)
+                self._was_active = False
+                return self._process_bypass(frame)
             if self._lifecycle_state == FilterState.ERROR:
                 self._was_active = False
                 return self._process_bypass(frame)
@@ -826,7 +875,12 @@ class BaseFilter(ABC):
 
         # 5. Transition: Bypass -> Active (1-frame crossfade dry -> wet)
         if is_active and not self._was_active:
-            res = self._process_active(self._rt, frame, far_end_ref)
+            try:
+                res = self._process_active(self._rt, frame, far_end_ref)
+            except Exception:
+                self._enter_error_state(-1)
+                self._was_active = False
+                return self._process_bypass(frame)
             if self._lifecycle_state == FilterState.ERROR:
                 self._was_active = False
                 return self._process_bypass(frame)
@@ -839,7 +893,11 @@ class BaseFilter(ABC):
         # Reached when not is_active and self._was_active
         self._was_active = False
         if self._rt is not None:
-            res = self._process_active(self._rt, frame, far_end_ref)
+            try:
+                res = self._process_active(self._rt, frame, far_end_ref)
+            except Exception:
+                self._enter_error_state(-1)
+                return self._process_bypass(frame)
             if self._lifecycle_state == FilterState.ERROR:
                 return self._process_bypass(frame)
             wet, _ = res if isinstance(res, tuple) else (res, None)
@@ -864,7 +922,29 @@ class BaseFilter(ABC):
                 np.multiply(dry, self._fade_in_ramp, out=self._fade_temp)
                 np.add(self._fade_scratch, self._fade_temp, out=self._fade_scratch)
             return self._fade_scratch
-        else:
+        elif self.channels == 1 and dry.shape == self._fade_scratch_2d.shape:
+            if wet.shape == self._fade_scratch_2d.shape:
+                if fade_in:
+                    np.multiply(dry, self._fade_out_ramp_2d, out=self._fade_scratch_2d)
+                    np.multiply(wet, self._fade_in_ramp_2d, out=self._fade_temp_2d)
+                    np.add(self._fade_scratch_2d, self._fade_temp_2d, out=self._fade_scratch_2d)
+                else:
+                    np.multiply(wet, self._fade_out_ramp_2d, out=self._fade_scratch_2d)
+                    np.multiply(dry, self._fade_in_ramp_2d, out=self._fade_temp_2d)
+                    np.add(self._fade_scratch_2d, self._fade_temp_2d, out=self._fade_scratch_2d)
+                return self._fade_scratch_2d
+            if wet.shape == self._fade_scratch.shape:
+                dry_1d = dry[:, 0]
+                if fade_in:
+                    np.multiply(dry_1d, self._fade_out_ramp, out=self._fade_scratch)
+                    np.multiply(wet, self._fade_in_ramp, out=self._fade_temp)
+                    np.add(self._fade_scratch, self._fade_temp, out=self._fade_scratch)
+                else:
+                    np.multiply(wet, self._fade_out_ramp, out=self._fade_scratch)
+                    np.multiply(dry_1d, self._fade_in_ramp, out=self._fade_temp)
+                    np.add(self._fade_scratch, self._fade_temp, out=self._fade_scratch)
+                return self._fade_scratch_2d
+        if True:
             n = dry.shape[0]
             ramp = np.linspace(0.0, 1.0, n, endpoint=False, dtype=dry.dtype)
             if dry.ndim > 1:
@@ -878,9 +958,10 @@ class BaseFilter(ABC):
 
     def _handle_active_reset(self, rt: Any) -> None:
         """Reset the active runtime on Tier-2."""
-        if isinstance(rt, ResettableRuntime):
+        reset_fn = getattr(rt, "reset", None)
+        if callable(reset_fn):
             try:
-                rt.reset()
+                reset_fn()
             except (RuntimeError, ValueError, OSError):
                 # Real-time audio boundary: do not interrupt audio processing on runtime reset failure
                 pass
@@ -944,9 +1025,9 @@ class PreallocatedFrameFilter(BaseFilter):
         return self._output[:, 0] if mono else self._output
 
     def _process_bypass(self, frame: np.ndarray) -> tuple[np.ndarray, Optional[float]]:
-        matrix, mono = self._matrix(frame)
-        np.copyto(self._output, matrix)
-        return self._result(mono, sanitize=False), None
+        if self.channels == 1 and frame.ndim == 2 and frame.shape[1] == 1:
+            return frame[:, 0], None
+        return frame, None
 
 
 class SpareRuntimeFilter(PreallocatedFrameFilter):
@@ -972,8 +1053,7 @@ class SpareRuntimeFilter(PreallocatedFrameFilter):
     def swap_active_runtime(self, new_rt: Any, old_rt: Any | None = None) -> None:
         """Atomically update active runtime and enqueue retired runtime to graveyard."""
         self._rt = new_rt
-        self._pending_rt = new_rt
-        if old_rt is not None:
+        if old_rt is not None and old_rt is not new_rt:
             self._graveyard.put_nowait(old_rt)
 
     def destroy_runtime(self, rt: Any) -> None:
@@ -992,10 +1072,11 @@ class SpareRuntimeFilter(PreallocatedFrameFilter):
     def _after_ready(self, gen: int | None = None) -> None:
         """Trigger asynchronous spare replenishment once filter is READY."""
         self._spare_mgr._needs_replenish = False
+        target_gen = self._prepare_generation if gen is None else gen
         self._spare_mgr.replenish(
-            self._prepare_generation,
-            lambda: self._build_runtime(self._prepare_generation),
-            self._destroy_runtime,
+            self,
+            lambda: self._build_runtime(target_gen),
+            self._logger,
         )
 
     def _replenish_spare(self) -> None:
@@ -1004,10 +1085,11 @@ class SpareRuntimeFilter(PreallocatedFrameFilter):
             self._spare_mgr._needs_replenish = False
             return
         self._spare_mgr._needs_replenish = False
+        target_gen = self._prepare_generation
         self._spare_mgr.replenish(
-            self._prepare_generation,
-            lambda: self._build_runtime(self._prepare_generation),
-            self._destroy_runtime,
+            self,
+            lambda: self._build_runtime(target_gen),
+            self._logger,
         )
 
     def _on_disable(self) -> None:

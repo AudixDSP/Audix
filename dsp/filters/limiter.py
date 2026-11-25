@@ -32,13 +32,15 @@ def _create_limiter_params(enabled: bool, threshold: float, release_ms: float, s
     )
 
 
-@njit(fastmath=True, cache=True, nogil=True)
+@njit(cache=True, nogil=True)
 def _limiter_frame(matrix, output, gain, threshold, release):
     rows = matrix.shape[0]
     channels = matrix.shape[1]
     for index in range(rows):
         for channel in range(channels):
             sample = matrix[index, channel]
+            if not math.isfinite(sample):
+                sample = 0.0
             if sample >= 0.0:
                 sample_abs = sample
             else:
