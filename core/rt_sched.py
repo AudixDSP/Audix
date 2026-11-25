@@ -9,12 +9,14 @@ from __future__ import annotations
 
 import atexit
 import ctypes
+import json
 import sys
 import threading
 from dataclasses import dataclass, field
 from typing import Any
 
 from utils.logger import get_logger
+from utils.paths import bundled_root
 
 _logger = get_logger(__name__)
 
@@ -228,15 +230,22 @@ class SchedulingReport:
 # Module State & Helper Utilities
 # ============================================================================
 
-_DEFAULT_PERF_CFG: dict[str, Any] = {
-    "timer_resolution_ms": 1,
-    "disable_power_throttling": True,
-    "process_priority": "above_normal",
-    "mmcss_enabled": True,
-    "mmcss_task": "Pro Audio",
-    "mmcss_priority": "high",
-    "gil_switch_interval_ms": 1.0,
-}
+def _load_default_perf_cfg() -> dict[str, Any]:
+    default_cfg = bundled_root() / "config-default.json"
+    with default_cfg.open("r", encoding="utf-8") as f:
+        return dict(json.load(f)["performance"])
+
+
+def _extract_perf_dict(config: Any) -> dict[str, Any] | None:
+    if config is None:
+        return None
+    if isinstance(config, dict):
+        return config
+    perf = config.get("performance")
+    return dict(perf) if isinstance(perf, dict) else None
+
+
+_DEFAULT_PERF_CFG: dict[str, Any] = _load_default_perf_cfg()
 
 _state_lock = threading.Lock()
 _current_perf_cfg: dict[str, Any] = dict(_DEFAULT_PERF_CFG)
@@ -255,12 +264,13 @@ def _warn_once(key: str, message: str, *args: Any) -> None:
             _logger.warning(message, *args)
 
 
-def configure(perf_cfg: dict[str, Any] | None) -> None:
+def configure(perf_cfg: Any | None) -> None:
     """Update active scheduling configuration without applying process settings."""
-    if perf_cfg is None:
+    extracted = _extract_perf_dict(perf_cfg)
+    if extracted is None:
         return
     with _state_lock:
-        _current_perf_cfg.update(perf_cfg)
+        _current_perf_cfg.update(extracted)
 
 
 def get_config() -> dict[str, Any]:
@@ -288,7 +298,7 @@ def describe() -> dict[str, Any]:
 # ============================================================================
 
 
-def apply_process_settings(perf_cfg: dict[str, Any] | None = None) -> SchedulingReport:
+def apply_process_settings(perf_cfg: Any | None = None) -> SchedulingReport:
     """Apply real-time process settings safely across all operating systems.
 
     Safe on any OS, never raises, logs failures at WARNING once, idempotent.
@@ -296,9 +306,10 @@ def apply_process_settings(perf_cfg: dict[str, Any] | None = None) -> Scheduling
     global _active_timer_period, _original_switch_interval, _priority_changed
     global _atexit_registered, _last_report
 
+    extracted = _extract_perf_dict(perf_cfg)
     with _state_lock:
-        if perf_cfg is not None:
-            _current_perf_cfg.update(perf_cfg)
+        if extracted is not None:
+            _current_perf_cfg.update(extracted)
         cfg = dict(_current_perf_cfg)
 
         if not _atexit_registered:
@@ -310,7 +321,7 @@ def apply_process_settings(perf_cfg: dict[str, Any] | None = None) -> Scheduling
     api = _win_api() if is_windows else None
 
     # a) Timer Resolution
-    timer_ms = int(cfg.get("timer_resolution_ms", 1))
+    timer_ms = int(cfg.get("timer_resolution_ms", _DEFAULT_PERF_CFG["timer_resolution_ms"]))
     if timer_ms == 0:
         report.timer_resolution = "skipped (0 = disabled)"
     elif not is_windows:
@@ -348,7 +359,7 @@ def apply_process_settings(perf_cfg: dict[str, Any] | None = None) -> Scheduling
             _warn_once("timer_period_exc", "Exception setting timer resolution: %s", exc)
 
     # b) Power Throttling (EcoQoS Opt-Out)
-    disable_throttle = bool(cfg.get("disable_power_throttling", True))
+    disable_throttle = bool(cfg.get("disable_power_throttling", _DEFAULT_PERF_CFG["disable_power_throttling"]))
     if not disable_throttle:
         report.power_throttling = "skipped: disabled in config"
     elif not is_windows:
@@ -386,7 +397,7 @@ def apply_process_settings(perf_cfg: dict[str, Any] | None = None) -> Scheduling
             report.power_throttling = f"failed: {exc}"
 
     # c) Process Priority Class
-    pri_name = str(cfg.get("process_priority", "above_normal")).lower()
+    pri_name = str(cfg.get("process_priority", _DEFAULT_PERF_CFG["process_priority"])).lower()
     if not is_windows:
         report.process_priority = "skipped: non-windows"
     elif api is None:
@@ -411,7 +422,7 @@ def apply_process_settings(perf_cfg: dict[str, Any] | None = None) -> Scheduling
             _warn_once("process_priority_exc", "Exception setting process priority: %s", exc)
 
     # d) CPython GIL Switch Interval (all OSes)
-    gil_interval_ms = float(cfg.get("gil_switch_interval_ms", 1.0))
+    gil_interval_ms = float(cfg.get("gil_switch_interval_ms", _DEFAULT_PERF_CFG["gil_switch_interval_ms"]))
     try:
         with _state_lock:
             if _original_switch_interval is None:
@@ -435,14 +446,14 @@ class ThreadRegistration:
     def __init__(
         self,
         role: str,
-        task: str = "Pro Audio",
-        priority: str = "high",
-        mmcss_enabled: bool = True,
+        task: str | None = None,
+        priority: str | None = None,
+        mmcss_enabled: bool | None = None,
     ) -> None:
         self.role = role
-        self.task = task
-        self.priority = priority
-        self.mmcss_enabled = mmcss_enabled
+        self.task = str(_DEFAULT_PERF_CFG["mmcss_task"] if task is None else task)
+        self.priority = str(_DEFAULT_PERF_CFG["mmcss_priority"] if priority is None else priority)
+        self.mmcss_enabled = bool(_DEFAULT_PERF_CFG["mmcss_enabled"] if mmcss_enabled is None else mmcss_enabled)
         self.handle: Any = None
         self.fallback_used: bool = False
         self.reverted: bool = False
@@ -556,9 +567,9 @@ def register_current_thread(role: str) -> ThreadRegistration:
     cfg = get_config()
     return ThreadRegistration(
         role=role,
-        task=str(cfg.get("mmcss_task", "Pro Audio")),
-        priority=str(cfg.get("mmcss_priority", "high")),
-        mmcss_enabled=bool(cfg.get("mmcss_enabled", True)),
+        task=str(cfg.get("mmcss_task", _DEFAULT_PERF_CFG["mmcss_task"])),
+        priority=str(cfg.get("mmcss_priority", _DEFAULT_PERF_CFG["mmcss_priority"])),
+        mmcss_enabled=bool(cfg.get("mmcss_enabled", _DEFAULT_PERF_CFG["mmcss_enabled"])),
     )
 
 

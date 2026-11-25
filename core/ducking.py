@@ -61,9 +61,6 @@ class DuckingProcessor:
         self._alpha_release = 1.0 - math.exp(-frame_sec / rel_sec)
         self._hold_frames = max(0, int(round(self._duck_hold_ms / (frame_sec * 1000.0))))
 
-    # Backwards-compatible alias for existing call sites
-    _recalculate_coefficients = _recompute_duck_coeffs
-
     @property
     def enabled(self) -> bool:
         return self._duck_enabled
@@ -210,8 +207,4 @@ class DuckingProcessor:
 
         return start_gain, self._duck_envelope
 
-    process = process_frame
 
-
-# Backward-compatible alias
-AutoDucker = DuckingProcessor

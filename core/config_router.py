@@ -27,19 +27,12 @@ class ConfigRouter:
     def __init__(
         self,
         engine: AudioEngine,
-        bus_id: str = "bus_1",
+        bus_id: str,
         config: ConfigManager | None = None,
     ) -> None:
         self._engine = engine
-        self._bus_id: str
-        self._config: ConfigManager | None
-        # Support flexible parameter ordering if (engine, config, bus_id) is passed
-        if not isinstance(bus_id, str):
-            self._config = bus_id
-            self._bus_id = str(config) if config is not None else "bus_1"
-        else:
-            self._bus_id = bus_id
-            self._config = config
+        self._bus_id = bus_id
+        self._config = config
         self._logger = logger
 
     @property

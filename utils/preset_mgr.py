@@ -7,6 +7,7 @@ configurations with non-blocking atomic file writes and built-in starting templa
 from __future__ import annotations
 
 import copy
+import functools
 import json
 import re
 from pathlib import Path
@@ -17,22 +18,28 @@ from utils.logger import get_logger
 from utils.paths import atomic_replace, bundled_root, ensure_dir
 
 
-def _get_default_bus_template() -> dict[str, Any]:
+@functools.lru_cache(maxsize=1)
+def _load_default_bus_template() -> dict[str, Any]:
     default_cfg = bundled_root() / "config-default.json"
     with default_cfg.open("r", encoding="utf-8") as f:
         data = json.load(f)
     return data["buses"]["bus_1"]
 
 
+def _get_default_bus_template() -> dict[str, Any]:
+    return copy.deepcopy(_load_default_bus_template())
+
+
 def extract_bus_preset(bus_cfg: dict[str, Any], name: str = "", description: str = "") -> dict[str, Any]:
     """Extract preset payload containing dsp and engine settings from a bus configuration dict."""
     dsp = copy.deepcopy(bus_cfg.get("dsp", {}))
+    default_engine = _get_default_bus_template().get("engine", {})
     engine_cfg = bus_cfg.get("engine", {})
     engine = {
-        "raw_input_gain": float(engine_cfg.get("raw_input_gain", 1.0)),
-        "input_gain": float(engine_cfg.get("input_gain", 1.0)),
-        "output_gain": float(engine_cfg.get("output_gain", 1.0)),
-        "force_mono": bool(engine_cfg.get("force_mono", False)),
+        "raw_input_gain": float(engine_cfg.get("raw_input_gain", default_engine["raw_input_gain"])),
+        "input_gain": float(engine_cfg.get("input_gain", default_engine["input_gain"])),
+        "output_gain": float(engine_cfg.get("output_gain", default_engine["output_gain"])),
+        "force_mono": bool(engine_cfg.get("force_mono", default_engine["force_mono"])),
     }
     return {
         "name": name,
@@ -124,7 +131,15 @@ def _build_default_presets() -> dict[str, dict[str, Any]]:
     return presets
 
 
-DEFAULT_PRESETS: dict[str, dict[str, Any]] = _build_default_presets()
+@functools.lru_cache(maxsize=1)
+def _get_default_presets() -> dict[str, dict[str, Any]]:
+    return _build_default_presets()
+
+
+def __getattr__(name: str) -> Any:
+    if name == "DEFAULT_PRESETS":
+        return _get_default_presets()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 _WINDOWS_RESERVED_NAMES = frozenset(
@@ -164,7 +179,7 @@ class PresetManager:
         try:
             existing = list(self._dir.glob("*.json"))
             if not existing:
-                for name, data in DEFAULT_PRESETS.items():
+                for name, data in _get_default_presets().items():
                     self.save_preset(name, data, description=data.get("description", ""))
         except Exception as exc:
             self._logger.exception(f"Failed to seed default presets: {exc}")
@@ -194,8 +209,9 @@ class PresetManager:
         path = self._dir / f"{sanitize_preset_name(name)}.json"
         if not path.is_file():
             # Fallback to default template if file missing
-            if name in DEFAULT_PRESETS:
-                return copy.deepcopy(DEFAULT_PRESETS[name])
+            default_presets = _get_default_presets()
+            if name in default_presets:
+                return copy.deepcopy(default_presets[name])
             raise FileNotFoundError(f"Preset file not found: {path}")
 
         with path.open("r", encoding="utf-8") as f:
@@ -226,12 +242,7 @@ class PresetManager:
                 dsp_data = {}
             engine_in = settings.get("engine", {})
 
-        engine_fallback = {
-            "raw_input_gain": 1.0,
-            "input_gain": 1.0,
-            "output_gain": 1.0,
-            "force_mono": False,
-        }
+        engine_fallback = _get_default_bus_template().get("engine", {})
         if isinstance(engine_in, dict):
             engine_payload = {**engine_fallback, **copy.deepcopy(engine_in)}
         else:

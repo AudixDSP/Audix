@@ -22,7 +22,7 @@ import numpy as np
 
 from core.app_audio import AppAudioSource
 from core.broadcast_ring import BroadcastRing, RingReader
-from core.ducking import AutoDucker, DuckingProcessor
+from core.ducking import DuckingProcessor
 from core.file_audio import FileAudioSource, LoadedTrackAudio, PlaylistItem, RepeatMode
 from utils.gain_ramp import GainRamp
 from utils.logger import get_logger
@@ -136,7 +136,7 @@ class BackgroundAudioController:
         # Per-bus voices dictionary (replaced copy-on-write from control threads)
         self._bus_voices: dict[str, _BusVoice] = {}
 
-        self._ducker = AutoDucker(
+        self._ducker = DuckingProcessor(
             sample_rate=self._target_rate,
             frame_samples=self._target_frame_samples,
             enabled=ducker_enabled,
@@ -470,7 +470,7 @@ class BackgroundAudioController:
     # ------------------------------------------------------------------
 
     @property
-    def ducker(self) -> AutoDucker:
+    def ducker(self) -> DuckingProcessor:
         return self._ducker
 
     @property
@@ -750,7 +750,7 @@ class BackgroundAudioController:
         if bus_id in self._bus_voices:
             return
         new_voices = dict(self._bus_voices)
-        ducker = AutoDucker(
+        ducker = DuckingProcessor(
             sample_rate=self._target_rate,
             frame_samples=self._target_frame_samples,
             enabled=self._ducker.enabled,
