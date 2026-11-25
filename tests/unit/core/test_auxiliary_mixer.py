@@ -180,7 +180,7 @@ class TestAuxiliaryMixer(unittest.TestCase):
         self.assertEqual(mixed[10, 0], 0.0)
 
     def test_seek_triggers_epoch_increment_on_broadcast(self) -> None:
-        """Verify seeking in file audio notifies BroadcastRing to drop consumer queues."""
+        """Verify seek() defers epoch increment to the mixer thread (C-08 single-writer)."""
         ctrl = BackgroundAudioController(
             target_rate=48000,
             channels=2,
@@ -188,17 +188,24 @@ class TestAuxiliaryMixer(unittest.TestCase):
             start_producer=False,
             frame_ms=10,
         )
+        try:
+            broadcast = ctrl.broadcast_ring
+            init_epoch = broadcast.epoch.generation
+            # Set up a mock playlist item so duration > 0
+            item = MagicMock()
+            item.duration_seconds = 100.0
+            ctrl._file_source._playlist = [item]
+            ctrl._file_source._current_index = 0
 
-        broadcast = ctrl.broadcast_ring
-        init_epoch = broadcast.epoch.generation
-        # Set up a mock playlist item so duration > 0
-        item = MagicMock()
-        item.duration_seconds = 100.0
-        ctrl._file_source._playlist = [item]
-        ctrl._file_source._current_index = 0
+            # UI-thread seek() must NOT mutate BroadcastRing epoch directly
+            ctrl.seek(10.0)
+            self.assertEqual(broadcast.epoch.generation, init_epoch)
 
-        ctrl.seek(10.0)
-        self.assertEqual(broadcast.epoch.generation, init_epoch + 1)
+            # Mixer-thread tick processes the pending seek and advances the epoch by 1
+            ctrl._tick_once()
+            self.assertEqual(broadcast.epoch.generation, init_epoch + 1)
+        finally:
+            ctrl.close()
 
 
 if __name__ == "__main__":

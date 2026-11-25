@@ -74,6 +74,25 @@ class TestConfigMultiBusAndSchema(unittest.TestCase):
         with self.assertRaises(ValueError):
             ConfigManager.load(path=bad_cfg)
 
+    def test_set_rejects_invalid_values_per_validation_rules(self) -> None:
+        invalid_cases = [
+            ("audio.target_rate", 44100),
+            ("audio.frame_ms", 20),
+            ("performance.prepare_workers", 99),
+            ("performance.prepare_workers", True),
+            ("performance.process_priority", "realtime"),
+            ("performance.mmcss_task", "   "),
+            ("performance.persist_max_delay_ms", 10),
+            ("background_audio.media_player.volume", 5.0),
+            ("background_audio.app_audio.enabled", "yes"),
+        ]
+        for path, bad_val in invalid_cases:
+            before = self.config.get(path)
+            with self.subTest(path=path, bad_val=bad_val):
+                with self.assertRaises(ValueError):
+                    self.config.set(path, bad_val)
+                self.assertEqual(self.config.get(path), before)
+
 
 class TestConfigPersistenceDebounce(unittest.TestCase):
     """Debounced asynchronous disk persistence."""
@@ -112,6 +131,67 @@ class TestConfigPersistenceDebounce(unittest.TestCase):
             # Write count should be low (debounced)
             self.assertLessEqual(cfg.persist_write_count, 2)
         finally:
+            cfg.close()
+
+    def test_factory_reset_not_dropped_by_concurrent_set(self) -> None:
+        import threading
+        from unittest.mock import patch
+
+        import utils.config as config_mod
+
+        self.defaults["performance"]["persist_debounce_ms"] = 20
+        cfg = ConfigManager(
+            self.defaults,
+            self.config_path,
+            preset_mgr=self.preset_mgr,
+            initial_settings=self.defaults,
+        )
+        in_first_write = threading.Event()
+        release_first_write = threading.Event()
+        real_atomic_replace = config_mod.atomic_replace
+        write_calls = 0
+
+        def blocking_atomic_replace(src: Path, dst: Path) -> None:
+            nonlocal write_calls
+            write_calls += 1
+            if write_calls == 1:
+                in_first_write.set()
+                release_first_write.wait(timeout=2.0)
+            real_atomic_replace(src, dst)
+
+        unlink_calls: list[Path] = []
+        real_unlink = Path.unlink
+
+        def spy_unlink(path_self: Path, missing_ok: bool = False) -> None:
+            if path_self == self.config_path:
+                unlink_calls.append(path_self)
+            real_unlink(path_self, missing_ok=missing_ok)
+
+        try:
+            with patch.object(config_mod, "atomic_replace", side_effect=blocking_atomic_replace), patch.object(
+                Path, "unlink", autospec=True, side_effect=spy_unlink
+            ):
+                # Trigger an initial write and pause the persist worker inside atomic_replace
+                cfg.set("buses.bus_1.dsp.highpass.cutoff_hz", 190.0)
+                self.assertTrue(in_first_write.wait(timeout=2.0))
+
+                # Enqueue factory_reset() followed immediately by set() while worker is busy
+                cfg.factory_reset()
+                cfg.set("ui.start_minimized_to_tray", True)
+                self.assertTrue(cfg._reset_pending)
+
+                # Unblock worker and flush
+                release_first_write.set()
+                cfg.close()
+
+            # Reset must have executed (unlink called) and pre-reset override must not survive
+            self.assertGreaterEqual(len(unlink_calls), 1)
+            self.assertTrue(self.config_path.exists())
+            saved = json.loads(self.config_path.read_text(encoding="utf-8"))
+            self.assertEqual(saved.get("ui", {}).get("start_minimized_to_tray"), True)
+            self.assertEqual(saved.get("buses", {}).get("bus_1", {}), {})
+        finally:
+            release_first_write.set()
             cfg.close()
 
 

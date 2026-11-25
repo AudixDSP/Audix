@@ -18,6 +18,7 @@ from __future__ import annotations
 import ctypes
 import tempfile
 import unittest
+import weakref
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -280,13 +281,17 @@ class TestVST3ManagerCore(unittest.TestCase):
         clone = MagicMock()
         clone.raw_state = b""
 
+        mock_ch1_filter = MagicMock()
+
         inst_id = "vst3:test-clone"
         with self.manager._plugins_lock:
             self.manager._canonical_plugins[inst_id] = canonical
             self.manager._channel_plugins[inst_id] = {0: canonical, 1: clone}
+            self.manager._registered_filters[inst_id] = {1: weakref.ref(mock_ch1_filter)}
 
         self.manager.sync_channel_plugins(inst_id)
-        self.assertEqual(clone.raw_state, b"canonical_state_123")
+        mock_ch1_filter.request_prepare.assert_called_once_with(force=True)
+        self.assertEqual(clone.raw_state, b"")
 
 
 class TestMultiBusVST3Isolation(unittest.TestCase):

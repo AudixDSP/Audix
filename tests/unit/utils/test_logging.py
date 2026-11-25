@@ -5,20 +5,46 @@ from __future__ import annotations
 import logging
 import os
 import shutil
+import sys
 import tempfile
+import threading
 import unittest
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import utils.logger as logger_mod
 from utils.logger import setup_logging
 
 
 class TestLogging(unittest.TestCase):
     def setUp(self) -> None:
         self.temp_dir = Path(tempfile.mkdtemp())
+        root = logging.getLogger()
+        self._orig_handlers = list(root.handlers)
+        self._orig_level = root.level
+        self._orig_sys_excepthook = sys.excepthook
+        self._orig_threading_excepthook = threading.excepthook
+        self._orig_unraisablehook = getattr(sys, "unraisablehook", None)
 
     def tearDown(self) -> None:
+        root = logging.getLogger()
+        for h in list(root.handlers):
+            if h not in self._orig_handlers:
+                root.removeHandler(h)
+                try:
+                    h.close()
+                except OSError:
+                    pass
+        root.handlers[:] = self._orig_handlers
+        root.setLevel(self._orig_level)
+        if logger_mod._file_handler not in self._orig_handlers:
+            logger_mod._file_handler = None
+        logger_mod._close_crash_file()
+        sys.excepthook = self._orig_sys_excepthook
+        threading.excepthook = self._orig_threading_excepthook
+        if self._orig_unraisablehook is not None and hasattr(sys, "unraisablehook"):
+            sys.unraisablehook = self._orig_unraisablehook
         shutil.rmtree(self.temp_dir, ignore_errors=True)
 
     def test_setup_logging_creates_rotating_handler_with_thread_name(self) -> None:
@@ -79,23 +105,19 @@ class TestLogging(unittest.TestCase):
             self.assertIn("worker-thread-test", mock_crit_thread.call_args[0][1])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
     def test_setup_logging_updates_existing_handlers_on_debug_config(self) -> None:
         """Second setup_logging(config) with logging.debug=True upgrades existing handlers to DEBUG."""
-        import logging
-        from unittest.mock import MagicMock
-
-        from utils.logger import setup_logging
-
-        with tempfile.TemporaryDirectory() as tmp:
-            setup_logging(log_dir=tmp, default_level=logging.INFO)
+        with patch.dict(os.environ, {"AUDIX_DEBUG": "", "DEBUG": ""}):
+            setup_logging(log_dir=self.temp_dir, default_level=logging.INFO)
             cfg = MagicMock()
             cfg.get.return_value = True
-            setup_logging(config=cfg, log_dir=tmp, default_level=logging.INFO)
+            setup_logging(config=cfg, log_dir=self.temp_dir, default_level=logging.INFO)
             root = logging.getLogger()
             self.assertEqual(root.level, logging.DEBUG)
             for h in root.handlers:
                 if isinstance(h, logging.StreamHandler):
                     self.assertEqual(h.level, logging.DEBUG)
+
+
+if __name__ == "__main__":
+    unittest.main()

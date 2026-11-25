@@ -163,6 +163,78 @@ class TestFileAudioSource(unittest.TestCase):
         self.assertEqual(loaded.sample_rate, 48000)
         self.assertFalse(hasattr(loaded, "mono"))
 
+    def test_play_none_on_fresh_playlist_sets_current_index_zero(self) -> None:
+        """Calling play(None) on a freshly populated playlist selects track 0 (C-05)."""
+        from unittest.mock import patch
+
+        item = PlaylistItem(path=Path("fresh.wav"), title="Fresh", duration_seconds=5.0)
+        self.source._playlist = [item]
+        self.assertEqual(self.source._current_index, -1)
+
+        with patch.object(self.source, "_request_lazy_load") as mock_load:
+            self.source.play(None)
+
+        self.assertEqual(self.source._current_index, 0)
+        self.assertTrue(self.source.is_playing)
+        mock_load.assert_called_once_with(0, play_immediately=True, seek_pos=0)
+
+    def test_repeat_one_requests_new_epoch_on_loop(self) -> None:
+        """RepeatMode.ONE must request a new BroadcastRing epoch when looping to 0 (H-08)."""
+        from core.file_audio import LoadedTrackAudio
+
+        item = PlaylistItem(path=Path("loop.wav"), title="Loop", duration_seconds=0.01)
+        self.source._playlist = [item]
+        self.source._current_index = 0
+        self.source._playing = True
+        self.source._paused = False
+        self.source._last_epoch_track_index = 0
+        self.source.set_repeat_mode(RepeatMode.ONE)
+        self.source._active_audio = LoadedTrackAudio(
+            index=0,
+            path=item.path,
+            multi=np.ones((480, 2), dtype=np.float32) * 0.25,
+            duration_seconds=0.01,
+            num_samples=480,
+            sample_rate=48000,
+        )
+
+        buf = np.zeros((480, 2), dtype=np.float32)
+        has_audio = self.source.pull_frame(buf)
+
+        self.assertTrue(has_audio)
+        self.assertEqual(self.source.position, 0)
+        self.assertEqual(self.source.check_epoch_request(), 0)
+        self.assertIsNone(self.source.check_epoch_request())
+
+    def test_unsubscribe_track_and_playlist_changed(self) -> None:
+        """unsubscribe_track_changed and unsubscribe_playlist_changed stop future notifications."""
+        from unittest.mock import patch
+
+        playlist_cb = MagicMock()
+        track_cb = MagicMock()
+
+        self.source.subscribe_playlist_changed(playlist_cb)
+        self.source.subscribe_track_changed(track_cb)
+
+        with patch.object(Path, "exists", return_value=True), patch("core.file_audio.probe_audio_duration", return_value=5.0):
+            self.source.enqueue_file(Path("a.wav"), play_when_ready=False)
+        self.source._notify_track_changed(0)
+
+        self.assertEqual(playlist_cb.call_count, 1)
+        self.assertEqual(track_cb.call_count, 1)
+
+        self.source.unsubscribe_playlist_changed(playlist_cb)
+        self.source.unsubscribe_track_changed(track_cb)
+        # Idempotent second unsubscribe
+        self.source.unsubscribe_playlist_changed(playlist_cb)
+        self.source.unsubscribe_track_changed(track_cb)
+
+        self.source.clear_playlist()
+        self.source._notify_track_changed(0)
+
+        self.assertEqual(playlist_cb.call_count, 1)
+        self.assertEqual(track_cb.call_count, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

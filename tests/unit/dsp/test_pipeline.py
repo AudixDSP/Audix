@@ -122,6 +122,42 @@ class TestDSPPipelineDynamicChain(unittest.TestCase):
         # Below threshold (0.1 < 0.5): frame must be zeroed
         np.testing.assert_array_equal(out, np.zeros((480, 1), dtype=np.float32))
 
+    def test_pipeline_disabled_bypasses_all_filters(self) -> None:
+        pipeline = DSPPipeline(
+            self.filters_by_id,
+            active_chain_ids=["highpass", "noise_gate"],
+            enabled=False,
+        )
+        frame = np.ones(480, dtype=np.float32) * 0.5
+        out, prob = pipeline.process(frame)
+        self.assertEqual(self.tracker, [])
+        self.assertIsNone(prob)
+        self.assertIs(out, frame)
+        np.testing.assert_array_equal(out, frame)
+
+    def test_vad_gate_does_not_mutate_caller_input_frame_in_place(self) -> None:
+        flt = MagicMock()
+        flt.process.side_effect = lambda f, ref=None: (f, 0.1)
+        flt.reports_vad = True
+        flt.is_active = True
+
+        pipeline = DSPPipeline(
+            {"rnnoise": flt},
+            active_chain_ids=["rnnoise"],
+            vad_gate_enabled=True,
+            vad_threshold=0.5,
+        )
+
+        for shape in ((480,), (480, 1)):
+            with self.subTest(shape=shape):
+                frame = np.ones(shape, dtype=np.float32) * 0.75
+                expected_input = frame.copy()
+                out, prob = pipeline.process(frame)
+                self.assertEqual(prob, 0.1)
+                self.assertIsNot(out, frame)
+                np.testing.assert_array_equal(out, np.zeros(shape, dtype=np.float32))
+                np.testing.assert_array_equal(frame, expected_input)
+
 
 class TestPipelineCrossfading(unittest.TestCase):
     """Verify 1-frame smooth crossfade between bypass and active states."""

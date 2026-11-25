@@ -97,6 +97,63 @@ class TestPresetManager(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.mgr.delete_preset(remaining[0])
 
+    def test_rename_preset_raises_on_collision(self) -> None:
+        self.mgr.create_preset("Alpha", {"dsp": {}, "engine": {}})
+        self.mgr.create_preset("Beta", {"dsp": {}, "engine": {}})
+
+        with self.assertRaises(FileExistsError):
+            self.mgr.rename_preset("Alpha", "Beta")
+
+        self.assertTrue(self.mgr.has_preset("Alpha"))
+        self.assertTrue(self.mgr.has_preset("Beta"))
+
+    def test_rename_preset_case_only_rolls_back_on_failure(self) -> None:
+        from unittest.mock import patch
+
+        self.mgr.create_preset(
+            "podcast",
+            {"dsp": {"highpass": {"cutoff_hz": 115.0}}, "engine": {}},
+        )
+        staging = self.preset_dir / ".Podcast.rename.tmp"
+
+        with patch.object(self.mgr, "save_preset", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                self.mgr.rename_preset("podcast", "Podcast")
+
+        self.assertTrue(self.mgr.has_preset("podcast"))
+        self.assertFalse(staging.exists())
+        loaded = self.mgr.load_preset("podcast")
+        self.assertEqual(loaded["dsp"]["highpass"]["cutoff_hz"], 115.0)
+
+    def test_save_preset_extracts_bus_engine_not_global_engine(self) -> None:
+        multi_bus_settings = {
+            "active_bus": "bus_2",
+            "engine": {"input_gain": 9.9, "force_mono": False},
+            "buses": {
+                "bus_1": {
+                    "dsp": {"highpass": {"cutoff_hz": 80.0}},
+                    "engine": {"input_gain": 1.0, "force_mono": False},
+                },
+                "bus_2": {
+                    "dsp": {"highpass": {"cutoff_hz": 140.0}},
+                    "engine": {
+                        "raw_input_gain": 1.2,
+                        "input_gain": 1.75,
+                        "output_gain": 0.85,
+                        "force_mono": True,
+                    },
+                },
+            },
+        }
+        self.mgr.save_preset("BusEnginePreset", multi_bus_settings)
+        loaded = self.mgr.load_preset("BusEnginePreset")
+
+        self.assertEqual(loaded["dsp"]["highpass"]["cutoff_hz"], 140.0)
+        self.assertEqual(loaded["engine"]["raw_input_gain"], 1.2)
+        self.assertEqual(loaded["engine"]["input_gain"], 1.75)
+        self.assertEqual(loaded["engine"]["output_gain"], 0.85)
+        self.assertTrue(loaded["engine"]["force_mono"])
+
 
 class TestConfigManagerPresetIntegration(unittest.TestCase):
     """Test suite for ConfigManager dynamic preset integration and COW notifications."""
