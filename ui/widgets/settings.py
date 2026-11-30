@@ -29,7 +29,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from core.device_mgr import AudioDeviceManager
+from core.device_manager import AudioDeviceManager
 from ui.accessibility import announce, block_wheel_scroll, install_combo_navigation_filter
 from ui.config_bridge import ConfigBridge
 from ui.theme import THEME_AUTO, THEME_DARK, THEME_LIGHT, get_icon, get_theme_color

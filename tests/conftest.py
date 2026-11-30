@@ -44,7 +44,7 @@ def default_config_data() -> dict[str, Any]:
 def test_config(tmp_path: Path, default_config_data: dict[str, Any]) -> Generator[Any]:
     """Create a fully isolated ConfigManager instance backed by a temporary file."""
     from utils.config import ConfigManager
-    from utils.preset_mgr import PresetManager
+    from utils.preset_manager import PresetManager
 
     config_path = tmp_path / "config.json"
     preset_mgr = PresetManager(tmp_path / "presets")

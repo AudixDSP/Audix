@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING
 from PyQt6 import sip
 from PyQt6.QtCore import QObject, pyqtSignal
 
-from core.system_watch.types import (
+from core.system_watch.models import (
     WATCHER_AUDIO_DEVICES,
     WATCHER_AUDIO_SESSIONS,
     AudioDeviceItem,

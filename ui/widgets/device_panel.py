@@ -21,7 +21,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from core.device_mgr import AudioDeviceManager
+from core.device_manager import AudioDeviceManager
 from ui.accessibility import FocusContainerMixin, install_combo_navigation_filter
 from ui.config_bridge import ConfigBridge
 from ui.theme import get_icon

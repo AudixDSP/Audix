@@ -10,8 +10,8 @@ from utils.logger import setup_logging
 setup_logging()
 
 from core.app_context import AppContext
-from core.background_audio import BackgroundAudioController
-from core.device_mgr import AudioDeviceManager
+from core.auxiliary import BackgroundAudioController
+from core.device_manager import AudioDeviceManager
 from core.sidetone import SidetoneMonitor
 from utils.config import ConfigManager
 
@@ -28,7 +28,7 @@ def main() -> None:
     from core import rt_sched
 
     rt_sched.apply_process_settings(config.get("performance"))
-    from dsp.base_filter import PrepareExecutor
+    from dsp.prepare_executor import PrepareExecutor
 
     workers = config.get("performance", "prepare_workers")
     if workers is not None:
@@ -112,7 +112,7 @@ def main() -> None:
     try:
         exit_code = app.exec()
     finally:
-        from dsp.base_filter import shutdown_prepare_executor
+        from dsp.prepare_executor import shutdown_prepare_executor
 
         shutdown_prepare_executor(wait=True)
 

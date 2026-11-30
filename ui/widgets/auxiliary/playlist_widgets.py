@@ -18,7 +18,7 @@ from PyQt6.QtGui import (
     QPainter,
     QPaintEvent,
 )
-from PyQt6.QtWidgets import QListWidget, QListWidgetItem, QWidget
+from PyQt6.QtWidgets import QListWidget, QWidget
 
 from ui.accessibility import announce, block_wheel_scroll
 from ui.theme import get_theme_color
@@ -66,16 +66,6 @@ class PlaylistTable(QListWidget):
         self.setVerticalScrollMode(QListWidget.ScrollMode.ScrollPerPixel)
         self.setAccessibleName("Playlist")
 
-    def rowCount(self) -> int:  # noqa: N802
-        return self.count()
-
-    def setRowCount(self, count: int) -> None:  # noqa: N802
-        pass
-
-    def setCurrentCell(self, row: int, col: int = 0) -> None:  # noqa: N802
-        if 0 <= row < self.count():
-            self.setCurrentRow(row)
-
     def focus_track(self, index: int) -> None:
         """Select, focus, and ensure visible the specified playlist track row."""
         if 0 <= index < self.count():
@@ -83,9 +73,6 @@ class PlaylistTable(QListWidget):
             it = self.item(index)
             if it is not None:
                 self.scrollToItem(it)
-
-    def item(self, row: int, col: int | None = None) -> QListWidgetItem | None:  # noqa: N802
-        return super().item(row)
 
     def keyPressEvent(self, event: QKeyEvent | None) -> None:  # noqa: N802
         if event is None:

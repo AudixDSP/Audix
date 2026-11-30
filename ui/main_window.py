@@ -43,7 +43,7 @@ from ui.vst3_bridge import VST3Bridge
 from ui.widgets.animated_stack import AnimatedStackedWidget
 from ui.widgets.auxiliary import AuxiliaryInputsPanel
 from ui.widgets.bus_tab_bar import BusTabBar
-from ui.widgets.dsp_rack import DSPCore
+from ui.widgets.dsp_rack import DSPRack
 from ui.widgets.settings import SettingsPanel
 from ui.widgets.sidebar import Sidebar
 
@@ -197,7 +197,7 @@ class AudixMainWindow(QMainWindow):
         self._stack.setAccessibleName("Main Content")
 
         # Page 0: DSP Core (contains Input/Output settings cards & filter chain)
-        self._rack = DSPCore(
+        self._rack = DSPRack(
             self._bridge,
             self._dm,
             get_vst3_manager=self._get_vst3_manager,
@@ -600,17 +600,12 @@ class AudixMainWindow(QMainWindow):
         if self._tray_manager:
             self._tray_manager.close()
         self._context.close()
-        from dsp.base_filter import shutdown_prepare_executor
+        from dsp.prepare_executor import shutdown_prepare_executor
 
         shutdown_prepare_executor(wait=True)
 
     @property
-    def core(self) -> DSPCore:
-        """Return the main DSP rack container."""
-        return self._rack
-
-    @property
-    def rack(self) -> DSPCore:
+    def rack(self) -> DSPRack:
         """Return the main DSP rack container."""
         return self._rack
 

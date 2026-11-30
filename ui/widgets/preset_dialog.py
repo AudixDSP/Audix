@@ -23,7 +23,7 @@ from PyQt6.QtWidgets import (
 from ui.config_bridge import ConfigBridge
 from ui.theme import get_icon, get_theme_color
 from ui.widgets.base_dialog import BaseModalDialog
-from utils.preset_mgr import sanitize_preset_name
+from utils.preset_manager import sanitize_preset_name
 
 
 class PresetManagerDialog(BaseModalDialog):

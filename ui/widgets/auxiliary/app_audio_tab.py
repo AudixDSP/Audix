@@ -15,12 +15,12 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from core.app_audio import AudioProcessInfo, app_id_from_process_name
-from core.background_audio import BackgroundAudioController
+from core.auxiliary import AudioProcessInfo, BackgroundAudioController
 from ui.accessibility import FocusContainerMixin
 from ui.config_bridge import ConfigBridge
 from ui.theme import get_icon
 from ui.widgets.auxiliary.app_audio_widgets import AppAudioTable
+from utils.config import app_id_from_process_name
 
 
 class AppAudioTab(QWidget, FocusContainerMixin):

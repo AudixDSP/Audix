@@ -29,13 +29,13 @@ from ui.config_bridge import ConfigBridge
 from ui.engine_controller import EngineController
 from ui.theme import DARK_COLORS, LIGHT_COLORS, THEME_DARK, get_theme_color, resolve_theme
 from ui.vst3_bridge import VST3Bridge
-from ui.widgets.dsp_rack import DSPCore
+from ui.widgets.dsp_rack import DSPRack
 from ui.widgets.filter_cards.ir_convolution_card import IRConvolutionCard
 from ui.widgets.filter_cards.vst3_card import VST3Card
 from ui.widgets.param_slider import ParamSlider
 from utils.config import ConfigManager
 from utils.paths import bundled_root
-from utils.preset_mgr import PresetManager
+from utils.preset_manager import PresetManager
 
 
 class TestEngineController(unittest.TestCase):
@@ -156,7 +156,7 @@ class TestParamSliderAndTheme(unittest.TestCase):
 
 
 class TestDSPRackMultiInstance(unittest.TestCase):
-    """Test dynamic card creation and manipulation in DSPCore for multi-instance filters."""
+    """Test dynamic card creation and manipulation in DSPRack for multi-instance filters."""
 
     app: QApplication
 
@@ -176,7 +176,7 @@ class TestDSPRackMultiInstance(unittest.TestCase):
 
         self.config = ConfigManager(self.defaults, self.config_path, preset_mgr=self.preset_mgr)
         self.bridge = ConfigBridge(self.config)
-        self.rack = DSPCore(bridge=self.bridge)
+        self.rack = DSPRack(bridge=self.bridge)
 
     def tearDown(self) -> None:
         self.rack.deleteLater()

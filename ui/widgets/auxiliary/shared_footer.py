@@ -15,7 +15,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from core.background_audio import BackgroundAudioController
+from core.auxiliary import BackgroundAudioController
 from ui.accessibility import FocusContainerMixin
 from ui.config_bridge import ConfigBridge
 from ui.widgets.param_slider import ParamSlider

@@ -18,8 +18,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from core.background_audio import BackgroundAudioController
-from core.file_audio import RepeatMode
+from core.auxiliary import BackgroundAudioController, RepeatMode
 from ui.accessibility import FocusContainerMixin, announce
 from ui.config_bridge import ConfigBridge
 from ui.theme import get_icon

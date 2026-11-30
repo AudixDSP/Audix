@@ -1,4 +1,4 @@
-"""DSP Core: scrollable container for the device/preset settings and dynamic signal chain."""
+"""DSP Rack: scrollable container for the device/preset settings and dynamic signal chain."""
 
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from core.device_mgr import AudioDeviceManager
+from core.device_manager import AudioDeviceManager
 from dsp.filters.ir_convolution import validate_ir_file
 from dsp.filters.vst3 import (
     VST3Manager,
@@ -71,8 +71,8 @@ FILTER_DISPLAY_NAMES: dict[str, str] = {
 }
 
 
-class DSPCore(QScrollArea, DynamicFocusChainMixin):
-    """Vertically scrollable DSP Core view containing:
+class DSPRack(QScrollArea, DynamicFocusChainMixin):
+    """Vertically scrollable DSP Rack view containing:
     0. Audio Devices (Left) & Controls/Presets (Right) 2-column header panel.
     1. Signal Chain Toolbar with '+ Add Filter' and 'Auto-Sort Order'.
     2. Empty-state placeholder when chain is empty.
@@ -459,7 +459,7 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
         self._sync_chain_layout()
         card = self._cards_by_id.get(inst_id)
         if card is not None:
-            card.header.setFocus(Qt.FocusReason.ShortcutFocusReason)
+            card.header_widget.setFocus(Qt.FocusReason.ShortcutFocusReason)
         announce(f"Added IR filter {p.stem}")
 
     def _browse_vst3_file(self) -> None:
@@ -554,7 +554,7 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
         self._sync_chain_layout()
         card = self._cards_by_id.get(inst_id)
         if card is not None:
-            card.header.setFocus(Qt.FocusReason.ShortcutFocusReason)
+            card.header_widget.setFocus(Qt.FocusReason.ShortcutFocusReason)
         announce(f"Loaded {resolved.stem}")
 
     def _add_filter(self, filter_id: str) -> None:
@@ -572,8 +572,8 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
 
         card = self._cards_by_id.get(filter_id)
         if card is not None:
-            card.header.setFocus(Qt.FocusReason.ShortcutFocusReason)
-            announce(f"Added {card.short_title}", card.header)
+            card.header_widget.setFocus(Qt.FocusReason.ShortcutFocusReason)
+            announce(f"Added {card.short_title}", card.header_widget)
 
     def _add_all_filters(self) -> None:
         """Append all remaining registered standard filters to the chain."""
@@ -612,8 +612,8 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
         self._sync_chain_layout()
         card = self._cards_by_id.get(card_id)
         if card is not None:
-            card.header.setFocus(Qt.FocusReason.ShortcutFocusReason)
-            announce(f"Moved {card.short_title} to position {new_idx + 1}", card.header)
+            card.header_widget.setFocus(Qt.FocusReason.ShortcutFocusReason)
+            announce(f"Moved {card.short_title} to position {new_idx + 1}", card.header_widget)
 
     def _remove_card(self, card_id: str) -> None:
         """Remove a filter card from the chain."""
@@ -652,8 +652,8 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
 
         adj_card = self._cards_by_id.get(adj_cid) if adj_cid else None
         if adj_card is not None and not adj_card.isHidden():
-            adj_card.header.setFocus(Qt.FocusReason.ShortcutFocusReason)
-            announce(f"Removed {title}", adj_card.header)
+            adj_card.header_widget.setFocus(Qt.FocusReason.ShortcutFocusReason)
+            announce(f"Removed {title}", adj_card.header_widget)
         else:
             self._add_btn.setFocus(Qt.FocusReason.ShortcutFocusReason)
             announce(f"Removed {title}", self._add_btn)
@@ -661,7 +661,7 @@ class DSPCore(QScrollArea, DynamicFocusChainMixin):
     # -- Device and VST3 Integrations --------------------------------------
 
     def set_vst3_manager(self, vst3_manager: VST3Manager | None, on_open_vst3: Callable[[], None] | None = None) -> None:
-        """Inject or update VST3Manager reference on DSPCore."""
+        """Inject or update VST3Manager reference on DSPRack."""
         self._vst3_manager = vst3_manager
         self._get_vst3_manager = None
         if on_open_vst3 is not None:

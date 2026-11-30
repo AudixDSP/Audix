@@ -20,7 +20,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from core.background_audio import BackgroundAudioController
+from core.auxiliary import BackgroundAudioController
 from ui.accessibility import FocusContainerMixin
 from ui.config_bridge import ConfigBridge
 from ui.theme import get_icon, get_theme_color

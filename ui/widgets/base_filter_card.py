@@ -181,7 +181,7 @@ class CardHeaderWidget(QAbstractButton):
                     if (item := p_layout.itemAt(i)) is not None and isinstance((w := item.widget()), BaseFilterCard)
                 ]
                 if cards:
-                    cards[0].header.setFocus(Qt.FocusReason.TabFocusReason)
+                    cards[0].header_widget.setFocus(Qt.FocusReason.TabFocusReason)
                     event.accept()
                     return
         elif event.key() == Qt.Key.Key_End:
@@ -193,7 +193,7 @@ class CardHeaderWidget(QAbstractButton):
                     if (item := p_layout.itemAt(i)) is not None and isinstance((w := item.widget()), BaseFilterCard)
                 ]
                 if cards:
-                    cards[-1].header.setFocus(Qt.FocusReason.TabFocusReason)
+                    cards[-1].header_widget.setFocus(Qt.FocusReason.TabFocusReason)
                     event.accept()
                     return
         super().keyPressEvent(event)
@@ -684,7 +684,7 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
             parent.updateGeometry()
             p_layout.activate()
 
-        # Find enclosing QScrollArea (e.g. DSPCore) using the project-standard helper.
+        # Find enclosing QScrollArea (e.g. DSPRack) using the project-standard helper.
         scroll_area = find_typed_ancestor(self, QScrollArea)
 
         if isinstance(scroll_area, QScrollArea):
@@ -702,10 +702,6 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
             if parent.height() != target_h:
                 parent.resize(parent.width(), target_h)
                 p_layout.activate()
-
-    @property
-    def header(self) -> CardHeaderWidget:
-        return self._header
 
     @property
     def header_widget(self) -> QWidget:

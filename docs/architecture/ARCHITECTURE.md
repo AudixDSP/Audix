@@ -40,6 +40,13 @@ Communication between Tier-1 audio callbacks, Tier-2 audio processing, and exter
 * **Event Flags:** Atomic unidirectional flags used to command threads to re-initialize or reset their exclusively owned state objects safely.
 * **Atomic Reference Swaps (Copy-On-Write):** Configuration and runtime parameter updates are prepared in external contexts and published via atomic reference updates, allowing Tier-2 to acquire updated configurations in $O(1)$ wait-free time.
 
+### 1.4 Production Code Independence from Tests
+
+**Production code must NEVER adapt itself to tests.**
+
+* **Zero Test-Compatibility Pollution:** Test-compatibility shims, private forwarding properties, legacy aliases, or test-only hooks are strictly prohibited in production modules (`core/`, `dsp/`, `ui/`, `utils/`, `main.py`).
+* **Unidirectional Adaptation:** Automated tests must always adapt to the production public API. Any test that cannot function without adding shims, aliases, or private hooks to production code must be rewritten against the public contract or deleted.
+
 ---
 
 ## 2. System Topology & Domain Boundaries
@@ -50,7 +57,7 @@ The engine is partitioned into logical domains with strict rules governing state
 
 | Domain / Layer | Core Responsibilities | Explicit Architectural Constraints |
 | --- | --- | --- |
-| **Core Architecture (`core/`)** | Manages Tier-1 audio context bindings, Tier-2 processing lifecycle, hardware stream synchronization, runtime device recovery and reconnection (`core/device_monitor.py`), resampler object management, input gain scaling, post-DSP auxiliary mixing (`core/background_audio.py`), sidetone monitoring (`core/sidetone.py`), per-channel filter dispatch, and multi-bus routing. | Resampling and buffer framing logic managed by `core/` must execute strictly within the Tier-2 processing thread context. `core/` must not perform unbounded work in Tier-1, acquire blocking locks on Tier-2, couple directly to UI frameworks, or hardcode specific filter algorithms. |
+| **Core Architecture (`core/`)** | Manages Tier-1 audio context bindings, Tier-2 processing lifecycle, hardware stream synchronization, runtime device recovery and reconnection (`core/device_monitor.py`), resampler object management, input gain scaling, post-DSP auxiliary mixing (`core/auxiliary/`), sidetone monitoring (`core/sidetone.py`), per-channel filter dispatch, and multi-bus routing. | Resampling and buffer framing logic managed by `core/` must execute strictly within the Tier-2 processing thread context. `core/` must not perform unbounded work in Tier-1, acquire blocking locks on Tier-2, couple directly to UI frameworks, or hardcode specific filter algorithms. |
 | **DSP Framework (`dsp/`)** | Implements signal transformations conforming to the abstract filter contract on 480-sample canonical frames within Tier-2. | Forbidden from directly accessing audio hardware drivers, performing file system operations, acquiring thread locks, or maintaining GUI/application UI state. |
 | **Presentation / Control (`ui/` / `api`)** | Handles user interface rendering, system telemetry visualization, and dispatches configuration updates via Copy-On-Write mutations. | Strictly prohibited from directly touching audio frame queues or executing code within audio thread contexts. |
 | **Utilities & Persistence (`utils/`)** | Provides background configuration persistence, structured logging, resampler resource wrappers, and system diagnostics. | Must not retain cross-request state outside designated configuration management systems or mutate active audio buffers. |
@@ -67,8 +74,12 @@ To maintain clean separation of concerns and eliminate circular dependencies or 
   Decouples native hardware stream buffer chunk sizes from the canonical 480-sample (10 ms @ 48 kHz) processing pipeline. Provides high-performance, zero-allocation ring-buffer accumulation and slicing, ensuring predictable canonical frames without dynamic memory allocations on Tier-2.
 * **Unified Application Paths (`utils/paths.py`):**
   Serves as the single authority for application directory resolution across platforms (`%APPDATA%/Audix` on Windows, standard XDG/Library paths on POSIX), managing user configuration, presets, logs, and bundled PyInstaller assets (`sys._MEIPASS`).
-* **Explicit Protocols & Accessibility (`ui/protocols.py`):**
-  Declares runtime-checkable `typing.Protocol` interfaces (`Themable`, `KeyboardNavigable`, `CardOptionContainer`, `CompositeSlider`, `FilterCardProtocol`, `SlideNavigable`, `TabWidgetProvider`, `FocusableCollector`, `DSPRackProtocol`), replacing ad-hoc duck typing and widget hierarchy crawling with strict, typed structural contracts.
+* **Configuration Schema & Preset Management (`utils/config_schema.py`, `utils/preset_manager.py`):**
+  Separates configuration schema definitions, validation helpers, and default merging (`utils/config_schema.py`) from runtime persistence (`utils/config.py`) and named profile storage/sanitization (`utils/preset_manager.py`).
+* **DSP Shared Types, Executor & WebRTC Bindings (`dsp/types.py`, `dsp/prepare_executor.py`, `dsp/filters/webrtc/bindings.py`):**
+  Isolates `FilterState` and runtime protocols (`dsp/types.py`), the shared off-thread preparation pool (`PrepareExecutor` / `shutdown_prepare_executor` in `dsp/prepare_executor.py`), and native WebRTC ctypes bindings (`dsp/filters/webrtc/bindings.py`) from filter orchestration logic.
+* **Explicit Protocols, Theming & Presentation Components (`ui/protocols.py`, `ui/theme/template.qss`, `ui/widgets/dsp_rack.py`, `ui/widgets/filter_cards/standard_cards.py`):**
+  Declares runtime-checkable `typing.Protocol` interfaces (`Themable`, `KeyboardNavigable`, `CardOptionContainer`, `CompositeSlider`, `FilterCardProtocol`, `SlideNavigable`, `TabWidgetProvider`, `FocusableCollector`, `DSPRackProtocol`), replacing ad-hoc duck typing and widget hierarchy crawling with strict, typed structural contracts. Centralizes QSS styling tokens in `ui/theme/template.qss`, hosts the dynamic filter chain in `DSPRack` (`ui/widgets/dsp_rack.py`), and consolidates standard filter UI cards in `ui/widgets/filter_cards/standard_cards.py`.
 
 ---
 
@@ -105,7 +116,7 @@ Audio data propagates sequentially through a unidirectional processing pipeline:
 [Microphone Input Gain] (Linear ramp across canonical frame)
         │
         ▼
-[Post-DSP Auxiliary Audio Summation] (core/background_audio.py - zero-allocation mix)
+[Post-DSP Auxiliary Audio Summation] (core/auxiliary/ - zero-allocation mix)
         │
         ├───► [Sidetone Monitoring Tap] ──► [SPSC Sidetone Queue] ──► [Tier-1 Sidetone Output]
         │     (core/sidetone.py, non-blocking push before output resampler)
@@ -122,7 +133,7 @@ Audio data propagates sequentially through a unidirectional processing pipeline:
 [Hardware / Output Drivers]
 ```
 
-Microphone input gain is applied directly to processed microphone frames via a linear ramp across the canonical frame immediately before post-DSP auxiliary audio summation. Background music mixing (`core/background_audio.py`) additively sums decoded audio into the frame in place, maintaining complete volume independence between microphone gain and background audio level. Sidetone monitoring (`core/sidetone.py`) taps this fully mixed canonical frame prior to main-output resampling. File decoding runs on a dedicated non-real-time worker thread; the Tier-2 processing thread owns the playback cursor and performs the zero-allocation additive mix, consuming newly loaded tracks via the same Event-based handoff used for state resets (§4.1).
+Microphone input gain is applied directly to processed microphone frames via a linear ramp across the canonical frame immediately before post-DSP auxiliary audio summation. Background audio mixing (`core/auxiliary/controller.py`) additively sums decoded audio into the frame in place, maintaining complete volume independence between microphone gain and background audio level. Sidetone monitoring (`core/sidetone.py`) taps this fully mixed canonical frame prior to main-output resampling. File decoding runs on a dedicated non-real-time worker thread; the Tier-2 processing thread owns the playback cursor and performs the zero-allocation additive mix, consuming newly loaded tracks via the same Event-based handoff used for state resets (§4.1).
 
 Data transfer between Tier-1 and Tier-2 is event-driven: the input callback pushes raw frames to the SPSC boundary queue and releases the binary semaphore lock, waking the Tier-2 processing loop with median wake latencies under 0.05 ms. A 100 ms upper bound ensures timely handling of shutdown and resets. Within the CPython runtime, callbacks require the GIL, so "lock-free" in this pipeline signifies the absence of blocking or contended locks.
 
@@ -178,7 +189,7 @@ To guarantee glitch-free real-time operation, system implementation must meet th
 * **Primary Platform Focus:** Audix is engineered and tested primarily for 64-bit Windows 10 and Windows 11 environments, utilizing direct Win32 APIs for multimedia timer resolution, MMCSS Pro Audio scheduling, power throttling execution speed opt-out, native `RegisterHotKey` global shortcuts, and WASAPI loopback audio stream capture.
 * **Modular Encapsulation for Cross-Platform Portability:** All platform-specific system calls are strictly isolated behind modular abstraction boundaries:
   * `core/rt_sched.py`: Win32 MMCSS and timer period scheduling with graceful no-op fallbacks on non-Windows platforms.
-  * `core/device_mgr.py`: WASAPI loopback capture (`WasapiLoopbackStream`) with sounddevice fallbacks.
+  * `core/device_manager.py` & `core/loopback.py`: PortAudio/WASAPI device catalog management (`AudioDeviceManager`) and WASAPI loopback capture (`LoopbackController`, `LoopbackReference`) with sounddevice fallbacks.
   * `dsp/native_lib.py`: Cross-platform shared library discovery (`.dll`, `.dylib`, `.so`) and architecture validation.
   * `utils/paths.py`: OS-specific application directory resolution (`%APPDATA%`, `~/Library`, `$XDG_CONFIG_HOME`).
   This architecture ensures future POSIX/macOS ports can supply alternative platform backends without modifying core DSP filters or the Tier-2 audio processing loop.
@@ -364,9 +375,9 @@ To preserve real-time predictability and prevent inter-bus cross-talk, configura
 
 ### 8.5 Auxiliary Audio Mixer, Broadcast Ring with Multi-Clock Fractional Readers & Duckers
 
-* **Multi-Source Mixer Unit:** The background audio subsystem (`core/background_audio.py`) manages independent audio sources adhering to the `AudioSource` protocol (`core/audio_source.py`):
-  * **File Audio Source (`core/file_audio.py`):** File-based media player managing playlist items, chunked audio loading, seeking, repeat modes (`OFF`, `ALL`, `ONE`), and shuffle.
-  * **Multi-Application App Audio Source (`core/app_audio.py`):** Windows 10 (2004+) / Windows 11 WASAPI process loopback capture powered by `proc-tap`, capturing multiple applications simultaneously with independent per-app volume and enable toggles under a group master. Uses COM-safe `pycaw` and `psutil` off-thread for session enumeration, resolves root PIDs (topmost ancestor sharing the executable name) to capture the entire process tree across Chromium/Electron child processes, and guards against system-wide loopback fallback. Internally manages one `AppCaptureChannel` per application, each equipped with its own bounded SPSC queue, frame accumulator, `GainRamp`, and lifecycle state. Channels are registered in a Copy-On-Write dictionary allowing lock-free summation on Tier-2 without steady-state allocations or per-frame OS queries (`psutil.pid_exists` eliminated from pull path). One channel's underrun is fully isolated and does not affect other active streams. Dedicated background lifecycle worker manages start/stop/reconnect off both the UI and mixer threads.
+* **Multi-Source Mixer Unit:** The auxiliary background audio package (`core/auxiliary/`, orchestrated by `BackgroundAudioController` in `core/auxiliary/controller.py` with ducking in `core/auxiliary/ducking.py` and monitor output in `core/auxiliary/media_monitor.py`) manages independent audio sources adhering to the `AudioSource` protocol (`core/auxiliary/audio_source.py`):
+  * **File Audio Source (`core/auxiliary/file_source.py`):** File-based media player (`FileAudioSource`, `PlaylistItem`, `LoadedTrackAudio`, `RepeatMode`) managing playlist items, chunked audio loading, seeking, repeat modes (`OFF`, `ALL`, `ONE`), and shuffle.
+  * **Multi-Application App Audio Source (`core/auxiliary/app_source.py`, `core/auxiliary/process_discovery.py`):** Windows 10 (2004+) / Windows 11 WASAPI process loopback capture powered by `proc-tap`, capturing multiple applications simultaneously with independent per-app volume and enable toggles under a group master. Uses COM-safe `pycaw` and `psutil` off-thread in `core/auxiliary/process_discovery.py` (`AudioProcessInfo`, `enumerate_audio_processes`, `find_root_process`) for session enumeration, resolves root PIDs (topmost ancestor sharing the executable name) to capture the entire process tree across Chromium/Electron child processes, and guards against system-wide loopback fallback. Internally manages one `AppCaptureChannel` per application, each equipped with its own bounded SPSC queue, frame accumulator, `GainRamp`, and lifecycle state. Channels are registered in a Copy-On-Write dictionary allowing lock-free summation on Tier-2 without steady-state allocations or per-frame OS queries (`psutil.pid_exists` eliminated from pull path). One channel's underrun is fully isolated and does not affect other active streams. Dedicated background lifecycle worker manages start/stop/reconnect off both the UI and mixer threads.
 * **Zero-Allocation Summation & Linear Volume Ramping:** The mixer thread (`bg-audio-mixer`) pulls one canonical 480-sample frame from each enabled source, applies per-source linear volume ramping across the frame (`GainRamp`) to eliminate zipper artifacts, cleanses non-finite samples (`np.nan_to_num`), sums them into a pre-allocated scratch buffer, and pushes the mixed frame into `BroadcastRing`. Disabled sources cost zero CPU and release hardware capture streams lazily.
 * **Shared Broadcast Ring Buffer:** A single shared `BroadcastRing` (`core/broadcast_ring.py`) holds unscaled, raw decoded audio on a contiguous timeline addressed by monotonic absolute frame indices (`write_pos`). Only the producer thread (`bg-audio-mixer`) writes into the ring.
 * **Consumption-Paced Producer with Wall-Clock Fallback:** When targeted bus consumers are active (DEMAND mode), the producer keeps a fixed lead (`_TARGET_LAG_FRAMES + 1`) ahead of the fastest reader. When no bus is consuming (IDLE mode), the producer falls back to wall-clock pacing to advance the playlist playhead in real time.
@@ -443,7 +454,7 @@ processing loop:
 * **Input Device Recovery (`core/device_monitor.py`):** Runs on a dedicated daemon monitor thread. Failure detection combines PortAudio's public `finished_callback` registration with secondary `stream.active`/`stream.closed` polling and immediate wake-ups triggered by `AudioDeviceManager` hotplug detection. Upon failure, the monitor enters `Lost` followed by `Reconnecting`, retrying the configured hardware endpoint without blocking Tier-1 callbacks or the Tier-2 processing loop. On reconnection, `engine.replace_input_stream()` activates the replacement stream and executes a coordinated accumulator and filter reset per §4.1, recovering engine state cleanly.
 * **Deterministic Reconnection (No Backup Device Claims):** Automatic device hopping or fallback claims to secondary devices have been strictly and completely eliminated from the architecture. If a configured audio interface is unplugged or enters an error state, the system preserves the user's explicit endpoint configuration and attempts clean reconnection exclusively to that endpoint, preventing unintended audio rerouting.
 * **Dynamic System Watch Hotplug & Session Signals:** Hardware device arrivals, removals, default endpoint switches, and application audio session creations detected by `core/system_watch/` notify registered subscribers via immutable `ChangeSet` diffs. In the presentation layer, `SystemWatchBridge` translates background updates into queued Qt signals (`devices_changed`, `sessions_changed`) to dynamically repopulate UI dropdowns and reconcile capture channels without requiring application restarts or blocking real-time threads.
-* **AEC Reference Loopback Wiring:** For Acoustic Echo Cancellation (`webrtc_aec`), the far-end reference is captured directly from the designated render hardware via a dedicated Windows WASAPI loopback capture stream (`WasapiLoopbackStream` / `create_loopback_stream`), avoiding virtual cable latency or routing contention.
+* **AEC Reference Loopback Wiring:** For Acoustic Echo Cancellation (`webrtc_aec`), the far-end reference is captured directly from the designated render hardware via `LoopbackController` and `LoopbackReference` in `core/loopback.py` using Windows WASAPI loopback capture, avoiding virtual cable latency or routing contention.
 
 ---
 
@@ -451,6 +462,7 @@ processing loop:
 
 * **Scope of Automated Tests:** Automated tests strictly verify backend, DSP, audio routing, mathematical signal filters, gain ramping, thread concurrency invariants, data integrity, as well as UI controllers (EngineController), thread bridges (VST3Bridge, ConfigBridge), theme token integrity, and parameter input transformations.
 * **Exclusion of Volatile UI Layout & Pixel Tests:** Testing presentation widgets, PyQt layouts, static text, or cosmetic pixel states with unit tests is excluded by architectural policy to prevent brittle tests on frequently evolving UI designs. Presentation appearance is verified through manual inspection, while all underlying controllers, bridges, data bindings, and protocols are verified by automated tests.
+* **Production Code Independence (§1.4):** Production modules must never introduce test-compatibility shims, private forwarding properties, legacy aliases, or test-only hooks; tests must adapt to the production public API or be rewritten/deleted.
 
 ---
 
@@ -505,7 +517,7 @@ PortAudio caches hardware endpoint configurations upon library initialization (`
 The system watch architecture is designed for trivial extensibility without modifying existing watchers:
 
 1. **Define the Frozen Dataclass Item:**
-   In `core/system_watch/types.py`, declare a frozen dataclass representing an observed entity:
+   In `core/system_watch/models.py`, declare a frozen dataclass representing an observed entity:
    ```python
    @dataclass(frozen=True)
    class NetworkInterfaceItem:

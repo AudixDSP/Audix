@@ -31,10 +31,6 @@ class VST3Bridge(QObject):
         """Return the underlying VST3Manager instance."""
         return self._manager
 
-    @property
-    def manager(self) -> VST3Manager | None:
-        return self._manager
-
     def _run_on_main(self, fn: Any) -> None:
         try:
             fn()

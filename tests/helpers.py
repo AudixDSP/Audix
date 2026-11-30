@@ -9,7 +9,7 @@ from typing import Any
 
 from utils.config import ConfigManager
 from utils.paths import bundled_root
-from utils.preset_mgr import PresetManager
+from utils.preset_manager import PresetManager
 
 
 def get_default_config_data() -> dict[str, Any]:
