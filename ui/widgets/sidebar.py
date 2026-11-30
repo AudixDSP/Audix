@@ -26,7 +26,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from ui.theme import get_icon
+from ui.theme import get_colors, get_current_theme, get_icon, is_focus_indicator_enabled
 
 
 class NavigationItem:
@@ -40,15 +40,9 @@ class NavigationItem:
 class NavItemDelegate(QStyledItemDelegate):
     """Modern delegate rendering a rounded selection background and a vertical accent pill."""
 
-    show_focus_indicator = False
-    focus_indicator_color = QColor("#58a6ff")
-
     def __init__(self, sidebar: Sidebar | None = None) -> None:
         super().__init__(sidebar)
         self._sidebar = sidebar
-        self._accent_color = QColor("#e94560")
-        self._selected_bg = QColor(28, 35, 51)
-        self._hover_bg = QColor(33, 38, 45)
 
     def paint(self, painter: QPainter | None, option, index) -> None:  # noqa: N802
         if painter is None:
@@ -63,15 +57,10 @@ class NavItemDelegate(QStyledItemDelegate):
         if self._sidebar is not None:
             is_active = self._sidebar.is_item_active(index)
 
-        # Dynamically resolve background colors based on current active theme
-        from ui.theme import THEME_DARK, get_current_theme
-
-        if get_current_theme() == THEME_DARK:
-            selected_bg = self._selected_bg
-            hover_bg = self._hover_bg
-        else:
-            selected_bg = QColor("#ffebe9")
-            hover_bg = QColor("#f0f2f5")
+        colors = get_colors(get_current_theme())
+        selected_bg = QColor(colors["bg_selected"])
+        hover_bg = QColor(colors["bg_hover_subtle"])
+        accent_color = QColor(colors["accent"])
 
         # Draw rounded background
         inner_rect = rect.adjusted(4.0, 2.0, -4.0, -2.0)
@@ -82,7 +71,7 @@ class NavItemDelegate(QStyledItemDelegate):
 
             # Draw left vertical accent pill (Windows 11 Fluent indicator)
             pill_rect = QRectF(inner_rect.left() + 2.0, inner_rect.top() + 6.0, 3.0, inner_rect.height() - 12.0)
-            painter.setBrush(QBrush(self._accent_color))
+            painter.setBrush(QBrush(accent_color))
             painter.drawRoundedRect(pill_rect, 1.5, 1.5)
         elif is_hover:
             painter.setPen(Qt.PenStyle.NoPen)
@@ -94,8 +83,8 @@ class NavItemDelegate(QStyledItemDelegate):
 
         # Draw high-contrast focus outline when keyboard-focused (if enabled)
         has_focus = bool(option.state & QStyle.StateFlag.State_HasFocus)
-        if has_focus and NavItemDelegate.show_focus_indicator:
-            focus_col = NavItemDelegate.focus_indicator_color
+        if has_focus and is_focus_indicator_enabled():
+            focus_col = QColor(colors["border_focus"])
             painter.setPen(QPen(focus_col, 2))
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawRoundedRect(inner_rect, 6.0, 6.0)

@@ -15,7 +15,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from core.device_mgr import AudioDeviceManager
+from core.device_manager import AudioDeviceManager
 from dsp.filters.webrtc import get_webrtc_binding
 from ui.accessibility import install_combo_navigation_filter
 from ui.config_bridge import ConfigBridge

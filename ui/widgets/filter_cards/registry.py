@@ -6,16 +6,18 @@ Maps canonical filter IDs to their concrete UI card widgets.
 from __future__ import annotations
 
 from ui.widgets.base_filter_card import BaseFilterCard
-from ui.widgets.filter_cards.agc_card import AGCCard
-from ui.widgets.filter_cards.compressor_card import CompressorCard
 from ui.widgets.filter_cards.deepfilter_card import DeepFilterCard
 from ui.widgets.filter_cards.deesser_card import DeEsserCard
-from ui.widgets.filter_cards.highpass_card import HighPassCard
 from ui.widgets.filter_cards.ir_convolution_card import IRConvolutionCard
-from ui.widgets.filter_cards.limiter_card import LimiterCard
-from ui.widgets.filter_cards.noise_gate_card import NoiseGateCard
 from ui.widgets.filter_cards.rnnoise_card import RNNoiseCard
-from ui.widgets.filter_cards.transient_removal_card import TransientRemovalCard
+from ui.widgets.filter_cards.standard_cards import (
+    AGCCard,
+    CompressorCard,
+    HighPassCard,
+    LimiterCard,
+    NoiseGateCard,
+    TransientRemovalCard,
+)
 from ui.widgets.filter_cards.vst3_card import VST3Card
 from ui.widgets.filter_cards.webrtc_aec_card import WebRTCAECCard
 from ui.widgets.filter_cards.webrtc_agc_card import WebRTCAGCCard

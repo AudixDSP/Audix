@@ -17,6 +17,7 @@ from ui.theme.stylesheets import (
     apply_theme,
     get_current_theme,
     get_stylesheet,
+    is_focus_indicator_enabled,
     is_system_dark,
     resolve_theme,
 )
@@ -35,6 +36,7 @@ __all__ = [
     "get_icon",
     "get_stylesheet",
     "get_theme_color",
+    "is_focus_indicator_enabled",
     "is_system_dark",
     "resolve_theme",
 ]

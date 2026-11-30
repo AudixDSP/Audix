@@ -15,6 +15,7 @@ from PyQt6.QtGui import QBrush, QColor, QKeyEvent, QPainter, QPen
 from PyQt6.QtWidgets import QAbstractButton, QSizePolicy
 
 from ui.protocols import KeyboardNavigable, find_typed_ancestor
+from ui.theme import get_colors, get_current_theme, is_focus_indicator_enabled
 
 
 class ToggleSwitch(QAbstractButton):
@@ -22,16 +23,11 @@ class ToggleSwitch(QAbstractButton):
 
     toggled_signal = pyqtSignal(bool)
 
-    show_focus_indicator: bool = False
-    focus_indicator_color: QColor = QColor("#58a6ff")
-
     _TRACK_W = 52
     _TRACK_H = 28
     _HANDLE_D = 22
     _MARGIN = 3
 
-    _COLOR_ON = QColor("#2ea043")
-    _COLOR_OFF = QColor("#484f58")
     _COLOR_HANDLE = QColor("#ffffff")
 
     def __init__(self, parent=None, *, checked: bool = False, nav_container: KeyboardNavigable | None = None) -> None:
@@ -149,19 +145,23 @@ class ToggleSwitch(QAbstractButton):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
 
+        colors = get_colors(get_current_theme())
+        color_on = QColor(colors["toggle_on"])
+        color_off = QColor(colors["toggle_off"])
+
         # Track — interpolate colour between off → on.
         t = self._pos
-        r = int(self._COLOR_OFF.red() + (self._COLOR_ON.red() - self._COLOR_OFF.red()) * t)
-        g = int(self._COLOR_OFF.green() + (self._COLOR_ON.green() - self._COLOR_OFF.green()) * t)
-        b = int(self._COLOR_OFF.blue() + (self._COLOR_ON.blue() - self._COLOR_OFF.blue()) * t)
+        r = int(color_off.red() + (color_on.red() - color_off.red()) * t)
+        g = int(color_off.green() + (color_on.green() - color_off.green()) * t)
+        b = int(color_off.blue() + (color_on.blue() - color_off.blue()) * t)
 
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(QBrush(QColor(r, g, b)))
         p.drawRoundedRect(QRectF(0, 0, self._TRACK_W, self._TRACK_H), self._TRACK_H / 2, self._TRACK_H / 2)
 
         # High-contrast focus outline when keyboard-focused (if enabled)
-        if self.hasFocus() and ToggleSwitch.show_focus_indicator:
-            focus_col = ToggleSwitch.focus_indicator_color
+        if self.hasFocus() and is_focus_indicator_enabled():
+            focus_col = QColor(colors["border_focus"])
             p.setPen(QPen(focus_col, 2))
             p.setBrush(Qt.BrushStyle.NoBrush)
             p.drawRoundedRect(
