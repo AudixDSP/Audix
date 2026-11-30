@@ -27,6 +27,7 @@ _CANONICAL_FALLBACK_RANKS: dict[str, int] = {
             "webrtc_ns",
             "deepfilter",
             "rnnoise",
+            "voice_isolation_tse",
             "ir_convolution",
             "vst3",
             "deesser",

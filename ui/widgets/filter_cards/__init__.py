@@ -14,6 +14,7 @@ from ui.widgets.filter_cards.standard_cards import (
     NoiseGateCard,
     TransientRemovalCard,
 )
+from ui.widgets.filter_cards.voice_isolation_card import VoiceIsolationTSECard
 from ui.widgets.filter_cards.vst3_card import VST3Card
 from ui.widgets.filter_cards.webrtc_aec_card import WebRTCAECCard
 from ui.widgets.filter_cards.webrtc_agc_card import WebRTCAGCCard
@@ -30,6 +31,7 @@ __all__ = [
     "NoiseGateCard",
     "RNNoiseCard",
     "TransientRemovalCard",
+    "VoiceIsolationTSECard",
     "VST3Card",
     "WebRTCAECCard",
     "WebRTCAGCCard",

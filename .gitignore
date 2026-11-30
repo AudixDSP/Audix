@@ -20,6 +20,7 @@ env/
 # --- Binaries, Pretrained Models, IR Profiles & VST3 Plugins ---
 bin/**/*.dll
 assets/models/*.tar.gz
+assets/models/**/*.onnx
 assets/ir_profiles/*.wav
 assets/ir_profiles/*.irc
 assets/vst3/**/*.vst3

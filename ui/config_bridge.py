@@ -34,6 +34,7 @@ class ConfigBridge(QObject):
     config_changed = pyqtSignal(str, object)
     preset_list_changed = pyqtSignal()
     bus_list_changed = pyqtSignal()
+    voiceprint_profiles_changed = pyqtSignal()
 
     def __init__(
         self,
@@ -74,6 +75,12 @@ class ConfigBridge(QObject):
     def factory_reset(self) -> None:
         """Reset configuration back to default state."""
         self._config.factory_reset()
+
+    def notify_voiceprint_profiles_changed(self) -> None:
+        """Notify all Voice Isolation cards that saved voiceprint profiles changed."""
+        if sip.isdeleted(self):
+            return
+        self.voiceprint_profiles_changed.emit()
 
     # -- listener (may fire from ANY thread) --------------------------------
 

@@ -29,7 +29,6 @@ _CANONICAL_ORDER: tuple[str, ...] = (
     "webrtc_ns",
     "deepfilter",
     "rnnoise",
-    "voice_isolation_gate",
     "voice_isolation_tse",
     "ir_convolution",
     "vst3",

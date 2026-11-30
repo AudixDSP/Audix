@@ -12,12 +12,14 @@ from .noise_gate import SmartNoiseGate
 from .rnnoise import RNNoiseFilter
 from .rnnoise import discover_models as discover_rnnoise_models
 from .transient_removal import TransientRemoval
+from .voice_isolation import VoiceIsolationTSEFilter
 from .vst3 import VST3Filter, VST3Manager
 from .webrtc import WebRTCAECFilter, WebRTCAGCFilter, WebRTCNoiseSuppressionFilter
 
 __all__ = [
     "RNNoiseFilter",
     "discover_rnnoise_models",
+    "VoiceIsolationTSEFilter",
     "DeepFilterNet",
     "discover_deepfilter_models",
     "HighPassFilter",

@@ -90,6 +90,13 @@
         "rnnoise": {
           "enabled": false
         },
+        "voice_isolation_tse": {
+          "enabled": false,
+          "profile_name": "",
+          "model_name": "",
+          "model_path": "",
+          "enrollment_duration_s": 3.0
+        },
         "vad_gate_enabled": false,
         "vad_threshold": 0.3,
         "highpass": {"enabled": false, "cutoff_hz": 80.0, "q": 0.707},

@@ -333,3 +333,45 @@ class TestCalibrationConfig(unittest.TestCase):
             with self.subTest(path=path_str, good_val=good_val):
                 self.config.set(path_str, good_val)
                 self.assertEqual(self.config.get(path_str), good_val)
+
+
+class TestVoiceprintConfig(unittest.TestCase):
+    """Schema defaults and bus propagation tests for voiceprint configuration."""
+
+    def setUp(self) -> None:
+        self.temp_dir = Path(tempfile.mkdtemp())
+        self.config_path = self.temp_dir / "config.json"
+        self.preset_dir = self.temp_dir / "presets"
+        self.preset_mgr = PresetManager(self.preset_dir)
+
+        default_file = bundled_root() / "config-default.json"
+        with default_file.open("r", encoding="utf-8") as f:
+            self.defaults = json.load(f)
+
+        self.config = ConfigManager(self.defaults, self.config_path, preset_mgr=self.preset_mgr)
+
+    def tearDown(self) -> None:
+        self.config.close()
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def test_voiceprint_defaults_in_bus_1(self) -> None:
+        """Verify buses.bus_1.dsp.voice_isolation_tse defaults exist."""
+        expected_tse = {
+            "enabled": False,
+            "profile_name": "",
+            "model_name": "",
+            "model_path": "",
+            "enrollment_duration_s": 3.0,
+        }
+        self.assertEqual(self.config.get("buses.bus_1.dsp.voice_isolation_tse"), expected_tse)
+
+    def test_voiceprint_defaults_propagate_to_new_bus(self) -> None:
+        """Verify newly added buses inherit isolated voice isolation defaults."""
+        bus_2_id = self.config.add_bus(name="Secondary Bus")
+        expected_tse = self.config.get("buses.bus_1.dsp.voice_isolation_tse")
+        self.assertEqual(self.config.get(f"buses.{bus_2_id}.dsp.voice_isolation_tse"), expected_tse)
+
+        # Mutating bus_2 voice isolation must not affect bus_1
+        self.config.set(f"buses.{bus_2_id}.dsp.voice_isolation_tse.enabled", True)
+        self.assertFalse(self.config.get("buses.bus_1.dsp.voice_isolation_tse.enabled"))
+        self.assertTrue(self.config.get(f"buses.{bus_2_id}.dsp.voice_isolation_tse.enabled"))

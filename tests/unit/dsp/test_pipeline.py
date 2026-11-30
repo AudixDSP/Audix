@@ -46,8 +46,8 @@ class TestDSPRegistry(unittest.TestCase):
     """Test suite for canonical filter registry integrity and ordering logic."""
 
     def test_canonical_specs_and_ranks(self) -> None:
-        self.assertEqual(len(CANONICAL_FILTER_SPECS), 14)
-        self.assertEqual(len(FILTER_REGISTRY), 14)
+        self.assertEqual(len(CANONICAL_FILTER_SPECS), 15)
+        self.assertEqual(len(FILTER_REGISTRY), 15)
         for idx, spec in enumerate(CANONICAL_FILTER_SPECS):
             self.assertEqual(spec.canonical_rank, idx)
             self.assertEqual(CANONICAL_RANKS[spec.filter_id], idx)

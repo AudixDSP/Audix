@@ -18,6 +18,7 @@ from ui.widgets.filter_cards.standard_cards import (
     NoiseGateCard,
     TransientRemovalCard,
 )
+from ui.widgets.filter_cards.voice_isolation_card import VoiceIsolationTSECard
 from ui.widgets.filter_cards.vst3_card import VST3Card
 from ui.widgets.filter_cards.webrtc_aec_card import WebRTCAECCard
 from ui.widgets.filter_cards.webrtc_agc_card import WebRTCAGCCard
@@ -31,6 +32,7 @@ CARD_CLASSES: dict[str, type[BaseFilterCard]] = {
     "webrtc_ns": WebRTCNSCard,
     "deepfilter": DeepFilterCard,
     "rnnoise": RNNoiseCard,
+    "voice_isolation_tse": VoiceIsolationTSECard,
     "ir_convolution": IRConvolutionCard,
     "vst3": VST3Card,
     "deesser": DeEsserCard,

@@ -42,7 +42,7 @@ from dsp.registry import (
     sanitize_chain,
     sort_chain_canonical,
 )
-from ui.accessibility import DynamicFocusChainMixin, DynamicFocusManager, announce
+from ui.accessibility import announce, safe_remove_widget, sync_tab_order
 from ui.config_bridge import ConfigBridge
 from ui.protocols import Themable
 from ui.theme import get_icon, get_theme_color
@@ -61,6 +61,7 @@ FILTER_DISPLAY_NAMES: dict[str, str] = {
     "webrtc_ns": "WebRTC Noise Suppression",
     "deepfilter": "DeepFilterNet",
     "rnnoise": "RNNoise",
+    "voice_isolation_tse": "Voice Isolation — TSE",
     "ir_convolution": "IR Convolution",
     "vst3": "VST3 Plugin",
     "deesser": "De-Esser",
@@ -71,7 +72,7 @@ FILTER_DISPLAY_NAMES: dict[str, str] = {
 }
 
 
-class DSPRack(QScrollArea, DynamicFocusChainMixin):
+class DSPRack(QScrollArea):
     """Vertically scrollable DSP Rack view containing:
     0. Audio Devices (Left) & Controls/Presets (Right) 2-column header panel.
     1. Signal Chain Toolbar with 'Auto-Calibrate', 'Auto-Sort Order', and '+ Add Filter'.
@@ -300,7 +301,7 @@ class DSPRack(QScrollArea, DynamicFocusChainMixin):
 
         for _fid, card in list(self._cards_by_id.items()):
             card.cleanup()
-            DynamicFocusManager.safe_remove_widget(self._cards_layout, card)
+            safe_remove_widget(self._cards_layout, card)
         self._cards_by_id.clear()
         self._sync_chain_layout()
 
@@ -345,7 +346,7 @@ class DSPRack(QScrollArea, DynamicFocusChainMixin):
         for cid in to_delete:
             card = self._cards_by_id.pop(cid)
             card.cleanup()
-            DynamicFocusManager.safe_remove_widget(self._cards_layout, card)
+            safe_remove_widget(self._cards_layout, card)
 
         # 5. Position, instantiate on demand, and show active cards in exact chain order
         for idx, fid in enumerate(chain):
@@ -364,8 +365,9 @@ class DSPRack(QScrollArea, DynamicFocusChainMixin):
 
             active_card.set_chain_position(idx, total)
             active_card.setVisible(True)
-            self._cards_layout.removeWidget(active_card)
-            self._cards_layout.insertWidget(idx, active_card)
+            if self._cards_layout.indexOf(active_card) != idx:
+                self._cards_layout.removeWidget(active_card)
+                self._cards_layout.insertWidget(idx, active_card)
 
         # 6. Dynamically rebuild sequential Tab focus chain in exact visual order
         self.sync_focus_chain()
@@ -375,7 +377,7 @@ class DSPRack(QScrollArea, DynamicFocusChainMixin):
         chain = self._get_chain()
         active_cards = [self._cards_by_id[cid] for cid in chain if cid in self._cards_by_id and not self._cards_by_id[cid].isHidden()]
 
-        self.sync_dynamic_focus_chain(
+        sync_tab_order(
             self._device_settings,
             [self._calibrate_btn, self._sort_btn, self._add_btn],
             active_cards,
@@ -611,10 +613,13 @@ class DSPRack(QScrollArea, DynamicFocusChainMixin):
         current_chain = self._get_chain()
         if is_canonical_order(current_chain):
             return
+        had_focus = self._sort_btn.hasFocus()
         sorted_chain = sort_chain_canonical(current_chain)
         self._bridge.set(f"{self._dsp_prefix}.chain", sorted_chain)
         self._sync_chain_layout()
-        announce("Sorted filters to standard audio order", self._sort_btn)
+        if had_focus:
+            self._add_btn.setFocus(Qt.FocusReason.TabFocusReason)
+        announce("Sorted filters to standard audio order", self._add_btn if had_focus else self._sort_btn)
 
     def _move_card(self, card_id: str, delta: int) -> None:
         """Move filter card up or down in the chain."""

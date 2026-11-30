@@ -72,6 +72,11 @@ def user_logs_dir() -> Path:
     return app_data_dir() / "logs"
 
 
+def user_voiceprints_dir() -> Path:
+    """Return the user-writable speaker voiceprints directory (side-effect free)."""
+    return app_data_dir() / "voiceprints"
+
+
 def bundled_ir_dir() -> Path:
     """Return the read-only bundled IR profiles directory (side-effect free)."""
     return bundled_root() / "assets" / "ir_profiles"
@@ -116,6 +121,11 @@ def ensure_numba_cache_dir() -> Path:
 def ensure_user_presets_dir() -> Path:
     """Explicitly create user presets directory."""
     return ensure_dir(user_presets_dir())
+
+
+def ensure_user_voiceprints_dir() -> Path:
+    """Explicitly create user voiceprints directory."""
+    return ensure_dir(user_voiceprints_dir())
 
 
 def atomic_replace(source: Path, destination: Path, max_attempts: int = 4, retry_delay_s: float = 0.02) -> None:
