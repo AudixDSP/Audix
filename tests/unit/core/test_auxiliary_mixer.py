@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import tempfile
+import time
 import unittest
+import wave
+from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
 
 import numpy as np
 
-from core.background_audio import BackgroundAudioController
+from core.auxiliary.controller import BackgroundAudioController
 
 
 class TestAuxiliaryMixer(unittest.TestCase):
@@ -192,19 +196,27 @@ class TestAuxiliaryMixer(unittest.TestCase):
         try:
             broadcast = ctrl.broadcast_ring
             init_epoch = broadcast.epoch.generation
-            # Set up a mock playlist item so duration > 0
-            item = MagicMock()
-            item.duration_seconds = 100.0
-            ctrl._file_source._playlist = [item]
-            ctrl._file_source._current_index = 0
+            with tempfile.TemporaryDirectory() as tmpdir:
+                wav_path = Path(tmpdir) / "seek_test.wav"
+                pcm = np.zeros((48000, 2), dtype=np.int16)
+                with wave.open(str(wav_path), "wb") as wf:
+                    wf.setnchannels(2)
+                    wf.setsampwidth(2)
+                    wf.setframerate(48000)
+                    wf.writeframes(pcm.tobytes())
 
-            # UI-thread seek() must NOT mutate BroadcastRing epoch directly
-            ctrl.seek(10.0)
-            self.assertEqual(broadcast.epoch.generation, init_epoch)
+                ctrl.file_source.enqueue_file(wav_path, play_when_ready=True)
+                deadline = time.monotonic() + 3.0
+                while (not ctrl.file_source.is_playing or ctrl.file_source.active_audio is None) and time.monotonic() < deadline:
+                    time.sleep(0.01)
 
-            # Mixer-thread tick processes the pending seek and advances the epoch by 1
-            ctrl._tick_once()
-            self.assertEqual(broadcast.epoch.generation, init_epoch + 1)
+                # UI-thread seek() must NOT mutate BroadcastRing epoch directly
+                ctrl.seek(0.5)
+                self.assertEqual(broadcast.epoch.generation, init_epoch)
+
+                # Mixer-thread tick processes the pending seek and advances the epoch by 1
+                ctrl._tick_once()
+                self.assertEqual(broadcast.epoch.generation, init_epoch + 1)
         finally:
             ctrl.close()
 

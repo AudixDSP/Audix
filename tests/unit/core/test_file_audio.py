@@ -8,7 +8,7 @@ from unittest.mock import MagicMock
 
 import numpy as np
 
-from core.file_audio import FileAudioSource, PlaylistItem, RepeatMode
+from core.auxiliary.file_source import FileAudioSource, LoadedTrackAudio, PlaylistItem, RepeatMode
 
 
 class TestFileAudioSource(unittest.TestCase):
@@ -41,7 +41,7 @@ class TestFileAudioSource(unittest.TestCase):
         p2 = Path("test2.wav")
         p3 = Path("test3.wav")
 
-        with patch.object(Path, "exists", return_value=True), patch("core.file_audio.probe_audio_duration", return_value=10.0):
+        with patch.object(Path, "exists", return_value=True), patch("core.auxiliary.file_source.probe_audio_duration", return_value=10.0):
             self.source.enqueue_file(p1, play_when_ready=False)
             self.source.enqueue_file(p2, play_when_ready=False)
             self.source.enqueue_file(p3, play_when_ready=False)
@@ -87,8 +87,6 @@ class TestFileAudioSource(unittest.TestCase):
 
     def test_move_track_preserves_active_audio_playback(self) -> None:
         """Moving another track above or past playing track must keep active audio synchronized."""
-        from core.file_audio import LoadedTrackAudio
-
         items = [
             PlaylistItem(path=Path("track1.wav"), title="Track 1", duration_seconds=10.0),
             PlaylistItem(path=Path("track2.wav"), title="Track 2", duration_seconds=10.0),
@@ -150,8 +148,6 @@ class TestFileAudioSource(unittest.TestCase):
             t.join(timeout=1.0)
 
     def test_loaded_track_audio_no_mono_field(self) -> None:
-        from core.file_audio import LoadedTrackAudio
-
         loaded = LoadedTrackAudio(
             index=0,
             path=Path("track.wav"),
@@ -180,8 +176,6 @@ class TestFileAudioSource(unittest.TestCase):
 
     def test_repeat_one_requests_new_epoch_on_loop(self) -> None:
         """RepeatMode.ONE must request a new BroadcastRing epoch when looping to 0 (H-08)."""
-        from core.file_audio import LoadedTrackAudio
-
         item = PlaylistItem(path=Path("loop.wav"), title="Loop", duration_seconds=0.01)
         self.source._playlist = [item]
         self.source._current_index = 0
@@ -216,7 +210,7 @@ class TestFileAudioSource(unittest.TestCase):
         self.source.subscribe_playlist_changed(playlist_cb)
         self.source.subscribe_track_changed(track_cb)
 
-        with patch.object(Path, "exists", return_value=True), patch("core.file_audio.probe_audio_duration", return_value=5.0):
+        with patch.object(Path, "exists", return_value=True), patch("core.auxiliary.file_source.probe_audio_duration", return_value=5.0):
             self.source.enqueue_file(Path("a.wav"), play_when_ready=False)
         self.source._notify_track_changed(0)
 

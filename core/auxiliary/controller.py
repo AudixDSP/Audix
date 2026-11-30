@@ -21,10 +21,10 @@ from typing import Any
 
 import numpy as np
 
-from core.app_audio import AppAudioSource
+from core.auxiliary.app_source import AppAudioSource
+from core.auxiliary.ducking import DuckingProcessor
+from core.auxiliary.file_source import FileAudioSource, PlaylistItem, RepeatMode
 from core.broadcast_ring import BroadcastRing, RingReader
-from core.ducking import DuckingProcessor
-from core.file_audio import FileAudioSource, LoadedTrackAudio, PlaylistItem, RepeatMode
 from utils.gain_ramp import GainRamp
 from utils.logger import get_logger
 
@@ -157,8 +157,9 @@ class BackgroundAudioController:
         self._file_gain_ramp = GainRamp(self._target_frame_samples, initial_gain=self._file_source.volume)
         self._app_gain_ramp = GainRamp(self._target_frame_samples, initial_gain=self._app_source.volume)
 
-        # Monitor gain ramp buffers
+        # Monitor and bus gain ramp buffers
         self._ramp_weights = np.linspace(0.0, 1.0, self._target_frame_samples, dtype=np.float32)
+        self._ramp_indices = np.arange(self._target_frame_samples, dtype=np.float32)
         self._mix_ramp = np.empty(self._target_frame_samples, dtype=np.float32)
 
         # Broadcast ring buffer for multi-clock shared timeline
@@ -169,7 +170,7 @@ class BackgroundAudioController:
         # Local audio monitor stream
         self._monitor = None
         try:
-            from core.media_monitor import MediaMonitor
+            from core.auxiliary.media_monitor import MediaMonitor
 
             self._monitor = MediaMonitor(
                 device_manager=device_manager,
@@ -193,7 +194,7 @@ class BackgroundAudioController:
 
         if self._watch_service is not None:
             try:
-                from core.system_watch.types import WATCHER_AUDIO_SESSIONS
+                from core.system_watch.models import WATCHER_AUDIO_SESSIONS
 
                 self._sessions_subscription = self._watch_service.subscribe(
                     WATCHER_AUDIO_SESSIONS,
@@ -270,60 +271,8 @@ class BackgroundAudioController:
         return self._app_source.get_status()
 
     # ------------------------------------------------------------------
-    # Backwards-Compatible Media Player Attributes & Methods
+    # Media Player Forwarding Properties & Methods
     # ------------------------------------------------------------------
-
-    @property
-    def _playlist(self) -> list[PlaylistItem]:
-        return self._file_source.playlist
-
-    @_playlist.setter
-    def _playlist(self, val: list[PlaylistItem]) -> None:
-        self._file_source.set_playlist(val)
-
-    @property
-    def _active_audio(self) -> LoadedTrackAudio | None:
-        return self._file_source.active_audio
-
-    @_active_audio.setter
-    def _active_audio(self, val: LoadedTrackAudio | None) -> None:
-        self._file_source.active_audio = val
-
-    @property
-    def _current_index(self) -> int:
-        return self._file_source.current_index
-
-    @_current_index.setter
-    def _current_index(self, val: int) -> None:
-        self._file_source.current_index = val
-
-    @property
-    def _playing(self) -> bool:
-        return self._file_source.playing
-
-    @_playing.setter
-    def _playing(self, val: bool) -> None:
-        self._file_source.playing = val
-
-    @property
-    def _paused(self) -> bool:
-        return self._file_source.paused
-
-    @_paused.setter
-    def _paused(self, val: bool) -> None:
-        self._file_source.paused = val
-
-    @property
-    def _position(self) -> int:
-        return self._file_source.position
-
-    @_position.setter
-    def _position(self, val: int) -> None:
-        self._file_source.position = val
-
-    @property
-    def _seek_requested(self) -> threading.Event:
-        return self._file_source.seek_event
 
     @property
     def playlist(self) -> list[PlaylistItem]:
@@ -574,7 +523,7 @@ class BackgroundAudioController:
     def attach_monitor(self, config=None, device_manager=None) -> None:
         if self._monitor is None:
             try:
-                from core.media_monitor import MediaMonitor
+                from core.auxiliary.media_monitor import MediaMonitor
 
                 self._monitor = MediaMonitor(
                     device_manager=device_manager,
@@ -841,20 +790,20 @@ class BackgroundAudioController:
         voice.read_pos += voice.step * n
 
         take = n
-        duck_start, duck_end = voice.ducker.process_frame(mic_frame, take)
+        _, duck_end = voice.ducker.process_frame(mic_frame, take)
         effective_start = voice.last_duck_gain * voice.last_volume
         effective_end = duck_end * self._volume
         frame_slot = voice.frame
 
         if effective_start != effective_end and take > 1:
+            ramp_buf = voice.ramp_scratch[:take]
             if take == self._target_frame_samples:
-                weights = self._ramp_weights
-                ramp_buf = voice.ramp_scratch
+                np.multiply(self._ramp_weights, (effective_end - effective_start), out=ramp_buf)
+                np.add(ramp_buf, effective_start, out=ramp_buf)
             else:
-                weights = np.linspace(0.0, 1.0, take, endpoint=True, dtype=np.float32)
-                ramp_buf = np.empty(take, dtype=np.float32)
-            np.multiply(weights, (effective_end - effective_start), out=ramp_buf[:take])
-            np.add(ramp_buf[:take], effective_start, out=ramp_buf[:take])
+                scale = (effective_end - effective_start) / float(take - 1)
+                np.multiply(self._ramp_indices[:take], scale, out=ramp_buf)
+                np.add(ramp_buf, effective_start, out=ramp_buf)
 
             scratch = voice.mono_scratch[:take]
             if mono:

@@ -14,8 +14,8 @@ except ImportError as exc:
 from core.output_monitor import AudioOutputMonitor
 
 if TYPE_CHECKING:
-    from core.background_audio import BackgroundAudioController
-    from core.device_mgr import AudioDeviceManager
+    from core.auxiliary.controller import BackgroundAudioController
+    from core.device_manager import AudioDeviceManager
 
 
 class MediaMonitor(AudioOutputMonitor):

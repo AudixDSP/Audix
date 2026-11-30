@@ -1,15 +1,18 @@
 """Unit tests for MediaMonitor and BackgroundAudioController local monitoring."""
 
+import tempfile
 import time
 import unittest
+import wave
+from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
 
 import numpy as np
 
-from core.background_audio import BackgroundAudioController, LoadedTrackAudio
+from core.auxiliary.controller import BackgroundAudioController
+from core.auxiliary.media_monitor import MediaMonitor
 from core.buffer import BoundedFrameQueue
-from core.media_monitor import MediaMonitor
 
 
 class TestMediaMonitor(unittest.TestCase):
@@ -62,7 +65,7 @@ class TestMediaMonitor(unittest.TestCase):
         self.monitor.volume = 3.5
         self.assertEqual(self.monitor.volume, 2.0)
 
-    @patch("core.media_monitor.sd")
+    @patch("core.auxiliary.media_monitor.sd")
     def test_enable_and_disable_stream(self, mock_sd) -> None:
         """Verify enable opens stream on worker thread and disable closes it."""
         mock_sd.query_devices.return_value = {
@@ -91,7 +94,7 @@ class TestMediaMonitor(unittest.TestCase):
         self.assertFalse(self.monitor.is_enabled)
         mock_stream.stop.assert_called()
 
-    @patch("core.media_monitor.sd")
+    @patch("core.auxiliary.media_monitor.sd")
     def test_push_frame_and_output_callback(self, mock_sd) -> None:
         """Verify frames pushed are correctly drained and scaled in output callback."""
         mock_sd.query_devices.return_value = {
@@ -137,23 +140,23 @@ class TestBackgroundAudioMonitoring(unittest.TestCase):
     """Test suite for BackgroundAudioController integration with local monitoring."""
 
     def setUp(self) -> None:
-        self.controller = BackgroundAudioController(target_rate=48000, channels=2, start_producer=False)
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmpdir.cleanup)
+        wav_path = Path(self._tmpdir.name) / "test_track.wav"
         num_samples = 48000
-        mono = np.ones(num_samples, dtype=np.float32)
-        multi = np.ones((num_samples, 2), dtype=np.float32)
-        self.controller._active_audio = LoadedTrackAudio(
-            index=0,
-            path="test_track.mp3",
-            multi=multi,
-            mono=mono,
-            duration_seconds=1.0,
-            num_samples=num_samples,
-        )
-        self.controller._current_index = 0
-        self.controller._playlist = [MagicMock()]
-        self.controller._playing = True
-        self.controller._paused = False
+        pcm = np.full((num_samples, 2), 32767, dtype=np.int16)
+        with wave.open(str(wav_path), "wb") as wf:
+            wf.setnchannels(2)
+            wf.setsampwidth(2)
+            wf.setframerate(48000)
+            wf.writeframes(pcm.tobytes())
+
+        self.controller = BackgroundAudioController(target_rate=48000, channels=2, start_producer=False)
         self.controller._volume = 0.5
+        self.controller.enqueue_file(wav_path, play_when_ready=True)
+        deadline = time.monotonic() + 3.0
+        while (not self.controller.file_source.is_playing or self.controller.file_source.active_audio is None) and time.monotonic() < deadline:
+            time.sleep(0.01)
 
     def tearDown(self) -> None:
         self.controller.close()
@@ -191,7 +194,7 @@ class TestBackgroundAudioMonitoring(unittest.TestCase):
     def test_monitor_consumes_pushed_frames_without_engine(self) -> None:
         """Verify media monitor output callback consumes pushed frames directly."""
         mock_stream = MagicMock()
-        with patch("core.media_monitor.sd") as mock_sd:
+        with patch("core.auxiliary.media_monitor.sd") as mock_sd:
             mock_sd.query_devices.return_value = {
                 "name": "Headphones",
                 "max_output_channels": 2,

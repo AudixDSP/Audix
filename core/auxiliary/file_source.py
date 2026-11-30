@@ -21,7 +21,7 @@ from pathlib import Path
 
 import numpy as np
 
-from core.audio_source import AudioSource
+from core.auxiliary.audio_source import AudioSource
 from utils.audio_loader import AudioStreamReader, load_audio_file, probe_audio_duration
 from utils.logger import get_logger
 
@@ -169,50 +169,25 @@ class FileAudioSource(AudioSource):
         with self._lock:
             return self._position
 
-    @position.setter
-    def position(self, val: int) -> None:
-        with self._lock:
-            self._position = int(val)
-
     @property
     def current_index(self) -> int:
         with self._lock:
             return self._current_index
-
-    @current_index.setter
-    def current_index(self, val: int) -> None:
-        with self._lock:
-            self._current_index = int(val)
 
     @property
     def playing(self) -> bool:
         with self._lock:
             return self._playing
 
-    @playing.setter
-    def playing(self, val: bool) -> None:
-        with self._lock:
-            self._playing = bool(val)
-
     @property
     def paused(self) -> bool:
         with self._lock:
             return self._paused
 
-    @paused.setter
-    def paused(self, val: bool) -> None:
-        with self._lock:
-            self._paused = bool(val)
-
     @property
     def active_audio(self) -> LoadedTrackAudio | None:
         with self._lock:
             return self._active_audio
-
-    @active_audio.setter
-    def active_audio(self, val: LoadedTrackAudio | None) -> None:
-        with self._lock:
-            self._active_audio = val
 
     @property
     def seek_event(self) -> threading.Event:
@@ -507,11 +482,6 @@ class FileAudioSource(AudioSource):
         if self._on_epoch_advance is not None:
             self._on_epoch_advance()
 
-    def read_frame(self, out: np.ndarray) -> int:
-        """Compatibility read method that fills out buffer and returns frame count."""
-        self.pull_frame(out)
-        return out.shape[0]
-
     def next_track(self) -> None:
         with self._lock:
             if not self._playlist:
@@ -645,21 +615,34 @@ class FileAudioSource(AudioSource):
     # Mixer Pull Interface (Called strictly from 'bg-audio-mixer' thread)
     # ------------------------------------------------------------------
 
+    def _apply_pending_seek_locked(self) -> bool:
+        """Apply a pending seek request while holding self._lock. Returns True if applied."""
+        if not self._seek_requested.is_set():
+            return False
+        self._position = self._pending_seek_position
+        if self._active_audio is not None and self._active_audio.reader is not None:
+            try:
+                self._active_audio.reader.seek(self._position)
+            except (OSError, RuntimeError, ValueError) as exc:
+                _logger.warning("Failed to seek reader on seek request: %s", exc)
+        self._seek_requested.clear()
+        return True
+
     def check_epoch_request(self) -> int | None:
         """Check if an epoch reset is required (new track or seek).
 
-        Returns the track origin position if a new epoch is needed, or None.
+        Non-blocking on the mixer thread. Returns the track origin position if a new
+        epoch is needed, or None.
         """
         if self._seek_requested.is_set():
-            self._seek_requested.clear()
-            with self._lock:
-                self._position = self._pending_seek_position
-                if self._active_audio is not None and self._active_audio.reader is not None:
-                    try:
-                        self._active_audio.reader.seek(self._pending_seek_position)
-                    except (OSError, RuntimeError, ValueError) as exc:
-                        _logger.warning("Failed to seek reader on epoch request: %s", exc)
-            return self._pending_seek_position
+            if not self._lock.acquire(blocking=False):
+                return None
+            try:
+                if self._apply_pending_seek_locked():
+                    self._epoch_needed = False
+                    return self._position
+            finally:
+                self._lock.release()
 
         if self._epoch_needed:
             self._epoch_needed = False
@@ -682,13 +665,7 @@ class FileAudioSource(AudioSource):
             loaded = self._active_audio
 
             # Consume pending seek request
-            seek_applied = False
-            if self._seek_requested.is_set():
-                self._position = self._pending_seek_position
-                if loaded is not None and loaded.reader is not None:
-                    loaded.reader.seek(self._position)
-                self._seek_requested.clear()
-                seek_applied = True
+            seek_applied = self._apply_pending_seek_locked()
 
             if not self._enabled or not self._playing or self._paused or not self._playlist:
                 out.fill(0.0)

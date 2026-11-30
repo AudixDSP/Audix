@@ -114,10 +114,6 @@ class DuckingProcessor:
         return self._duck_envelope
 
     @property
-    def envelope(self) -> float:
-        return self._duck_envelope
-
-    @property
     def state(self) -> str:
         return self._state
 

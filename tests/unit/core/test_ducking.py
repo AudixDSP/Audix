@@ -6,7 +6,7 @@ import unittest
 
 import numpy as np
 
-from core.ducking import DuckingProcessor
+from core.auxiliary.ducking import DuckingProcessor
 
 
 class TestDuckingProcessor(unittest.TestCase):
@@ -16,7 +16,6 @@ class TestDuckingProcessor(unittest.TestCase):
         self.assertEqual(ducker.threshold_db, -30.0)
         self.assertEqual(ducker.state, "idle")
         self.assertEqual(ducker.current_gain, 1.0)
-        self.assertEqual(ducker.envelope, 1.0)
 
     def test_disabled_returns_unity(self):
         ducker = DuckingProcessor(sample_rate=48000, frame_samples=480, enabled=False)

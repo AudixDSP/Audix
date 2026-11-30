@@ -17,16 +17,17 @@ import shutil
 import tempfile
 import time
 import unittest
+import wave
 from pathlib import Path
 from unittest.mock import MagicMock
 
 import numpy as np
 
-from core.background_audio import BackgroundAudioController, LoadedTrackAudio, PlaylistItem
+from core.auxiliary.controller import BackgroundAudioController
 from core.engine import AudioEngine
 from utils.config import ConfigManager
 from utils.paths import bundled_root
-from utils.preset_mgr import PresetManager
+from utils.preset_manager import PresetManager
 
 
 class TestMultiBusIntegration(unittest.TestCase):
@@ -250,57 +251,59 @@ class TestMultiBusIntegration(unittest.TestCase):
     def test_d_music_targeted_to_bus_2_audible_only_on_bus_2_and_advances_realtime(self) -> None:
         """(d) music targeted to bus_2 only is audible only on bus_2 and its position advances at exactly real-time rate."""
         num_samples = 48000 * 5  # 5 seconds
-        mono_music = np.ones(num_samples, dtype=np.float32) * 0.4
-        multi_music = np.ones((num_samples, 2), dtype=np.float32) * 0.4
-        self.bg_controller._active_audio = LoadedTrackAudio(
-            index=0,
-            path=Path("test_music.mp3"),
-            multi=multi_music,
-            mono=mono_music,
-            duration_seconds=5.0,
-            num_samples=num_samples,
-        )
-        self.bg_controller._current_index = 0
-        self.bg_controller._playlist = [PlaylistItem(path=Path("test_music.mp3"), title="Test Music", duration_seconds=5.0)]
-        self.bg_controller._position = 0
-        self.bg_controller._volume = 1.0
-        self.bg_controller._last_volume = 1.0
+        with tempfile.TemporaryDirectory() as tmpdir:
+            wav_path = Path(tmpdir) / "test_music.wav"
+            pcm = (np.ones((num_samples, 2), dtype=np.float32) * 0.4 * 32767.0).astype(np.int16)
+            with wave.open(str(wav_path), "wb") as wf:
+                wf.setnchannels(2)
+                wf.setsampwidth(2)
+                wf.setframerate(48000)
+                wf.writeframes(pcm.tobytes())
 
-        # Target ONLY bus_2
-        self.bg_controller.set_target_buses([self.bus_2_id])
-        self.assertTrue(self.bg_controller.is_bus_targeted(self.bus_2_id))
-        self.assertFalse(self.bg_controller.is_bus_targeted("bus_1"))
+            self.bg_controller._volume = 1.0
+            self.bg_controller._last_volume = 1.0
 
-        # Start playback
-        self.bg_controller._playing = True
-        self.bg_controller._paused = False
+            # Target ONLY bus_2
+            self.bg_controller.set_target_buses([self.bus_2_id])
+            self.assertTrue(self.bg_controller.is_bus_targeted(self.bus_2_id))
+            self.assertFalse(self.bg_controller.is_bus_targeted("bus_1"))
 
-        # Measure real-time advance of playback position
-        time.sleep(0.05)
-        p0 = self.bg_controller._position
-        t0 = time.monotonic()
-        time.sleep(0.15)
-        p1 = self.bg_controller._position
-        t1 = time.monotonic()
+            # Enqueue and start playback via public API
+            self.bg_controller.enqueue_file(wav_path, play_when_ready=True)
+            deadline = time.monotonic() + 3.0
+            while (not self.bg_controller.file_source.is_playing or self.bg_controller.file_source.active_audio is None) and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertTrue(self.bg_controller.file_source.is_playing)
+            self.assertIsNotNone(self.bg_controller.file_source.active_audio)
 
-        dt = t1 - t0
-        dp = p1 - p0
-        rate = dp / dt
-        # Real-time advance rate is ~48000 samples/sec
-        self.assertAlmostEqual(rate, 48000.0, delta=6000.0)
+            # Measure real-time advance of playback position
+            time.sleep(0.05)
+            p0 = self.bg_controller.file_source.position
+            t0 = time.monotonic()
+            time.sleep(0.15)
+            p1 = self.bg_controller.file_source.position
+            t1 = time.monotonic()
 
-        # Feed silent microphone blocks to both engines
-        silent_mono = np.zeros((480, 1), dtype=np.float32)
-        silent_stereo = np.zeros((480, 2), dtype=np.float32)
+            dt = t1 - t0
+            dp = p1 - p0
+            rate = dp / dt
+            # Real-time advance rate is ~48000 samples/sec
+            self.assertAlmostEqual(rate, 48000.0, delta=6000.0)
 
-        out_1 = self._process_frame(self.engine_1, silent_mono)
-        out_2 = self._process_frame(self.engine_2, silent_stereo)
+            # Feed silent microphone blocks to both engines
+            silent_mono = np.zeros((480, 1), dtype=np.float32)
+            silent_stereo = np.zeros((480, 2), dtype=np.float32)
 
-        # Music is inaudible on Bus 1 (silence remains 0.0)
-        np.testing.assert_allclose(out_1, 0.0, atol=1e-5)
+            out_1 = self._process_frame(self.engine_1, silent_mono)
+            out_2 = self._process_frame(self.engine_2, silent_stereo)
 
-        # Music is audible on Bus 2
-        self.assertGreater(float(np.max(np.abs(out_2))), 0.2)
+            # Music is inaudible on Bus 1 (silence remains 0.0)
+            np.testing.assert_allclose(out_1, 0.0, atol=1e-5)
+
+            # Music is audible on Bus 2
+            self.assertGreater(float(np.max(np.abs(out_2))), 0.2)
+            self.bg_controller.file_source.stop()
+            self.bg_controller.file_source.clear_playlist()
 
     def test_e_deleting_bus_2_leaves_bus_1_running_with_worker_alive(self) -> None:
         """(e) deleting bus_2 (config.delete_bus then engine.stop) leaves bus_1 running with its worker alive."""

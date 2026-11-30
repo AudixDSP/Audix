@@ -9,16 +9,18 @@ from unittest.mock import MagicMock, patch
 import numpy as np
 import psutil  # noqa: F401
 
-from core.app_audio import (
+from core.auxiliary.app_source import (
     AppAudioSource,
     AppCaptureChannel,
-    AudioProcessInfo,
     _safe_close_proctap_capture,
-    app_id_from_process_name,
+)
+from core.auxiliary.process_discovery import (
+    AudioProcessInfo,
     enumerate_audio_processes,
     find_root_process,
     is_app_audio_supported,
 )
+from utils.config import app_id_from_process_name
 
 
 class TestAppAudio(unittest.TestCase):
@@ -132,7 +134,7 @@ class TestAppAudio(unittest.TestCase):
             with (
                 patch.dict("sys.modules", {"pycaw.pycaw": mock_pycaw, "psutil": MagicMock()}),
                 patch("os.getpid", return_value=9999),
-                patch("core.app_audio.find_root_process", side_effect=lambda pid, name: pid),
+                patch("core.auxiliary.process_discovery.find_root_process", side_effect=lambda pid, name: pid),
             ):
                 procs = enumerate_audio_processes()
                 self.assertEqual(len(procs), 2)
