@@ -74,7 +74,7 @@ FILTER_DISPLAY_NAMES: dict[str, str] = {
 class DSPRack(QScrollArea, DynamicFocusChainMixin):
     """Vertically scrollable DSP Rack view containing:
     0. Audio Devices (Left) & Controls/Presets (Right) 2-column header panel.
-    1. Signal Chain Toolbar with '+ Add Filter' and 'Auto-Sort Order'.
+    1. Signal Chain Toolbar with 'Auto-Calibrate', 'Auto-Sort Order', and '+ Add Filter'.
     2. Empty-state placeholder when chain is empty.
     3. Dynamically reorderable filter cards matching the active signal chain 1:1,
        including standalone cards for each loaded VST3 plugin and IR file.
@@ -90,6 +90,7 @@ class DSPRack(QScrollArea, DynamicFocusChainMixin):
         vst3_manager: VST3Manager | None = None,
         on_open_vst3: Callable[[], None] | None = None,
         get_vst3_manager: Callable[[str], VST3Manager] | None = None,
+        on_open_calibration: Callable[[str], None] | None = None,
         watch_bridge: Any | None = None,
     ) -> None:
         super().__init__(parent)
@@ -107,6 +108,7 @@ class DSPRack(QScrollArea, DynamicFocusChainMixin):
         self._get_vst3_manager = get_vst3_manager
         self._vst3_manager = vst3_manager
         self._on_open_vst3 = on_open_vst3
+        self._on_open_calibration = on_open_calibration
         self._device_manager = device_manager
 
         container = QWidget()
@@ -145,6 +147,17 @@ class DSPRack(QScrollArea, DynamicFocusChainMixin):
         tool_lay.addLayout(title_box)
 
         tool_lay.addStretch(1)
+
+        # Auto-Calibrate Button
+        self._calibrate_btn = QPushButton(" Auto-Calibrate")
+        self._calibrate_btn.setObjectName("SettingsButton")
+        self._calibrate_btn.setIcon(get_icon("fa5s.magic"))
+        self._calibrate_btn.setIconSize(QSize(13, 13))
+        self._calibrate_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self._calibrate_btn.setAccessibleName("Auto-Calibrate")
+        self._calibrate_btn.setEnabled(self._on_open_calibration is not None)
+        self._calibrate_btn.clicked.connect(self._open_calibration_wizard)
+        tool_lay.addWidget(self._calibrate_btn)
 
         # Auto-Sort Button
         self._sort_btn = QPushButton(" Auto-Sort Order")
@@ -364,7 +377,7 @@ class DSPRack(QScrollArea, DynamicFocusChainMixin):
 
         self.sync_dynamic_focus_chain(
             self._device_settings,
-            [self._sort_btn, self._add_btn],
+            [self._calibrate_btn, self._sort_btn, self._add_btn],
             active_cards,
         )
 
@@ -588,6 +601,11 @@ class DSPRack(QScrollArea, DynamicFocusChainMixin):
         self._sync_chain_layout()
         announce("Added all filters", self._add_btn)
 
+    def _open_calibration_wizard(self) -> None:
+        """Launch the Auto-Calibrate wizard callback for the active bus."""
+        if self._on_open_calibration is not None:
+            self._on_open_calibration(self._bus_id)
+
     def _auto_sort_chain(self) -> None:
         """Sort active filters to canonical engineering order, save to config, and announce."""
         current_chain = self._get_chain()
@@ -722,6 +740,7 @@ class DSPRack(QScrollArea, DynamicFocusChainMixin):
         self._theme_mode = theme_mode
         if self._device_settings is not None:
             self._device_settings.update_theme(theme_mode)
+        self._calibrate_btn.setIcon(get_icon("fa5s.magic", color=get_theme_color("text_secondary", theme_mode=theme_mode), theme_mode=theme_mode))
         self._sort_btn.setIcon(get_icon("fa5s.sort-amount-down", color=get_theme_color("text_secondary", theme_mode=theme_mode), theme_mode=theme_mode))
         self._add_btn.setIcon(get_icon("fa5s.plus", color="#ffffff", theme_mode=theme_mode))
         self._empty_icon.setPixmap(get_icon("fa5s.stream", color=get_theme_color("text_muted", theme_mode=theme_mode), theme_mode=theme_mode).pixmap(32, 32))

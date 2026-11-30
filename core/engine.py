@@ -178,6 +178,7 @@ class AudioEngine:
         # without directly mutating fields owned by the processing and callback threads.
         self._reset_requested = threading.Event()
         self._reset_output_requested = threading.Event()
+        self._calibration_tap: Any = None
         self._input_stream = None
         self.running = threading.Event()
         self.running.set()
@@ -247,6 +248,14 @@ class AudioEngine:
     def set_chain_order(self, chain: list[str]) -> None:
         """Atomically stage a new DSP chain order across all pipelines."""
         self._apply_chain(chain)
+
+    def attach_calibration_tap(self, tap: Any) -> None:
+        """Attach a lock-free calibration audio tap via atomic reference assignment."""
+        self._calibration_tap = tap
+
+    def detach_calibration_tap(self) -> None:
+        """Detach the active calibration audio tap."""
+        self._calibration_tap = None
 
     def sync_loopback_reference_state(self, force_restart: bool = False) -> None:
         """Synchronize WASAPI loopback reference capture stream lifecycle with AEC requirements."""
@@ -599,6 +608,9 @@ class AudioEngine:
 
         while accum.pop_frame(frame, self._frame_samples):
             np.nan_to_num(frame, copy=False, nan=0.0, posinf=0.0, neginf=0.0)
+            cal_tap = self._calibration_tap
+            if cal_tap is not None:
+                cal_tap.push_frame(frame)
             self._apply_raw_input_gain(frame, mono=mono)
             ref_frame = self._loopback.fetch_frame()
 
@@ -723,6 +735,7 @@ class AudioEngine:
 
     def stop(self) -> None:
         self._stopped = True
+        self._calibration_tap = None
         self.running.clear()
         self.input_queue.wake()
         try:

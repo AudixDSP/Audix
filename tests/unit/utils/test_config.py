@@ -94,6 +94,12 @@ class TestConfigMultiBusAndSchema(unittest.TestCase):
             ("routing_matrix.volume_min", -1.0),
             ("routing_matrix.volume_max", 5.0),
             ("routing_matrix.volume_step", 0.0),
+            ("calibration.silence_duration_s", 0.5),
+            ("calibration.silence_duration_s", 16.0),
+            ("calibration.silence_duration_s", True),
+            ("calibration.speech_duration_s", 1.5),
+            ("calibration.speech_duration_s", 25.0),
+            ("calibration.speech_duration_s", "6.0"),
         ]
         for path, bad_val in invalid_cases:
             before = self.config.get(path)
@@ -268,3 +274,62 @@ class TestAuxiliaryAudioConfig(unittest.TestCase):
 
         self.config.set("background_audio.app_audio.enabled", True)
         self.assertTrue(self.config.get("background_audio.app_audio.enabled"))
+
+
+class TestCalibrationConfig(unittest.TestCase):
+    """Schema defaults and validation bounds for calibration configuration."""
+
+    def setUp(self) -> None:
+        self.temp_dir = Path(tempfile.mkdtemp())
+        self.config_path = self.temp_dir / "config.json"
+        self.preset_dir = self.temp_dir / "presets"
+        self.preset_mgr = PresetManager(self.preset_dir)
+
+        default_file = bundled_root() / "config-default.json"
+        with default_file.open("r", encoding="utf-8") as f:
+            self.defaults = json.load(f)
+
+        self.config = ConfigManager(self.defaults, self.config_path, preset_mgr=self.preset_mgr)
+
+    def tearDown(self) -> None:
+        self.config.close()
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def test_calibration_defaults(self) -> None:
+        """Verify standard calibration duration defaults in config-default.json."""
+        self.assertEqual(self.config.get("calibration.silence_duration_s"), 4.0)
+        self.assertEqual(self.config.get("calibration.speech_duration_s"), 6.0)
+        self.assertNotIn("room_duration_s", self.config.get("calibration"))
+
+    def test_calibration_validation_bounds_and_types(self) -> None:
+        """Verify calibration duration schema bounds (inclusive) and type enforcement."""
+        import copy
+
+        invalid_matrix = [
+            ("silence_duration_s", 0.9),
+            ("silence_duration_s", 15.1),
+            ("silence_duration_s", True),
+            ("silence_duration_s", "4.0"),
+            ("speech_duration_s", 1.9),
+            ("speech_duration_s", 20.1),
+            ("speech_duration_s", False),
+            ("speech_duration_s", "6.0"),
+        ]
+        for key, bad_val in invalid_matrix:
+            with self.subTest(key=key, bad_val=bad_val):
+                bad_settings = copy.deepcopy(self.defaults)
+                bad_settings["calibration"][key] = bad_val
+                with self.assertRaises(ValueError):
+                    validate_settings(bad_settings)
+
+        # Inclusive boundary and int/float assignments must succeed
+        valid_cases = [
+            ("calibration.silence_duration_s", 1.0),
+            ("calibration.silence_duration_s", 15),
+            ("calibration.speech_duration_s", 2.0),
+            ("calibration.speech_duration_s", 20),
+        ]
+        for path_str, good_val in valid_cases:
+            with self.subTest(path=path_str, good_val=good_val):
+                self.config.set(path_str, good_val)
+                self.assertEqual(self.config.get(path_str), good_val)

@@ -129,6 +129,10 @@
     "input_gain_step": 0.01
   },
   "persistence": {"shutdown_timeout_ms": 2000},
+  "calibration": {
+    "silence_duration_s": 4.0,
+    "speech_duration_s": 6.0
+  },
   "sidetone": {
     "enabled": false,
     "device_index": null,

@@ -203,6 +203,20 @@ VALIDATION_RULES: tuple[ValidationRule, ...] = (
         max_val=1.0,
         error_msg="routing_matrix.volume_step must be a float between 0.001 and 1.0.",
     ),
+    ValidationRule(
+        path=("calibration", "silence_duration_s"),
+        expected_type=(int, float),
+        min_val=1.0,
+        max_val=15.0,
+        error_msg="calibration.silence_duration_s must be a number between 1.0 and 15.0.",
+    ),
+    ValidationRule(
+        path=("calibration", "speech_duration_s"),
+        expected_type=(int, float),
+        min_val=2.0,
+        max_val=20.0,
+        error_msg="calibration.speech_duration_s must be a number between 2.0 and 20.0.",
+    ),
 )
 
 VALIDATION_RULE_BY_PATH: dict[tuple[str, ...], ValidationRule] = {rule.path: rule for rule in VALIDATION_RULES}

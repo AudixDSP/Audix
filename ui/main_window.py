@@ -30,6 +30,7 @@ from PyQt6.QtWidgets import (
 )
 
 from core.app_context import AppContext
+from core.calibration_session import CalibrationTap
 from dsp.filters.vst3 import VST3Manager
 from ui.accessibility import AccessibilityManager, announce
 from ui.config_bridge import ConfigBridge
@@ -43,6 +44,7 @@ from ui.vst3_bridge import VST3Bridge
 from ui.widgets.animated_stack import AnimatedStackedWidget
 from ui.widgets.auxiliary import AuxiliaryInputsPanel
 from ui.widgets.bus_tab_bar import BusTabBar
+from ui.widgets.calibration_wizard import CalibrationWizardDialog
 from ui.widgets.dsp_rack import DSPRack
 from ui.widgets.routing_matrix import RoutingMatrixPanel
 from ui.widgets.settings import SettingsPanel
@@ -202,6 +204,7 @@ class AudixMainWindow(QMainWindow):
             self._bridge,
             self._dm,
             get_vst3_manager=self._get_vst3_manager,
+            on_open_calibration=self._on_open_calibration,
             watch_bridge=self._watch_bridge,
         )
         self._rack.setAccessibleName("DSP Core")
@@ -267,6 +270,38 @@ class AudixMainWindow(QMainWindow):
                 main_thread_runner=lambda fn: self._vst3_bridge.execute_on_main.emit(fn),
             )
         return self._vst3_managers[bus_id]
+
+    # ── Auto-Calibrate Wizard ─────────────────────────────────────────
+
+    def _on_open_calibration(self, bus_id: str) -> None:
+        """Launch the Auto-Calibrate Microphone & Room wizard for the specified bus."""
+        engine = self._engine_controller.get_engine(bus_id)
+        tap: CalibrationTap | None = None
+        if engine is not None and engine.running.is_set():
+            is_mono = bool(engine.force_mono or engine.input_channels == 1 or engine.output_channels == 1)
+            tap_channels = 1 if is_mono else max(1, int(engine.channels))
+            target_rate = int(self._config.get("audio", "target_rate"))
+            frame_ms = int(self._config.get("audio", "frame_ms"))
+            tap = CalibrationTap(
+                capacity=256,
+                frame_samples=target_rate * frame_ms // 1000,
+                channels=tap_channels,
+            )
+            engine.attach_calibration_tap(tap)
+
+        try:
+            dialog = CalibrationWizardDialog(
+                config_manager=self._config,
+                bus_id=bus_id,
+                tap=tap,
+                device_manager=self._dm,
+                input_device=self._rack.selected_input(),
+                parent=self,
+            )
+            dialog.exec()
+        finally:
+            if engine is not None and tap is not None:
+                engine.detach_calibration_tap()
 
     # ── Navigation & Page Switching ───────────────────────────────────
 
