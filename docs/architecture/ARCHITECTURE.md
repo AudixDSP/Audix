@@ -560,3 +560,27 @@ The system watch architecture is designed for trivial extensibility without modi
 
 
 
+
+---
+
+## 15. Extended Subsystems: Routing Matrix, Auto-Calibrate & Voiceprint Isolation
+
+### 15.1 Per-Source × Per-Bus Routing Matrix (`core/routing.py`, `ui/widgets/routing_matrix.py`)
+
+Audix replaces legacy shared-mix `target_buses` broadcasting with a unified, session-only **Per-Source × Per-Bus Routing Matrix** (`AudioRoutingMatrix`) owned by `AppContext`:
+
+* **Per-Source `BroadcastRing` Isolation:** Every auxiliary source (`media_player`, each active `app:<app_id>`) publishes unscaled canonical frames to its own `BroadcastRing`. Microphone sources (`mic:<bus_id>`) remain direct zero-copy in-place on their own bus (`get_self_mic_cell`) with zero added latency, and publish post-DSP / pre-aux-mix frames to their `BroadcastRing` only when `has_external_routes()` is true — preventing digital feedback loops mathematically.
+* **Lock-Free COW Tier-2 Mixing:** Each destination maintains an immutable `_DestPlan` tuple of `_RouteTap` readers (`RingReader` with 4-point Catmull-Rom interpolation + proportional drift control, per-cell `GainRamp`, and optional bus-local `DuckingProcessor`). `mix_into_bus()` and `render_monitor_frame()` execute with zero steady-state allocations and zero blocking locks.
+* **Lazy Capture & Clean Config:** Unrouted application channels remain lazily idle (`is_source_routed_anywhere`). Dynamic per-session routes live strictly in memory (never written to `config.json`), while cell defaults and volume bounds live exclusively in `config-default.json` under `routing_matrix.*`.
+
+### 15.2 Auto-Calibrate Wizard (`dsp/calibration.py`, `core/calibration_session.py`, `ui/widgets/calibration_wizard.py`)
+
+* **Pure-NumPy Acoustic Analysis (`dsp/calibration.py`):** Profiles room silence (RMS, 90th-percentile noise floor, 50/60 Hz mains hum, low-end rumble, transient clicks), active speech (RMS, peak, clipping, SNR, 5–8 kHz sibilance, crest factor), and optional room decay (Schroeder EDT/RT60 proxy) to emit a clamped, canonically ordered `CalibrationPlan`.
+* **Zero-Overhead Live Tap & Standalone Capture (`core/calibration_session.py`):** When the target bus engine is running, `AudioEngine.attach_calibration_tap()` feeds a pre-allocated lock-free SPSC `CalibrationTap` immediately prior to raw input gain and DSP; when stopped, a temporary `InputStream` is registered with `AudioDeviceManager` per §14.2. All durations are configured in `config-default.json` under `calibration.*` (`silence_duration_s`, `speech_duration_s`, `room_duration_s`).
+
+### 15.3 Voice Isolation (`dsp/filters/voice_isolation/`, `ui/widgets/filter_cards/voice_isolation_card.py`)
+
+* **Single-Pass Voiceprint Enrollment:** A single recording (`enrollment_duration_s: 3.0` s) stored atomically in `%APPDATA%/Audix/voiceprints/<name>/` (`utils.paths.user_voiceprints_dir()`) saves the 3.0 s 16 kHz reference clip.
+* **Filter Node (`is_prewarm = False`):**
+  * **`VoiceIsolationTSEFilter` (`voice_isolation_tse`, `Voice Isolation — TSE`, `assets/models/voice_isolation/`):** Runs stateful streaming Target Speaker Extraction (`enroll/enroll*.onnx` + `chunk_*.onnx`) with non-canonical 48 kHz ↔ 16 kHz chunk accumulation per §7.3.4, reporting `latency_samples`.
+* **Lazy & Fail-Fast:** `onnxruntime` is imported lazily; missing profiles, models, or runtime dependencies transition strictly to `FilterState.FAILED` with bit-exact bypass and off-thread `_graveyard` cleanup.
