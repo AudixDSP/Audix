@@ -34,23 +34,9 @@ class FrameAccumulator:
     def length(self) -> int:
         return self._length
 
-    @length.setter
-    def length(self, val: int) -> None:
-        n = int(val)
-        if n < 0 or n > self._capacity:
-            raise ValueError(f"Accumulator length {n} out of range [0, {self._capacity}]")
-        self._length = n
-
     @property
     def head(self) -> int:
         return self._head
-
-    @head.setter
-    def head(self, val: int) -> None:
-        h = int(val)
-        if h < 0 or h >= self._capacity:
-            raise ValueError(f"Accumulator head {h} out of range [0, {self._capacity - 1}]")
-        self._head = h
 
     @property
     def buffer(self) -> np.ndarray:

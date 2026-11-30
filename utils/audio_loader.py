@@ -9,6 +9,7 @@ import numpy as np
 import samplerate
 from pedalboard.io import AudioFile
 
+from utils.constants import CANONICAL_SAMPLE_RATE
 from utils.logger import get_logger
 
 _logger = get_logger(__name__)
@@ -82,7 +83,7 @@ class AudioStreamReader:
     def __init__(
         self,
         path: Path | str,
-        target_rate: int = 48000,
+        target_rate: int = CANONICAL_SAMPLE_RATE,
         channels: int = 2,
         buffer_seconds: float = 3.0,
         chunk_size: int = 4096,

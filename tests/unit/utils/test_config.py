@@ -17,8 +17,9 @@ import unittest
 from pathlib import Path
 
 from utils.config import ConfigManager
+from utils.config_schema import validate_settings
 from utils.paths import bundled_root
-from utils.preset_mgr import PresetManager
+from utils.preset_manager import PresetManager
 
 
 class TestConfigMultiBusAndSchema(unittest.TestCase):
@@ -229,29 +230,29 @@ class TestAuxiliaryAudioConfig(unittest.TestCase):
         bad_settings = copy.deepcopy(self.defaults)
         bad_settings["background_audio"]["media_player"]["volume"] = -0.1
         with self.assertRaises(ValueError):
-            ConfigManager._validate(bad_settings)
+            validate_settings(bad_settings)
 
         bad_settings = copy.deepcopy(self.defaults)
         bad_settings["background_audio"]["media_player"]["volume"] = 2.5
         with self.assertRaises(ValueError):
-            ConfigManager._validate(bad_settings)
+            validate_settings(bad_settings)
 
         # App audio volume bounds
         bad_settings = copy.deepcopy(self.defaults)
         bad_settings["background_audio"]["app_audio"]["volume"] = 3.0
         with self.assertRaises(ValueError):
-            ConfigManager._validate(bad_settings)
+            validate_settings(bad_settings)
 
         # Boolean type checks
         bad_settings = copy.deepcopy(self.defaults)
         bad_settings["background_audio"]["media_player"]["enabled"] = "not_a_bool"
         with self.assertRaises(ValueError):
-            ConfigManager._validate(bad_settings)
+            validate_settings(bad_settings)
 
         bad_settings = copy.deepcopy(self.defaults)
         bad_settings["background_audio"]["app_audio"]["enabled"] = 123
         with self.assertRaises(ValueError):
-            ConfigManager._validate(bad_settings)
+            validate_settings(bad_settings)
 
         # Valid assignments
         self.config.set("background_audio.media_player.enabled", False)

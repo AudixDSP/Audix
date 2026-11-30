@@ -8,172 +8,21 @@ import json
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from utils.config_schema import validate_setting_value, validate_settings
 from utils.dict_ops import diff_dicts as _diff
 from utils.dict_ops import merge_dicts as _merge
 from utils.logger import get_logger
 from utils.paths import atomic_replace, bundled_root, ensure_dir, user_config_path
 
 if TYPE_CHECKING:
-    from utils.preset_mgr import PresetManager
+    from utils.preset_manager import PresetManager
 
 
 _PersistCommand = tuple[str, dict[str, Any] | None]
 MAX_BUSES: int = 5
-
-
-@dataclass(frozen=True)
-class _ValidationRule:
-    path: tuple[str, ...]
-    expected_type: type | tuple[type, ...]
-    min_val: float | int | None = None
-    max_val: float | int | None = None
-    allowed: set[Any] | None = None
-    dynamic_min_path: tuple[str, ...] | None = None
-    allow_empty_str: bool = True
-    error_msg: str | None = None
-
-
-_VALIDATION_RULES: tuple[_ValidationRule, ...] = (
-    _ValidationRule(
-        path=("audio", "queue_capacity"),
-        expected_type=int,
-        min_val=1,
-        error_msg="audio.queue_capacity must be positive.",
-    ),
-    _ValidationRule(
-        path=("audio", "adaptive_buffering"),
-        expected_type=bool,
-        error_msg="audio.adaptive_buffering must be a boolean.",
-    ),
-    _ValidationRule(
-        path=("audio", "input_backlog_max_frames"),
-        expected_type=int,
-        min_val=2,
-        max_val=32,
-        error_msg="audio.input_backlog_max_frames must be an integer between 2 and 32.",
-    ),
-    _ValidationRule(
-        path=("audio", "output_prefill_min_frames"),
-        expected_type=int,
-        min_val=1,
-        error_msg="audio.output_prefill_min_frames must be an integer >= 1.",
-    ),
-    _ValidationRule(
-        path=("audio", "output_prefill_max_frames"),
-        expected_type=int,
-        max_val=32,
-        dynamic_min_path=("audio", "output_prefill_min_frames"),
-        error_msg="audio.output_prefill_max_frames must be an integer between output_prefill_min_frames and 32.",
-    ),
-    _ValidationRule(
-        path=("audio", "output_trim_headroom_frames"),
-        expected_type=int,
-        min_val=1,
-        max_val=16,
-        error_msg="audio.output_trim_headroom_frames must be an integer between 1 and 16.",
-    ),
-    _ValidationRule(
-        path=("audio", "adapt_down_after_s"),
-        expected_type=int,
-        min_val=5,
-        max_val=600,
-        error_msg="audio.adapt_down_after_s must be an integer between 5 and 600.",
-    ),
-    _ValidationRule(
-        path=("performance", "prepare_workers"),
-        expected_type=int,
-        min_val=1,
-        max_val=4,
-        error_msg="performance.prepare_workers must be an integer between 1 and 4.",
-    ),
-    _ValidationRule(
-        path=("performance", "timer_resolution_ms"),
-        expected_type=int,
-        min_val=0,
-        max_val=15,
-        error_msg="performance.timer_resolution_ms must be an integer between 0 and 15.",
-    ),
-    _ValidationRule(
-        path=("performance", "disable_power_throttling"),
-        expected_type=bool,
-        error_msg="performance.disable_power_throttling must be a boolean.",
-    ),
-    _ValidationRule(
-        path=("performance", "process_priority"),
-        expected_type=str,
-        allowed={"normal", "above_normal", "high"},
-        error_msg="performance.process_priority must be one of 'normal', 'above_normal', 'high'.",
-    ),
-    _ValidationRule(
-        path=("performance", "mmcss_enabled"),
-        expected_type=bool,
-        error_msg="performance.mmcss_enabled must be a boolean.",
-    ),
-    _ValidationRule(
-        path=("performance", "mmcss_task"),
-        expected_type=str,
-        allow_empty_str=False,
-        error_msg="performance.mmcss_task must be a non-empty string.",
-    ),
-    _ValidationRule(
-        path=("performance", "mmcss_priority"),
-        expected_type=str,
-        allowed={"normal", "high", "critical"},
-        error_msg="performance.mmcss_priority must be one of 'normal', 'high', 'critical'.",
-    ),
-    _ValidationRule(
-        path=("performance", "gil_switch_interval_ms"),
-        expected_type=(int, float),
-        min_val=0.1,
-        max_val=10.0,
-        error_msg="performance.gil_switch_interval_ms must be a float between 0.1 and 10.0.",
-    ),
-    _ValidationRule(
-        path=("performance", "persist_debounce_ms"),
-        expected_type=int,
-        min_val=0,
-        max_val=5000,
-        error_msg="performance.persist_debounce_ms must be an integer between 0 and 5000.",
-    ),
-    _ValidationRule(
-        path=("performance", "persist_max_delay_ms"),
-        expected_type=int,
-        max_val=30000,
-        dynamic_min_path=("performance", "persist_debounce_ms"),
-        error_msg="performance.persist_max_delay_ms must be an integer between persist_debounce_ms and 30000.",
-    ),
-    _ValidationRule(
-        path=("background_audio", "media_player", "enabled"),
-        expected_type=bool,
-        error_msg="background_audio.media_player.enabled must be a boolean.",
-    ),
-    _ValidationRule(
-        path=("background_audio", "media_player", "volume"),
-        expected_type=(int, float),
-        min_val=0.0,
-        max_val=2.0,
-        error_msg="background_audio.media_player.volume must be a float between 0.0 and 2.0.",
-    ),
-    _ValidationRule(
-        path=("background_audio", "app_audio", "enabled"),
-        expected_type=bool,
-        error_msg="background_audio.app_audio.enabled must be a boolean.",
-    ),
-    _ValidationRule(
-        path=("background_audio", "app_audio", "volume"),
-        expected_type=(int, float),
-        min_val=0.0,
-        max_val=2.0,
-        error_msg="background_audio.app_audio.volume must be a float between 0.0 and 2.0.",
-    ),
-)
-_VALIDATION_RULE_BY_PATH: dict[tuple[str, ...], _ValidationRule] = {
-    rule.path: rule for rule in _VALIDATION_RULES
-}
 
 
 def app_id_from_process_name(name: str) -> str:
@@ -211,7 +60,7 @@ class ConfigManager:
             self._settings = copy.deepcopy(defaults)
         self.path = path
         if preset_mgr is None:
-            from utils.preset_mgr import PresetManager
+            from utils.preset_manager import PresetManager
 
             preset_mgr = PresetManager(path.parent / "presets")
         self._preset_mgr = preset_mgr
@@ -250,7 +99,7 @@ class ConfigManager:
             application_name = defaults["application"]["name"]
             target_path = user_config_path(application_name)
         if preset_mgr is None:
-            from utils.preset_mgr import PresetManager
+            from utils.preset_manager import PresetManager
 
             preset_mgr = PresetManager(target_path.parent / "presets")
         overrides: dict[str, Any] = {}
@@ -282,7 +131,7 @@ class ConfigManager:
         if settings.get("active_bus") not in settings["buses"]:
             settings["active_bus"] = next(iter(settings["buses"].keys()))
 
-        cls._validate(settings)
+        validate_settings(settings)
         instance = cls(defaults, target_path, preset_mgr=preset_mgr, initial_settings=settings)
 
         # Ensure initial config file exists on disk if not already present
@@ -290,61 +139,6 @@ class ConfigManager:
             instance._enqueue_persist(("write", copy.deepcopy(settings)))
 
         return instance
-
-    @staticmethod
-    def _validate_rule(rule: _ValidationRule, val: Any, settings: dict[str, Any]) -> None:
-        # In Python, bool is a subclass of int. Reject bool when int/float is expected.
-        expects_int = rule.expected_type is int or (isinstance(rule.expected_type, tuple) and int in rule.expected_type)
-        if expects_int and isinstance(val, bool):
-            raise ValueError(rule.error_msg)
-        if not isinstance(val, rule.expected_type):
-            raise ValueError(rule.error_msg)
-
-        if isinstance(val, str) and not rule.allow_empty_str and not val.strip():
-            raise ValueError(rule.error_msg)
-
-        if rule.allowed is not None and val not in rule.allowed:
-            raise ValueError(rule.error_msg)
-
-        min_boundary = rule.min_val
-        if rule.dynamic_min_path is not None:
-            d_curr: Any = settings
-            d_found = True
-            for d_part in rule.dynamic_min_path:
-                if isinstance(d_curr, dict) and d_part in d_curr:
-                    d_curr = d_curr[d_part]
-                else:
-                    d_found = False
-                    break
-            if d_found and isinstance(d_curr, (int, float)) and not isinstance(d_curr, bool):
-                min_boundary = d_curr
-
-        if isinstance(val, (int, float)):
-            if min_boundary is not None and val < min_boundary:
-                raise ValueError(rule.error_msg)
-
-            if rule.max_val is not None and val > rule.max_val:
-                raise ValueError(rule.error_msg)
-
-    @classmethod
-    def _validate(cls, settings: dict[str, Any]) -> None:
-        audio = settings.get("audio", {})
-        if audio.get("target_rate") != 48_000 or audio.get("frame_ms") != 10:
-            raise ValueError("The canonical audio format must remain 48 kHz with 10 ms frames.")
-
-        for rule in _VALIDATION_RULES:
-            curr: Any = settings
-            found = True
-            for part in rule.path:
-                if isinstance(curr, dict) and part in curr:
-                    curr = curr[part]
-                else:
-                    found = False
-                    break
-            if not found:
-                continue
-
-            cls._validate_rule(rule, curr, settings)
 
     def _extract_persist_timings(self, settings: dict[str, Any]) -> tuple[float, float]:
         default_perf = self._defaults.get("performance", {})
@@ -467,13 +261,7 @@ class ConfigManager:
         key_tuple = tuple(keys)
         updated_timings: tuple[float, float] | None = None
         with self._lock:
-            if key_tuple == ("audio", "target_rate") and (isinstance(value, bool) or value != 48_000):
-                raise ValueError("The canonical audio format must remain 48 kHz with 10 ms frames.")
-            if key_tuple == ("audio", "frame_ms") and (isinstance(value, bool) or value != 10):
-                raise ValueError("The canonical audio format must remain 48 kHz with 10 ms frames.")
-            rule = _VALIDATION_RULE_BY_PATH.get(key_tuple)
-            if rule is not None:
-                self._validate_rule(rule, value, self._settings)
+            validate_setting_value(key_tuple, value, self._settings)
 
             target = self._settings
             for key in keys[:-1]:
@@ -554,7 +342,7 @@ class ConfigManager:
             if target_bus not in buses:
                 raise KeyError(f"Bus '{target_bus}' does not exist.")
             bus_cfg = buses[target_bus]
-            from utils.preset_mgr import extract_bus_preset
+            from utils.preset_manager import extract_bus_preset
 
             payload = extract_bus_preset(bus_cfg, name=target_name, description=description)
 
@@ -575,7 +363,7 @@ class ConfigManager:
             if target_bus not in buses:
                 raise KeyError(f"Bus '{target_bus}' does not exist.")
             bus_cfg = buses[target_bus]
-            from utils.preset_mgr import extract_bus_preset
+            from utils.preset_manager import extract_bus_preset
 
             payload = extract_bus_preset(bus_cfg, name=name, description=description)
 

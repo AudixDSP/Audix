@@ -10,7 +10,7 @@ from pathlib import Path
 
 from utils.config import ConfigManager
 from utils.paths import bundled_root
-from utils.preset_mgr import PresetManager, sanitize_preset_name
+from utils.preset_manager import PresetManager, sanitize_preset_name
 
 
 class TestPresetManager(unittest.TestCase):
