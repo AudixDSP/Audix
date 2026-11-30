@@ -19,8 +19,8 @@ _DLL_REL_PATH = Path("bin") / "win_x64" / "df.dll"
 
 
 def discover_models() -> list[str]:
-    """Return display names of DeepFilterNet models present in assets/models/."""
-    models_dir = bundled_models_dir()
+    """Return display names of DeepFilterNet models present in assets/models/deepfilter/."""
+    models_dir = bundled_models_dir() / "deepfilter"
     if not models_dir.is_dir():
         return []
     found: list[str] = []
@@ -34,7 +34,7 @@ def discover_models() -> list[str]:
 
 def resolve_model_path(model_name: str) -> Path | None:
     """Return the absolute path to the model archive, or None if not found."""
-    models_dir = bundled_models_dir()
+    models_dir = bundled_models_dir() / "deepfilter"
     candidate = models_dir / f"{model_name}.tar.gz"
     return candidate if candidate.is_file() else None
 
@@ -250,7 +250,9 @@ class DeepFilterNet(SpareRuntimeFilter):
     def _create_native_handle(self, model_name: str) -> Any:
         model_path = resolve_model_path(model_name)
         if model_path is None:
-            raise FileNotFoundError(f"DeepFilterNet model archive not found: {model_name}.tar.gz (looked in {bundled_models_dir()})")
+            raise FileNotFoundError(
+                f"DeepFilterNet model archive not found: {model_name}.tar.gz (looked in {bundled_models_dir() / 'deepfilter'})"
+            )
         path_bytes = os.fsencode(model_path)
         handle = self._lib.df_create(
             path_bytes,

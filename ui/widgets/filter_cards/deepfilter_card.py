@@ -4,7 +4,7 @@ Inherits :class:`BaseFilterCard` for the shared accordion animation, rotating
 chevron, toggle switch, and keyboard navigation.  Adds:
 
 * A model dropdown populated **dynamically** from :func:`discover_models` so
-  only model archives that physically exist in ``assets/models/`` appear.
+  only model archives that physically exist in ``assets/models/deepfilter/`` appear.
 * An *Attenuation Limit* slider (``atten_lim_db`` — 0 – 100 dB).
 * A *Post-Filter* slider (``post_filter_beta`` — 0.00 – 0.05).
 """
@@ -35,7 +35,7 @@ class DeepFilterCard(BaseFilterCard):
     Controls
     --------
     * **Enable toggle** — maps to ``dsp.deepfilter.enabled``
-    * **Model dropdown** — dynamically lists ``assets/models/DeepFilterNet*.tar.gz``
+    * **Model dropdown** — dynamically lists ``assets/models/deepfilter/DeepFilterNet*.tar.gz``
       files; maps to ``dsp.deepfilter.model_name``
     * **Attenuation Limit** slider — maps to ``dsp.deepfilter.atten_lim_db``
     * **Post-Filter β** slider — maps to ``dsp.deepfilter.post_filter_beta``
@@ -79,7 +79,7 @@ class DeepFilterCard(BaseFilterCard):
         self._body_layout.addLayout(model_row)
 
         # Status label shown when no models are found
-        self._no_models_label = QLabel("No DeepFilterNet models found in assets/models/", self._body)
+        self._no_models_label = QLabel("No DeepFilterNet models found in assets/models/deepfilter/", self._body)
         self._no_models_label.setObjectName("CardStatusLabel")
         self._no_models_label.setStyleSheet("color: #f85149; font-size: 11px;")
         self._no_models_label.setVisible(False)
