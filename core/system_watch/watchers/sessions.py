@@ -4,9 +4,8 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from core.app_audio import enumerate_audio_processes
-from core.system_watch.types import WATCHER_AUDIO_SESSIONS, AudioSessionItem
-from core.system_watch.watcher import Watcher
+from core.auxiliary.process_discovery import enumerate_audio_processes
+from core.system_watch.models import WATCHER_AUDIO_SESSIONS, AudioSessionItem, Watcher
 from utils.logger import get_logger
 
 _logger = get_logger(__name__)

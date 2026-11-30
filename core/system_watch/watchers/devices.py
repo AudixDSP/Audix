@@ -6,13 +6,12 @@ import sys
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
+from core.system_watch.models import WATCHER_AUDIO_DEVICES, AudioDeviceItem, Watcher
 from core.system_watch.platform.com import init_mta_com
-from core.system_watch.types import WATCHER_AUDIO_DEVICES, AudioDeviceItem
-from core.system_watch.watcher import Watcher
 from utils.logger import get_logger
 
 if TYPE_CHECKING:
-    from core.device_mgr import AudioDeviceManager
+    from core.device_manager import AudioDeviceManager
 
 _logger = get_logger(__name__)
 
@@ -174,7 +173,7 @@ class AudioDevicesWatcher(Watcher[AudioDeviceItem]):
                 import sounddevice as sd
 
                 def_dev = sd.default.device
-                if isinstance(def_dev, (list, tuple)) and len(def_dev) >= 2:
+                if isinstance(def_dev, list | tuple) and len(def_dev) >= 2:
                     default_in = def_dev[0]
                     default_out = def_dev[1]
             except (sd.PortAudioError, OSError, ValueError) as exc:

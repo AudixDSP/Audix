@@ -1,4 +1,4 @@
-"""Unit tests for core.system_watch: types, diff, service, watchers, and lifecycle."""
+"""Unit tests for core.system_watch: models, service, watchers, and lifecycle."""
 
 from __future__ import annotations
 

@@ -4,9 +4,8 @@ from __future__ import annotations
 
 import sys
 
-from core.system_watch.platform.base import PlatformWakeHintProvider
+from core.system_watch.platform.base import NullWakeHintProvider, PlatformWakeHintProvider
 from core.system_watch.platform.com import init_mta_com
-from core.system_watch.platform.null import NullWakeHintProvider
 from utils.logger import get_logger
 
 _logger = get_logger(__name__)

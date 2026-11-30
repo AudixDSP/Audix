@@ -5,7 +5,7 @@ from __future__ import annotations
 import contextlib
 import threading
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import numpy as np
 
@@ -15,13 +15,10 @@ except ImportError as exc:
     raise RuntimeError("sounddevice module missing. Please install requirements/base.txt.") from exc
 
 from core.buffer import BoundedFrameQueue, OutputQueueDrainer
-from core.device_mgr import AudioDeviceManager
+from core.device_manager import AudioDeviceManager
 from utils.audio_streams import stop_and_close
 from utils.logger import get_logger
 from utils.resampler import StreamingResampler
-
-if TYPE_CHECKING:
-    from core.device_mgr import AudioDeviceManager
 
 
 @dataclass(frozen=True)
@@ -114,30 +111,6 @@ class AudioOutputMonitor:
     def _get_sd(self) -> Any:
         """Return the sounddevice module (subclasses may override to bind their module ref)."""
         return sd
-
-    @property
-    def _pending_output(self) -> np.ndarray | None:
-        return self._drainer.pending_output
-
-    @_pending_output.setter
-    def _pending_output(self, val: np.ndarray | None) -> None:
-        self._drainer.pending_output = val
-
-    @property
-    def _pending_length(self) -> int:
-        return self._drainer.pending_length
-
-    @_pending_length.setter
-    def _pending_length(self, val: int) -> None:
-        self._drainer.pending_length = val
-
-    @property
-    def _pending_offset(self) -> int:
-        return self._drainer.pending_offset
-
-    @_pending_offset.setter
-    def _pending_offset(self, val: int) -> None:
-        self._drainer.pending_offset = val
 
     # ------------------------------------------------------------------
     # UI-Thread Public API (Non-blocking)

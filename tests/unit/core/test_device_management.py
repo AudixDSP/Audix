@@ -12,7 +12,7 @@ from __future__ import annotations
 import unittest
 from unittest.mock import MagicMock, patch
 
-from core.device_mgr import AudioDeviceManager
+from core.device_manager import AudioDeviceManager
 from core.device_monitor import DeviceState, InputDeviceMonitor
 
 
@@ -42,8 +42,8 @@ class TestAudioDeviceManager(unittest.TestCase):
             "out_channels": 2,
         }
 
-    @patch("core.device_mgr.sd.OutputStream")
-    @patch("core.device_mgr.sd.InputStream")
+    @patch("core.device_manager.sd.OutputStream")
+    @patch("core.device_manager.sd.InputStream")
     def test_create_streams_success(self, mock_input_stream, mock_output_stream) -> None:
         mock_input = MagicMock()
         mock_output = MagicMock()
@@ -55,8 +55,8 @@ class TestAudioDeviceManager(unittest.TestCase):
         self.assertEqual(out_s, mock_output)
         mock_input.close.assert_not_called()
 
-    @patch("core.device_mgr.sd.OutputStream")
-    @patch("core.device_mgr.sd.InputStream")
+    @patch("core.device_manager.sd.OutputStream")
+    @patch("core.device_manager.sd.InputStream")
     def test_output_failure_cleans_up_input(self, mock_input_stream, mock_output_stream) -> None:
         mock_input = MagicMock()
         mock_input_stream.return_value = mock_input
@@ -81,7 +81,7 @@ class TestAudioDeviceManager(unittest.TestCase):
         self.assertIn(mock_stream, self.mgr._open_streams)
 
         # Re-initialization must be refused
-        with patch("core.device_mgr.sd._terminate") as mock_term:
+        with patch("core.device_manager.sd._terminate") as mock_term:
             reinit_res = self.mgr.reinitialize_portaudio_if_idle()
             self.assertFalse(reinit_res)
             mock_term.assert_not_called()
@@ -93,8 +93,8 @@ class TestAudioDeviceManager(unittest.TestCase):
     def test_reinit_succeeds_when_idle(self) -> None:
         """Verify reinitialize_portaudio_if_idle succeeds and re-enumerates when no streams are open."""
         with (
-            patch("core.device_mgr.sd._terminate") as mock_term,
-            patch("core.device_mgr.sd._initialize") as mock_init,
+            patch("core.device_manager.sd._terminate") as mock_term,
+            patch("core.device_manager.sd._initialize") as mock_init,
             patch.object(self.mgr, "refresh_device_catalog"),
         ):
             ok = self.mgr.reinitialize_portaudio_if_idle()

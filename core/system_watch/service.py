@@ -7,11 +7,9 @@ import time
 from collections.abc import Callable, Mapping
 from typing import Any, TypeVar
 
-from core.system_watch.diff import compute_changeset
+from core.system_watch.models import ChangeSet, Subscription, Watcher, compute_changeset
 from core.system_watch.platform.base import PlatformWakeHintProvider
 from core.system_watch.platform.com import init_mta_com
-from core.system_watch.types import ChangeSet, Subscription
-from core.system_watch.watcher import Watcher
 from utils.logger import get_logger
 
 T = TypeVar("T")

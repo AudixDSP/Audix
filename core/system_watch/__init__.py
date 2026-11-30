@@ -2,22 +2,22 @@
 
 from __future__ import annotations
 
-from core.system_watch.diff import compute_changeset
-from core.system_watch.platform import (
-    NullWakeHintProvider,
-    PlatformWakeHintProvider,
-    create_platform_wake_hint_provider,
-)
-from core.system_watch.service import SystemWatchService
-from core.system_watch.types import (
+from core.system_watch.models import (
     WATCHER_AUDIO_DEVICES,
     WATCHER_AUDIO_SESSIONS,
     AudioDeviceItem,
     AudioSessionItem,
     ChangeSet,
     Subscription,
+    Watcher,
+    compute_changeset,
 )
-from core.system_watch.watcher import Watcher
+from core.system_watch.platform import (
+    NullWakeHintProvider,
+    PlatformWakeHintProvider,
+    create_platform_wake_hint_provider,
+)
+from core.system_watch.service import SystemWatchService
 from core.system_watch.watchers.devices import AudioDevicesWatcher
 from core.system_watch.watchers.sessions import AudioSessionsWatcher
 

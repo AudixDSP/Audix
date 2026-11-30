@@ -10,8 +10,8 @@ from __future__ import annotations
 import threading
 from typing import TYPE_CHECKING, Any
 
+from core.system_watch.models import WATCHER_AUDIO_DEVICES, WATCHER_AUDIO_SESSIONS
 from core.system_watch.platform.base import PlatformWakeHintProvider
-from core.system_watch.types import WATCHER_AUDIO_DEVICES, WATCHER_AUDIO_SESSIONS
 from utils.logger import get_logger
 
 if TYPE_CHECKING:

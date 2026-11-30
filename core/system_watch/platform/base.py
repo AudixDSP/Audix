@@ -1,4 +1,4 @@
-"""Base interface for OS-level wake hint event providers."""
+"""Base interface and null implementation for OS-level wake hint event providers."""
 
 from __future__ import annotations
 
@@ -25,3 +25,13 @@ class PlatformWakeHintProvider(ABC):
     def stop(self) -> None:
         """Stop listening and clean up all OS event subscriptions."""
         ...
+
+
+class NullWakeHintProvider(PlatformWakeHintProvider):
+    """No-op provider when native platform notifications are unavailable or unsupported."""
+
+    def start(self, service: SystemWatchService) -> None:
+        pass
+
+    def stop(self) -> None:
+        pass

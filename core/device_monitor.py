@@ -16,7 +16,7 @@ from utils.audio_streams import stop_and_close
 from utils.logger import get_logger
 
 if TYPE_CHECKING:
-    from core.device_mgr import AudioDeviceManager
+    from core.device_manager import AudioDeviceManager
     from core.engine import AudioEngine
     from core.system_watch import SystemWatchService
 
@@ -121,7 +121,7 @@ class InputDeviceMonitor:
             self._wake_event.clear()
             if self._watch_service is not None:
                 try:
-                    from core.system_watch.types import WATCHER_AUDIO_DEVICES
+                    from core.system_watch.models import WATCHER_AUDIO_DEVICES
 
                     self._watch_subscription = self._watch_service.subscribe(
                         WATCHER_AUDIO_DEVICES,

@@ -14,7 +14,7 @@ except ImportError as exc:
 from core.output_monitor import AudioOutputMonitor
 
 if TYPE_CHECKING:
-    from core.device_mgr import AudioDeviceManager
+    from core.device_manager import AudioDeviceManager
 
 
 class SidetoneMonitor(AudioOutputMonitor):

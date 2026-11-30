@@ -14,6 +14,7 @@ from unittest.mock import MagicMock, patch
 from core import rt_sched
 from core.engine import AudioEngine
 from utils.config import ConfigManager
+from utils.config_schema import validate_settings
 
 
 def _extract(ptr: Any) -> Any:
@@ -318,41 +319,41 @@ class TestRealTimeScheduling(unittest.TestCase):
         }
 
         # Valid should pass without raising
-        ConfigManager._validate(valid_settings)
+        validate_settings(valid_settings)
 
         # timer_resolution_ms out of range
         bad = copy.deepcopy(valid_settings)
         bad["performance"]["timer_resolution_ms"] = 99
         with self.assertRaises(ValueError):
-            ConfigManager._validate(bad)
+            validate_settings(bad)
 
         bad = copy.deepcopy(valid_settings)
         bad["performance"]["timer_resolution_ms"] = -1
         with self.assertRaises(ValueError):
-            ConfigManager._validate(bad)
+            validate_settings(bad)
 
         # process_priority invalid class (never implement realtime)
         bad = copy.deepcopy(valid_settings)
         bad["performance"]["process_priority"] = "realtime"
         with self.assertRaises(ValueError):
-            ConfigManager._validate(bad)
+            validate_settings(bad)
 
         # mmcss_priority invalid
         bad = copy.deepcopy(valid_settings)
         bad["performance"]["mmcss_priority"] = "ultra"
         with self.assertRaises(ValueError):
-            ConfigManager._validate(bad)
+            validate_settings(bad)
 
         # gil_switch_interval_ms out of range [0.1, 10.0]
         bad = copy.deepcopy(valid_settings)
         bad["performance"]["gil_switch_interval_ms"] = 0.0
         with self.assertRaises(ValueError):
-            ConfigManager._validate(bad)
+            validate_settings(bad)
 
         bad = copy.deepcopy(valid_settings)
         bad["performance"]["gil_switch_interval_ms"] = 15.0
         with self.assertRaises(ValueError):
-            ConfigManager._validate(bad)
+            validate_settings(bad)
 
     @patch("core.rt_sched._win_api")
     @patch("sys.platform", "win32")

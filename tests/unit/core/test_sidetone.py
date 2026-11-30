@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import time
 import unittest
 from unittest.mock import MagicMock, patch
@@ -5,7 +7,7 @@ from unittest.mock import MagicMock, patch
 import numpy as np
 
 from core.buffer import BoundedFrameQueue
-from core.device_mgr import AudioDeviceManager
+from core.device_manager import AudioDeviceManager
 from core.engine import AudioEngine
 from core.sidetone import SidetoneMonitor
 from utils.config import ConfigManager
