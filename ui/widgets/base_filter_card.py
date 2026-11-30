@@ -10,13 +10,13 @@ from typing import Any
 
 import qtawesome as qta
 from PyQt6 import sip
-from PyQt6.QtCore import (  # type: ignore[attr-defined]
+from PyQt6.QtCore import (
     QEasingCurve,
     QParallelAnimationGroup,
     QPropertyAnimation,
     QSize,
     Qt,
-    pyqtProperty,
+    pyqtProperty,  # pyright: ignore[reportAttributeAccessIssue]
     pyqtSignal,
 )
 from PyQt6.QtGui import (
@@ -68,10 +68,10 @@ class RotatingChevron(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
 
     @pyqtProperty(float)
-    def angle(self) -> float:
+    def angle(self) -> float:  # pyright: ignore[reportRedeclaration]
         return self._angle
 
-    @angle.setter  # type: ignore[no-redef]
+    @angle.setter  # pyright: ignore[reportFunctionMemberAccess]
     def angle(self, val: float) -> None:
         self._angle = val
         self.update()
@@ -84,7 +84,7 @@ class RotatingChevron(QWidget):
         self._color = color
         self.update()
 
-    def paintEvent(self, event) -> None:  # noqa: N802
+    def paintEvent(self, a0) -> None:  # noqa: N802
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.translate(8.0, 8.0)
@@ -115,14 +115,15 @@ class CardHeaderWidget(QAbstractButton):
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.setCheckable(True)
 
-    def paintEvent(self, event) -> None:  # noqa: N802
+    def paintEvent(self, e) -> None:  # noqa: N802
         opt = QStyleOption()
         opt.initFrom(self)
         p = QPainter(self)
         if (st := self.style()) is not None:
             st.drawPrimitive(QStyle.PrimitiveElement.PE_Widget, opt, p, self)
 
-    def keyPressEvent(self, event: QKeyEvent | None) -> None:  # noqa: N802
+    def keyPressEvent(self, e: QKeyEvent | None) -> None:  # noqa: N802
+        event = e
         if event is None:
             return
         parent_w = self.parentWidget()
@@ -460,7 +461,7 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
         if self._remove_btn is not None:
             self._remove_btn.setIcon(qta.icon("fa5s.trash-alt", color="#e94560"))
 
-    def sync_tab_order(self, root_layout: QLayout | None = None, initial_previous: QWidget | None = None) -> None:
+    def sync_tab_order(self, root_layout: QLayout | None = None) -> None:
         """Automatically configure navigation container for child sliders."""
         for slider in self._sliders.values():
             slider.set_nav_container(self)
@@ -578,10 +579,10 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
     # -- Accordion Expansion ------------------------------------------------
 
     @pyqtProperty(int)
-    def body_height(self) -> int:
+    def body_height(self) -> int:  # pyright: ignore[reportRedeclaration]
         return self._content_wrapper.maximumHeight()
 
-    @body_height.setter  # type: ignore[no-redef]
+    @body_height.setter  # pyright: ignore[reportFunctionMemberAccess]
     def body_height(self, h: int) -> None:
         self._content_wrapper.setMaximumHeight(h)
         self._sync_parent_container()

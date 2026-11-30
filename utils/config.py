@@ -599,9 +599,6 @@ class ConfigManager:
                 else:
                     continue
 
-            if command is None:
-                continue
-
             action, snapshot = command
             try:
                 if action == "reset":

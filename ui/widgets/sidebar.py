@@ -4,13 +4,13 @@ from __future__ import annotations
 
 from typing import Any
 
-from PyQt6.QtCore import (  # type: ignore[attr-defined]
+from PyQt6.QtCore import (
     QEasingCurve,
     QPropertyAnimation,
     QRectF,
     QSize,
     Qt,
-    pyqtProperty,
+    pyqtProperty,  # pyright: ignore[reportAttributeAccessIssue]
     pyqtSignal,
 )
 from PyQt6.QtGui import QBrush, QColor, QCursor, QKeyEvent, QPainter, QPen
@@ -96,21 +96,21 @@ class NavItemDelegate(QStyledItemDelegate):
 class SidebarNavList(QListWidget):
     """Accessible sidebar navigation list that activates items on Enter, Return, or Space."""
 
-    def focusInEvent(self, event) -> None:  # noqa: N802
-        super().focusInEvent(event)
+    def focusInEvent(self, e) -> None:  # noqa: N802
+        super().focusInEvent(e)
         if self.currentRow() < 0 and self.count() > 0:
             self.setCurrentRow(0)
 
-    def keyPressEvent(self, event: QKeyEvent | None) -> None:  # noqa: N802
-        if event is None:
+    def keyPressEvent(self, e: QKeyEvent | None) -> None:  # noqa: N802
+        if e is None:
             return
-        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
+        if e.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
             item = self.currentItem()
             if item is not None:
                 self.itemActivated.emit(item)
-            event.accept()
+            e.accept()
             return
-        super().keyPressEvent(event)
+        super().keyPressEvent(e)
 
 
 class Sidebar(QWidget):
@@ -239,10 +239,10 @@ class Sidebar(QWidget):
     # -- Qt property for smooth width animation ----------------------------
 
     @pyqtProperty(int)
-    def sidebar_width(self) -> int:
+    def sidebar_width(self) -> int:  # pyright: ignore[reportRedeclaration]
         return self._width
 
-    @sidebar_width.setter  # type: ignore[no-redef]
+    @sidebar_width.setter  # pyright: ignore[reportFunctionMemberAccess]
     def sidebar_width(self, w: int) -> None:
         self._width = w
         self.setFixedWidth(w)

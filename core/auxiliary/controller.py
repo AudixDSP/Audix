@@ -440,7 +440,7 @@ class BackgroundAudioController:
         for voice in self._bus_voices.values():
             voice.ducker.set_attenuation_db(float(attenuation_db))
 
-    def configure_ducking(self, settings: dict) -> None:
+    def configure_ducking(self, settings: dict[str, Any]) -> None:
         self._ducker.configure(settings)
         for voice in self._bus_voices.values():
             voice.ducker.configure(settings)
@@ -475,7 +475,7 @@ class BackgroundAudioController:
         playhead = epoch.track_origin + (abs_pos - epoch.base_pos)
         return max(0, int(round(playhead)))
 
-    def get_playback_status(self) -> dict:
+    def get_playback_status(self) -> dict[str, Any]:
         """Returns a snapshot of the playback state for GUI updates."""
         playhead = self._playhead_samples() if self._file_source.is_playing else None
         status = self._file_source.get_playback_status(playhead_samples=playhead)

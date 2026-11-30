@@ -19,7 +19,7 @@ _pedalboard = None
 _pedalboard_attempted = False
 
 
-def _get_pedalboard():
+def _get_pedalboard() -> Any:
     global _pedalboard, _pedalboard_attempted
     if not _pedalboard_attempted:
         _pedalboard_attempted = True

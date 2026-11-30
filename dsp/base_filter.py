@@ -34,9 +34,15 @@ class BaseFilter(ABC):
     reports_vad: bool = False
     enabled: bool = False
     filter_key: str = ""
-    latency_samples: int = 0
     is_prewarm: bool = False
-    reference_device: str | None = None
+
+    @property
+    def latency_samples(self) -> int:
+        return 0
+
+    @property
+    def reference_device(self) -> str | None:
+        return None
 
     def __init__(self, frame_samples: int = CANONICAL_FRAME_SAMPLES, channels: int = 1) -> None:
         self._state_lock = threading.Lock()
@@ -399,8 +405,6 @@ class BaseFilter(ABC):
 
     def apply_settings(self, section: dict[str, Any]) -> None:
         """Apply a complete settings dictionary section for this filter."""
-        if not isinstance(section, dict):
-            return
         if "enabled" in section:
             self._set_enabled(bool(section["enabled"]))
         params = {k: v for k, v in section.items() if k != "enabled"}

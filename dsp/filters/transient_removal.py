@@ -26,7 +26,7 @@ class TransientRemovalParams:
     minimum_gain: float
 
 
-def _create_transient_removal_params(enabled: bool, settings: dict, sample_rate: int) -> TransientRemovalParams:
+def _create_transient_removal_params(enabled: bool, settings: dict[str, Any], sample_rate: int) -> TransientRemovalParams:
     attack_ms = float(settings["attack_ms"])
     release_ms = float(settings["release_ms"])
     threshold_ratio = float(settings["threshold_ratio"])

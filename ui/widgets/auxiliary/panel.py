@@ -83,21 +83,21 @@ class TabItemDelegate(QStyledItemDelegate):
 class AuxiliaryTabNavList(QListWidget):
     """Accessible horizontal tab list that activates on Enter, Return, or Space."""
 
-    def focusInEvent(self, event) -> None:  # noqa: N802
-        super().focusInEvent(event)
+    def focusInEvent(self, e) -> None:  # noqa: N802
+        super().focusInEvent(e)
         if self.currentRow() < 0 and self.count() > 0:
             self.setCurrentRow(0)
 
-    def keyPressEvent(self, event: QKeyEvent | None) -> None:  # noqa: N802
-        if event is None:
+    def keyPressEvent(self, e: QKeyEvent | None) -> None:  # noqa: N802
+        if e is None:
             return
-        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
+        if e.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
             item = self.currentItem()
             if item is not None:
                 self.itemActivated.emit(item)
-            event.accept()
+            e.accept()
             return
-        super().keyPressEvent(event)
+        super().keyPressEvent(e)
 
 
 class AuxiliaryInputsPanel(QWidget, FocusContainerMixin):
@@ -250,15 +250,15 @@ class AuxiliaryInputsPanel(QWidget, FocusContainerMixin):
             self._stack.setCurrentIndex(row)
             self._sync_panel_focus()
 
-    def showEvent(self, event: QShowEvent | None) -> None:  # noqa: N802
-        super().showEvent(event)
+    def showEvent(self, a0: QShowEvent | None) -> None:  # noqa: N802
+        super().showEvent(a0)
         if not self._timer.isActive():
             self._timer.start()
 
-    def hideEvent(self, event: QHideEvent | None) -> None:  # noqa: N802
+    def hideEvent(self, a0: QHideEvent | None) -> None:  # noqa: N802
         if self._timer.isActive():
             self._timer.stop()
-        super().hideEvent(event)
+        super().hideEvent(a0)
 
     def set_active(self, active: bool) -> None:
         """Start or stop the periodic update timer when navigating to/from this page."""

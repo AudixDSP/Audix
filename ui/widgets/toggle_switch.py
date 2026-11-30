@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-from PyQt6.QtCore import (  # type: ignore[attr-defined]
+from PyQt6.QtCore import (
     QEasingCurve,
     QPropertyAnimation,
     QRectF,
     QSize,
     Qt,
-    pyqtProperty,
+    pyqtProperty,  # pyright: ignore[reportAttributeAccessIssue]
     pyqtSignal,
 )
 from PyQt6.QtGui import QBrush, QColor, QKeyEvent, QPainter, QPen
@@ -55,10 +55,10 @@ class ToggleSwitch(QAbstractButton):
     # -- Qt property for animation ------------------------------------------
 
     @pyqtProperty(float)
-    def handle_position(self) -> float:  # noqa: D401
+    def handle_position(self) -> float:  # noqa: D401  # pyright: ignore[reportRedeclaration]
         return self._pos
 
-    @handle_position.setter  # type: ignore[no-redef]
+    @handle_position.setter  # pyright: ignore[reportFunctionMemberAccess]
     def handle_position(self, value: float) -> None:
         self._pos = value
         self.update()
@@ -73,9 +73,9 @@ class ToggleSwitch(QAbstractButton):
 
     # -- interaction --------------------------------------------------------
 
-    def setChecked(self, checked: bool) -> None:  # noqa: N802
-        super().setChecked(checked)
-        self._pos = 1.0 if checked else 0.0
+    def setChecked(self, a0: bool) -> None:  # noqa: N802
+        super().setChecked(a0)
+        self._pos = 1.0 if a0 else 0.0
         self._update_accessibility_state()
         self.update()
 
@@ -108,7 +108,8 @@ class ToggleSwitch(QAbstractButton):
         self._update_accessibility_state()
         self.update()
 
-    def keyPressEvent(self, event: QKeyEvent | None) -> None:  # noqa: N802
+    def keyPressEvent(self, e: QKeyEvent | None) -> None:  # noqa: N802
+        event = e
         if event is None:
             return
         if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
@@ -141,7 +142,7 @@ class ToggleSwitch(QAbstractButton):
 
     # -- painting -----------------------------------------------------------
 
-    def paintEvent(self, event) -> None:  # noqa: N802
+    def paintEvent(self, e) -> None:  # noqa: N802
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
 

@@ -63,7 +63,7 @@ class AudioDevicesWatcher(Watcher[AudioDeviceItem]):
         from pycaw.constants import AudioDeviceState, EDataFlow, ERole
         from pycaw.pycaw import AudioUtilities
 
-        dev_enum = AudioUtilities.GetDeviceEnumerator()
+        dev_enum: Any = AudioUtilities.GetDeviceEnumerator()
 
         def_render_id: str | None = None
         try:
@@ -171,13 +171,16 @@ class AudioDevicesWatcher(Watcher[AudioDeviceItem]):
         else:
             try:
                 import sounddevice as sd
-
-                def_dev = sd.default.device
-                if isinstance(def_dev, list | tuple) and len(def_dev) >= 2:
-                    default_in = def_dev[0]
-                    default_out = def_dev[1]
-            except (sd.PortAudioError, OSError, ValueError) as exc:
-                _logger.debug("Failed querying sounddevice default devices in AudioDevicesWatcher: %s", exc)
+            except ImportError:
+                sd = None
+            if sd is not None:
+                try:
+                    def_dev = sd.default.device
+                    if isinstance(def_dev, list | tuple) and len(def_dev) >= 2:
+                        default_in = def_dev[0]
+                        default_out = def_dev[1]
+                except (sd.PortAudioError, OSError, ValueError) as exc:
+                    _logger.debug("Failed querying sounddevice default devices in AudioDevicesWatcher: %s", exc)
 
         for idx, dev in enumerate(devices):
             name = str(dev.get("name", f"Device {idx}"))

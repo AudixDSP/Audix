@@ -4,13 +4,17 @@ from __future__ import annotations
 
 import sys
 from collections.abc import Callable
+from typing import Any
 
-from PyQt6.QtCore import QAbstractNativeEventFilter, QObject, pyqtSignal
+from PyQt6.QtCore import QAbstractNativeEventFilter, QByteArray, QObject, pyqtSignal
 from PyQt6.QtWidgets import QApplication
+from PyQt6.sip import voidptr
 
 from utils.logger import get_logger
 
 _logger = get_logger(__name__)
+
+_VK_MAP: dict[str, int] = {}
 
 if sys.platform == "win32":
     import ctypes
@@ -23,7 +27,7 @@ if sys.platform == "win32":
     user32.UnregisterHotKey.restype = wintypes.BOOL
 
     # Virtual-Key codes mapping
-    _VK_MAP: dict[str, int] = {
+    _VK_MAP = {
         "backspace": 0x08,
         "tab": 0x09,
         "clear": 0x0C,
@@ -83,7 +87,7 @@ if sys.platform == "win32":
     _WM_HOTKEY = 0x0312
 else:
     user32 = None
-    _VK_MAP: dict[str, int] = {}
+    wintypes: Any = None
     _MOD_ALT = 0x0001
     _MOD_CONTROL = 0x0002
     _MOD_SHIFT = 0x0004
@@ -99,17 +103,17 @@ class _WindowsHotkeyEventFilter(QAbstractNativeEventFilter):
         super().__init__()
         self._callback = callback
 
-    def nativeEventFilter(self, event_type, message):  # noqa: N802
-        if sys.platform == "win32" and event_type in (b"windows_generic_MSG", "windows_generic_MSG"):
+    def nativeEventFilter(self, eventType: QByteArray | bytes | bytearray | memoryview, message: voidptr | None) -> tuple[bool, voidptr]:  # noqa: N802
+        if sys.platform == "win32" and wintypes is not None and message is not None and eventType in (b"windows_generic_MSG", "windows_generic_MSG"):
             try:
                 msg = wintypes.MSG.from_address(int(message))
                 if msg.message == _WM_HOTKEY:
                     hotkey_id = int(msg.wParam)
                     if self._callback(hotkey_id):
-                        return True, 0
+                        return True, voidptr(0)
             except Exception as exc:
                 _logger.debug("Error processing native Windows hotkey event: %s", exc)
-        return False, 0
+        return False, voidptr(0)
 
 
 class HotkeyManager(QObject):

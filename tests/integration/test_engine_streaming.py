@@ -507,6 +507,8 @@ class TestEngineChainTransitionAtomicity(unittest.TestCase):
             p.filters_by_id["highpass"].warm_up()
 
         dc_input = np.ones((480, 2), dtype=np.float32) * 0.5
+        slot = np.empty(0, dtype=np.float32)
+        valid = 0
         for _ in range(5):
             self.engine.input_callback(dc_input.copy(), 480, None, 0)
             slot, valid = self.engine.output_queue.get(timeout=2.0)

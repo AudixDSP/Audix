@@ -34,7 +34,7 @@ if TYPE_CHECKING:
     from ui.config_bridge import ConfigBridge
 
 _logger = get_logger(__name__)
-_speaker = None
+_speaker: Any = None
 _screen_reader_enabled = False
 
 
@@ -57,7 +57,7 @@ def set_screen_reader_enabled(enabled: bool) -> None:
     _screen_reader_enabled = bool(enabled)
 
 
-def _get_speaker():
+def _get_speaker() -> Any:
     global _speaker
     if _speaker is None:
         try:
@@ -112,7 +112,8 @@ class ComboBoxNavigationFilter(QObject):
         self._combo = combo
         self._container = container
 
-    def eventFilter(self, watched: QObject | None, event: QEvent | None) -> bool:
+    def eventFilter(self, a0: QObject | None, a1: QEvent | None) -> bool:
+        watched, event = a0, a1
         if watched is None or event is None:
             return False
         try:
@@ -173,12 +174,12 @@ class ModalDimmerOverlay(QWidget):
         parent.installEventFilter(self)
         self.show()
 
-    def eventFilter(self, watched: QObject | None, event: QEvent | None) -> bool:
-        if event is not None and watched == self.parentWidget() and event.type() == QEvent.Type.Resize:
+    def eventFilter(self, a0: QObject | None, a1: QEvent | None) -> bool:
+        if a1 is not None and a0 == self.parentWidget() and a1.type() == QEvent.Type.Resize:
             parent = self.parentWidget()
             if isinstance(parent, QWidget):
                 self.setGeometry(parent.rect())
-        return super().eventFilter(watched, event)
+        return super().eventFilter(a0, a1)
 
 
 def exec_modal_with_dimmer(dialog: QWidget, parent: QWidget | None = None) -> int:
@@ -201,11 +202,11 @@ def exec_modal_with_dimmer(dialog: QWidget, parent: QWidget | None = None) -> in
 class _WheelIgnoreFilter(QObject):
     """Event filter that ignores mouse wheel events without monkey-patching widget methods."""
 
-    def eventFilter(self, watched: QObject | None, event: QEvent | None) -> bool:  # noqa: N802
-        if event is not None and event.type() == QEvent.Type.Wheel:
-            event.ignore()
+    def eventFilter(self, a0: QObject | None, a1: QEvent | None) -> bool:  # noqa: N802
+        if a1 is not None and a1.type() == QEvent.Type.Wheel:
+            a1.ignore()
             return True
-        return super().eventFilter(watched, event)
+        return super().eventFilter(a0, a1)
 
 
 def block_wheel_scroll(widget: QWidget) -> None:
@@ -238,7 +239,8 @@ class StandardButtonNavigationFilter(QObject):
       focus to action buttons outside the card body.
     """
 
-    def eventFilter(self, watched: QObject | None, event: QEvent | None) -> bool:
+    def eventFilter(self, a0: QObject | None, a1: QEvent | None) -> bool:
+        watched, event = a0, a1
         if watched is None or event is None:
             return False
         if event.type() == QEvent.Type.FocusIn and isinstance(watched, QWidget):
@@ -534,7 +536,6 @@ class FocusContainerMixin(DynamicFocusChainMixin):
     def sync_tab_order(
         self,
         root_layout: QLayout | None = None,
-        initial_previous: QWidget | None = None,
     ) -> None:
         """No-op: Qt layout hierarchy naturally manages linear, unbroken Tab traversal."""
         pass

@@ -102,21 +102,23 @@ class ValueBox(QStackedWidget):
         if self.currentIndex() == 1:
             self.finish_edit()
 
-    def keyPressEvent(self, event: QKeyEvent | None) -> None:  # noqa: N802
-        if event is None:
+    def keyPressEvent(self, a0: QKeyEvent | None) -> None:  # noqa: N802
+        if a0 is None:
             return
-        if event.key() == Qt.Key.Key_Escape:
+        if a0.key() == Qt.Key.Key_Escape:
             self.cancel_edit()
-            event.accept()
+            a0.accept()
             return
-        super().keyPressEvent(event)
+        super().keyPressEvent(a0)
 
-    def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802
+    def mouseDoubleClickEvent(self, a0) -> None:  # noqa: N802
         self.start_edit()
-        event.accept()
+        if a0 is not None:
+            a0.accept()
 
-    def wheelEvent(self, event) -> None:  # noqa: N802
-        event.ignore()
+    def wheelEvent(self, a0) -> None:  # noqa: N802
+        if a0 is not None:
+            a0.ignore()
 
 
 class AccessibleSlider(QSlider):
@@ -146,7 +148,8 @@ class AccessibleSlider(QSlider):
             return parent.nav_container
         return find_typed_ancestor(self, KeyboardNavigable)
 
-    def keyPressEvent(self, event: QKeyEvent | None) -> None:  # noqa: N802
+    def keyPressEvent(self, ev: QKeyEvent | None) -> None:  # noqa: N802
+        event = ev
         if event is None:
             return
         if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
@@ -167,11 +170,13 @@ class AccessibleSlider(QSlider):
                 return
         super().keyPressEvent(event)
 
-    def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802
-        event.ignore()
+    def mouseDoubleClickEvent(self, a0) -> None:  # noqa: N802
+        if a0 is not None:
+            a0.ignore()
 
-    def wheelEvent(self, event) -> None:  # noqa: N802
-        event.ignore()
+    def wheelEvent(self, e) -> None:  # noqa: N802
+        if e is not None:
+            e.ignore()
 
 
 class ParamSlider(QWidget):
@@ -205,11 +210,13 @@ class ParamSlider(QWidget):
 
     value_changed = pyqtSignal(float)
 
-    def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802
-        event.ignore()
+    def mouseDoubleClickEvent(self, a0) -> None:  # noqa: N802
+        if a0 is not None:
+            a0.ignore()
 
-    def wheelEvent(self, event) -> None:  # noqa: N802
-        event.ignore()
+    def wheelEvent(self, a0) -> None:  # noqa: N802
+        if a0 is not None:
+            a0.ignore()
 
     def __init__(
         self,
@@ -302,9 +309,9 @@ class ParamSlider(QWidget):
     def accessibleName(self) -> str:  # noqa: N802
         return ""
 
-    def setAccessibleDescription(self, desc: str | None) -> None:  # noqa: N802
+    def setAccessibleDescription(self, description: str | None) -> None:  # noqa: N802
         super().setAccessibleDescription("")
-        self._slider.setAccessibleDescription(desc)
+        self._slider.setAccessibleDescription(description)
 
     def accessibleDescription(self) -> str:  # noqa: N802
         return self._slider.accessibleDescription()

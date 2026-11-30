@@ -109,6 +109,7 @@ class TestDSPFilterProcessing:
         assert np.mean(np.abs(out_quiet)) < np.mean(np.abs(quiet))
 
         loud = np.ones((480, 1), dtype=np.float32) * 0.5
+        out_loud = np.empty(0, dtype=np.float32)
         for _ in range(5):
             out_loud, _ = gate.process(loud)
         assert np.mean(np.abs(out_loud)) > 0.4
@@ -117,6 +118,7 @@ class TestDSPFilterProcessing:
         hpf = HighPassFilter(480, 1, 48000, {"enabled": True, "cutoff_hz": 100.0, "q": 0.707})
         hpf.wait_until_ready()
         dc = np.ones((480, 1), dtype=np.float32) * 0.5
+        out = np.empty(0, dtype=np.float32)
         for _ in range(10):
             out, _ = hpf.process(dc)
         assert abs(float(np.mean(out))) < 0.05
@@ -212,7 +214,7 @@ class TestDSPFilterBypassIdentity:
             (VST3Filter, {"enabled": False, "dry_wet": 1.0}),
         ],
     )
-    def test_filter_bypass_is_bit_exact(self, filter_cls: type, settings: dict) -> None:
+    def test_filter_bypass_is_bit_exact(self, filter_cls: type, settings: dict[str, object]) -> None:
         flt = filter_cls(480, 1, 48000, settings=settings)
         frame = np.random.RandomState(42).randn(480).astype(np.float32)
         out, _ = flt.process(frame)

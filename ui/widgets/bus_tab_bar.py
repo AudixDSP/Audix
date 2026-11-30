@@ -113,12 +113,12 @@ class BusTabItem(QFrame):
         self._title_lbl.setText(name)
         self.setAccessibleName(name)
 
-    def mousePressEvent(self, event: QMouseEvent | None) -> None:
-        if event is not None and event.button() == Qt.MouseButton.LeftButton:
+    def mousePressEvent(self, a0: QMouseEvent | None) -> None:
+        if a0 is not None and a0.button() == Qt.MouseButton.LeftButton:
             self.selected.emit(self.bus_id)
-        super().mousePressEvent(event)
+        super().mousePressEvent(a0)
 
-    def contextMenuEvent(self, event: QContextMenuEvent | None) -> None:
+    def contextMenuEvent(self, a0: QContextMenuEvent | None) -> None:
         """Right-click opens contextual menu with Rename and Delete options."""
         menu = QMenu(self)
         menu.setObjectName("BusTabContextMenu")
@@ -134,7 +134,10 @@ class BusTabItem(QFrame):
 
         menu.exec(self.mapToGlobal(QPoint(0, self.height() + 2)))
 
-    def keyPressEvent(self, event) -> None:
+    def keyPressEvent(self, a0) -> None:
+        event = a0
+        if event is None:
+            return
         if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
             self.selected.emit(self.bus_id)
             event.accept()
@@ -217,12 +220,15 @@ class AddBusTabItem(QFrame):
 
         self.update_style()
 
-    def mousePressEvent(self, event: QMouseEvent | None) -> None:
-        if event is not None and event.button() == Qt.MouseButton.LeftButton:
+    def mousePressEvent(self, a0: QMouseEvent | None) -> None:
+        if a0 is not None and a0.button() == Qt.MouseButton.LeftButton:
             self.clicked.emit()
-        super().mousePressEvent(event)
+        super().mousePressEvent(a0)
 
-    def keyPressEvent(self, event) -> None:
+    def keyPressEvent(self, a0) -> None:
+        event = a0
+        if event is None:
+            return
         if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
             self.clicked.emit()
             event.accept()

@@ -97,7 +97,7 @@ class FilterSpec:
 def _build_filter_factory(filter_id: str, filter_cls: type) -> Callable[..., BaseFilter]:
     """Build a uniform factory callable matching the canonical factory specification."""
     if filter_id == "vst3":
-        return lambda frame_samples, channels, sample_rate, settings, filter_key=None, channel_idx=0, vst3_manager=None, **kw: filter_cls(
+        return lambda frame_samples, channels, sample_rate, settings, filter_key=None, channel_idx=0, vst3_manager=None, **_kw: filter_cls(
             frame_samples=frame_samples,
             channels=channels,
             sample_rate=sample_rate,
@@ -107,7 +107,7 @@ def _build_filter_factory(filter_id: str, filter_cls: type) -> Callable[..., Bas
             vst3_manager=vst3_manager,
         )
     elif filter_id == "ir_convolution":
-        return lambda frame_samples, channels, sample_rate, settings, filter_key=None, channel_idx=0, vst3_manager=None, **kw: filter_cls(
+        return lambda frame_samples, channels, sample_rate, settings, filter_key=None, channel_idx=0, vst3_manager=None, **_kw: filter_cls(
             frame_samples=frame_samples,
             channels=channels,
             sample_rate=sample_rate,
@@ -115,7 +115,7 @@ def _build_filter_factory(filter_id: str, filter_cls: type) -> Callable[..., Bas
             filter_key=filter_key or "ir_convolution",
         )
     else:
-        return lambda frame_samples, channels, sample_rate, settings, filter_key=None, channel_idx=0, vst3_manager=None, **kw: filter_cls(
+        return lambda frame_samples, channels, sample_rate, settings, filter_key=None, channel_idx=0, vst3_manager=None, **_kw: filter_cls(
             frame_samples=frame_samples,
             channels=channels,
             sample_rate=sample_rate,

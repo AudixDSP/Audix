@@ -28,7 +28,7 @@ class NoiseGateParams:
     rms_coeff: float
 
 
-def _create_noise_gate_params(enabled: bool, settings: dict, sample_rate: int) -> NoiseGateParams:
+def _create_noise_gate_params(enabled: bool, settings: dict[str, Any], sample_rate: int) -> NoiseGateParams:
     threshold_db = float(settings["threshold_db"])
     floor_db = float(settings["floor_db"])
     attack_ms = float(settings["attack_ms"])

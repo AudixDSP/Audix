@@ -406,8 +406,6 @@ class DSPPipeline:
 
     def apply_vad_gate_config(self, settings: dict[str, Any]) -> None:
         """Apply VAD gate configuration dictionary without real-time allocations."""
-        if not isinstance(settings, dict):
-            return
         if "vad_gate_enabled" in settings:
             self.vad_gate_enabled = bool(settings["vad_gate_enabled"])
         elif "enabled" in settings:
@@ -419,8 +417,6 @@ class DSPPipeline:
 
     def apply_dsp_snapshot(self, snapshot: dict[str, Any]) -> None:
         """Apply a complete DSP configuration dictionary snapshot."""
-        if not isinstance(snapshot, dict):
-            return
         self.apply_vad_gate_config(snapshot)
         for fid, flt in list(self._filters_by_id.items()):
             key = flt.filter_key or fid

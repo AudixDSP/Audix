@@ -154,7 +154,7 @@ class VST3Filter(PreallocatedFrameFilter):
         frame_samples: int,
         channels: int,
         sample_rate: int = 48000,
-        settings: dict | None = None,
+        settings: dict[str, Any] | None = None,
         filter_key: str = "vst3",
         channel: int = 0,
         vst3_manager: VST3Manager | None = None,

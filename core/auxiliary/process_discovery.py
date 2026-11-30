@@ -57,7 +57,10 @@ def find_root_process(pid: int, expected_name: str | None = None) -> int:
 
     try:
         import psutil
+    except ImportError:
+        return pid
 
+    try:
         current = psutil.Process(pid)
         target_name = (expected_name or current.name()).lower().strip()
         root_proc = current

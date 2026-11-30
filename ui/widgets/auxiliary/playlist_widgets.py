@@ -74,7 +74,8 @@ class PlaylistTable(QListWidget):
             if it is not None:
                 self.scrollToItem(it)
 
-    def keyPressEvent(self, event: QKeyEvent | None) -> None:  # noqa: N802
+    def keyPressEvent(self, e: QKeyEvent | None) -> None:  # noqa: N802
+        event = e
         if event is None:
             return
         key = event.key()
@@ -113,23 +114,23 @@ class PlaylistTable(QListWidget):
 
         super().keyPressEvent(event)
 
-    def dragEnterEvent(self, event: QDragEnterEvent | None) -> None:  # noqa: N802
-        if event is None:
+    def dragEnterEvent(self, e: QDragEnterEvent | None) -> None:  # noqa: N802
+        if e is None:
             return
-        mime = event.mimeData()
+        mime = e.mimeData()
         if mime is not None and mime.hasUrls():
-            event.acceptProposedAction()
+            e.acceptProposedAction()
         else:
-            super().dragEnterEvent(event)
+            super().dragEnterEvent(e)
 
-    def dragMoveEvent(self, event: QDragMoveEvent | None) -> None:  # noqa: N802
-        if event is None:
+    def dragMoveEvent(self, e: QDragMoveEvent | None) -> None:  # noqa: N802
+        if e is None:
             return
-        mime = event.mimeData()
+        mime = e.mimeData()
         if mime is not None and mime.hasUrls():
-            event.acceptProposedAction()
+            e.acceptProposedAction()
         else:
-            super().dragMoveEvent(event)
+            super().dragMoveEvent(e)
 
     def dropEvent(self, event: QDropEvent | None) -> None:  # noqa: N802
         if event is None:
@@ -198,8 +199,8 @@ class PlaybackSeekSlider(QWidget):
         self._dur = dur
         self.update()
 
-    def focusInEvent(self, event: QFocusEvent | None) -> None:  # noqa: N802
-        super().focusInEvent(event)
+    def focusInEvent(self, a0: QFocusEvent | None) -> None:  # noqa: N802
+        super().focusInEvent(a0)
         if self._get_time_callback:
             pos, dur = self._get_time_callback()
             if dur > 0.0:
@@ -207,7 +208,8 @@ class PlaybackSeekSlider(QWidget):
             else:
                 announce(format_time(pos), self)
 
-    def keyPressEvent(self, event: QKeyEvent | None) -> None:  # noqa: N802
+    def keyPressEvent(self, a0: QKeyEvent | None) -> None:  # noqa: N802
+        event = a0
         if event is None:
             return
         key = event.key()
@@ -246,27 +248,27 @@ class PlaybackSeekSlider(QWidget):
 
         super().keyPressEvent(event)
 
-    def mousePressEvent(self, event: QMouseEvent | None) -> None:  # noqa: N802
-        if event is not None and event.button() == Qt.MouseButton.LeftButton:
+    def mousePressEvent(self, a0: QMouseEvent | None) -> None:  # noqa: N802
+        if a0 is not None and a0.button() == Qt.MouseButton.LeftButton:
             self._is_scrubbing = True
-            self._seek_from_pixel(event.position().x())
-            event.accept()
+            self._seek_from_pixel(a0.position().x())
+            a0.accept()
             return
-        super().mousePressEvent(event)
+        super().mousePressEvent(a0)
 
-    def mouseMoveEvent(self, event: QMouseEvent | None) -> None:  # noqa: N802
-        if event is not None and self._is_scrubbing:
-            self._seek_from_pixel(event.position().x())
-            event.accept()
+    def mouseMoveEvent(self, a0: QMouseEvent | None) -> None:  # noqa: N802
+        if a0 is not None and self._is_scrubbing:
+            self._seek_from_pixel(a0.position().x())
+            a0.accept()
             return
-        super().mouseMoveEvent(event)
+        super().mouseMoveEvent(a0)
 
-    def mouseReleaseEvent(self, event: QMouseEvent | None) -> None:  # noqa: N802
-        if event is not None and event.button() == Qt.MouseButton.LeftButton:
+    def mouseReleaseEvent(self, a0: QMouseEvent | None) -> None:  # noqa: N802
+        if a0 is not None and a0.button() == Qt.MouseButton.LeftButton:
             self._is_scrubbing = False
-            event.accept()
+            a0.accept()
             return
-        super().mouseReleaseEvent(event)
+        super().mouseReleaseEvent(a0)
 
     def _seek_from_pixel(self, x: float) -> None:
         w = self.rect().width()
@@ -277,7 +279,7 @@ class PlaybackSeekSlider(QWidget):
             self.update_position(target_sec, self._dur, force=True)
             announce(format_time(target_sec), self)
 
-    def paintEvent(self, event: QPaintEvent | None) -> None:  # noqa: N802
+    def paintEvent(self, a0: QPaintEvent | None) -> None:  # noqa: N802
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 

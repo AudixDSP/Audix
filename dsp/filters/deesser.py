@@ -32,7 +32,7 @@ class DeEsserParams:
     env_coeff: float
 
 
-def _create_deesser_params(enabled: bool, settings: dict, sample_rate: int) -> DeEsserParams:
+def _create_deesser_params(enabled: bool, settings: dict[str, Any], sample_rate: int) -> DeEsserParams:
     low_hz = float(settings["low_hz"])
     high_hz = float(settings["high_hz"])
     threshold_db = float(settings["threshold_db"])

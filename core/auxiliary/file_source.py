@@ -782,7 +782,7 @@ class FileAudioSource(AudioSource):
         with self._lock:
             self._clear_active_audio_memory()
 
-    def get_playback_status(self, playhead_samples: int | None = None) -> dict:
+    def get_playback_status(self, playhead_samples: int | None = None) -> dict[str, object]:
         """Returns a snapshot of the playback state for GUI updates."""
         with self._lock:
             track = self.current_track

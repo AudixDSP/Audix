@@ -28,8 +28,8 @@ from utils.resampler import StreamingResampler
 
 @dataclass(frozen=True)
 class _ChainPlan:
-    transitional: tuple
-    final: tuple
+    transitional: tuple[Any, ...]
+    final: tuple[Any, ...]
 
 
 class AudioEngine:
@@ -37,7 +37,7 @@ class AudioEngine:
 
     def __init__(
         self,
-        stream_config: dict,
+        stream_config: dict[str, Any],
         config,
         device_manager: AudioDeviceManager,
         background_audio: BackgroundAudioController | None = None,
@@ -45,8 +45,6 @@ class AudioEngine:
         sidetone_monitor: SidetoneMonitor | None = None,
         bus_id: str | None = None,
     ) -> None:
-        if device_manager is None:
-            raise ValueError("AudioEngine requires a valid AudioDeviceManager instance.")
         self._logger = get_logger(__name__)
         self._config = config
         self._vst3_manager = vst3_manager

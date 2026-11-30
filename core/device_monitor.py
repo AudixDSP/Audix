@@ -48,7 +48,7 @@ class InputDeviceMonitor:
         self,
         device_manager: AudioDeviceManager,
         original_device_id: int,
-        stream_config: dict,
+        stream_config: dict[str, Any],
         engine: AudioEngine,
         poll_interval_ms: int = 1000,
         max_retries: int | None = None,

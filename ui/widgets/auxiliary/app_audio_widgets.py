@@ -352,18 +352,19 @@ class AppAudioTable(QListWidget):
                 return w
         return None
 
-    def focusInEvent(self, event: QFocusEvent | None) -> None:  # noqa: N802
-        super().focusInEvent(event)
+    def focusInEvent(self, e: QFocusEvent | None) -> None:  # noqa: N802
+        super().focusInEvent(e)
         if self.currentRow() < 0 and self.count() > 0:
             self.setCurrentRow(0)
 
-    def focusOutEvent(self, event: QFocusEvent | None) -> None:  # noqa: N802
-        super().focusOutEvent(event)
+    def focusOutEvent(self, e: QFocusEvent | None) -> None:  # noqa: N802
+        super().focusOutEvent(e)
 
-    def _on_current_item_changed(self, current: QListWidgetItem | None, previous: QListWidgetItem | None) -> None:
+    def _on_current_item_changed(self, current: QListWidgetItem | None, _previous: QListWidgetItem | None) -> None:
         pass
 
-    def keyPressEvent(self, event: QKeyEvent | None) -> None:  # noqa: N802
+    def keyPressEvent(self, e: QKeyEvent | None) -> None:  # noqa: N802
+        event = e
         if event is None:
             return
         key = event.key()

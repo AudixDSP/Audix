@@ -28,7 +28,7 @@ class AGCParams:
     rms_coeff: float
 
 
-def _create_agc_params(enabled: bool, settings: dict, sample_rate: int) -> AGCParams:
+def _create_agc_params(enabled: bool, settings: dict[str, Any], sample_rate: int) -> AGCParams:
     target_db = float(settings["target_db"])
     max_gain_db = float(settings["max_gain_db"])
     attack_ms = float(settings["attack_ms"])

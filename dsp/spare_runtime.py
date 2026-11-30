@@ -125,12 +125,14 @@ class SpareRuntimeManager:
             generation = generation_or_filter
             destroy_fn = destroy_or_logger if callable(destroy_or_logger) else None
         else:
-            filter_instance = generation_or_filter
-            with filter_instance._state_lock:
-                if filter_instance._lifecycle_state == FilterState.RELEASED:
+            assert generation_or_filter is not None
+            active_filter: BaseFilter = generation_or_filter
+            filter_instance = active_filter
+            with active_filter._state_lock:
+                if active_filter._lifecycle_state == FilterState.RELEASED:
                     return
-                generation = filter_instance._cfg_gen
-            destroy_fn = filter_instance.destroy_runtime
+                generation = active_filter._cfg_gen
+            destroy_fn = active_filter.destroy_runtime
             if hasattr(destroy_or_logger, "warning"):
                 logger = destroy_or_logger
 

@@ -15,7 +15,7 @@ def install_qt_message_handler() -> None:
     try:
         from PyQt6.QtCore import QtMsgType, qInstallMessageHandler
 
-        def _handler(msg_type: QtMsgType, context: Any, message: str | None) -> None:
+        def _handler(msg_type: QtMsgType, _context: Any, message: str | None) -> None:
             qt_logger = logging.getLogger("PyQt6")
             if msg_type == QtMsgType.QtFatalMsg:
                 qt_logger.critical("%s", message)

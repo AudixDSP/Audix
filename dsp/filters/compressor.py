@@ -30,7 +30,7 @@ class CompressorParams:
     rms_response: float
 
 
-def _create_compressor_params(enabled: bool, settings: dict, sample_rate: int) -> CompressorParams:
+def _create_compressor_params(enabled: bool, settings: dict[str, Any], sample_rate: int) -> CompressorParams:
     threshold_db = float(settings["threshold_db"])
     ratio = float(settings["ratio"])
     knee_width_db = float(settings["knee_width_db"])

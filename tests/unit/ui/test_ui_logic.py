@@ -18,7 +18,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from typing import cast
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
@@ -183,7 +183,7 @@ class TestDSPRackMultiInstance(unittest.TestCase):
         self.config.close()
         shutil.rmtree(self.temp_dir, ignore_errors=True)
 
-    @unittest.mock.patch("ui.widgets.dsp_rack.announce")
+    @patch("ui.widgets.dsp_rack.announce")
     def test_multi_instance_cards_created_and_managed(self, mock_announce) -> None:
         vst3_id = "vst3:inst-test-1"
         ir_id = "ir_convolution:inst-test-2"

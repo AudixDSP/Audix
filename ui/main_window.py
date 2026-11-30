@@ -454,12 +454,12 @@ class AudixMainWindow(QMainWindow):
         if self._tray_manager is not None:
             self._tray_manager.update_window_state(False)
 
-    def showEvent(self, event: QShowEvent | None) -> None:  # noqa: N802
-        super().showEvent(event)
+    def showEvent(self, a0: QShowEvent | None) -> None:  # noqa: N802
+        super().showEvent(a0)
         self._tray_manager.update_window_state(True)
 
-    def hideEvent(self, event: QHideEvent | None) -> None:  # noqa: N802
-        super().hideEvent(event)
+    def hideEvent(self, a0: QHideEvent | None) -> None:  # noqa: N802
+        super().hideEvent(a0)
         self._tray_manager.update_window_state(False)
 
     # ── Engine Lifecycle ──────────────────────────────────────────────
@@ -542,8 +542,9 @@ class AudixMainWindow(QMainWindow):
         if app is not None:
             app.quit()
 
-    def closeEvent(self, event: QCloseEvent | None) -> None:  # noqa: N802
+    def closeEvent(self, a0: QCloseEvent | None) -> None:  # noqa: N802
         """Intercept window close: minimize to tray or perform full graceful shutdown."""
+        event = a0
         if event is None:
             return
         if self._is_quitting:

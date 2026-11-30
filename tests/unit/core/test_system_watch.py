@@ -149,7 +149,7 @@ class TestSystemWatchService(unittest.TestCase):
         self.assertEqual(self.watcher.poll_count, 0)
 
         # When a subscriber connects, polling begins
-        events: list[ChangeSet] = []
+        events: list[ChangeSet[MockItem]] = []
         self.watcher.data = {"1": MockItem("1", "alpha")}
         sub = self.service.subscribe("test_watch", events.append, replay=False)
         time.sleep(0.08)
@@ -167,7 +167,7 @@ class TestSystemWatchService(unittest.TestCase):
         """Subscribing with replay=True receives current snapshot immediately."""
         self.service.start()
         self.watcher.data = {"1": MockItem("1", "alpha")}
-        events: list[ChangeSet] = []
+        events: list[ChangeSet[MockItem]] = []
 
         # First subscriber triggers snapshot
         sub1 = self.service.subscribe("test_watch", lambda _: None, replay=False)
@@ -186,7 +186,7 @@ class TestSystemWatchService(unittest.TestCase):
         """Rapid request_refresh calls coalesce and trigger immediate execution."""
         self.service.start()
         self.watcher._interval = 5.0  # Slow base interval
-        events: list[ChangeSet] = []
+        events: list[ChangeSet[MockItem]] = []
         sub = self.service.subscribe("test_watch", events.append, replay=False)
 
         time.sleep(0.04)
@@ -205,7 +205,7 @@ class TestSystemWatchService(unittest.TestCase):
         """Watcher failure is isolated and does not crash the service scheduler."""
         self.service.start()
         self.watcher.should_fail = True
-        events: list[ChangeSet] = []
+        events: list[ChangeSet[MockItem]] = []
         sub = self.service.subscribe("test_watch", events.append, replay=False)
 
         time.sleep(0.06)
@@ -224,9 +224,9 @@ class TestSystemWatchService(unittest.TestCase):
         """An exception in one subscriber callback does not block other subscribers."""
         self.service.start()
         failing_sub_called = []
-        working_sub_events: list[ChangeSet] = []
+        working_sub_events: list[ChangeSet[MockItem]] = []
 
-        def _failing_cb(cs: ChangeSet) -> None:
+        def _failing_cb(cs: ChangeSet[MockItem]) -> None:
             failing_sub_called.append(True)
             raise ValueError("Deliberate subscriber failure")
 

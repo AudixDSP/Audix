@@ -27,7 +27,7 @@ if TYPE_CHECKING:
 
 def default_engine_factory(
     bus_id: str,
-    stream_config: dict,
+    stream_config: dict[str, Any],
     config: Any,
     *,
     device_manager: AudioDeviceManager,

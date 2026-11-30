@@ -10,11 +10,12 @@ ignore = ["E501", "B024", "B027", "B008", "B905", "W293"]
 "main.py" = ["E402"]
 "ui/widgets/base_filter_card.py" = ["E402"]
 
-[tool.mypy]
-python_version = "3.13"
-ignore_missing_imports = true
-warn_unused_ignores = true
-check_untyped_defs = true
+[tool.basedpyright]
+pythonVersion = "3.13"
+typeCheckingMode = "standard"
+exclude = [".venv"]
+reportUnreachable = "warning"
+reportMissingTypeArgument = "warning"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -24,4 +25,50 @@ python_functions = ["test_*"]
 addopts = "-ra --durations=10"
 filterwarnings = [
     "ignore::DeprecationWarning",
+]
+
+[tool.importlinter]
+root_packages = ["ui", "core", "dsp", "utils"]
+
+[[tool.importlinter.contracts]]
+name = "Layered architecture"
+type = "layers"
+layers = [
+    "ui",
+    "core",
+    "dsp",
+    "utils",
+]
+
+[tool.vulture]
+min_confidence = 80
+paths = ["main.py", "ui", "core", "dsp", "utils"]
+exclude = ["tests/", ".venv/"]
+ignore_names = [
+    "paintEvent",
+    "resizeEvent",
+    "closeEvent",
+    "showEvent",
+    "hideEvent",
+    "keyPressEvent",
+    "mousePressEvent",
+    "mouseReleaseEvent",
+    "mouseMoveEvent",
+    "wheelEvent",
+    "enterEvent",
+    "leaveEvent",
+    "focusInEvent",
+    "focusOutEvent",
+    "changeEvent",
+    "eventFilter",
+    "dragEnterEvent",
+    "dragMoveEvent",
+    "dropEvent",
+    "contextMenuEvent",
+    "sizeHint",
+    "minimumSizeHint",
+    "exc_type",
+    "exc_val",
+    "exc_tb",
+    "_fields_",
 ]

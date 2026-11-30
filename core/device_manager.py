@@ -228,7 +228,7 @@ class AudioDeviceManager:
         """Lock-free accessor for UI thread and real-time callers."""
         return self._cached_catalog
 
-    def list_host_apis(self) -> list[dict]:
+    def list_host_apis(self) -> list[dict[str, Any]]:
         """Return host APIs from the cached catalog without blocking on audio locks."""
         if self._cached_catalog.host_apis:
             return [dict(a) for a in self._cached_catalog.host_apis]
@@ -442,7 +442,7 @@ class AudioDeviceManager:
 
     # ── Stream Configuration & Factory ────────────────────────────────
 
-    def get_stream_config(self, input_device: int, output_device: int, frame_ms: int) -> dict:
+    def get_stream_config(self, input_device: int, output_device: int, frame_ms: int) -> dict[str, Any]:
         with self._pa_gate.shared_access():
             try:
                 input_info = sd.query_devices(input_device)

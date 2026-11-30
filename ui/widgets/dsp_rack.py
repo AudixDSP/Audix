@@ -226,6 +226,7 @@ class DSPRack(QScrollArea, DynamicFocusChainMixin):
         if not cls:
             return None
 
+        card: BaseFilterCard
         if is_instance_id(filter_id):
             ftype = get_filter_type(filter_id)
             if ftype == "vst3":

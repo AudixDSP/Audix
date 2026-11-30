@@ -52,7 +52,7 @@ class TestSystemWatchBridge(unittest.TestCase):
 
     def test_devices_notification_and_filtering(self) -> None:
         bridge = SystemWatchBridge(self.mock_service)
-        received_changesets: list[ChangeSet] = []
+        received_changesets: list[ChangeSet[AudioDeviceItem]] = []
         bridge.devices_changed.connect(received_changesets.append)
 
         dev_in = AudioDeviceItem(
@@ -123,7 +123,7 @@ class TestSystemWatchBridge(unittest.TestCase):
 
     def test_sessions_notification(self) -> None:
         bridge = SystemWatchBridge(self.mock_service)
-        received_changesets: list[ChangeSet] = []
+        received_changesets: list[ChangeSet[AudioSessionItem]] = []
         bridge.sessions_changed.connect(received_changesets.append)
 
         sess1 = AudioSessionItem(

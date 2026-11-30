@@ -285,7 +285,7 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
         frame_samples: int,
         channels: int,
         sample_rate: int = 48000,
-        settings: dict | None = None,
+        settings: dict[str, Any] | None = None,
         filter_key: str = "ir_convolution",
     ) -> None:
         super().__init__(frame_samples, channels)

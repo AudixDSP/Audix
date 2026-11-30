@@ -60,9 +60,6 @@ class ConfigRouter:
         across engine pipelines, triggers loopback reference synchronization when
         filter_id == "webrtc_aec", and handles "vad_gate" via pipeline.apply_vad_gate_config.
         """
-        if not isinstance(settings, dict):
-            return
-
         if filter_id == "vad_gate":
             for pipeline in self._engine.pipelines:
                 pipeline.apply_vad_gate_config(settings)

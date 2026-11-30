@@ -117,7 +117,7 @@ class WindowsWakeHintProvider(PlatformWakeHintProvider):
                     return 0
 
             try:
-                dev_enum = AudioUtilities.GetDeviceEnumerator()
+                dev_enum: Any = AudioUtilities.GetDeviceEnumerator()
                 dev_client = _DeviceNotificationClient()
                 dev_enum.RegisterEndpointNotificationCallback(dev_client)
             except Exception as exc:
@@ -129,15 +129,16 @@ class WindowsWakeHintProvider(PlatformWakeHintProvider):
             class _SessionNotificationClient(COMObject):
                 _com_interfaces_ = [IAudioSessionNotification]
 
-                def OnSessionCreated(self, new_session: Any) -> int:
+                def OnSessionCreated(self, _new_session: Any) -> int:
                     if service is not None:
                         service.request_refresh(WATCHER_AUDIO_SESSIONS)
                     return 0
 
             try:
                 session_mgr = AudioUtilities.GetAudioSessionManager()
-                session_client = _SessionNotificationClient()
-                session_mgr.RegisterSessionNotification(session_client)
+                if session_mgr is not None:
+                    session_client = _SessionNotificationClient()
+                    session_mgr.RegisterSessionNotification(session_client)
             except Exception as exc:
                 _logger.debug("Could not register IAudioSessionNotification wake hints: %s", exc)
                 session_mgr = None

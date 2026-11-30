@@ -169,7 +169,7 @@ class TestPipelineCrossfading(unittest.TestCase):
                 self.enabled = True
                 self._rt = object()
 
-            def _process_active(self, rt, frame, ref=None):
+            def _process_active(self, rt, frame, far_end_ref=None):
                 return -frame, None
 
         flt = InvertFilter()

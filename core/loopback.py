@@ -24,6 +24,10 @@ try:
 except ImportError:
     comtypes = None
     pc = None
+    COMMETHOD: Any = None
+    GUID: Any = None
+    HRESULT: Any = None
+    IUnknown: Any = object
 
 from core.buffer import BoundedFrameQueue
 from dsp.prepare_executor import PrepareExecutor
@@ -65,11 +69,10 @@ def enumerate_active_render_devices() -> list[Any]:
     return render_devs
 
 
-if comtypes is not None:
-
-    class IAudioCaptureClient(IUnknown):
-        _iid_ = GUID("{c8adbd64-e71e-48a0-a4de-185c395cd317}")
-        _methods_ = [
+class IAudioCaptureClient(IUnknown):
+    _iid_ = GUID("{c8adbd64-e71e-48a0-a4de-185c395cd317}") if comtypes is not None else None
+    _methods_ = (
+        [
             COMMETHOD(
                 [],
                 HRESULT,
@@ -88,10 +91,9 @@ if comtypes is not None:
                 (["out"], ctypes.POINTER(wintypes.UINT), "pNumFramesInNextPacket"),
             ),
         ]
-else:
-
-    class IAudioCaptureClient:  # type: ignore[no-redef]
-        pass
+        if comtypes is not None
+        else []
+    )
 
 
 class WasapiLoopbackStream:
