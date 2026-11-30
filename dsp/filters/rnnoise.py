@@ -12,14 +12,12 @@ import numpy as np
 from dsp.base_filter import SpareRuntimeFilter
 from dsp.native_lib import load_native_library
 from utils.logger import get_logger
-from utils.paths import bundled_root
-
-_MODELS_SUBDIR = Path("assets") / "models"
+from utils.paths import bundled_models_dir
 
 
 def discover_models() -> list[str]:
     """Return display names of RNNoise models (.rnnn) present in assets/models/."""
-    models_dir = bundled_root() / _MODELS_SUBDIR
+    models_dir = bundled_models_dir()
     if not models_dir.is_dir():
         return []
     found: list[str] = []
@@ -31,7 +29,7 @@ def discover_models() -> list[str]:
 
 def resolve_model_path(model_name: str) -> Path | None:
     """Return the absolute path to the RNNoise model file, or None if not found."""
-    models_dir = bundled_root() / _MODELS_SUBDIR
+    models_dir = bundled_models_dir()
     candidate = models_dir / f"{model_name}.rnnn"
     if candidate.is_file():
         return candidate
@@ -283,7 +281,7 @@ class RNNoiseFilter(SpareRuntimeFilter):
             new_model = str(params.get("model_name") or "")
             if new_model != self._model_name:
                 self._model_name = new_model
-                self._spare_mgr.invalidate(self._destroy_runtime)
+                self._spare_mgr.invalidate(self.destroy_runtime)
                 self.request_prepare(force=True)
 
     def _reset_in_place(self, rt: Any) -> None:

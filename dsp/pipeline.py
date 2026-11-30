@@ -8,7 +8,7 @@ from typing import Any
 
 import numpy as np
 
-from dsp.base_filter import BaseFilter, FilterState
+from dsp.base_filter import BaseFilter
 from dsp.filters.webrtc import WebRTCAPMFilter, WebRTCAPMSession
 from dsp.registry import (
     CANONICAL_ORDER,
@@ -18,6 +18,8 @@ from dsp.registry import (
     is_instance_id,
     sanitize_chain,
 )
+from dsp.types import FilterState
+from utils.constants import CANONICAL_FRAME_SAMPLES, CANONICAL_SAMPLE_RATE
 from utils.logger import get_logger
 
 _logger = get_logger("dsp.pipeline")
@@ -40,17 +42,13 @@ class DSPPipeline:
         vad_threshold: float = 0.3,
         dsp_prefix: str = "dsp",
         config=None,
-        sample_rate: int = 48000,
-        frame_samples: int = 480,
+        sample_rate: int = CANONICAL_SAMPLE_RATE,
+        frame_samples: int = CANONICAL_FRAME_SAMPLES,
         channels: int = 1,
         channel_idx: int = 0,
         vst3_manager: Any | None = None,
         filter_overrides: dict[str, BaseFilter] | None = None,
     ) -> None:
-        if isinstance(active_chain_ids, bool):
-            enabled = active_chain_ids
-            active_chain_ids = None
-
         self._dsp_prefix = dsp_prefix
         self.enabled = enabled
         self.vad_gate_enabled = vad_gate_enabled

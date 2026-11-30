@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from dsp.filters.webrtc.apm import (
+from dsp.filters.webrtc.apm import WebRTCAPMFilter
+from dsp.filters.webrtc.bindings import (
     WapConfig,
     WapNoiseSuppressionLevel,
-    WebRTCAPMFilter,
 )
 
 _LEVEL_MAP = {

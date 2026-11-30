@@ -6,11 +6,13 @@ import ctypes
 from typing import Any
 
 from dsp.filters.webrtc.apm import (
+    WebRTCAPMFilter,
+    WebRTCAPMRuntime,
+)
+from dsp.filters.webrtc.bindings import (
     WapConfig,
     WapStats,
     WebRTCAPMBinding,
-    WebRTCAPMFilter,
-    WebRTCAPMRuntime,
 )
 
 

@@ -5,6 +5,11 @@ from __future__ import annotations
 from .aec import WebRTCAECFilter
 from .agc import WebRTCAGCFilter
 from .apm import (
+    WebRTCAPMFilter,
+    WebRTCAPMRuntime,
+    WebRTCAPMSession,
+)
+from .bindings import (
     WapConfig,
     WapDownmixMethod,
     WapError,
@@ -13,9 +18,6 @@ from .apm import (
     WapStreamConfig,
     WebRTCAPMBinding,
     WebRTCAPMError,
-    WebRTCAPMFilter,
-    WebRTCAPMRuntime,
-    WebRTCAPMSession,
     get_webrtc_binding,
 )
 from .ns import WebRTCNoiseSuppressionFilter

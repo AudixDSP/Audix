@@ -5,17 +5,12 @@ from __future__ import annotations
 import logging
 import threading
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any
+
+from dsp.types import FilterState, ResettableRuntime
 
 if TYPE_CHECKING:
     from dsp.base_filter import BaseFilter
-
-
-@runtime_checkable
-class ResettableRuntime(Protocol):
-    """Protocol for filter runtime engines supporting state clearing."""
-
-    def reset(self) -> None: ...
 
 
 class SpareRuntimeManager:
@@ -131,8 +126,6 @@ class SpareRuntimeManager:
             destroy_fn = destroy_or_logger if callable(destroy_or_logger) else None
         else:
             filter_instance = generation_or_filter
-            from dsp.base_filter import FilterState
-
             with filter_instance._state_lock:
                 if filter_instance._lifecycle_state == FilterState.RELEASED:
                     return
@@ -161,8 +154,6 @@ class SpareRuntimeManager:
             return
 
         if filter_instance is not None:
-            from dsp.base_filter import FilterState
-
             with filter_instance._state_lock:
                 is_stale = (
                     filter_instance._lifecycle_state == FilterState.RELEASED
@@ -189,4 +180,4 @@ class SpareRuntimeManager:
                 logger.error("Failed to destroy retired DSP runtime for %s", self.filter_id or "SpareRuntimeManager", exc_info=True)
 
 
-__all__ = ["SpareRuntimeManager", "ResettableRuntime"]
+__all__ = ["ResettableRuntime", "SpareRuntimeManager"]

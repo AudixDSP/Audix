@@ -296,7 +296,7 @@ class DeepFilterNet(SpareRuntimeFilter):
 
         if new_model != self._model_name:
             self._model_name = new_model
-            self._spare_mgr.invalidate(self._destroy_runtime)
+            self._spare_mgr.invalidate(self.destroy_runtime)
             # Re-prepare with make-before-break (old runtime remains active on audio thread)
             self.request_prepare(force=True)
 
@@ -315,6 +315,3 @@ class DeepFilterNet(SpareRuntimeFilter):
     def _free_runtime(self, rt: Any) -> None:
         if isinstance(rt, DeepFilterRuntime):
             rt.close()
-
-
-DeepFilter = DeepFilterNet

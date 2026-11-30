@@ -6,52 +6,15 @@ import queue
 import threading
 import time
 from abc import ABC
-from enum import Enum
-from typing import Any, Protocol, runtime_checkable
+from typing import Any
 
 import numpy as np
 
 from dsp.prepare_executor import PrepareExecutor, shutdown_prepare_executor
 from dsp.spare_runtime import SpareRuntimeManager
+from dsp.types import FilterRuntime, FilterState, ReleasableRuntime, ResettableRuntime
+from utils.constants import CANONICAL_FRAME_SAMPLES, CANONICAL_SAMPLE_RATE
 from utils.logger import get_logger
-
-
-@runtime_checkable
-class FilterRuntime(Protocol):
-    """Runtime protocol for DSP filters with explicit teardown."""
-
-    def close(self) -> None:
-        """Release underlying native or internal resources."""
-        ...
-
-
-@runtime_checkable
-class ResettableRuntime(Protocol):
-    """Runtime protocol for DSP filters with state reset."""
-
-    def reset(self) -> None:
-        """Reset internal filter history and delay lines."""
-        ...
-
-
-@runtime_checkable
-class ReleasableRuntime(Protocol):
-    """Runtime protocol for DSP filters with release teardown."""
-
-    def release(self) -> None:
-        """Release underlying native resources."""
-        ...
-
-
-class FilterState(Enum):
-    """Lifecycle states of a DSP filter node."""
-
-    UNPREPARED = "UNPREPARED"
-    PREPARING = "PREPARING"
-    READY = "READY"
-    FAILED = "FAILED"
-    RELEASED = "RELEASED"
-    ERROR = "ERROR"
 
 
 class BaseFilter(ABC):
@@ -75,7 +38,7 @@ class BaseFilter(ABC):
     is_prewarm: bool = False
     reference_device: str | None = None
 
-    def __init__(self, frame_samples: int = 480, channels: int = 1) -> None:
+    def __init__(self, frame_samples: int = CANONICAL_FRAME_SAMPLES, channels: int = 1) -> None:
         self._state_lock = threading.Lock()
         self._logger = get_logger(f"dsp.{self.__class__.__name__}")
         self.frame_samples = frame_samples
@@ -132,13 +95,6 @@ class BaseFilter(ABC):
     def filter_id(self, value: str) -> None:
         self.filter_key = value
 
-    @property
-    def _prepare_generation(self) -> int:
-        return self._cfg_gen
-
-    def _request_prepare(self, force: bool = False) -> None:
-        self.request_prepare(force=force)
-
     def swap_active_runtime(self, new_rt: Any, old_rt: Any | None = None) -> None:
         """Atomically update active runtime and enqueue retired runtime to graveyard."""
         self._rt = new_rt
@@ -147,9 +103,6 @@ class BaseFilter(ABC):
 
     def destroy_runtime(self, rt: Any) -> None:
         """Public hook for destroying a runtime off the audio thread."""
-        self._destroy_runtime(rt)
-
-    def _destroy_runtime(self, rt: Any) -> None:
         self._free_runtime(rt)
 
     def _on_disable(self) -> None:
@@ -166,24 +119,12 @@ class BaseFilter(ABC):
         self._lifecycle_state = value
 
     @property
-    def _state(self) -> FilterState:
-        return self._lifecycle_state
-
-    @_state.setter
-    def _state(self, value: FilterState) -> None:
-        self._lifecycle_state = value
-
-    @property
     def error_code(self) -> int:
         return self._error_code
 
     @property
     def prepare_generation(self) -> int:
-        return self._prepare_generation
-
-    @property
-    def _error_code_val(self) -> int:
-        return self._error_code
+        return self._cfg_gen
 
     def _enter_error_state(self, error_code: int) -> None:
         """Zero-allocation native error reporting method for Tier-2 audio thread."""
@@ -465,10 +406,6 @@ class BaseFilter(ABC):
         params = {k: v for k, v in section.items() if k != "enabled"}
         if params:
             self._apply_parameters(params)
-
-    def apply_config(self, settings: dict[str, Any]) -> None:
-        """Apply a complete configuration dictionary section to this filter."""
-        self.apply_settings(settings)
 
     def apply_setting(self, name: str, value: Any) -> None:
         """Apply a single named parameter update."""
@@ -759,9 +696,9 @@ class SpareRuntimeFilter(PreallocatedFrameFilter):
 
     def __init__(
         self,
-        frame_samples: int = 480,
+        frame_samples: int = CANONICAL_FRAME_SAMPLES,
         channels: int = 1,
-        sample_rate: int = 48000,
+        sample_rate: int = CANONICAL_SAMPLE_RATE,
         settings: dict[str, Any] | None = None,
     ) -> None:
         super().__init__(frame_samples=frame_samples, channels=channels)
@@ -769,24 +706,6 @@ class SpareRuntimeFilter(PreallocatedFrameFilter):
         self._spare_mgr = SpareRuntimeManager(self.filter_id)
         if settings is not None and "enabled" in settings:
             self.enabled = bool(settings["enabled"])
-
-    @property
-    def _spare_rt(self) -> Any:
-        return self._spare_mgr.spare_runtime
-
-    def swap_active_runtime(self, new_rt: Any, old_rt: Any | None = None) -> None:
-        """Atomically update active runtime and enqueue retired runtime to graveyard."""
-        self._rt = new_rt
-        if old_rt is not None and old_rt is not new_rt:
-            self._graveyard.put_nowait(old_rt)
-
-    def destroy_runtime(self, rt: Any) -> None:
-        """Public hook for destroying a runtime off the audio thread."""
-        self._destroy_runtime(rt)
-
-    def _destroy_runtime(self, rt: Any) -> None:
-        """Destroy runtime instance off audio thread."""
-        self._free_runtime(rt)
 
     def _retire_runtime(self, rt: Any) -> None:
         """Delegate retirement of runtime to graveyard."""
@@ -796,7 +715,7 @@ class SpareRuntimeFilter(PreallocatedFrameFilter):
     def _after_ready(self, gen: int | None = None) -> None:
         """Trigger asynchronous spare replenishment once filter is READY."""
         self._spare_mgr._needs_replenish = False
-        target_gen = self._prepare_generation if gen is None else gen
+        target_gen = self.prepare_generation if gen is None else gen
         self._spare_mgr.replenish(
             self,
             lambda: self._build_runtime(target_gen),
@@ -809,7 +728,7 @@ class SpareRuntimeFilter(PreallocatedFrameFilter):
             self._spare_mgr._needs_replenish = False
             return
         self._spare_mgr._needs_replenish = False
-        target_gen = self._prepare_generation
+        target_gen = self.prepare_generation
         self._spare_mgr.replenish(
             self,
             lambda: self._build_runtime(target_gen),
@@ -818,7 +737,7 @@ class SpareRuntimeFilter(PreallocatedFrameFilter):
 
     def _on_disable(self) -> None:
         """Invalidate the spare manager when filter is disabled."""
-        self._spare_mgr.invalidate(self._destroy_runtime)
+        self._spare_mgr.invalidate(self.destroy_runtime)
 
     def reset(self) -> None:
         """Request a Tier-2 reset without mutating self._rt from the control thread."""
@@ -843,7 +762,8 @@ class SpareRuntimeFilter(PreallocatedFrameFilter):
     def release(self) -> None:
         """Release filter and invalidate stale spares."""
         super().release()
-        self._spare_mgr.invalidate(self._destroy_runtime)
+        self._spare_mgr.invalidate(self.destroy_runtime)
+
 
 __all__ = [
     "BaseFilter",
