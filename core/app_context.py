@@ -8,8 +8,8 @@ from typing import TYPE_CHECKING
 from utils.logger import get_logger
 
 if TYPE_CHECKING:
-    from core.background_audio import BackgroundAudioController
-    from core.device_mgr import AudioDeviceManager
+    from core.auxiliary.controller import BackgroundAudioController
+    from core.device_manager import AudioDeviceManager
     from core.sidetone import SidetoneMonitor
     from core.system_watch import SystemWatchService
     from utils.config import ConfigManager
@@ -29,10 +29,10 @@ class AppContext:
     _closed: bool = False
 
     def close(self) -> None:
+        """Tear down all managed root domain services in clean reverse order."""
         if self._closed:
             return
         self._closed = True
-        """Tear down all managed root domain services in clean reverse order."""
         try:
             if self.system_watch is not None:
                 self.system_watch.stop()

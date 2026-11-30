@@ -282,9 +282,10 @@ class TestSidetoneEngineIntegration(unittest.TestCase):
         try:
             self.config.set("sidetone.source_bus", "bus_1")
             engine.input_gain = 2.0
-            engine.last_input_gain = 2.0
 
-            engine._pipelines[0].process = MagicMock(return_value=(np.ones(480, dtype=np.float32) * 0.1, None))  # type: ignore[method-assign]
+            engine._pipelines[0].process = MagicMock(  # type: ignore[method-assign]
+                side_effect=lambda *a, **kw: (np.ones(480, dtype=np.float32) * 0.1, None)
+            )
 
             def mock_mix(output, mono, *args, **kwargs):
                 output += 0.5
@@ -292,6 +293,9 @@ class TestSidetoneEngineIntegration(unittest.TestCase):
             fake_bg.mix_into = MagicMock(side_effect=mock_mix)
 
             chunk = np.ones((480, 1), dtype=np.float32)
+            # First frame ramps input_gain from 1.0 to 2.0; second frame is steady-state
+            engine._process_mono(chunk, 480)
+            fake_monitor.push_frame.reset_mock()
             engine._process_mono(chunk, 480)
 
             fake_monitor.push_frame.assert_called_once()

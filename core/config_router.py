@@ -56,7 +56,7 @@ class ConfigRouter:
     def _apply_filter_node(self, filter_id: str, settings: dict[str, Any]) -> None:
         """Unified filter configuration dispatch across all pipelines in the engine.
 
-        Delegates directly to pipeline.get_filter(filter_id).apply_config(settings)
+        Delegates directly to pipeline.get_filter(filter_id).apply_settings(settings)
         across engine pipelines, triggers loopback reference synchronization when
         filter_id == "webrtc_aec", and handles "vad_gate" via pipeline.apply_vad_gate_config.
         """
@@ -71,7 +71,7 @@ class ConfigRouter:
         for pipeline in self._engine.pipelines:
             flt = pipeline.get_filter(filter_id)
             if flt is not None:
-                flt.apply_config(settings)
+                flt.apply_settings(settings)
 
         if filter_id == "webrtc_aec":
             self._engine.sync_loopback_reference_state()
@@ -237,7 +237,7 @@ class ConfigRouter:
 
         if path == "performance.prepare_workers":
             if value is not None:
-                from dsp.base_filter import PrepareExecutor
+                from dsp.prepare_executor import PrepareExecutor
 
                 PrepareExecutor.configure(int(value))
         elif path == "engine.mic_muted":

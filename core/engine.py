@@ -10,15 +10,16 @@ from typing import Any
 
 import numpy as np
 
-from core.background_audio import BackgroundAudioController
+from core.auxiliary.controller import BackgroundAudioController
 from core.buffer import BoundedFrameQueue
 from core.config_router import ConfigRouter
-from core.device_mgr import AudioDeviceManager
-from core.loopback import _LoopbackReference
+from core.device_manager import AudioDeviceManager
+from core.loopback import LoopbackController
 from core.sidetone import SidetoneMonitor
-from dsp.base_filter import PrepareExecutor
 from dsp.pipeline import DSPPipeline
+from dsp.prepare_executor import PrepareExecutor
 from utils.audio_streams import stop_and_close
+from utils.constants import CANONICAL_FRAME_SAMPLES, CANONICAL_SAMPLE_RATE
 from utils.frame_accumulator import FrameAccumulator
 from utils.gain_ramp import GainRamp
 from utils.logger import get_logger
@@ -55,8 +56,14 @@ class AudioEngine:
         self.channels = min(self.input_channels, self.output_channels)
         self.input_rate, self.output_rate = float(stream_config["input_rate"]), float(stream_config["output_rate"])
         self.input_block, self.output_block = stream_config["input_block"], stream_config["output_block"]
-        self._target_rate = config.get("audio", "target_rate")
-        self._frame_samples = self._target_rate * config.get("audio", "frame_ms") // 1000
+        cfg_rate = config.get("audio", "target_rate")
+        cfg_frame_ms = config.get("audio", "frame_ms")
+        self._target_rate = int(cfg_rate) if cfg_rate is not None else CANONICAL_SAMPLE_RATE
+        self._frame_samples = (
+            self._target_rate * int(cfg_frame_ms) // 1000
+            if cfg_frame_ms is not None
+            else CANONICAL_FRAME_SAMPLES
+        )
         self._worker_poll_timeout = config.get("audio", "worker_poll_timeout_ms") / 1000
         self._clip_min = config.get("audio", "output_clip_min")
         self._clip_max = config.get("audio", "output_clip_max")
@@ -143,18 +150,8 @@ class AudioEngine:
         self._callback_errors = 0
         self._processing_errors = 0
         self._reset_errors = 0
-        self._ref_fetch_errors = 0
-
-        # Speaker Loopback Reference Stream (WASAPI loopback for WebRTC AEC)
-        self._zero_ref_frame = np.zeros((self._frame_samples,), dtype=np.float32)
-        self._loopback_ref: _LoopbackReference | None = None
+        # Speaker Loopback Reference Controller (WASAPI loopback for WebRTC AEC)
         self._loopback_device_index: int | None = config.get("device", "loopback_device_index")
-        self._active_loopback_device: str | int | None = None
-        self._loopback_failed = False
-        self._loopback_opening = False
-        self._loopback_token = 0
-        self._loopback_lock = threading.Lock()
-        self._ref_in_use: bool = False
         self._stopped = False
 
         # Thread-safe reset coordination flags (per ARCHITECTURE.md "Strict Unidirectional
@@ -170,10 +167,18 @@ class AudioEngine:
         self._max_process_ms: float = 0.0
         self._xruns: int = 0
         self._config_router = ConfigRouter(self, bus_id=self._bus_id, config=self._config)
-        self.prepare()
-        self._sync_loopback()
-
         self.worker = threading.Thread(target=self._processing_loop, name=f"audio-core-{self._bus_id}", daemon=True)
+        self._loopback = LoopbackController(
+            bus_id=self._bus_id,
+            config=self._config,
+            device_manager=self._device_manager,
+            target_rate=self._target_rate,
+            frame_samples=self._frame_samples,
+            is_worker_alive=lambda: self.running.is_set() and self.worker.is_alive(),
+        )
+        self.prepare()
+        self.sync_loopback_reference_state()
+
         config.subscribe(self._apply_config_change)
         self.worker.start()
 
@@ -226,9 +231,9 @@ class AudioEngine:
 
     def sync_loopback_reference_state(self, force_restart: bool = False) -> None:
         """Synchronize WASAPI loopback reference capture stream lifecycle with AEC requirements."""
-        self._sync_loopback(force_restart=force_restart)
-
-    _sync_loopback_reference_state = sync_loopback_reference_state
+        should_run = any(p.needs_far_end_reference for p in self._pipelines)
+        target_device = self._resolve_target_loopback_device() if should_run else None
+        self._loopback.sync(should_run, target_device=target_device, force_restart=force_restart)
 
     def apply_filter_config(self, filter_id: str, settings: dict[str, Any]) -> None:
         """Apply filter configuration across all pipelines and sync reference state if needed."""
@@ -241,11 +246,7 @@ class AudioEngine:
     @loopback_device_index.setter
     def loopback_device_index(self, value: int | None) -> None:
         self._loopback_device_index = value
-        self._loopback_failed = False
-        self._loopback_token += 1
-        if self._loopback_ref is not None:
-            self._stop_loopback_stream()
-        self._sync_loopback()
+        self.sync_loopback_reference_state(force_restart=True)
 
     @property
     def sidetone_source_bus(self) -> str | None:
@@ -438,13 +439,7 @@ class AudioEngine:
                         self._output_resampler.reset()
                         self._mono_input_resampler.reset()
                         self._mono_output_resampler.reset()
-                        self._ref_in_use = True
-                        try:
-                            ref = self._loopback_ref
-                            if ref is not None:
-                                ref.reset()
-                        finally:
-                            self._ref_in_use = False
+                        self._loopback.reset_reference()
                         # Reset all pipeline filter state (delay lines, history arrays,
                         # etc.) on the Tier-2 thread that owns them, per §4.1.
                         for pipeline in self._pipelines:
@@ -502,57 +497,13 @@ class AudioEngine:
     def last_raw_input_gain(self) -> float:
         return self._raw_input_gain_ramp.current_gain
 
-    @last_raw_input_gain.setter
-    def last_raw_input_gain(self, val: float) -> None:
-        self._raw_input_gain_ramp.current_gain = float(val)
-
     @property
     def last_input_gain(self) -> float:
         return self._input_gain_ramp.current_gain
 
-    @last_input_gain.setter
-    def last_input_gain(self, val: float) -> None:
-        self._input_gain_ramp.current_gain = float(val)
-
     @property
     def last_output_gain(self) -> float:
         return self._output_gain_ramp.current_gain
-
-    @last_output_gain.setter
-    def last_output_gain(self, val: float) -> None:
-        self._output_gain_ramp.current_gain = float(val)
-
-    @property
-    def _mono_accum_head(self) -> int:
-        return self._mono_accum.head
-
-    @_mono_accum_head.setter
-    def _mono_accum_head(self, val: int) -> None:
-        self._mono_accum.head = val
-
-    @property
-    def _mono_accum_length(self) -> int:
-        return self._mono_accum.length
-
-    @_mono_accum_length.setter
-    def _mono_accum_length(self, val: int) -> None:
-        self._mono_accum.length = val
-
-    @property
-    def _multi_accum_head(self) -> int:
-        return self._multi_accum.head
-
-    @_multi_accum_head.setter
-    def _multi_accum_head(self, val: int) -> None:
-        self._multi_accum.head = val
-
-    @property
-    def _multi_accum_length(self) -> int:
-        return self._multi_accum.length
-
-    @_multi_accum_length.setter
-    def _multi_accum_length(self, val: int) -> None:
-        self._multi_accum.length = val
 
     def _apply_raw_input_gain(self, frame: np.ndarray, mono: bool = True) -> None:
         self._raw_input_gain_ramp.apply(frame, self.raw_input_gain)
@@ -574,8 +525,11 @@ class AudioEngine:
 
     @property
     def loopback_stream(self):
-        ref = self._loopback_ref
-        return ref.stream if ref is not None else None
+        return self._loopback.stream
+
+    @property
+    def loopback_controller(self) -> LoopbackController:
+        return self._loopback
 
     def _resolve_target_loopback_device(self) -> str | int | None:
         """Resolve the target device for far-end AEC reference capture."""
@@ -588,140 +542,6 @@ class AudioEngine:
         if self.output_device is not None:
             return self.output_device
         return None
-
-    def _sync_loopback(self, force_restart: bool = False) -> None:
-        should_run = any(p.needs_far_end_reference for p in self._pipelines)
-        if not should_run:
-            self._loopback_failed = False  # allow a fresh attempt the next time AEC is needed
-            self._loopback_token += 1  # cancels a pending background open
-            if self._loopback_ref is not None:
-                self._stop_loopback_stream()
-            return
-
-        target_device = self._resolve_target_loopback_device()
-
-        if force_restart or (self._loopback_ref is not None and self._active_loopback_device != target_device):
-            self._loopback_failed = False
-            self._loopback_token += 1
-            if self._loopback_ref is not None:
-                self._stop_loopback_stream()
-
-        if self._loopback_ref is not None or self._loopback_opening or self._loopback_failed or self._stopped:
-            return
-        self._request_loopback_open(target_device)
-
-    def _request_loopback_open(self, device_index=None) -> None:
-        self._loopback_opening = True
-        self._active_loopback_device = device_index
-        token = self._loopback_token
-        t = threading.Thread(
-            target=self._loopback_open_worker,
-            args=(token, device_index),
-            name=f"loopback-open-{self._bus_id}",
-            daemon=True,
-        )
-        t.start()
-
-    def _build_loopback_reference(self, device_index=None) -> _LoopbackReference | None:
-        capacity = int(self._config.get("audio", "queue_capacity"))
-        converter = str(self._config.get("audio", "resampler_converter"))
-        ref = _LoopbackReference(
-            target_rate=self._target_rate,
-            frame_samples=self._frame_samples,
-            converter=converter,
-            capacity=capacity,
-        )
-        target_device = device_index
-        if target_device is None:
-            target_device = self._resolve_target_loopback_device()
-        if self._device_manager is None:
-            return None
-        stream = self._device_manager.create_loopback_stream(
-            device_index=target_device,
-            callback=ref.on_audio,
-        )
-        if stream is None:
-            return None
-        ref.stream = stream
-        return ref
-
-    def _loopback_open_worker(self, token: int, device_index=None) -> None:
-        from core.system_watch.platform.com import init_mta_com
-
-        init_mta_com()
-        ref: _LoopbackReference | None = None
-        try:
-            ref = self._build_loopback_reference(device_index)
-            if ref is None or ref.stream is None:
-                self._logger.warning("Could not start WASAPI loopback reference stream: device not available")
-                self._loopback_failed = True
-                return
-            ref.stream.start()
-            with self._loopback_lock:
-                if token == self._loopback_token and not self._stopped and self._loopback_ref is None:
-                    self._loopback_ref = ref
-                    self._active_loopback_device = device_index
-                    ref = None
-        except Exception as exc:
-            self._logger.warning("Could not start WASAPI loopback reference stream: %s", exc)
-            self._loopback_failed = True
-        finally:
-            if ref is not None:
-                if self._device_manager is not None and ref.stream is not None:
-                    self._device_manager.unregister_stream(ref.stream)
-                ref.close()
-            self._loopback_opening = False
-
-    def _retire_loopback_reference(self, ref: _LoopbackReference) -> None:
-        """Asynchronously retire and close a loopback reference off the Tier-2 thread."""
-
-        def _teardown() -> None:
-            # Wait for any in-flight Tier-2 frame cycle to finish accessing ref
-            while self._ref_in_use and self.running.is_set():
-                if not self.worker.is_alive():
-                    break
-                time.sleep(0.001)
-            ref.close()
-
-        try:
-            PrepareExecutor.shared().submit_retire(_teardown)
-        except Exception as exc:
-            self._logger.error("Error submitting loopback reference retirement: %s", exc, exc_info=True)
-            try:
-                _teardown()
-            except Exception as close_exc:
-                self._logger.error("Error closing loopback reference during teardown fallback: %s", close_exc, exc_info=True)
-
-    def _stop_loopback_stream(self) -> None:
-        with self._loopback_lock:
-            ref, self._loopback_ref = self._loopback_ref, None
-            self._active_loopback_device = None
-        if ref is not None:
-            if self._device_manager is not None and ref.stream is not None:
-                self._device_manager.unregister_stream(ref.stream)
-            if self._ref_in_use and self.running.is_set() and self.worker.is_alive():
-                self._retire_loopback_reference(ref)
-            else:
-                ref.close()
-
-    def _fetch_reference_frame(self) -> np.ndarray:
-        self._ref_in_use = True
-        try:
-            ref = self._loopback_ref
-            if ref is None:
-                return self._zero_ref_frame
-            try:
-                frame = ref.fetch_frame()
-                return frame if frame is not None else self._zero_ref_frame
-            except Exception:
-                self._ref_fetch_errors += 1
-                try:
-                    ref.reset()
-                except Exception:
-                    self._ref_fetch_errors += 1
-                return self._zero_ref_frame
-        finally:
-            self._ref_in_use = False
 
     def _process_frame_stream(self, chunk: np.ndarray, chunk_rows: int, mono: bool) -> None:
         if mono:
@@ -761,7 +581,7 @@ class AudioEngine:
         while accum.pop_frame(frame, self._frame_samples):
             np.nan_to_num(frame, copy=False, nan=0.0, posinf=0.0, neginf=0.0)
             self._apply_raw_input_gain(frame, mono=mono)
-            ref_frame = self._fetch_reference_frame()
+            ref_frame = self._loopback.fetch_frame()
 
             if mono:
                 processed, _ = self._pipelines[0].process(frame, far_end_ref=ref_frame)
@@ -872,7 +692,6 @@ class AudioEngine:
 
     def stop(self) -> None:
         self._stopped = True
-        self._loopback_token += 1
         self.running.clear()
         self.input_queue.wake()
         try:
@@ -893,7 +712,7 @@ class AudioEngine:
         except Exception as exc:
             self._logger.error("Error joining worker thread in stop(): %s", exc, exc_info=True)
         try:
-            self._stop_loopback_stream()
+            self._loopback.stop()
         except Exception as exc:
             self._logger.error("Error stopping loopback stream in stop(): %s", exc, exc_info=True)
         if self._background_audio is not None:
@@ -936,4 +755,4 @@ class AudioEngine:
         self._output_trim_drops = 0
         self._processing_errors = 0
         self._reset_errors = 0
-        self._ref_fetch_errors = 0
+        self._loopback.reset_errors()

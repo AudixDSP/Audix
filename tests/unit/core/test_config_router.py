@@ -22,15 +22,15 @@ class TestConfigRouter(unittest.TestCase):
         settings = {"enabled": True, "threshold": 0.5}
         self.router.apply_filter_node("vad_gate", settings)
         self.mock_pipeline.apply_vad_gate_config.assert_called_once_with(settings)
-        self.mock_filter.apply_config.assert_not_called()
+        self.mock_filter.apply_settings.assert_not_called()
         self.mock_engine.sync_loopback_reference_state.assert_not_called()
 
     def test_apply_filter_node_standard_filter(self):
-        """Standard filter delegates to pipeline.get_filter(filter_id).apply_config(settings)."""
+        """Standard filter delegates to pipeline.get_filter(filter_id).apply_settings(settings)."""
         settings = {"enabled": True, "cutoff_hz": 80.0}
         self.router.apply_filter_node("highpass", settings)
         self.mock_pipeline.get_filter.assert_called_once_with("highpass")
-        self.mock_filter.apply_config.assert_called_once_with(settings)
+        self.mock_filter.apply_settings.assert_called_once_with(settings)
         self.mock_engine.sync_loopback_reference_state.assert_not_called()
 
     def test_apply_filter_node_webrtc_aec_triggers_loopback_sync(self):
@@ -38,7 +38,7 @@ class TestConfigRouter(unittest.TestCase):
         settings = {"enabled": True, "suppression_level": 2}
         self.router.apply_filter_node("webrtc_aec", settings)
         self.mock_pipeline.get_filter.assert_called_once_with("webrtc_aec")
-        self.mock_filter.apply_config.assert_called_once_with(settings)
+        self.mock_filter.apply_settings.assert_called_once_with(settings)
         self.mock_engine.sync_loopback_reference_state.assert_called_once()
 
     def test_no_private_engine_attribute_access(self):
@@ -87,7 +87,7 @@ class TestConfigRouter(unittest.TestCase):
         """Route change for a single filter parameter applies {param: value}."""
         self.router.route_change("buses.bus_1.dsp.compressor.threshold_db", -18.0)
         self.mock_pipeline.get_filter.assert_called_once_with("compressor")
-        self.mock_filter.apply_config.assert_called_once_with({"threshold_db": -18.0})
+        self.mock_filter.apply_settings.assert_called_once_with({"threshold_db": -18.0})
 
     def test_route_change_root_snapshot(self):
         """Root snapshot path '' applies full configuration and resets state."""

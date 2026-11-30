@@ -1,11 +1,13 @@
-"""WASAPI speaker loopback capture and AEC reference accumulation using native Windows Core Audio."""
+"""WASAPI speaker loopback capture, AEC reference accumulation, and lifecycle controller."""
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import queue
 import sys
 import threading
+import time
 from collections.abc import Callable
 from ctypes import wintypes
 from typing import Any
@@ -23,9 +25,8 @@ except ImportError:
     comtypes = None
     pc = None
 
-import contextlib
-
 from core.buffer import BoundedFrameQueue
+from dsp.prepare_executor import PrepareExecutor
 from utils.audio_streams import stop_and_close
 from utils.frame_accumulator import FrameAccumulator
 from utils.logger import get_logger
@@ -36,6 +37,32 @@ _logger = get_logger(__name__)
 AUDCLNT_SHAREMODE_SHARED = 0
 AUDCLNT_STREAMFLAGS_LOOPBACK = 0x00020000
 AUDCLNT_BUFFERFLAGS_SILENT = 0x00000002
+
+
+def enumerate_active_render_devices() -> list[Any]:
+    """Return all active Windows Core Audio render (output) endpoints."""
+    if sys.platform != "win32":
+        return []
+    from core.system_watch.platform.com import init_mta_com
+
+    init_mta_com()
+    if pc is None:
+        return []
+
+    render_devs: list[Any] = []
+    try:
+        for dev in pc.AudioUtilities.GetAllDevices():
+            if getattr(dev, "state", None) != pc.AudioDeviceState.Active:
+                continue
+            try:
+                ep = dev._dev.QueryInterface(pc.IMMEndpoint)
+                if ep.GetDataFlow() == pc.EDataFlow.eRender.value:
+                    render_devs.append(dev)
+            except Exception as exc:
+                _logger.debug("Skipping non-endpoint Core Audio device: %s", exc)
+    except Exception as exc:
+        _logger.debug("Failed querying Core Audio render devices: %s", exc)
+    return render_devs
 
 
 if comtypes is not None:
@@ -233,8 +260,6 @@ def open_wasapi_loopback(
     target_id: str | None = None
     target_dev: Any = None
     if device_index is not None:
-        from core.win_audio_utils import enumerate_active_render_devices
-
         render_devs = enumerate_active_render_devices()
 
         if isinstance(device_index, int) and 0 <= device_index < len(render_devs):
@@ -278,14 +303,13 @@ def open_wasapi_loopback(
 
     resolved_blocksize = blocksize if blocksize is not None else max(2048, int(probed_rate * 0.05))
 
-    stream = WasapiLoopbackStream(
+    return WasapiLoopbackStream(
         device_id=target_id,
         callback=callback,
         samplerate=probed_rate,
         channels=probed_channels,
         blocksize=resolved_blocksize,
     )
-    return stream
 
 
 class LoopbackReference:
@@ -340,22 +364,6 @@ class LoopbackReference:
         self._resampler_input = np.zeros((max_ref_sz, 1), dtype=np.float32)
         resampler_output_cap = int(np.ceil(max_ref_sz * max(self.target_rate / max(self.rate, 1.0), 1.0))) + 32
         self._resampler_output = np.zeros((resampler_output_cap, 1), dtype=np.float32)
-
-    @property
-    def _accum_head(self) -> int:
-        return self._accum.head
-
-    @_accum_head.setter
-    def _accum_head(self, val: int) -> None:
-        self._accum.head = val
-
-    @property
-    def _accum_length(self) -> int:
-        return self._accum.length
-
-    @_accum_length.setter
-    def _accum_length(self, val: int) -> None:
-        self._accum.length = val
 
     def on_audio(self, indata: Any, frames: int, time: Any, status: Any) -> None:
         """Lock-free, zero-allocation Tier-1 callback for speaker loopback frames."""
@@ -470,11 +478,259 @@ class LoopbackReference:
             self._stream = None
 
 
-_LoopbackReference = LoopbackReference
+class LoopbackController:
+    """Manages asynchronous WASAPI loopback stream lifecycle and Tier-2 reference fetching.
+
+    Protects open/restart/stop state transitions under a lock so that device changes or
+    force_restart requests arriving while an open worker is already in flight never get
+    dropped; instead, the in-flight open is invalidated via token increment and a fresh
+    worker is launched immediately upon completion.
+    """
+
+    def __init__(
+        self,
+        bus_id: str,
+        config: Any,
+        device_manager: Any,
+        target_rate: int,
+        frame_samples: int,
+        is_worker_alive: Callable[[], bool] | None = None,
+    ) -> None:
+        self._bus_id = bus_id
+        self._config = config
+        self._device_manager = device_manager
+        self._target_rate = int(target_rate)
+        self._frame_samples = int(frame_samples)
+        self._is_worker_alive = is_worker_alive
+        self._zero_ref_frame = np.zeros((self._frame_samples,), dtype=np.float32)
+
+        self._lock = threading.Lock()
+        self._token: int = 0
+        self._open_token: int = -1
+        self._opening: bool = False
+        self._active_device: str | int | None = None
+        self._target_device: str | int | None = None
+        self._ref: LoopbackReference | None = None
+        self._failed: bool = False
+        self._resync_needed: bool = False
+        self._stopped: bool = False
+
+        self._ref_in_use: bool = False
+        self._ref_fetch_errors: int = 0
+
+    @property
+    def stream(self) -> Any:
+        ref = self._ref
+        return ref.stream if ref is not None else None
+
+    @property
+    def reference(self) -> LoopbackReference | None:
+        return self._ref
+
+    @property
+    def active_device(self) -> str | int | None:
+        with self._lock:
+            return self._active_device
+
+    @property
+    def ref_fetch_errors(self) -> int:
+        return self._ref_fetch_errors
+
+    def reset_errors(self) -> None:
+        self._ref_fetch_errors = 0
+
+    def sync(
+        self,
+        should_run: bool,
+        target_device: str | int | None = None,
+        force_restart: bool = False,
+    ) -> None:
+        """Synchronize loopback reference capture lifecycle with current AEC requirements."""
+        ref_to_close: LoopbackReference | None = None
+        open_request: tuple[int, str | int | None] | None = None
+
+        with self._lock:
+            if not should_run:
+                self._failed = False
+                self._resync_needed = False
+                self._target_device = None
+                self._token += 1
+                ref_to_close, self._ref = self._ref, None
+                self._active_device = None
+            elif not self._stopped:
+                self._target_device = target_device
+                if self._opening:
+                    if force_restart or self._active_device != target_device or self._open_token != self._token:
+                        self._failed = False
+                        self._token += 1
+                        self._resync_needed = True
+                        ref_to_close, self._ref = self._ref, None
+                else:
+                    if force_restart or (self._ref is not None and self._active_device != target_device):
+                        self._failed = False
+                        self._token += 1
+                        ref_to_close, self._ref = self._ref, None
+                        self._active_device = None
+
+                    if self._ref is None and not self._failed:
+                        self._opening = True
+                        self._resync_needed = False
+                        self._active_device = target_device
+                        self._open_token = self._token
+                        open_request = (self._token, target_device)
+
+        if ref_to_close is not None:
+            self._teardown_reference(ref_to_close)
+
+        if open_request is not None:
+            self._spawn_open_worker(open_request[0], open_request[1])
+
+    def _spawn_open_worker(self, token: int, device_index: str | int | None) -> None:
+        t = threading.Thread(
+            target=self._open_worker,
+            args=(token, device_index),
+            name=f"loopback-open-{self._bus_id}",
+            daemon=True,
+        )
+        t.start()
+
+    def _build_reference(self, device_index: str | int | None = None) -> LoopbackReference | None:
+        capacity = int(self._config.get("audio", "queue_capacity"))
+        converter = str(self._config.get("audio", "resampler_converter"))
+        ref = LoopbackReference(
+            target_rate=self._target_rate,
+            frame_samples=self._frame_samples,
+            converter=converter,
+            capacity=capacity,
+        )
+        if self._device_manager is None:
+            return None
+        stream = self._device_manager.create_loopback_stream(
+            device_index=device_index,
+            callback=ref.on_audio,
+        )
+        if stream is None:
+            return None
+        ref.stream = stream
+        return ref
+
+    def _open_worker(self, token: int, device_index: str | int | None = None) -> None:
+        from core.system_watch.platform.com import init_mta_com
+
+        init_mta_com()
+        ref: LoopbackReference | None = None
+        next_open: tuple[int, str | int | None] | None = None
+        try:
+            ref = self._build_reference(device_index)
+            if ref is None or ref.stream is None:
+                _logger.warning("Could not start WASAPI loopback reference stream: device not available")
+                with self._lock:
+                    if token == self._token:
+                        self._failed = True
+                return
+            ref.stream.start()
+            with self._lock:
+                if token == self._token and not self._stopped and self._ref is None:
+                    self._ref = ref
+                    self._active_device = device_index
+                    ref = None
+        except Exception as exc:
+            _logger.warning("Could not start WASAPI loopback reference stream: %s", exc)
+            with self._lock:
+                if token == self._token:
+                    self._failed = True
+        finally:
+            if ref is not None:
+                if self._device_manager is not None and ref.stream is not None:
+                    self._device_manager.unregister_stream(ref.stream)
+                ref.close()
+            with self._lock:
+                if self._resync_needed and not self._stopped:
+                    self._resync_needed = False
+                    self._failed = False
+                    self._active_device = self._target_device
+                    self._open_token = self._token
+                    next_open = (self._token, self._target_device)
+                else:
+                    self._opening = False
+
+        if next_open is not None:
+            self._spawn_open_worker(next_open[0], next_open[1])
+
+    def _retire_reference(self, ref: LoopbackReference) -> None:
+        """Asynchronously retire and close a loopback reference off the Tier-2 thread."""
+
+        def _teardown() -> None:
+            while self._ref_in_use and not self._stopped:
+                if self._is_worker_alive is not None and not self._is_worker_alive():
+                    break
+                time.sleep(0.001)
+            ref.close()
+
+        try:
+            PrepareExecutor.shared().submit_retire(_teardown)
+        except Exception as exc:
+            _logger.error("Error submitting loopback reference retirement: %s", exc, exc_info=True)
+            try:
+                _teardown()
+            except Exception as close_exc:
+                _logger.error("Error closing loopback reference during teardown fallback: %s", close_exc, exc_info=True)
+
+    def _teardown_reference(self, ref: LoopbackReference) -> None:
+        if self._device_manager is not None and ref.stream is not None:
+            self._device_manager.unregister_stream(ref.stream)
+        worker_alive = self._is_worker_alive() if self._is_worker_alive is not None else False
+        if self._ref_in_use and not self._stopped and worker_alive:
+            self._retire_reference(ref)
+        else:
+            ref.close()
+
+    def stop(self) -> None:
+        """Stop loopback reference capture permanently and release resources."""
+        with self._lock:
+            self._stopped = True
+            self._resync_needed = False
+            self._token += 1
+            ref, self._ref = self._ref, None
+            self._active_device = None
+        if ref is not None:
+            self._teardown_reference(ref)
+
+    def reset_reference(self) -> None:
+        """Reset active reference buffers on the Tier-2 processing thread."""
+        self._ref_in_use = True
+        try:
+            ref = self._ref
+            if ref is not None:
+                ref.reset()
+        finally:
+            self._ref_in_use = False
+
+    def fetch_frame(self) -> np.ndarray:
+        """Fetch the next canonical reference frame on the Tier-2 thread without allocations."""
+        self._ref_in_use = True
+        try:
+            ref = self._ref
+            if ref is None:
+                return self._zero_ref_frame
+            try:
+                frame = ref.fetch_frame()
+                return frame if frame is not None else self._zero_ref_frame
+            except Exception:
+                self._ref_fetch_errors += 1
+                try:
+                    ref.reset()
+                except Exception:
+                    self._ref_fetch_errors += 1
+                return self._zero_ref_frame
+        finally:
+            self._ref_in_use = False
+
 
 __all__ = [
-    "WasapiLoopbackStream",
-    "open_wasapi_loopback",
+    "LoopbackController",
     "LoopbackReference",
-    "_LoopbackReference",
+    "WasapiLoopbackStream",
+    "enumerate_active_render_devices",
+    "open_wasapi_loopback",
 ]

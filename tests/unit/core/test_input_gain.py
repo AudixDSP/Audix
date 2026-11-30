@@ -41,11 +41,11 @@ class TestInputGain(unittest.TestCase):
     def test_input_gain_applied_before_background_audio_mono(self):
         # Set mic input gain to 2.0
         self.engine.input_gain = 2.0
-        self.engine.last_input_gain = 2.0
 
         # Mock pipeline and background audio
-        processed_frame = np.ones(480, dtype=np.float32) * 0.1
-        self.engine._pipelines[0].process = MagicMock(return_value=(processed_frame, None))  # type: ignore[method-assign]
+        self.engine._pipelines[0].process = MagicMock(  # type: ignore[method-assign]
+            side_effect=lambda *a, **kw: (np.ones(480, dtype=np.float32) * 0.1, None)
+        )
 
         mix_into_called_with = []
 
@@ -58,6 +58,9 @@ class TestInputGain(unittest.TestCase):
         self.mock_bg.mix_into = MagicMock(side_effect=mock_mix_into)
 
         chunk = np.ones((480, 1), dtype=np.float32)
+        # First frame ramps gain from 1.0 to 2.0; second frame is steady-state
+        self.engine._process_mono(chunk, 480)
+        mix_into_called_with.clear()
         self.engine._process_mono(chunk, 480)
 
         self.assertEqual(len(mix_into_called_with), 1)
@@ -77,7 +80,6 @@ class TestInputGain(unittest.TestCase):
         engine_multi = AudioEngine(stream_config, self.config, device_manager=self.mock_dm, background_audio=mock_bg_multi)
         try:
             engine_multi.input_gain = 3.0
-            engine_multi.last_input_gain = 3.0
 
             for p in engine_multi._pipelines:
                 p.process = MagicMock(return_value=(np.ones(480, dtype=np.float32) * 0.1, None))  # type: ignore[method-assign]
@@ -90,6 +92,9 @@ class TestInputGain(unittest.TestCase):
             mock_bg_multi.mix_into = MagicMock(side_effect=mock_mix_into)
 
             chunk = np.ones((480, 2), dtype=np.float32)
+            # First frame ramps gain from 1.0 to 3.0; second frame is steady-state
+            engine_multi._process_multi(chunk, 480)
+            mix_into_called_with.clear()
             engine_multi._process_multi(chunk, 480)
 
             self.assertEqual(len(mix_into_called_with), 1)
@@ -115,12 +120,11 @@ class TestInputGain(unittest.TestCase):
             chunk[:, 1] = 0.8
             # Should average channels (0.4 + 0.8)/2 = 0.6 using _mono_convert without raising AttributeError
             engine_multi._process_mono(chunk, 480)
-            self.assertEqual(engine_multi._mono_accum_length, 0)
+            self.assertEqual(engine_multi._mono_accum.length, 0)
         finally:
             engine_multi.stop()
 
     def test_input_gain_ramp_on_gain_change(self):
-        self.engine.last_input_gain = 1.0
         self.engine.input_gain = 3.0
 
         buffer = np.ones(480, dtype=np.float32)
@@ -153,7 +157,6 @@ class TestInputGain(unittest.TestCase):
 
     def test_raw_input_gain_applied_before_dsp_pipeline(self):
         self.engine.raw_input_gain = 2.5
-        self.engine.last_raw_input_gain = 2.5
 
         pipeline_input_frames = []
 
@@ -163,8 +166,10 @@ class TestInputGain(unittest.TestCase):
 
         self.engine._pipelines[0].process = MagicMock(side_effect=mock_process)  # type: ignore[method-assign]
 
-        # Feed 0.2 amplitude raw mono chunk
+        # Feed 0.2 amplitude raw mono chunk (first frame ramps from 1.0 to 2.5; second is steady-state)
         chunk = np.ones((480, 1), dtype=np.float32) * 0.2
+        self.engine._process_mono(chunk, 480)
+        pipeline_input_frames.clear()
         self.engine._process_mono(chunk, 480)
 
         self.assertEqual(len(pipeline_input_frames), 1)
@@ -172,7 +177,6 @@ class TestInputGain(unittest.TestCase):
         np.testing.assert_allclose(pipeline_input_frames[0], 0.5, rtol=1e-5)
 
     def test_raw_input_gain_ramp_on_change(self):
-        self.engine.last_raw_input_gain = 1.0
         self.engine.raw_input_gain = 3.0
 
         buffer = np.ones(480, dtype=np.float32)
@@ -183,7 +187,6 @@ class TestInputGain(unittest.TestCase):
         self.assertEqual(self.engine.last_raw_input_gain, 3.0)
 
     def test_output_gain_ramp_on_gain_change(self):
-        self.engine.last_output_gain = 1.0
         self.engine.output_gain = 3.0
 
         buffer = np.ones(480, dtype=np.float32)
@@ -199,10 +202,10 @@ class TestInputGain(unittest.TestCase):
 
     def test_output_gain_applied_after_background_audio_mono(self):
         self.engine.output_gain = 2.0
-        self.engine.last_output_gain = 2.0
 
-        processed_frame = np.ones(480, dtype=np.float32) * 0.1
-        self.engine._pipelines[0].process = MagicMock(return_value=(processed_frame, None))  # type: ignore[method-assign]
+        self.engine._pipelines[0].process = MagicMock(  # type: ignore[method-assign]
+            side_effect=lambda *a, **kw: (np.ones(480, dtype=np.float32) * 0.1, None)
+        )
 
         def mock_mix_into(output, mono, *args, **kwargs):
             output += 0.4
@@ -210,6 +213,9 @@ class TestInputGain(unittest.TestCase):
         self.mock_bg.mix_into = MagicMock(side_effect=mock_mix_into)
 
         chunk = np.ones((480, 1), dtype=np.float32)
+        # First frame ramps output_gain from 1.0 to 2.0; drain it, then verify steady-state
+        self.engine._process_mono(chunk, 480)
+        self.engine.output_queue.get_nowait()
         self.engine._process_mono(chunk, 480)
 
         # In _process_mono, (0.1 mic + 0.4 bg) * 2.0 output_gain = 1.0
@@ -219,7 +225,8 @@ class TestInputGain(unittest.TestCase):
 
     def test_mic_muted_silences_input_without_modifying_gain_values(self):
         self.engine.input_gain = 1.5
-        self.engine.last_input_gain = 1.5
+        self.engine._apply_input_gain(np.ones(480, dtype=np.float32), mono=True)
+        self.assertEqual(self.engine.last_input_gain, 1.5)
         self.config.set("engine.mic_muted", True)
         self.assertTrue(self.engine.mic_muted)
         self.assertEqual(self.engine.input_gain, 1.5)

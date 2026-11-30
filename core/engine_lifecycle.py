@@ -11,7 +11,7 @@ import queue
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import sounddevice as sd
 
@@ -20,15 +20,20 @@ from core.engine import AudioEngine
 from utils.audio_streams import stop_and_close
 from utils.logger import get_logger
 
+if TYPE_CHECKING:
+    from core.auxiliary.controller import BackgroundAudioController
+    from core.device_manager import AudioDeviceManager
+
 
 def default_engine_factory(
     bus_id: str,
     stream_config: dict,
     config: Any,
-    background_audio: Any = None,
+    *,
+    device_manager: AudioDeviceManager,
+    background_audio: BackgroundAudioController | None = None,
     vst3_manager: Any = None,
     sidetone_monitor: Any = None,
-    device_manager: Any = None,
 ) -> Any:
     """Default AudioEngine factory callable."""
     return AudioEngine(
@@ -60,8 +65,8 @@ class EngineLifecycle:
     def __init__(
         self,
         config: Any,
-        device_manager: Any,
-        background_audio: Any = None,
+        device_manager: AudioDeviceManager,
+        background_audio: BackgroundAudioController | None = None,
         sidetone_monitor: Any = None,
         engine_factory: Callable[..., Any] = default_engine_factory,
         on_started: Callable[[str], None] | None = None,
@@ -395,18 +400,15 @@ class EngineLifecycle:
                 self._logger.debug("Failed querying/persisting saved_output_name for bus '%s': %s", bus_id, exc)
 
             # Construct engine via injectable factory
-            import inspect
-
-            sig = inspect.signature(self._engine_factory)
-            factory_kwargs: dict[str, Any] = {
-                "background_audio": self._bg_audio,
-                "vst3_manager": vst3_manager,
-                "sidetone_monitor": self._sidetone_monitor,
-            }
-            if "device_manager" in sig.parameters or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()):
-                factory_kwargs["device_manager"] = self._dm
-
-            engine = self._engine_factory(bus_id, sc, self._config, **factory_kwargs)
+            engine = self._engine_factory(
+                bus_id,
+                sc,
+                self._config,
+                device_manager=self._dm,
+                background_audio=self._bg_audio,
+                vst3_manager=vst3_manager,
+                sidetone_monitor=self._sidetone_monitor,
+            )
             engine.prepare()
 
             watch_service = self._watch_service

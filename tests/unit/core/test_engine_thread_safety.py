@@ -9,8 +9,9 @@ from unittest.mock import MagicMock, patch
 
 import numpy as np
 
-from core.background_audio import BackgroundAudioController
+from core.auxiliary.controller import BackgroundAudioController
 from core.engine import AudioEngine
+from core.loopback import LoopbackController
 from utils.config import ConfigManager
 
 
@@ -119,7 +120,7 @@ class TestEngineEncapsulationAndThreadSafety(unittest.TestCase):
         self.assertEqual(errors, [])
 
     def test_loopback_ref_retirement_waits_for_tier2(self):
-        """_stop_loopback_stream must submit teardown to PrepareExecutor if Tier-2 is reading."""
+        """LoopbackController.sync(False) must submit teardown to PrepareExecutor if Tier-2 is reading."""
         engine = AudioEngine(
             self.stream_config,
             self.config,
@@ -128,22 +129,70 @@ class TestEngineEncapsulationAndThreadSafety(unittest.TestCase):
         )
         try:
             mock_ref = MagicMock()
-            engine._loopback_ref = mock_ref
-            engine._ref_in_use = True  # Simulate active Tier-2 fetch/reset
+            lb = engine.loopback_controller
+            lb._ref = mock_ref
+            lb._ref_in_use = True  # Simulate active Tier-2 fetch/reset
 
-            with patch("dsp.base_filter.PrepareExecutor.shared") as mock_shared:
+            with patch("core.loopback.PrepareExecutor.shared") as mock_shared:
                 mock_executor = MagicMock()
                 mock_shared.return_value = mock_executor
-                engine._stop_loopback_stream()
+                lb.sync(False)
 
-                # Verify reference was immediately unlinked from engine
-                self.assertIsNone(engine._loopback_ref)
+                # Verify reference was immediately unlinked from controller
+                self.assertIsNone(lb.reference)
                 # Verify retirement was delegated to PrepareExecutor
                 mock_executor.submit_retire.assert_called_once()
                 # Ensure ref.close() was NOT called synchronously while in use
                 mock_ref.close.assert_not_called()
         finally:
             engine.stop()
+
+    def test_loopback_controller_restart_while_opening_race(self):
+        """Changing target device while an open worker is in flight must discard the stale stream and open the latest device."""
+        stream_a = MagicMock(samplerate=48000, channels=1, blocksize=480)
+        stream_b = MagicMock(samplerate=48000, channels=1, blocksize=480)
+        first_started = threading.Event()
+        release_first = threading.Event()
+        requested_devices: list[object] = []
+
+        def create_stream(device_index=None, callback=None):
+            requested_devices.append(device_index)
+            if device_index == "Device A":
+                first_started.set()
+                release_first.wait(timeout=2.0)
+                return stream_a
+            return stream_b
+
+        dm = MagicMock()
+        dm.create_loopback_stream.side_effect = create_stream
+
+        lb = LoopbackController(
+            bus_id="bus_1",
+            config=self.config,
+            device_manager=dm,
+            target_rate=48000,
+            frame_samples=480,
+        )
+        try:
+            lb.sync(True, target_device="Device A")
+            self.assertTrue(first_started.wait(timeout=2.0))
+
+            # Request a new device while the first open is still in flight
+            lb.sync(True, target_device="Device B")
+            release_first.set()
+
+            deadline = time.perf_counter() + 2.0
+            while lb.stream is not stream_b and time.perf_counter() < deadline:
+                time.sleep(0.01)
+
+            self.assertIs(lb.stream, stream_b)
+            self.assertEqual(lb.active_device, "Device B")
+            self.assertEqual(requested_devices, ["Device A", "Device B"])
+            stream_a.stop.assert_called()
+            stream_a.close.assert_called()
+            stream_b.start.assert_called_once()
+        finally:
+            lb.stop()
 
     def test_stop_exception_handling_logs_and_continues(self):
         """engine.stop() must log errors with self._logger.error(..., exc_info=True) and continue teardown."""

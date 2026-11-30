@@ -5,7 +5,7 @@ from unittest.mock import MagicMock, patch
 
 import numpy as np
 
-from core.device_mgr import AudioDeviceManager
+from core.device_manager import AudioDeviceManager
 from core.engine import AudioEngine
 from utils.config import ConfigManager
 
@@ -236,7 +236,7 @@ class TestLoopbackReferenceLifecycle(unittest.TestCase):
 
     @patch.object(AudioDeviceManager, "create_loopback_stream")
     def test_loopback_reference_buffer_and_reset(self, mock_create):
-        """Verify _LoopbackReference on_audio, fetch_frame, and reset invariants."""
+        """Verify LoopbackReference on_audio, fetch_frame, and reset invariants."""
         mock_stream = self._make_mock_stream()
         mock_create.return_value = mock_stream
 
@@ -244,8 +244,8 @@ class TestLoopbackReferenceLifecycle(unittest.TestCase):
         self.config.set("buses.bus_1.dsp.webrtc_aec.enabled", True)
         engine = self._create_engine(bus_id="bus_1")
         try:
-            self.assertTrue(self._wait_until(lambda: engine._loopback_ref is not None))
-            ref = engine._loopback_ref
+            self.assertTrue(self._wait_until(lambda: engine.loopback_controller.reference is not None))
+            ref = engine.loopback_controller.reference
             assert ref is not None
             # Empty queue returns None
             self.assertIsNone(ref.fetch_frame())
@@ -268,8 +268,8 @@ class TestLoopbackReferenceLifecycle(unittest.TestCase):
             ref.on_audio(ref_input, 480, None, 0)
             ref.reset()
             self.assertEqual(ref.queue.size, 0)
-            self.assertEqual(ref._accum_length, 0)
-            self.assertEqual(ref._accum_head, 0)
+            self.assertEqual(ref._accum.length, 0)
+            self.assertEqual(ref._accum.head, 0)
             self.assertIsNone(ref.fetch_frame())
         finally:
             engine.stop()
@@ -299,7 +299,7 @@ class TestLoopbackReferenceLifecycle(unittest.TestCase):
             self.assertLess(elapsed, 0.1)
 
             self.assertTrue(self._wait_until(lambda: call_count == 1))
-            self.assertTrue(self._wait_until(lambda: engine._loopback_failed))
+            self.assertTrue(self._wait_until(lambda: engine.loopback_controller._failed))
 
             for i in range(10):
                 self.config.set("buses.bus_1.dsp.compressor.threshold_db", -20.0 - i)
@@ -327,14 +327,14 @@ class TestLoopbackReferenceLifecycle(unittest.TestCase):
             self.config.set("buses.bus_1.dsp.webrtc_aec.enabled", True)
 
             self.assertTrue(self._wait_until(lambda: call_count == 1))
-            self.assertTrue(self._wait_until(lambda: engine._loopback_failed))
+            self.assertTrue(self._wait_until(lambda: engine.loopback_controller._failed))
 
             self.config.set("buses.bus_1.dsp.webrtc_aec.enabled", False)
-            self.assertFalse(engine._loopback_failed)
+            self.assertFalse(engine.loopback_controller._failed)
 
             self.config.set("buses.bus_1.dsp.webrtc_aec.enabled", True)
             self.assertTrue(self._wait_until(lambda: call_count == 2))
-            self.assertTrue(self._wait_until(lambda: engine._loopback_failed))
+            self.assertTrue(self._wait_until(lambda: engine.loopback_controller._failed))
             self.assertEqual(call_count, 2)
         finally:
             engine.stop()
@@ -358,11 +358,11 @@ class TestLoopbackReferenceLifecycle(unittest.TestCase):
             self.config.set("buses.bus_1.dsp.webrtc_aec.enabled", True)
 
             self.assertTrue(self._wait_until(lambda: call_count == 1))
-            self.assertTrue(self._wait_until(lambda: engine._loopback_failed))
+            self.assertTrue(self._wait_until(lambda: engine.loopback_controller._failed))
 
             self.config.set("device.loopback_device_index", 2)
             self.assertTrue(self._wait_until(lambda: call_count == 2))
-            self.assertTrue(self._wait_until(lambda: engine._loopback_failed))
+            self.assertTrue(self._wait_until(lambda: engine.loopback_controller._failed))
             self.assertEqual(call_count, 2)
         finally:
             engine.stop()
@@ -410,7 +410,7 @@ class TestLoopbackReferenceLifecycle(unittest.TestCase):
         engine.stop()
         release_event.set()
 
-        self.assertTrue(self._wait_until(lambda: not engine._loopback_opening))
+        self.assertTrue(self._wait_until(lambda: not engine.loopback_controller._opening))
         self.assertIsNone(engine.loopback_stream)
         mock_stream.stop.assert_called()
         mock_stream.close.assert_called()
