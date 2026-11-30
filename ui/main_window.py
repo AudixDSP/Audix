@@ -44,6 +44,7 @@ from ui.widgets.animated_stack import AnimatedStackedWidget
 from ui.widgets.auxiliary import AuxiliaryInputsPanel
 from ui.widgets.bus_tab_bar import BusTabBar
 from ui.widgets.dsp_rack import DSPRack
+from ui.widgets.routing_matrix import RoutingMatrixPanel
 from ui.widgets.settings import SettingsPanel
 from ui.widgets.sidebar import Sidebar
 
@@ -191,7 +192,7 @@ class AudixMainWindow(QMainWindow):
         self._sidebar.page_changed.connect(self._on_navigation_page_changed)
         content.addWidget(self._sidebar)
 
-        # 2. Stacked Content Views (0: DSP Rack, 1: Media Player, 2: Settings)
+        # 2. Stacked Content Views (0: DSP Rack, 1: Auxiliary Inputs, 2: Routing Matrix, 3: Settings)
         self._stack = AnimatedStackedWidget()
         self._stack.setObjectName("ContentStack")
         self._stack.setAccessibleName("Main Content")
@@ -211,7 +212,16 @@ class AudixMainWindow(QMainWindow):
         self._auxiliary_panel = AuxiliaryInputsPanel(self._bridge, self._bg_audio, watch_bridge=self._watch_bridge)
         self._stack.addWidget(self._auxiliary_panel)
 
-        # Page 2: Settings Panel
+        # Page 2: Routing Matrix Panel
+        self._routing_matrix_panel = RoutingMatrixPanel(
+            self._bridge,
+            self._context.routing_matrix,
+            device_manager=self._dm,
+            watch_bridge=self._watch_bridge,
+        )
+        self._stack.addWidget(self._routing_matrix_panel)
+
+        # Page 3: Settings Panel
         self._settings_panel = SettingsPanel(self._bridge, self._dm, watch_bridge=self._watch_bridge)
         self._settings_panel.setAccessibleName("Settings")
         self._stack.addWidget(self._settings_panel)
@@ -367,12 +377,12 @@ class AudixMainWindow(QMainWindow):
             self.showNormal()
             self.activateWindow()
             self.raise_()
-        self._sidebar.select_page(2)
+        self._sidebar.select_page(3)
         self._auxiliary_panel.set_active(False)
         if isinstance(self._stack, SlideNavigable):
-            self._stack.slide_to_index(2)
+            self._stack.slide_to_index(3)
         else:
-            self._stack.setCurrentIndex(2)
+            self._stack.setCurrentIndex(3)
 
     # ── Theming & Config Changes ──────────────────────────────────────
 
@@ -389,6 +399,7 @@ class AudixMainWindow(QMainWindow):
             self._sidebar,
             self._rack,
             self._auxiliary_panel,
+            self._routing_matrix_panel,
             self._settings_panel,
             self._tray_manager,
             self._bus_tab_bar,
@@ -582,6 +593,7 @@ class AudixMainWindow(QMainWindow):
         self._cleaned_up = True
         self._bridge.close()
         self._auxiliary_panel.cleanup()
+        self._routing_matrix_panel.cleanup()
         app = QGuiApplication.instance()
         if isinstance(app, QGuiApplication) and (hints := app.styleHints()) is not None and hasattr(hints, "colorSchemeChanged"):
             with contextlib.suppress(TypeError, RuntimeError):

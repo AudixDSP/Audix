@@ -153,6 +153,56 @@ VALIDATION_RULES: tuple[ValidationRule, ...] = (
         max_val=2.0,
         error_msg="background_audio.app_audio.volume must be a float between 0.0 and 2.0.",
     ),
+    ValidationRule(
+        path=("routing_matrix", "default_cell", "enabled"),
+        expected_type=bool,
+        error_msg="routing_matrix.default_cell.enabled must be a boolean.",
+    ),
+    ValidationRule(
+        path=("routing_matrix", "default_cell", "volume"),
+        expected_type=(int, float),
+        min_val=0.0,
+        max_val=2.0,
+        error_msg="routing_matrix.default_cell.volume must be a float between 0.0 and 2.0.",
+    ),
+    ValidationRule(
+        path=("routing_matrix", "default_cell", "ducking"),
+        expected_type=bool,
+        error_msg="routing_matrix.default_cell.ducking must be a boolean.",
+    ),
+    ValidationRule(
+        path=("routing_matrix", "default_mic_self_cell", "enabled"),
+        expected_type=bool,
+        error_msg="routing_matrix.default_mic_self_cell.enabled must be a boolean.",
+    ),
+    ValidationRule(
+        path=("routing_matrix", "default_mic_self_cell", "volume"),
+        expected_type=(int, float),
+        min_val=0.0,
+        max_val=2.0,
+        error_msg="routing_matrix.default_mic_self_cell.volume must be a float between 0.0 and 2.0.",
+    ),
+    ValidationRule(
+        path=("routing_matrix", "volume_min"),
+        expected_type=(int, float),
+        min_val=0.0,
+        max_val=2.0,
+        error_msg="routing_matrix.volume_min must be a float between 0.0 and 2.0.",
+    ),
+    ValidationRule(
+        path=("routing_matrix", "volume_max"),
+        expected_type=(int, float),
+        max_val=2.0,
+        dynamic_min_path=("routing_matrix", "volume_min"),
+        error_msg="routing_matrix.volume_max must be a float between volume_min and 2.0.",
+    ),
+    ValidationRule(
+        path=("routing_matrix", "volume_step"),
+        expected_type=(int, float),
+        min_val=0.001,
+        max_val=1.0,
+        error_msg="routing_matrix.volume_step must be a float between 0.001 and 1.0.",
+    ),
 )
 
 VALIDATION_RULE_BY_PATH: dict[tuple[str, ...], ValidationRule] = {rule.path: rule for rule in VALIDATION_RULES}

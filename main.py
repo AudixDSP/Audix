@@ -12,6 +12,7 @@ setup_logging()
 from core.app_context import AppContext
 from core.auxiliary import BackgroundAudioController
 from core.device_manager import AudioDeviceManager
+from core.routing import AudioRoutingMatrix
 from core.sidetone import SidetoneMonitor
 from utils.config import ConfigManager
 
@@ -50,15 +51,19 @@ def main() -> None:
     system_watch.start()
 
     target_rate = int(config.get("audio", "target_rate"))
+    routing_matrix = AudioRoutingMatrix(
+        target_rate=target_rate,
+        channels=2,
+        config=config,
+    )
     background_audio = BackgroundAudioController(
         target_rate=target_rate,
         channels=2,
         config=config,
         device_manager=device_manager,
         watch_service=system_watch,
+        routing_matrix=routing_matrix,
     )
-    initial_bg_vol = float(config.get("background_audio", "volume"))
-    background_audio.set_volume(initial_bg_vol)
     initial_mon_vol = float(config.get("background_audio", "monitor_volume"))
     background_audio.set_monitor_volume(initial_mon_vol)
     if config.get("background_audio", "monitor_enabled"):
@@ -67,6 +72,7 @@ def main() -> None:
     app_context = AppContext(
         config=config,
         device_manager=device_manager,
+        routing_matrix=routing_matrix,
         background_audio=background_audio,
         sidetone_monitor=sidetone_monitor,
         system_watch=system_watch,

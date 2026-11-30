@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import queue
 import threading
 import time
@@ -15,6 +16,7 @@ from core.buffer import BoundedFrameQueue
 from core.config_router import ConfigRouter
 from core.device_manager import AudioDeviceManager
 from core.loopback import LoopbackController
+from core.routing import SourceDescriptor, SourceKind
 from core.sidetone import SidetoneMonitor
 from dsp.pipeline import DSPPipeline
 from dsp.prepare_executor import PrepareExecutor
@@ -94,7 +96,9 @@ class AudioEngine:
         # Pre-allocated GainRamp helpers for canonical Tier-2 frames.
         self._raw_input_gain_ramp = GainRamp(self._frame_samples, initial_gain=self.raw_input_gain)
         self._input_gain_ramp = GainRamp(self._frame_samples, initial_gain=0.0 if self.mic_muted else self.input_gain)
+        self._self_mic_ramp = GainRamp(self._frame_samples, initial_gain=1.0)
         self._output_gain_ramp = GainRamp(self._frame_samples, initial_gain=self.output_gain)
+        self._mic_source_id = f"mic:{self._bus_id}"
 
         workers = config.get("performance", "prepare_workers")
         PrepareExecutor.configure(workers)
@@ -113,6 +117,21 @@ class AudioEngine:
         if self._background_audio is not None:
             self._background_audio.attach_monitor(config=config, device_manager=self._device_manager)
             self._background_audio.register_bus(self._bus_id)
+            rm = getattr(self._background_audio, "routing_matrix", None)
+            if rm is not None:
+                bus_name = self._bus_id
+                with contextlib.suppress(KeyError, AttributeError, TypeError):
+                    cfg_name = config.get("buses", self._bus_id, "name")
+                    if isinstance(cfg_name, str) and cfg_name.strip():
+                        bus_name = cfg_name.strip()
+                rm.register_source(
+                    SourceDescriptor(
+                        source_id=self._mic_source_id,
+                        kind=SourceKind.MICROPHONE,
+                        display_name=f"{bus_name} Mic",
+                        bus_id=self._bus_id,
+                    )
+                )
         converter = config.get("audio", "resampler_converter")
         self._input_resampler = StreamingResampler(self.channels or 1, converter)
         self._output_resampler = StreamingResampler(self.channels or 1, converter)
@@ -141,6 +160,8 @@ class AudioEngine:
         self._multi_frame = np.empty((self._frame_samples, self.channels), dtype=np.float32)
         self._multi_processed = np.empty((self._frame_samples, self.channels), dtype=np.float32)
         self._multi_channel_scratch = np.empty((self._frame_samples,), dtype=np.float32)
+        self._duck_sidechain_mono = np.empty((self._frame_samples,), dtype=np.float32)
+        self._duck_sidechain_multi = np.empty((self._frame_samples, self.channels), dtype=np.float32)
         self._pending_output: np.ndarray | None = None
         self._pending_length = 0
         self._pending_offset = 0
@@ -600,7 +621,19 @@ class AudioEngine:
             self._frames_since_commit += 1
             self._apply_input_gain(processed, mono=mono)
             if self._background_audio is not None:
-                self._background_audio.mix_into(processed, mono=mono, mic_frame=processed, bus_id=self._bus_id)
+                rm = self._background_audio.routing_matrix
+                if rm.has_external_routes(self._mic_source_id):
+                    rm.publish_source_frame(self._mic_source_id, processed)
+                duck_sidechain = (
+                    self._duck_sidechain_mono[: processed.shape[0]]
+                    if mono
+                    else self._duck_sidechain_multi[: processed.shape[0]]
+                )
+                np.copyto(duck_sidechain, processed)
+                cell = rm.get_self_mic_cell(self._bus_id)
+                target_g = cell.volume if cell.enabled else 0.0
+                self._self_mic_ramp.apply(processed, target_g)
+                self._background_audio.mix_into(processed, mono=mono, mic_frame=duck_sidechain, bus_id=self._bus_id)
             if self._sidetone_monitor is not None and getattr(self._sidetone_monitor, "is_active_fast", self._sidetone_monitor.is_enabled) and self._bus_id == self._sidetone_source_bus:
                 self._sidetone_monitor.push_frame(processed, mono=mono)
             self._apply_output_gain(processed, mono=mono)
@@ -715,9 +748,11 @@ class AudioEngine:
             self._logger.error("Error stopping loopback stream in stop(): %s", exc, exc_info=True)
         if self._background_audio is not None:
             try:
-                self._background_audio.unregister_bus(self._bus_id)
+                rm = getattr(self._background_audio, "routing_matrix", None)
+                if rm is not None:
+                    rm.update_source_state(self._mic_source_id, active=False)
             except Exception as exc:
-                self._logger.error("Error unregistering background audio bus in stop(): %s", exc, exc_info=True)
+                self._logger.error("Error updating mic source state in stop(): %s", exc, exc_info=True)
         for pipeline in self._pipelines:
             try:
                 pipeline.release()

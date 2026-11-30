@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import qtawesome as qta
 from PyQt6 import sip
@@ -14,6 +15,7 @@ from PyQt6.QtWidgets import (
     QLabel,
     QListWidgetItem,
     QPushButton,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -23,6 +25,8 @@ from ui.accessibility import FocusContainerMixin, announce
 from ui.config_bridge import ConfigBridge
 from ui.theme import get_icon
 from ui.widgets.auxiliary.playlist_widgets import PlaybackSeekSlider, PlaylistTable, format_time
+from ui.widgets.param_slider import ParamSlider
+from ui.widgets.toggle_switch import ToggleSwitch
 
 
 class BackgroundAudioBridge(QObject):
@@ -77,6 +81,7 @@ class MediaPlayerTab(QWidget, FocusContainerMixin):
         self._audio_bridge = BackgroundAudioBridge(controller, parent=self)
         self._audio_bridge.playlist_changed.connect(self._on_playlist_changed)
         self._audio_bridge.track_changed.connect(self._on_track_changed)
+        self._bridge.config_changed.connect(self._on_config_changed)
 
         self._refresh_playlist_table()
 
@@ -95,6 +100,45 @@ class MediaPlayerTab(QWidget, FocusContainerMixin):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 8, 0, 0)
         layout.setSpacing(10)
+
+        # ── 0. Media Player Source Bar (Toggle + Volume) ──────────────
+        source_card = QFrame()
+        source_card.setObjectName("FilterCard")
+        source_row = QHBoxLayout(source_card)
+        source_row.setContentsMargins(14, 8, 14, 8)
+        source_row.setSpacing(12)
+
+        media_lbl = QLabel("MEDIA PLAYER")
+        media_lbl.setObjectName("SectionHeaderLabel")
+        source_row.addWidget(media_lbl)
+
+        is_media_enabled = bool(self._bridge.get("background_audio", "media_player", "enabled"))
+        self._media_toggle = ToggleSwitch(checked=is_media_enabled)
+        self._media_toggle.setAccessibleName("Media Player")
+        self._media_toggle.toggled_signal.connect(self._on_media_enabled_toggled)
+        source_row.addWidget(self._media_toggle)
+
+        media_vol = float(self._bridge.get("background_audio", "media_player", "volume"))
+        vol_min = float(self._bridge.get("routing_matrix", "volume_min"))
+        vol_max = float(self._bridge.get("routing_matrix", "volume_max"))
+        vol_step = float(self._bridge.get("routing_matrix", "volume_step"))
+        self._media_vol_slider = ParamSlider(
+            "Media Vol",
+            vol_min,
+            vol_max,
+            media_vol,
+            step=vol_step,
+            suffix="%",
+            decimals=2,
+            display_as_percent=True,
+        )
+        self._media_vol_slider.setAccessibleName("Media Volume")
+        self._media_vol_slider.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self._media_vol_slider.setEnabled(is_media_enabled)
+        self._media_vol_slider.value_changed.connect(lambda v: self._bridge.set("background_audio.media_player.volume", v))
+        self._media_toggle.toggled_signal.connect(self._media_vol_slider.setEnabled)
+        source_row.addWidget(self._media_vol_slider, stretch=1)
+        layout.addWidget(source_card)
 
         # ── 1. Playlist Action Toolbar ────────────────────────────────
         tb_row = QHBoxLayout()
@@ -274,6 +318,8 @@ class MediaPlayerTab(QWidget, FocusContainerMixin):
     def _sync_tab_focus(self) -> None:
         """Chain Tab order across playlist controls."""
         self.sync_dynamic_focus_chain(
+            self._media_toggle,
+            self._media_vol_slider.slider_widget,
             [
                 self._add_files_btn,
                 self._remove_btn,
@@ -291,6 +337,27 @@ class MediaPlayerTab(QWidget, FocusContainerMixin):
                 self._next_btn,
             ],
         )
+
+    def _on_media_enabled_toggled(self, checked: bool) -> None:
+        self._bridge.set("background_audio.media_player.enabled", checked)
+
+    def _on_config_changed(self, path: str, value: Any) -> None:
+        if path == "background_audio.media_player.enabled":
+            checked = bool(value)
+            self._media_toggle.set_checked_no_signal(checked)
+            self._media_vol_slider.setEnabled(checked)
+        elif path == "background_audio.media_player.volume":
+            self._media_vol_slider.set_value(float(value))
+        elif path == "" and isinstance(value, dict):
+            bg = value.get("background_audio")
+            mp = bg.get("media_player") if isinstance(bg, dict) else None
+            if isinstance(mp, dict):
+                if "enabled" in mp:
+                    mp_en = bool(mp["enabled"])
+                    self._media_toggle.set_checked_no_signal(mp_en)
+                    self._media_vol_slider.setEnabled(mp_en)
+                if "volume" in mp:
+                    self._media_vol_slider.set_value(float(mp["volume"]))
 
     # -- Playback & Transport Callbacks -------------------------------------
 

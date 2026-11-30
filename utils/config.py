@@ -494,14 +494,6 @@ class ConfigManager:
                 fallback_active = list(self._settings["buses"].keys())[0]
                 self._settings["active_bus"] = fallback_active
 
-            bg_target = self._settings.get("background_audio", {}).get("target_buses", [])
-            bg_target_modified = False
-            new_target_buses: list[str] = []
-            if isinstance(bg_target, list) and bus_id in bg_target:
-                new_target_buses = [b for b in bg_target if b != bus_id]
-                self._settings.setdefault("background_audio", {})["target_buses"] = list(new_target_buses)
-                bg_target_modified = True
-
             st_source = self._settings.get("sidetone", {}).get("source_bus")
             st_source_changed = False
             if st_source == bus_id:
@@ -509,8 +501,6 @@ class ConfigManager:
                 st_source_changed = True
 
         self._notify("bus.deleted", bus_id)
-        if bg_target_modified:
-            self._notify("background_audio.target_buses", list(new_target_buses))
         if fallback_active != current_active:
             self._notify("active_bus", fallback_active)
         if st_source_changed:

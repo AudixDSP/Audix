@@ -2,20 +2,19 @@
 
 Coordinates two independent background audio sources:
 1. Media Player (FileAudioSource): local file playback with playlist and lazy loading.
-2. App Audio (AppAudioSource): live WASAPI process loopback capture of a selected desktop app.
+2. App Audio (AppAudioSource): live WASAPI process loopback capture of desktop apps.
 
-Both sources write into their own lock-free SPSC rings.
-The mixer unit running on the 'bg-audio-mixer' thread pulls frames from each enabled source,
-applies per-source linear gain ramps, sums into a pre-allocated scratch buffer, and feeds
-the result into the BroadcastRing for multi-bus distribution and local monitoring.
+Both sources are published individually into ``AudioRoutingMatrix`` on the
+``bg-audio-mixer`` thread so each source can be routed independently to any
+output bus or Local Monitor with per-cell volume and ducking.
 """
 
 from __future__ import annotations
 
+import contextlib
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -24,40 +23,15 @@ import numpy as np
 from core.auxiliary.app_source import AppAudioSource
 from core.auxiliary.ducking import DuckingProcessor
 from core.auxiliary.file_source import FileAudioSource, PlaylistItem, RepeatMode
-from core.broadcast_ring import BroadcastRing, RingReader
+from core.routing import AudioRoutingMatrix, RoutingChangeEvent, SourceDescriptor, SourceKind
 from utils.gain_ramp import GainRamp
 from utils.logger import get_logger
 
-_RING_SECONDS = 2.0
-_TARGET_LAG_FRAMES = 6  # 6 x 480 samples = 60 ms
-_MAX_LAG_FRAMES = 30
-_DRIFT_KP = 4e-6  # step change per sample of lag error
-_DRIFT_MAX_ADJ = 0.002
 _PRODUCER_POLL_S = 0.005
 
 
-@dataclass
-class _BusVoice:
-    """Per-bus audio playback voice holding fractional reader, ducker, and scratch buffers."""
-
-    reader: RingReader
-    frame: np.ndarray
-    ducker: DuckingProcessor
-    last_duck_gain: float
-    mono_scratch: np.ndarray
-    ramp_scratch: np.ndarray
-    read_pos: float = 0.0
-    step: float = 1.0
-    epoch_seen: object = None
-    last_volume: float = 1.0
-    underruns: int = 0
-    resyncs: int = 0
-    flush_gen: int = 0
-    flush_seen: int = 0
-
-
 class BackgroundAudioController:
-    """Multi-source auxiliary background audio controller and real-time mixer engine."""
+    """Multi-source auxiliary background audio controller and real-time publisher."""
 
     def __init__(
         self,
@@ -68,6 +42,7 @@ class BackgroundAudioController:
         start_producer: bool = True,
         frame_ms: int | None = None,
         watch_service=None,
+        routing_matrix: AudioRoutingMatrix | None = None,
     ) -> None:
         self._logger = get_logger(__name__)
         self._target_rate = target_rate
@@ -80,6 +55,20 @@ class BackgroundAudioController:
         self._target_frame_samples = int(self._target_rate * (resolved_frame_ms / 1000.0))
         self._watch_service = watch_service
         self._sessions_subscription: Any = None
+        self._config = config
+
+        # Session-only Per-Source x Per-Bus routing matrix
+        self._owns_routing_matrix = routing_matrix is None
+        self._routing_matrix = (
+            routing_matrix
+            if routing_matrix is not None
+            else AudioRoutingMatrix(
+                target_rate=self._target_rate,
+                channels=self._channels,
+                frame_samples=self._target_frame_samples,
+                config=config,
+            )
+        )
 
         # Independent sources
         self._file_source = FileAudioSource(
@@ -93,17 +82,7 @@ class BackgroundAudioController:
             frame_samples=self._target_frame_samples,
         )
 
-        # Master / Stream mix volume
-        self._volume: float = 1.0
-        self._last_volume: float = 1.0
-        self._config = config
-        self._target_buses_lock = threading.Lock()
-
         if config is not None:
-            tb = config.get("background_audio", "target_buses")
-            self._target_buses: list[str] = list(tb)
-            self._volume = float(config.get("background_audio", "volume"))
-            self._last_volume = self._volume
             ducking_cfg = config.get("background_audio", "ducking")
             ducker_enabled = bool(ducking_cfg["enabled"])
             ducker_threshold_db = float(ducking_cfg["threshold_db"])
@@ -112,7 +91,6 @@ class BackgroundAudioController:
             ducker_hold_ms = float(ducking_cfg["hold_ms"])
             ducker_release_ms = float(ducking_cfg["release_ms"])
 
-            # Load per-source configs
             mp_cfg = config.get("background_audio", "media_player")
             self._file_source.set_enabled(bool(mp_cfg["enabled"]))
             self._file_source.set_volume(float(mp_cfg["volume"]))
@@ -124,18 +102,12 @@ class BackgroundAudioController:
             if app_enabled:
                 self._app_source.set_enabled(True)
         else:
-            self._target_buses = ["bus_1"]
-            self._volume = 1.0
-            self._last_volume = 1.0
             ducker_enabled = False
             ducker_threshold_db = -35.0
             ducker_attenuation_db = 12.0
             ducker_attack_ms = 25.0
             ducker_hold_ms = 400.0
             ducker_release_ms = 500.0
-
-        # Per-bus voices dictionary (replaced copy-on-write from control threads)
-        self._bus_voices: dict[str, _BusVoice] = {}
 
         self._ducker = DuckingProcessor(
             sample_rate=self._target_rate,
@@ -147,24 +119,49 @@ class BackgroundAudioController:
             hold_ms=ducker_hold_ms,
             release_ms=ducker_release_ms,
         )
+        if not self._owns_routing_matrix:
+            self._routing_matrix.configure_ducking(
+                {
+                    "enabled": ducker_enabled,
+                    "threshold_db": ducker_threshold_db,
+                    "attenuation_db": ducker_attenuation_db,
+                    "attack_ms": ducker_attack_ms,
+                    "hold_ms": ducker_hold_ms,
+                    "release_ms": ducker_release_ms,
+                }
+            )
+            if config is not None:
+                with contextlib.suppress(KeyError, AttributeError, TypeError):
+                    self._routing_matrix.set_monitor_enabled(bool(config.get("background_audio", "monitor_enabled")))
 
-        # Pre-allocated scratch buffers for mixing
+        # Register configured buses and media_player source on the routing matrix
+        if config is not None:
+            with contextlib.suppress(KeyError, AttributeError, TypeError):
+                buses_cfg = config.get("buses")
+                if isinstance(buses_cfg, dict):
+                    for b_id, b_data in buses_cfg.items():
+                        b_name = b_data.get("name", b_id) if isinstance(b_data, dict) else b_id
+                        self._routing_matrix.register_bus(str(b_id), str(b_name))
+
+        self._routing_matrix.register_source(
+            SourceDescriptor(
+                source_id="media_player",
+                kind=SourceKind.MEDIA_PLAYER,
+                display_name="Media Player",
+                active=self._file_source.is_enabled,
+            )
+        )
+        self._sync_app_sources_to_matrix()
+        self._app_source.set_route_checker(self._routing_matrix.is_source_routed_anywhere)
+        self._routing_matrix.subscribe(self._on_routing_changed)
+
+        # Pre-allocated scratch buffers for publisher thread
         self._file_frame = np.zeros((self._target_frame_samples, self._channels), dtype=np.float32)
         self._app_frame = np.zeros((self._target_frame_samples, self._channels), dtype=np.float32)
-        self._rendered_frame = np.zeros((self._target_frame_samples, self._channels), dtype=np.float32)
-
-        # Per-source gain ramps to prevent zipper noise on volume changes
-        self._file_gain_ramp = GainRamp(self._target_frame_samples, initial_gain=self._file_source.volume)
-        self._app_gain_ramp = GainRamp(self._target_frame_samples, initial_gain=self._app_source.volume)
-
-        # Monitor and bus gain ramp buffers
-        self._ramp_weights = np.linspace(0.0, 1.0, self._target_frame_samples, dtype=np.float32)
-        self._ramp_indices = np.arange(self._target_frame_samples, dtype=np.float32)
-        self._mix_ramp = np.empty(self._target_frame_samples, dtype=np.float32)
-
-        # Broadcast ring buffer for multi-clock shared timeline
-        self._ring = BroadcastRing(int(self._target_rate * _RING_SECONDS), self._channels)
         self._monitor_frame = np.zeros((self._target_frame_samples, self._channels), dtype=np.float32)
+
+        # Per-source gain ramp to prevent zipper noise on media_player volume changes
+        self._file_gain_ramp = GainRamp(self._target_frame_samples, initial_gain=self._file_source.volume)
         self._idle_deadline: float | None = None
 
         # Local audio monitor stream
@@ -204,17 +201,51 @@ class BackgroundAudioController:
             except Exception as exc:
                 self._logger.debug("Failed subscribing to audio_sessions watch: %s", exc)
 
+    def _on_routing_changed(self, event: RoutingChangeEvent) -> None:
+        """Re-sync app capture desired states when routing changes enable or disable an app route."""
+        if event.kind in ("cell_changed", "bus_added", "bus_removed"):
+            self._app_source.sync_desired_states()
+
+    def _sync_app_sources_to_matrix(self) -> None:
+        """Synchronize discovered/configured AppAudioSource channels into AudioRoutingMatrix."""
+        apps_status = self._app_source.get_all_apps_status()
+        group_enabled = self._app_source.is_enabled
+        active_ids: set[str] = set()
+
+        for app_id, info in apps_status.items():
+            src_id = f"app:{app_id}"
+            active_ids.add(src_id)
+            descriptor = SourceDescriptor(
+                source_id=src_id,
+                kind=SourceKind.APPLICATION,
+                display_name=str(info.get("display_name") or app_id),
+                subtitle=str(info.get("process_name") or ""),
+                active=bool(group_enabled and info.get("enabled", False)),
+            )
+            if self._routing_matrix.get_source(src_id) != descriptor:
+                self._routing_matrix.register_source(descriptor)
+
+        for existing in self._routing_matrix.list_sources(kind=SourceKind.APPLICATION):
+            if existing.source_id not in active_ids:
+                self._routing_matrix.unregister_source(existing.source_id)
+
     def _on_audio_sessions_changed(self, changeset: Any) -> None:
         """Triggered automatically when audio applications start, stop, or change audio sessions."""
         try:
             current_apps = list(changeset.current.values())
             self._app_source.reconcile(current_apps)
+            self._sync_app_sources_to_matrix()
         except Exception as exc:
             self._logger.warning("Error reconciling App Audio sessions: %s", exc)
 
     # ------------------------------------------------------------------
-    # Source Accessors & Per-Source Control API
+    # Routing Matrix & Source Accessors
     # ------------------------------------------------------------------
+
+    @property
+    def routing_matrix(self) -> AudioRoutingMatrix:
+        """Expose the session-only Per-Source x Per-Bus AudioRoutingMatrix."""
+        return self._routing_matrix
 
     @property
     def file_source(self) -> FileAudioSource:
@@ -229,7 +260,9 @@ class BackgroundAudioController:
         return self._file_source.is_enabled
 
     def set_media_player_enabled(self, enabled: bool) -> None:
-        self._file_source.set_enabled(enabled)
+        val = bool(enabled)
+        self._file_source.set_enabled(val)
+        self._routing_matrix.update_source_state("media_player", active=val)
 
     @property
     def media_player_volume(self) -> float:
@@ -244,6 +277,7 @@ class BackgroundAudioController:
 
     def set_app_audio_enabled(self, enabled: bool) -> None:
         self._app_source.set_enabled(enabled)
+        self._sync_app_sources_to_matrix()
 
     @property
     def app_audio_volume(self) -> float:
@@ -254,6 +288,7 @@ class BackgroundAudioController:
 
     def set_app_enabled(self, app_id: str, enabled: bool) -> None:
         self._app_source.set_app_enabled(app_id, enabled)
+        self._sync_app_sources_to_matrix()
 
     def set_app_volume(self, app_id: str, volume: float) -> None:
         self._app_source.set_app_volume(app_id, volume)
@@ -266,6 +301,7 @@ class BackgroundAudioController:
 
     def reconcile_app_audio(self, running_apps: list[Any]) -> None:
         self._app_source.reconcile(running_apps)
+        self._sync_app_sources_to_matrix()
 
     def get_app_audio_status(self) -> dict[str, Any]:
         return self._app_source.get_status()
@@ -351,23 +387,6 @@ class BackgroundAudioController:
     def seek(self, position_seconds: float) -> None:
         self._file_source.seek(position_seconds)
 
-    def _mix_sources(self, num_samples: int | None = None) -> np.ndarray:
-        """Mix enabled sources into rendered scratch frame."""
-        self._rendered_frame.fill(0.0)
-        file_active = self._file_source.is_enabled and self._file_source.is_playing and not self._file_source.is_paused and bool(self._file_source.playlist)
-        app_active = self._app_source.is_enabled
-
-        if file_active and self._file_source.pull_frame(self._file_frame):
-            self._file_gain_ramp.apply(self._file_frame, self._file_source.volume)
-            self._rendered_frame += self._file_frame
-
-        if app_active and self._app_source.pull_frame(self._app_frame):
-            self._app_gain_ramp.apply(self._app_frame, self._app_source.volume)
-            self._rendered_frame += self._app_frame
-
-        np.nan_to_num(self._rendered_frame, copy=False, nan=0.0, posinf=0.0, neginf=0.0)
-        return self._rendered_frame
-
     def next_track(self) -> None:
         self._file_source.next_track()
 
@@ -381,37 +400,12 @@ class BackgroundAudioController:
         self._file_source.set_shuffle(enabled)
 
     # ------------------------------------------------------------------
-    # Master Volume & Routing API
+    # Routing Query Delegation
     # ------------------------------------------------------------------
 
-    @property
-    def volume(self) -> float:
-        return self._volume
-
-    def set_volume(self, volume: float) -> None:
-        self._volume = max(0.0, min(2.0, float(volume)))
-
-    @property
-    def target_buses(self) -> list[str]:
-        with self._target_buses_lock:
-            return list(self._target_buses)
-
-    def set_target_buses(self, buses: list[str]) -> None:
-        target_list = list(buses)
-        with self._target_buses_lock:
-            old_targets = set(self._target_buses)
-            self._target_buses = target_list
-            new_targets = set(target_list)
-        changed = old_targets ^ new_targets
-        for bus_id in changed:
-            voice = self._bus_voices.get(bus_id)
-            if voice is not None:
-                voice.flush_gen += 1
-
     def is_bus_targeted(self, bus_id: str) -> bool:
-        """Thread-safe check whether a given audio bus is targeted for background audio mixing."""
-        with self._target_buses_lock:
-            return bus_id in self._target_buses
+        """Lock-free check whether any routed source targets ``bus_id``."""
+        return self._routing_matrix.is_bus_targeted(bus_id)
 
     # ------------------------------------------------------------------
     # Auto-Ducking API
@@ -426,60 +420,36 @@ class BackgroundAudioController:
         return self._ducker.enabled
 
     def set_ducking_enabled(self, enabled: bool) -> None:
-        self._ducker.enabled = bool(enabled)
-        for voice in self._bus_voices.values():
-            voice.ducker.enabled = bool(enabled)
+        val = bool(enabled)
+        self._ducker.enabled = val
+        self._routing_matrix.configure_ducking({"enabled": val})
 
     def set_ducking_threshold(self, threshold_db: float) -> None:
-        self._ducker.set_threshold_db(float(threshold_db))
-        for voice in self._bus_voices.values():
-            voice.ducker.set_threshold_db(float(threshold_db))
+        val = float(threshold_db)
+        self._ducker.set_threshold_db(val)
+        self._routing_matrix.configure_ducking({"threshold_db": val})
 
     def set_ducking_attenuation(self, attenuation_db: float) -> None:
-        self._ducker.set_attenuation_db(float(attenuation_db))
-        for voice in self._bus_voices.values():
-            voice.ducker.set_attenuation_db(float(attenuation_db))
+        val = float(attenuation_db)
+        self._ducker.set_attenuation_db(val)
+        self._routing_matrix.configure_ducking({"attenuation_db": val})
 
     def configure_ducking(self, settings: dict[str, Any]) -> None:
         self._ducker.configure(settings)
-        for voice in self._bus_voices.values():
-            voice.ducker.configure(settings)
+        self._routing_matrix.configure_ducking(settings)
 
     def reset_ducking(self, bus_id: str | None = None) -> None:
         if bus_id is None:
             self._ducker.reset()
-            for voice in self._bus_voices.values():
-                voice.ducker.reset()
-                voice.last_duck_gain = 1.0
-        else:
-            voice_target: _BusVoice | None = self._bus_voices.get(bus_id)
-            if voice_target is not None:
-                voice_target.ducker.reset()
-                voice_target.last_duck_gain = 1.0
+        self._routing_matrix.reset_ducking(bus_id)
 
     # ------------------------------------------------------------------
     # Telemetry & Status API
     # ------------------------------------------------------------------
 
-    def _playhead_samples(self) -> int:
-        ring = self._ring
-        epoch = ring.epoch
-        active_read_pos = []
-        for bus_id in self._target_buses:
-            voice = self._bus_voices.get(bus_id)
-            if voice is not None and voice.epoch_seen is epoch:
-                active_read_pos.append(voice.read_pos)
-
-        abs_pos = max(active_read_pos) if active_read_pos else ring.write_pos - _TARGET_LAG_FRAMES * self._target_frame_samples
-
-        playhead = epoch.track_origin + (abs_pos - epoch.base_pos)
-        return max(0, int(round(playhead)))
-
     def get_playback_status(self) -> dict[str, Any]:
         """Returns a snapshot of the playback state for GUI updates."""
-        playhead = self._playhead_samples() if self._file_source.is_playing else None
-        status = self._file_source.get_playback_status(playhead_samples=playhead)
-        status["master_volume"] = self._volume
+        status = self._file_source.get_playback_status()
         status["monitor_enabled"] = self.monitor_enabled
         status["monitor_volume"] = self.monitor_volume
         return status
@@ -493,11 +463,6 @@ class BackgroundAudioController:
         return self._monitor
 
     @property
-    def broadcast_ring(self) -> BroadcastRing:
-        """Return the shared broadcast ring buffer."""
-        return self._ring
-
-    @property
     def monitor_enabled(self) -> bool:
         return self._monitor.is_enabled if self._monitor is not None else False
 
@@ -506,11 +471,13 @@ class BackgroundAudioController:
         return self._monitor.volume if self._monitor is not None else 1.0
 
     def set_monitor_enabled(self, enabled: bool, device_index: int | None = None) -> None:
+        val = bool(enabled)
         if self._monitor is not None:
-            if enabled:
+            if val:
                 self._monitor.enable(device_index)
             else:
                 self._monitor.disable()
+        self._routing_matrix.set_monitor_enabled(val)
 
     def set_monitor_volume(self, volume: float) -> None:
         if self._monitor is not None:
@@ -541,7 +508,7 @@ class BackgroundAudioController:
                 self._monitor.set_device_manager(device_manager)
 
     # ------------------------------------------------------------------
-    # Producer Thread & Frame Rendering (Mixer Unit)
+    # Producer Thread & Per-Source Frame Publishing
     # ------------------------------------------------------------------
 
     def _mixer_loop(self) -> None:
@@ -566,174 +533,97 @@ class BackgroundAudioController:
         if self._file_source.is_seek_requested:
             self._render_into_ring()
 
-        ring = self._ring
-        current_epoch = ring.epoch
-        frame_samples = self._target_frame_samples
+        now = time.monotonic()
+        frame_dur = self._target_frame_samples / float(max(1, self._target_rate))
+        if self._idle_deadline is None:
+            self._idle_deadline = now
 
-        active_read_pos = []
-        for bus_id in self._target_buses:
-            voice = self._bus_voices.get(bus_id)
-            if voice is not None and voice.epoch_seen is current_epoch:
-                active_read_pos.append(voice.read_pos)
-
-        if active_read_pos:
-            # DEMAND mode: paced by consumer
-            self._idle_deadline = None
-            target_write = max(active_read_pos) + (_TARGET_LAG_FRAMES + 1) * frame_samples
-            min_read = min(active_read_pos)
-            while ring.write_pos < target_write and (ring.write_pos - min_read) < (ring.capacity - 2 * frame_samples):
+        if now >= self._idle_deadline:
+            frames_due = int((now - self._idle_deadline) / frame_dur) + 1
+            if frames_due > 5:
+                frames_due = 5
+                self._idle_deadline = now + frame_dur
+            else:
+                self._idle_deadline += frames_due * frame_dur
+            for _ in range(frames_due):
                 if not self._render_into_ring():
                     break
-        else:
-            # IDLE mode: nobody consuming, pace by wall clock
-            now = time.monotonic()
-            frame_dur = frame_samples / float(max(1, self._target_rate))
-            if self._idle_deadline is None:
-                self._idle_deadline = now
 
-            if now >= self._idle_deadline:
-                frames_due = int((now - self._idle_deadline) / frame_dur) + 1
-                if frames_due > 5:
-                    frames_due = 5
-                    self._idle_deadline = now + frame_dur
-                else:
-                    self._idle_deadline += frames_due * frame_dur
-                for _ in range(frames_due):
-                    if not self._render_into_ring():
-                        break
+    def _publish_app_channel_frame(self, source_id: str, frame: np.ndarray) -> None:
+        """Apply group app_audio Source Trim, sanitize, and publish one app frame."""
+        vol = self._app_source.volume
+        if vol != 1.0:
+            np.multiply(frame, vol, out=frame)
+        np.nan_to_num(frame, copy=False, nan=0.0, posinf=1.0, neginf=-1.0)
+        self._routing_matrix.publish_source_frame(source_id, frame)
 
     def _render_into_ring(self) -> bool:
-        """Mix enabled auxiliary sources into BroadcastRing in-place."""
-        file_active = self._file_source.is_enabled and self._file_source.is_playing and not self._file_source.is_paused and bool(self._file_source.playlist)
+        """Pull active auxiliary sources and publish per-source frames into AudioRoutingMatrix."""
+        file_active = (
+            self._file_source.is_enabled
+            and self._file_source.is_playing
+            and not self._file_source.is_paused
+            and bool(self._file_source.playlist)
+        )
         app_active = self._app_source.is_enabled
 
-        if not file_active and not app_active:
-            if self._file_source.is_seek_requested:
-                new_track_origin = self._file_source.check_epoch_request()
-                if new_track_origin is not None:
-                    self._ring.start_new_epoch(track_origin=new_track_origin)
-            return False
+        published_any = False
 
-        self._rendered_frame.fill(0.0)
-        mixed_any = False
-
-        # 1. Pull from File Source (Media Player)
+        # 1. Media Player source (with Source Trim & deferred epoch forwarding)
         if file_active:
             got_file = self._file_source.pull_frame(self._file_frame)
+            new_track_origin = self._file_source.check_epoch_request()
+            if new_track_origin is not None:
+                self._routing_matrix.start_source_epoch("media_player", new_track_origin)
             if got_file:
                 self._file_gain_ramp.apply(self._file_frame, self._file_source.volume)
-                self._rendered_frame += self._file_frame
-                mixed_any = True
+                np.nan_to_num(self._file_frame, copy=False, nan=0.0, posinf=1.0, neginf=-1.0)
+                self._routing_matrix.publish_source_frame("media_player", self._file_frame)
+                published_any = True
             else:
                 self._file_gain_ramp.reset(self._file_source.volume)
+        elif self._file_source.is_seek_requested:
+            new_track_origin = self._file_source.check_epoch_request()
+            if new_track_origin is not None:
+                self._routing_matrix.start_source_epoch("media_player", new_track_origin)
 
-        # 2. Pull from App Audio Source (WASAPI Process Loopback)
-        if app_active:
-            got_app = self._app_source.pull_frame(self._app_frame)
-            if got_app:
-                self._app_gain_ramp.apply(self._app_frame, self._app_source.volume)
-                self._rendered_frame += self._app_frame
-            else:
-                self._app_gain_ramp.reset(self._app_source.volume)
-            # Even on underrun (silence), app source is active so mixer must pace frames
-            mixed_any = True
+        # 2. App Audio sources (per-app channels with group Source Trim)
+        if app_active and self._app_source.pull_channel_frames(self._publish_app_channel_frame, self._app_frame):
+            published_any = True
 
-        # 3. Handle epoch synchronization after pull_frame() and before ring.write()
-        new_track_origin = self._file_source.check_epoch_request()
-        if new_track_origin is not None:
-            self._ring.start_new_epoch(track_origin=new_track_origin)
-
-        if not mixed_any:
-            return False
-
-        # 4. Handle NaN / Inf without steady-state allocations
-        np.nan_to_num(self._rendered_frame, copy=False, nan=0.0, posinf=1.0, neginf=-1.0)
-
-        # 5. Write unscaled raw mixed audio to broadcast ring
-        self._ring.write(self._rendered_frame)
-
-        # 6. Feed local monitor if active (scaled by master volume)
-        if self._monitor is not None and self._monitor.is_enabled:
-            np.copyto(self._monitor_frame, self._rendered_frame)
-            effective_start = self._last_volume
-            effective_end = self._volume
-
-            if effective_start != effective_end:
-                np.multiply(self._ramp_weights, (effective_end - effective_start), out=self._mix_ramp)
-                np.add(self._mix_ramp, effective_start, out=self._mix_ramp)
-                for ch in range(self._channels):
-                    self._monitor_frame[:, ch] *= self._mix_ramp
-                self._last_volume = effective_end
-            elif effective_end != 1.0:
-                self._monitor_frame *= effective_end
-            else:
-                self._last_volume = effective_end
-
+        # 3. Local Monitor output via routing matrix
+        if (
+            self._monitor is not None
+            and self._monitor.is_enabled
+            and self._routing_matrix.render_monitor_frame(self._monitor_frame)
+        ):
             self._monitor.push_frame(self._monitor_frame)
-        else:
-            self._last_volume = self._volume
+            published_any = True
 
-        return True
+        return published_any
 
     @property
     def watch_service(self) -> Any:
         """Expose injected SystemWatchService instance."""
         return self._watch_service
 
-    def _render_next_frame(self) -> np.ndarray | None:
-        """Render the next audio frame into the internal broadcast ring buffer."""
-        if self._render_into_ring():
-            return self._rendered_frame
-        return None
-
     # ------------------------------------------------------------------
-    # Bus Voice Management & Routing API
+    # Bus Registration & Tier-2 Real-Time Mixing
     # ------------------------------------------------------------------
 
     def register_bus(self, bus_id: str) -> None:
-        """Register an independent audio bus voice (copy-on-write)."""
-        if bus_id in self._bus_voices:
-            return
-        new_voices = dict(self._bus_voices)
-        ducker = DuckingProcessor(
-            sample_rate=self._target_rate,
-            frame_samples=self._target_frame_samples,
-            enabled=self._ducker.enabled,
-            threshold_db=self._ducker.threshold_db,
-            attenuation_db=self._ducker.attenuation_db,
-            attack_ms=self._ducker.attack_ms,
-            hold_ms=self._ducker.hold_ms,
-            release_ms=self._ducker.release_ms,
-        )
-        new_voices[bus_id] = _BusVoice(
-            reader=RingReader(self._target_frame_samples, self._channels),
-            frame=np.zeros((self._target_frame_samples, self._channels), dtype=np.float32),
-            ducker=ducker,
-            last_duck_gain=1.0,
-            mono_scratch=np.empty((self._target_frame_samples,), dtype=np.float32),
-            ramp_scratch=np.empty((self._target_frame_samples,), dtype=np.float32),
-            read_pos=0.0,
-            step=1.0,
-            epoch_seen=None,
-            last_volume=self._volume,
-            underruns=0,
-            resyncs=0,
-            flush_gen=0,
-            flush_seen=0,
-        )
-        self._bus_voices = new_voices
+        """Register an output bus on the routing matrix."""
+        name = bus_id
+        if self._config is not None:
+            with contextlib.suppress(KeyError, AttributeError, TypeError):
+                cfg_name = self._config.get("buses", bus_id, "name")
+                if isinstance(cfg_name, str) and cfg_name.strip():
+                    name = cfg_name.strip()
+        self._routing_matrix.register_bus(bus_id, name)
 
     def unregister_bus(self, bus_id: str) -> None:
-        """Unregister an audio bus voice (copy-on-write)."""
-        if bus_id not in self._bus_voices:
-            return
-        new_voices = dict(self._bus_voices)
-        new_voices.pop(bus_id)
-        self._bus_voices = new_voices
-
-    # ------------------------------------------------------------------
-    # Tier-2 Real-Time Mixing (Zero allocation, lock-free steady state)
-    # ------------------------------------------------------------------
+        """Unregister an output bus from the routing matrix."""
+        self._routing_matrix.unregister_bus(bus_id)
 
     def mix_into(
         self,
@@ -742,120 +632,27 @@ class BackgroundAudioController:
         mic_frame: np.ndarray | None = None,
         bus_id: str | None = None,
     ) -> None:
-        """Bus-local mixing from BroadcastRing into canonical frame in-place.
+        """Bus-local mixing from AudioRoutingMatrix into canonical frame in-place.
 
         Must only be called from Tier-2 audio thread for the specified bus.
         """
         if bus_id is None:
             return
-        voice = self._bus_voices.get(bus_id)
-        if voice is None:
-            return
-
-        if voice.flush_gen != voice.flush_seen:
-            voice.flush_seen = voice.flush_gen
-            voice.epoch_seen = None
-
-        if bus_id not in self._target_buses:
-            return
-
-        ring = self._ring
-        epoch = ring.epoch
-        write_pos = ring.write_pos
-        frame_samples = self._target_frame_samples
-        n = min(output.shape[0], frame_samples)
-        if n <= 0:
-            return
-
-        if epoch is not voice.epoch_seen:
-            voice.epoch_seen = epoch
-            voice.read_pos = float(max(epoch.base_pos + 1, write_pos - _TARGET_LAG_FRAMES * frame_samples))
-            voice.step = 1.0
-
-        lag = write_pos - voice.read_pos
-        if lag < n * voice.step + 4:
-            voice.underruns += 1
-            return
-
-        if lag > _MAX_LAG_FRAMES * frame_samples or lag > ring.capacity - 2 * frame_samples:
-            voice.read_pos = float(write_pos - _TARGET_LAG_FRAMES * frame_samples)
-            voice.resyncs += 1
-            lag = write_pos - voice.read_pos
-
-        err = (lag - n) - _TARGET_LAG_FRAMES * frame_samples
-        adj = max(-_DRIFT_MAX_ADJ, min(_DRIFT_MAX_ADJ, _DRIFT_KP * err))
-        voice.step = 1.0 + adj
-
-        voice.reader.read(ring, voice.read_pos, voice.step, voice.frame)
-        voice.read_pos += voice.step * n
-
-        take = n
-        _, duck_end = voice.ducker.process_frame(mic_frame, take)
-        effective_start = voice.last_duck_gain * voice.last_volume
-        effective_end = duck_end * self._volume
-        frame_slot = voice.frame
-
-        if effective_start != effective_end and take > 1:
-            ramp_buf = voice.ramp_scratch[:take]
-            if take == self._target_frame_samples:
-                np.multiply(self._ramp_weights, (effective_end - effective_start), out=ramp_buf)
-                np.add(ramp_buf, effective_start, out=ramp_buf)
-            else:
-                scale = (effective_end - effective_start) / float(take - 1)
-                np.multiply(self._ramp_indices[:take], scale, out=ramp_buf)
-                np.add(ramp_buf, effective_start, out=ramp_buf)
-
-            scratch = voice.mono_scratch[:take]
-            if mono:
-                if frame_slot.ndim > 1 and frame_slot.shape[1] > 1:
-                    np.mean(frame_slot[:take], axis=1, out=scratch)
-                    np.multiply(scratch, ramp_buf[:take], out=scratch)
-                else:
-                    source = frame_slot[:take, 0] if frame_slot.ndim > 1 else frame_slot[:take]
-                    np.multiply(source, ramp_buf[:take], out=scratch)
-                np.add(output[:take], scratch, out=output[:take])
-            else:
-                for ch in range(output.shape[1]):
-                    src_ch = ch if ch < frame_slot.shape[1] else 0
-                    np.multiply(frame_slot[:take, src_ch], ramp_buf[:take], out=scratch)
-                    np.add(output[:take, ch], scratch, out=output[:take, ch])
-            voice.last_duck_gain = duck_end
-            voice.last_volume = self._volume
-        else:
-            scratch = voice.mono_scratch[:take]
-            if mono:
-                if frame_slot.ndim > 1 and frame_slot.shape[1] > 1:
-                    np.mean(frame_slot[:take], axis=1, out=scratch)
-                    if effective_end != 1.0:
-                        np.multiply(scratch, effective_end, out=scratch)
-                    np.add(output[:take], scratch, out=output[:take])
-                else:
-                    source = frame_slot[:take, 0] if frame_slot.ndim > 1 else frame_slot[:take]
-                    if effective_end != 1.0:
-                        np.multiply(source, effective_end, out=scratch)
-                        np.add(output[:take], scratch, out=output[:take])
-                    else:
-                        np.add(output[:take], source, out=output[:take])
-            else:
-                for ch in range(output.shape[1]):
-                    src_ch = ch if ch < frame_slot.shape[1] else 0
-                    if effective_end != 1.0:
-                        np.multiply(frame_slot[:take, src_ch], effective_end, out=scratch)
-                        np.add(output[:take, ch], scratch, out=output[:take, ch])
-                    else:
-                        np.add(output[:take, ch], frame_slot[:take, src_ch], out=output[:take, ch])
-            voice.last_duck_gain = duck_end
-            voice.last_volume = self._volume
+        self._routing_matrix.mix_into_bus(bus_id, output, mono, mic_frame=mic_frame)
 
     # ------------------------------------------------------------------
     # Config Subscription Handler
     # ------------------------------------------------------------------
 
+    def _matrix_handles_config(self) -> bool:
+        return bool(
+            getattr(self._routing_matrix, "_config_subscribed", False)
+            and getattr(self._routing_matrix, "_config", None) is self._config
+        )
+
     def _apply_config_change(self, path: str, value: Any) -> None:
-        """Handle background_audio configuration updates."""
-        if path == "background_audio.volume":
-            self.set_volume(float(value))
-        elif path == "background_audio.media_player.enabled":
+        """Handle background_audio and bus lifecycle configuration updates."""
+        if path == "background_audio.media_player.enabled":
             self.set_media_player_enabled(bool(value))
         elif path == "background_audio.media_player.volume":
             self.set_media_player_volume(float(value))
@@ -875,38 +672,66 @@ class BackgroundAudioController:
                 self.set_monitor_enabled(False)
         elif path == "background_audio.monitor_device_index":
             self.set_monitor_device(value)
-        elif path == "background_audio.target_buses":
-            targets = list(value) if isinstance(value, list) else []
-            self.set_target_buses(targets)
         elif path == "background_audio.ducking":
             if isinstance(value, dict):
-                self.configure_ducking(value)
+                self._ducker.configure(value)
+                if not self._matrix_handles_config():
+                    self._routing_matrix.configure_ducking(value)
         elif path == "background_audio.ducking.enabled":
-            self.set_ducking_enabled(bool(value))
+            val_b = bool(value)
+            self._ducker.enabled = val_b
+            if not self._matrix_handles_config():
+                self._routing_matrix.configure_ducking({"enabled": val_b})
         elif path == "background_audio.ducking.threshold_db":
-            self.set_ducking_threshold(float(value))
+            val = float(value)
+            self._ducker.set_threshold_db(val)
+            if not self._matrix_handles_config():
+                self._routing_matrix.configure_ducking({"threshold_db": val})
         elif path == "background_audio.ducking.attenuation_db":
-            self.set_ducking_attenuation(float(value))
+            val = float(value)
+            self._ducker.set_attenuation_db(val)
+            if not self._matrix_handles_config():
+                self._routing_matrix.configure_ducking({"attenuation_db": val})
         elif path == "background_audio.ducking.attack_ms":
             val = float(value)
             self._ducker.set_attack_ms(val)
-            for voice in self._bus_voices.values():
-                voice.ducker.set_attack_ms(val)
+            if not self._matrix_handles_config():
+                self._routing_matrix.configure_ducking({"attack_ms": val})
         elif path == "background_audio.ducking.hold_ms":
             val = float(value)
             self._ducker.set_hold_ms(val)
-            for voice in self._bus_voices.values():
-                voice.ducker.set_hold_ms(val)
+            if not self._matrix_handles_config():
+                self._routing_matrix.configure_ducking({"hold_ms": val})
         elif path == "background_audio.ducking.release_ms":
             val = float(value)
             self._ducker.set_release_ms(val)
-            for voice in self._bus_voices.values():
-                voice.ducker.set_release_ms(val)
+            if not self._matrix_handles_config():
+                self._routing_matrix.configure_ducking({"release_ms": val})
+        elif path == "bus.added" and isinstance(value, str):
+            self.register_bus(value)
+        elif path == "bus.deleted" and isinstance(value, str):
+            self._routing_matrix.unregister_source(f"mic:{value}")
+            self.unregister_bus(value)
+        elif path.startswith("buses.") and path.endswith(".name"):
+            parts = path.split(".")
+            if len(parts) == 3:
+                bus_name = str(value).strip() or parts[1]
+                self._routing_matrix.register_bus(parts[1], bus_name)
+                self._routing_matrix.update_source_state(f"mic:{parts[1]}", display_name=f"{bus_name} Mic")
         elif path == "" and isinstance(value, dict):
+            buses = value.get("buses")
+            if isinstance(buses, dict):
+                current_ids = set(buses.keys())
+                for existing_id in self._routing_matrix.list_buses():
+                    if existing_id not in current_ids:
+                        self._routing_matrix.unregister_source(f"mic:{existing_id}")
+                        self._routing_matrix.unregister_bus(existing_id)
+                for b_id, b_data in buses.items():
+                    b_name = b_data.get("name", b_id) if isinstance(b_data, dict) else b_id
+                    self._routing_matrix.register_bus(str(b_id), str(b_name))
+
             bg = value.get("background_audio")
             if isinstance(bg, dict):
-                if "volume" in bg:
-                    self.set_volume(float(bg["volume"]))
                 if "media_player" in bg and isinstance(bg["media_player"], dict):
                     mp = bg["media_player"]
                     if "enabled" in mp:
@@ -922,6 +747,7 @@ class BackgroundAudioController:
                     apps_dict = app.get("apps", {})
                     if isinstance(apps_dict, dict):
                         self._app_source.reset_apps(apps_dict)
+                        self._sync_app_sources_to_matrix()
                 if "monitor_volume" in bg:
                     self.set_monitor_volume(float(bg["monitor_volume"]))
                 if "monitor_device_index" in bg:
@@ -931,9 +757,9 @@ class BackgroundAudioController:
                     dev_idx = bg.get("monitor_device_index")
                     self.set_monitor_enabled(menabled, dev_idx)
                 if "ducking" in bg and isinstance(bg["ducking"], dict):
-                    self.configure_ducking(bg["ducking"])
-                if "target_buses" in bg and isinstance(bg["target_buses"], list):
-                    self.set_target_buses(list(bg["target_buses"]))
+                    self._ducker.configure(bg["ducking"])
+                    if not self._matrix_handles_config():
+                        self._routing_matrix.configure_ducking(bg["ducking"])
 
     def close(self) -> None:
         """Shut down background worker threads, close monitor and app capture streams, and clear memory."""
@@ -952,6 +778,7 @@ class BackgroundAudioController:
                 self._config.unsubscribe(self._apply_config_change)
             except Exception as exc:
                 self._logger.debug("Error unsubscribing from config changes: %s", exc)
+        self._routing_matrix.unsubscribe(self._on_routing_changed)
         if self._monitor is not None:
             try:
                 self._monitor.close()
@@ -966,4 +793,5 @@ class BackgroundAudioController:
             self._app_source.close()
         except Exception as exc:
             self._logger.error("Error closing app audio source: %s", exc, exc_info=True)
-        self._bus_voices = {}
+        if self._owns_routing_matrix:
+            self._routing_matrix.close()

@@ -20,6 +20,8 @@ from ui.accessibility import FocusContainerMixin
 from ui.config_bridge import ConfigBridge
 from ui.theme import get_icon
 from ui.widgets.auxiliary.app_audio_widgets import AppAudioTable
+from ui.widgets.param_slider import ParamSlider
+from ui.widgets.toggle_switch import ToggleSwitch
 from utils.config import app_id_from_process_name
 
 
@@ -61,6 +63,48 @@ class AppAudioTab(QWidget, FocusContainerMixin):
         layout.setContentsMargins(0, 8, 0, 0)
         layout.setSpacing(10)
 
+        # ── 0. App Audio Source Bar (Toggle + Master Volume) ──────────
+        source_card = QFrame()
+        source_card.setObjectName("FilterCard")
+        source_row = QHBoxLayout(source_card)
+        source_row.setContentsMargins(14, 8, 14, 8)
+        source_row.setSpacing(12)
+
+        app_lbl = QLabel("APP AUDIO")
+        app_lbl.setObjectName("SectionHeaderLabel")
+        source_row.addWidget(app_lbl)
+
+        is_app_enabled = bool(self._bridge.get("background_audio", "app_audio", "enabled"))
+        self._app_toggle = ToggleSwitch(checked=is_app_enabled)
+        self._app_toggle.setAccessibleName("App Audio")
+        self._app_toggle.setEnabled(self._controller.app_source.is_supported)
+        self._app_toggle.toggled_signal.connect(self._on_app_enabled_toggled)
+        source_row.addWidget(self._app_toggle)
+
+        app_vol = float(self._bridge.get("background_audio", "app_audio", "volume"))
+        vol_min = float(self._bridge.get("routing_matrix", "volume_min"))
+        vol_max = float(self._bridge.get("routing_matrix", "volume_max"))
+        vol_step = float(self._bridge.get("routing_matrix", "volume_step"))
+        self._app_vol_slider = ParamSlider(
+            "App Vol",
+            vol_min,
+            vol_max,
+            app_vol,
+            step=vol_step,
+            suffix="%",
+            decimals=2,
+            display_as_percent=True,
+        )
+        self._app_vol_slider.setAccessibleName("App Volume")
+        self._app_vol_slider.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self._app_vol_slider.setEnabled(is_app_enabled and self._controller.app_source.is_supported)
+        self._app_vol_slider.value_changed.connect(lambda v: self._bridge.set("background_audio.app_audio.volume", v))
+        self._app_toggle.toggled_signal.connect(
+            lambda checked: self._app_vol_slider.setEnabled(checked and self._controller.app_source.is_supported)
+        )
+        source_row.addWidget(self._app_vol_slider, stretch=1)
+        layout.addWidget(source_card)
+
         # ── 1. Middle: Stretching App Audio List ──────────────────────
         self._table = AppAudioTable(
             on_toggle_callback=self._on_app_toggle,
@@ -88,7 +132,14 @@ class AppAudioTab(QWidget, FocusContainerMixin):
         layout.addWidget(self._status_bar)
 
         self.set_focus_root_layout(layout)
-        self.sync_dynamic_focus_chain(self._table)
+        self.sync_dynamic_focus_chain(
+            self._app_toggle,
+            self._app_vol_slider.slider_widget,
+            self._table,
+        )
+
+    def _on_app_enabled_toggled(self, checked: bool) -> None:
+        self._bridge.set("background_audio.app_audio.enabled", checked)
 
     def _on_sessions_changed(self, changeset: Any) -> None:
         """Triggered when running audio application sessions change."""
@@ -183,11 +234,26 @@ class AppAudioTab(QWidget, FocusContainerMixin):
 
     def _on_config_changed(self, path: str, value: Any) -> None:
         """Handle live configuration updates."""
-        if path in ("background_audio.app_audio.enabled", "background_audio.app_audio.volume"):
+        if path == "background_audio.app_audio.enabled":
+            checked = bool(value)
+            self._app_toggle.set_checked_no_signal(checked)
+            self._app_vol_slider.setEnabled(checked and self._controller.app_source.is_supported)
             self._update_status_summary()
-
+        elif path == "background_audio.app_audio.volume":
+            self._app_vol_slider.set_value(float(value))
+            self._update_status_summary()
         elif path == "":
             # Full snapshot / factory reset
+            if isinstance(value, dict):
+                bg = value.get("background_audio")
+                aa = bg.get("app_audio") if isinstance(bg, dict) else None
+                if isinstance(aa, dict):
+                    if "enabled" in aa:
+                        aa_en = bool(aa["enabled"])
+                        self._app_toggle.set_checked_no_signal(aa_en)
+                        self._app_vol_slider.setEnabled(aa_en and self._controller.app_source.is_supported)
+                    if "volume" in aa:
+                        self._app_vol_slider.set_value(float(aa["volume"]))
             self._sync_app_list()
             self._update_status_summary()
 
@@ -207,7 +273,11 @@ class AppAudioTab(QWidget, FocusContainerMixin):
             summary_text = "No applications enabled for capture"
         else:
             app_word = "app" if enabled == 1 else "apps"
-            summary_text = f"App Audio master disabled in footer ({enabled} {app_word} armed)" if not master_enabled else f"Capturing {capturing} of {enabled} enabled {app_word}"
+            summary_text = (
+                f"App Audio master disabled ({enabled} {app_word} armed)"
+                if not master_enabled
+                else f"Capturing {capturing} of {enabled} enabled {app_word}"
+            )
 
         if self._status_summary.text() != summary_text:
             self._status_summary.setText(summary_text)

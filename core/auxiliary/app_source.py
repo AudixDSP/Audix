@@ -13,6 +13,7 @@ import contextlib
 import queue
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -405,6 +406,7 @@ class AppAudioSource(AudioSource):
         # Channel registry (app_id -> AppCaptureChannel), replaced Copy-On-Write
         self._channels: dict[str, AppCaptureChannel] = {}
         self._channels_lock = threading.Lock()
+        self._route_checker: Callable[[str], bool] | None = None
         self._closing = False
 
     @property
@@ -454,6 +456,21 @@ class AppAudioSource(AudioSource):
     def set_volume(self, volume: float) -> None:
         self._volume = max(0.0, min(2.0, float(volume)))
 
+    def set_route_checker(self, checker: Callable[[str], bool] | None) -> None:
+        """Inject a route-activity predicate so unrouted apps stay lazily idle."""
+        self._route_checker = checker
+        self._sync_all_desired_states()
+
+    def sync_desired_states(self) -> None:
+        """Reconcile desired capture state across all channels against routing status."""
+        self._sync_all_desired_states()
+
+    def _should_capture_channel(self, channel: AppCaptureChannel, root_pid: int | None) -> bool:
+        if not self._enabled or not channel.enabled or root_pid is None:
+            return False
+        checker = self._route_checker
+        return checker is None or bool(checker(f"app:{channel.app_id}"))
+
     def configure_app(
         self,
         app_id: str,
@@ -493,14 +510,14 @@ class AppAudioSource(AudioSource):
                 new_channels[clean_id] = channel
                 self._channels = new_channels
 
-        should_capture = self._enabled and channel.enabled and (channel.root_pid is not None)
+        should_capture = self._should_capture_channel(channel, channel.root_pid)
         channel.request_state(should_capture, channel.root_pid)
 
     def set_app_enabled(self, app_id: str, enabled: bool) -> None:
         channel = self._channels.get(app_id)
         if channel is not None:
             channel.enabled = bool(enabled)
-            should_capture = self._enabled and channel.enabled and (channel.root_pid is not None)
+            should_capture = self._should_capture_channel(channel, channel.root_pid)
             channel.request_state(should_capture, channel.root_pid)
         else:
             inferred_proc = f"{app_id[:-4]}.exe" if app_id.endswith("_exe") else f"{app_id}.exe"
@@ -611,7 +628,7 @@ class AppAudioSource(AudioSource):
                     if exe_path:
                         channel.exe_path = exe_path
 
-                    should_capture = self._enabled and channel.enabled and (root_pid is not None)
+                    should_capture = self._should_capture_channel(channel, root_pid)
                     channel.request_state(should_capture, root_pid)
                 else:
                     channel.root_pid = None
@@ -641,10 +658,35 @@ class AppAudioSource(AudioSource):
 
     def _sync_all_desired_states(self) -> None:
         for channel in self._channels.values():
-            should_capture = self._enabled and channel.enabled and (channel.root_pid is not None)
+            should_capture = self._should_capture_channel(channel, channel.root_pid)
             channel.request_state(should_capture, channel.root_pid)
 
     # ── Mixer Pull Interface ──────────────────────────────────────────
+
+    def pull_channel_frames(
+        self,
+        publish_fn: Callable[[str, np.ndarray], None],
+        scratch: np.ndarray,
+    ) -> bool:
+        """Pull each enabled, capturing app channel into ``scratch`` and publish per-app frames.
+
+        Zero-allocation on the mixer thread when ``scratch`` is pre-allocated.
+        """
+        if not self._enabled:
+            return False
+
+        channels_snapshot = self._channels
+        pulled_any = False
+
+        for channel in channels_snapshot.values():
+            if not channel.enabled or not channel.is_capturing:
+                continue
+            n = channel.read_into(scratch, self._frame_samples)
+            if n > 0:
+                publish_fn(f"app:{channel.app_id}", scratch[:n])
+                pulled_any = True
+
+        return pulled_any
 
     def pull_frame(self, out: np.ndarray) -> bool:
         if not self._enabled:

@@ -260,11 +260,8 @@ class TestMultiBusIntegration(unittest.TestCase):
                 wf.setframerate(48000)
                 wf.writeframes(pcm.tobytes())
 
-            self.bg_controller._volume = 1.0
-            self.bg_controller._last_volume = 1.0
-
-            # Target ONLY bus_2
-            self.bg_controller.set_target_buses([self.bus_2_id])
+            # Route media_player ONLY to bus_2 via AudioRoutingMatrix
+            self.bg_controller.routing_matrix.set_cell("media_player", self.bus_2_id, enabled=True, volume=1.0, ducking=False)
             self.assertTrue(self.bg_controller.is_bus_targeted(self.bus_2_id))
             self.assertFalse(self.bg_controller.is_bus_targeted("bus_1"))
 
@@ -354,11 +351,13 @@ class TestAppContextIntegration(unittest.TestCase):
 
         mock_cfg = MagicMock()
         mock_dm = MagicMock()
+        mock_rm = MagicMock()
         mock_bg = MagicMock()
         mock_st = MagicMock()
 
         close_calls = []
         mock_bg.close.side_effect = lambda: close_calls.append("bg")
+        mock_rm.close.side_effect = lambda: close_calls.append("rm")
         mock_st.close.side_effect = lambda: (_ for _ in ()).throw(RuntimeError("sidetone err"))
         mock_dm.close.side_effect = lambda: close_calls.append("dm")
         mock_cfg.close.side_effect = lambda: close_calls.append("cfg")
@@ -366,18 +365,21 @@ class TestAppContextIntegration(unittest.TestCase):
         ctx = AppContext(
             config=mock_cfg,
             device_manager=mock_dm,
+            routing_matrix=mock_rm,
             background_audio=mock_bg,
             sidetone_monitor=mock_st,
         )
 
         self.assertIs(ctx.config, mock_cfg)
         self.assertIs(ctx.device_manager, mock_dm)
+        self.assertIs(ctx.routing_matrix, mock_rm)
         self.assertIs(ctx.background_audio, mock_bg)
         self.assertIs(ctx.sidetone_monitor, mock_st)
 
         # Must not raise despite sidetone throwing
         ctx.close()
         self.assertIn("bg", close_calls)
+        self.assertIn("rm", close_calls)
         self.assertIn("dm", close_calls)
         self.assertIn("cfg", close_calls)
         mock_st.close.assert_called_once()

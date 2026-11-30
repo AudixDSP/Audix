@@ -10,6 +10,7 @@ from utils.logger import get_logger
 if TYPE_CHECKING:
     from core.auxiliary.controller import BackgroundAudioController
     from core.device_manager import AudioDeviceManager
+    from core.routing import AudioRoutingMatrix
     from core.sidetone import SidetoneMonitor
     from core.system_watch import SystemWatchService
     from utils.config import ConfigManager
@@ -23,6 +24,7 @@ class AppContext:
 
     config: ConfigManager
     device_manager: AudioDeviceManager
+    routing_matrix: AudioRoutingMatrix
     background_audio: BackgroundAudioController
     sidetone_monitor: SidetoneMonitor
     system_watch: SystemWatchService | None = None
@@ -42,6 +44,10 @@ class AppContext:
             self.background_audio.close()
         except Exception as exc:
             _logger.warning("Error closing background audio controller: %s", exc)
+        try:
+            self.routing_matrix.close()
+        except Exception as exc:
+            _logger.warning("Error closing routing matrix: %s", exc)
         try:
             self.sidetone_monitor.close()
         except Exception as exc:

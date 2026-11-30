@@ -86,6 +86,14 @@ class TestConfigMultiBusAndSchema(unittest.TestCase):
             ("performance.persist_max_delay_ms", 10),
             ("background_audio.media_player.volume", 5.0),
             ("background_audio.app_audio.enabled", "yes"),
+            ("routing_matrix.default_cell.enabled", "true"),
+            ("routing_matrix.default_cell.volume", 3.5),
+            ("routing_matrix.default_cell.ducking", 1),
+            ("routing_matrix.default_mic_self_cell.enabled", "no"),
+            ("routing_matrix.default_mic_self_cell.volume", -0.5),
+            ("routing_matrix.volume_min", -1.0),
+            ("routing_matrix.volume_max", 5.0),
+            ("routing_matrix.volume_step", 0.0),
         ]
         for path, bad_val in invalid_cases:
             before = self.config.get(path)

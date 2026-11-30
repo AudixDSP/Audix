@@ -81,8 +81,11 @@ class TestEngineEncapsulationAndThreadSafety(unittest.TestCase):
 
     def test_background_audio_is_bus_targeted_thread_safe(self):
         """BackgroundAudioController.is_bus_targeted must be thread-safe under concurrent mutations."""
-        bg = BackgroundAudioController(config=None)
-        bg.set_target_buses(["bus_1", "bus_2"])
+        bg = BackgroundAudioController(config=None, start_producer=False)
+        for bid in ("bus_1", "bus_2", "bus_3"):
+            bg.register_bus(bid)
+        bg.routing_matrix.set_cell("media_player", "bus_1", enabled=True)
+        bg.routing_matrix.set_cell("media_player", "bus_2", enabled=True)
         self.assertTrue(bg.is_bus_targeted("bus_1"))
         self.assertTrue(bg.is_bus_targeted("bus_2"))
         self.assertFalse(bg.is_bus_targeted("bus_3"))
@@ -91,10 +94,18 @@ class TestEngineEncapsulationAndThreadSafety(unittest.TestCase):
         errors = []
 
         def mutator():
-            buses = [["bus_1"], ["bus_2"], ["bus_1", "bus_3"], ["bus_2", "bus_3"]]
+            combos = [
+                (True, False, False),
+                (False, True, False),
+                (True, False, True),
+                (False, True, True),
+            ]
             i = 0
             while not stop_event.is_set():
-                bg.set_target_buses(buses[i % len(buses)])
+                b1, b2, b3 = combos[i % len(combos)]
+                bg.routing_matrix.set_cell("media_player", "bus_1", enabled=b1)
+                bg.routing_matrix.set_cell("media_player", "bus_2", enabled=b2)
+                bg.routing_matrix.set_cell("media_player", "bus_3", enabled=b3)
                 i += 1
 
         def reader():
@@ -117,6 +128,7 @@ class TestEngineEncapsulationAndThreadSafety(unittest.TestCase):
         for t in threads:
             t.join(timeout=1.0)
 
+        bg.close()
         self.assertEqual(errors, [])
 
     def test_loopback_ref_retirement_waits_for_tier2(self):

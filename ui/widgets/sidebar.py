@@ -116,7 +116,7 @@ class SidebarNavList(QListWidget):
 class Sidebar(QWidget):
     """Modern collapsible sidebar with smooth width animation, tooltips, and fluent active indicator."""
 
-    page_changed = pyqtSignal(int)  # 0: DSP Core, 1: Auxiliary Inputs, 2: Settings
+    page_changed = pyqtSignal(int)  # 0: DSP Core, 1: Auxiliary Inputs, 2: Routing Matrix, 3: Settings
 
     EXPANDED_WIDTH = 200
     COLLAPSED_WIDTH = 64
@@ -174,6 +174,7 @@ class Sidebar(QWidget):
         self._primary_items = [
             NavigationItem("fa5s.wave-square", "DSP Core", "Audio DSP Core & Filters", page_index=0),
             NavigationItem("fa5s.sliders-h", "Auxiliary Inputs", "Media Player & App Audio Inputs", page_index=1),
+            NavigationItem("fa5s.th", "Routing Matrix", "Per-Source × Per-Bus Audio Routing Matrix", page_index=2),
         ]
 
         for item_data in self._primary_items:
@@ -185,7 +186,7 @@ class Sidebar(QWidget):
             item.setData(Qt.ItemDataRole.AccessibleTextRole, item_data.title)
             self._primary_nav.addItem(item)
 
-        self._primary_nav.setFixedHeight(88)
+        self._primary_nav.setFixedHeight(130)
         self._primary_nav.setCurrentRow(0)
         self._primary_nav.itemClicked.connect(self._on_primary_item_activated)
         self._primary_nav.itemActivated.connect(self._on_primary_item_activated)
@@ -205,7 +206,7 @@ class Sidebar(QWidget):
         self._bottom_nav.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
 
         self._bottom_items = [
-            NavigationItem("fa5s.cog", "Settings", "Audio Engine & Application Settings", page_index=2),
+            NavigationItem("fa5s.cog", "Settings", "Audio Engine & Application Settings", page_index=3),
         ]
 
         for item_data in self._bottom_items:
@@ -334,12 +335,12 @@ class Sidebar(QWidget):
     def select_page(self, page_index: int) -> None:
         """Set active page index programmatically."""
         self._active_page = page_index
-        if page_index in (0, 1):
+        if page_index in (0, 1, 2):
             for i, item_data in enumerate(self._primary_items):
                 if item_data.page_index == page_index:
                     self._primary_nav.setCurrentRow(i)
                     break
-        elif page_index == 2:
+        elif page_index == 3:
             self._bottom_nav.setCurrentRow(0)
         if (vp := self._primary_nav.viewport()) is not None:
             vp.update()

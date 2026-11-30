@@ -13,6 +13,7 @@ import numpy as np
 from core.auxiliary.controller import BackgroundAudioController
 from core.auxiliary.media_monitor import MediaMonitor
 from core.buffer import BoundedFrameQueue
+from core.routing import MONITOR_DEST_ID
 
 
 class TestMediaMonitor(unittest.TestCase):
@@ -29,7 +30,6 @@ class TestMediaMonitor(unittest.TestCase):
                 "stream_latency": "low",
             },
             "background_audio": {
-                "volume": 1.0,
                 "monitor_enabled": False,
                 "monitor_volume": 0.8,
                 "monitor_device_index": None,
@@ -152,7 +152,6 @@ class TestBackgroundAudioMonitoring(unittest.TestCase):
             wf.writeframes(pcm.tobytes())
 
         self.controller = BackgroundAudioController(target_rate=48000, channels=2, start_producer=False)
-        self.controller._volume = 0.5
         self.controller.enqueue_file(wav_path, play_when_ready=True)
         deadline = time.monotonic() + 3.0
         while (not self.controller.file_source.is_playing or self.controller.file_source.active_audio is None) and time.monotonic() < deadline:
@@ -178,18 +177,20 @@ class TestBackgroundAudioMonitoring(unittest.TestCase):
         self.assertAlmostEqual(status["monitor_volume"], 0.65, places=2)
 
     def test_rendering_pushes_to_monitor(self) -> None:
-        """Verify rendering in producer pushes stereo media to monitor when enabled."""
+        """Verify rendering in producer pushes stereo media to monitor when routed and enabled."""
         mock_monitor = MagicMock()
         mock_monitor.is_enabled = True
         self.controller._monitor = mock_monitor
-        self.controller._last_volume = 0.5
+        self.controller.routing_matrix.set_monitor_enabled(True)
+        self.controller.routing_matrix.set_cell("media_player", MONITOR_DEST_ID, enabled=True, volume=0.5)
 
-        self.controller._tick_once()
+        for _ in range(8):
+            self.controller._render_into_ring()
 
-        mock_monitor.push_frame.assert_called_once()
+        mock_monitor.push_frame.assert_called()
         pushed_frame = mock_monitor.push_frame.call_args[0][0]
         self.assertEqual(pushed_frame.shape, (480, 2))
-        np.testing.assert_allclose(pushed_frame, 0.5)
+        np.testing.assert_allclose(pushed_frame, 0.5, atol=1e-2)
 
     def test_monitor_consumes_pushed_frames_without_engine(self) -> None:
         """Verify media monitor output callback consumes pushed frames directly."""
@@ -210,11 +211,11 @@ class TestBackgroundAudioMonitoring(unittest.TestCase):
             if self.controller._monitor and self.controller._monitor._queue:
                 self.controller._monitor._queue.clear()
 
-            # Render frame with volume 1.0
-            self.controller.set_volume(1.0)
-            self.controller._last_volume = 1.0
+            # Route media_player to monitor at volume 1.0 and prime frames
+            self.controller.routing_matrix.set_cell("media_player", MONITOR_DEST_ID, enabled=True, volume=1.0)
             self.controller.set_monitor_volume(1.0)
-            self.controller._render_next_frame()
+            for _ in range(8):
+                self.controller._render_into_ring()
 
             outdata = np.zeros((480, 2), dtype=np.float32)
             if self.controller._monitor is not None:

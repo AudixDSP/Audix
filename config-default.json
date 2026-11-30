@@ -33,12 +33,14 @@
     "persist_debounce_ms": 400,
     "persist_max_delay_ms": 2000
   },
-  "background_audio": {
-    "volume": 1.0,
-    "volume_step": 0.01,
+  "routing_matrix": {
+    "default_cell": {"enabled": false, "volume": 1.0, "ducking": true},
+    "default_mic_self_cell": {"enabled": true, "volume": 1.0},
     "volume_min": 0.0,
     "volume_max": 2.0,
-    "target_buses": ["bus_1"],
+    "volume_step": 0.01
+  },
+  "background_audio": {
     "monitor_enabled": false,
     "monitor_volume": 1.0,
     "monitor_volume_step": 0.01,
