@@ -24,7 +24,7 @@ from PyQt6.QtWidgets import (
 )
 
 from dsp.filters.deepfilter import discover_models
-from ui.accessibility import install_combo_navigation_filter
+from ui.accessibility import install_combo_navigation_filter, populate_optional_combo
 from ui.config_bridge import ConfigBridge
 from ui.widgets.base_filter_card import BaseFilterCard
 
@@ -78,13 +78,6 @@ class DeepFilterCard(BaseFilterCard):
         model_row.addWidget(self._model_combo)
         self._body_layout.addLayout(model_row)
 
-        # Status label shown when no models are found
-        self._no_models_label = QLabel("No DeepFilterNet models found in assets/models/deepfilter/", self._body)
-        self._no_models_label.setObjectName("CardStatusLabel")
-        self._no_models_label.setStyleSheet("color: #f85149; font-size: 11px;")
-        self._no_models_label.setVisible(False)
-        self._body_layout.addWidget(self._no_models_label)
-
         # ── Parameter Sliders ─────────────────────────────────────────────────
         self._atten_slider = self._add_slider(
             "Attenuation Limit",
@@ -121,35 +114,20 @@ class DeepFilterCard(BaseFilterCard):
     def _populate_models(self, current_name: str = "") -> None:
         """Refresh the dropdown from models physically present on disk."""
         self._updating_controls = True
-        self._model_combo.blockSignals(True)
-        self._model_combo.clear()
-
-        available = discover_models()
-
-        if not available:
-            self._no_models_label.setVisible(True)
-            self._model_combo.setEnabled(False)
-        else:
-            self._no_models_label.setVisible(False)
-            self._model_combo.setEnabled(True)
-            select_idx = 0
-            for idx, name in enumerate(available):
-                self._model_combo.addItem(name, name)
-                if name == current_name:
-                    select_idx = idx
-            self._model_combo.setCurrentIndex(select_idx)
-
-        self._model_combo.blockSignals(False)
-        self._updating_controls = False
+        try:
+            populate_optional_combo(self._model_combo, discover_models(), current_name)
+        finally:
+            self._updating_controls = False
 
     # ── Signal handlers ───────────────────────────────────────────────────────
 
     def _on_model_changed(self, index: int) -> None:
         if self._updating_controls or index < 0:
             return
-        name = self._model_combo.itemData(index) or ""
-        if name:
-            self._set("deepfilter.model_name", name)
+        name = str(self._model_combo.itemData(index) or "").strip()
+        if not name:
+            return
+        self._set("deepfilter.model_name", name)
 
     # ── Config change reflection ──────────────────────────────────────────────
 
@@ -167,16 +145,16 @@ class DeepFilterCard(BaseFilterCard):
         """Update combo selection to match an externally-changed model name."""
         if self._updating_controls:
             return
-        for idx in range(self._model_combo.count()):
-            if self._model_combo.itemData(idx) == model_name:
-                self._model_combo.blockSignals(True)
-                try:
-                    self._model_combo.setCurrentIndex(idx)
-                finally:
-                    self._model_combo.blockSignals(False)
-                return
-        # Model not in list — repopulate (model files may have changed on disk)
-        self._populate_models(current_name=model_name)
+        self._updating_controls = True
+        try:
+            self._sync_optional_combo(
+                self._model_combo,
+                "deepfilter.model_name",
+                discover_models,
+                model_name,
+            )
+        finally:
+            self._updating_controls = False
 
     # ── Initial state loader ──────────────────────────────────────────────────
 

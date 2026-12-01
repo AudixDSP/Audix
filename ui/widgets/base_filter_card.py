@@ -6,6 +6,7 @@ without layout jumping, lag, or visual clutter.
 
 from __future__ import annotations
 
+from collections.abc import Callable, Sequence
 from typing import Any
 
 import qtawesome as qta
@@ -30,6 +31,7 @@ from PyQt6.QtGui import (
 from PyQt6.QtWidgets import (
     QWIDGETSIZE_MAX,
     QAbstractButton,
+    QComboBox,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -43,7 +45,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from ui.accessibility import DynamicFocusManager, FocusContainerMixin, announce
+from ui.accessibility import DynamicFocusManager, FocusContainerMixin, announce, populate_optional_combo
 from ui.config_bridge import ConfigBridge
 from ui.protocols import DSPRackProtocol, find_typed_ancestor
 from ui.theme import get_icon, get_theme_color
@@ -736,6 +738,31 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
     def _refresh_extra(self) -> None:
         """No-op hook for subclasses to refresh custom controls on reset or preset change."""
         pass
+
+    def _sync_optional_combo(
+        self,
+        combo: QComboBox,
+        rel_key: str,
+        items_provider: Callable[[], Sequence[str]],
+        target_value: str,
+        *,
+        force_repopulate: bool = False,
+    ) -> str:
+        """Sync an optional QComboBox to ``target_value`` and keep config aligned."""
+        if not force_repopulate:
+            for idx in range(combo.count()):
+                if combo.itemData(idx) == target_value:
+                    combo.blockSignals(True)
+                    try:
+                        combo.setCurrentIndex(idx)
+                    finally:
+                        combo.blockSignals(False)
+                    return target_value
+
+        selected = populate_optional_combo(combo, items_provider(), target_value)
+        if selected != target_value:
+            self._set(rel_key, selected)
+        return selected
 
     # -- Slider helpers -----------------------------------------------------
 

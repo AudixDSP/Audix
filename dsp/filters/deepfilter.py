@@ -248,6 +248,8 @@ class DeepFilterNet(SpareRuntimeFilter):
         self._lib = lib
 
     def _create_native_handle(self, model_name: str) -> Any:
+        if not model_name.strip():
+            raise ValueError("No DeepFilterNet model selected.")
         model_path = resolve_model_path(model_name)
         if model_path is None:
             raise FileNotFoundError(
@@ -287,7 +289,7 @@ class DeepFilterNet(SpareRuntimeFilter):
         return self._create_runtime_instance(target_model)
 
     def _apply_parameters(self, params: dict[str, Any]) -> None:
-        new_model = str(params.get("model_name", self._model_name))
+        new_model = str(params.get("model_name", self._model_name)).strip()
         new_atten = float(params.get("atten_lim_db", self._pending_params.atten_lim_db))
         new_beta = float(params.get("post_filter_beta", self._pending_params.post_filter_beta))
 
@@ -299,8 +301,9 @@ class DeepFilterNet(SpareRuntimeFilter):
         if new_model != self._model_name:
             self._model_name = new_model
             self._spare_mgr.invalidate(self.destroy_runtime)
-            # Re-prepare with make-before-break (old runtime remains active on audio thread)
-            self.request_prepare(force=True)
+            if new_model:
+                # Re-prepare with make-before-break (old runtime remains active on audio thread)
+                self.request_prepare(force=True)
 
     def _reset_in_place(self, rt: Any) -> None:
         if isinstance(rt, DeepFilterRuntime):

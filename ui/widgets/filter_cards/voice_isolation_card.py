@@ -27,7 +27,7 @@ from dsp.filters.voice_isolation import (
     discover_voice_isolation_models,
     enroll_voiceprint,
 )
-from ui.accessibility import announce, install_combo_navigation_filter
+from ui.accessibility import announce, install_combo_navigation_filter, populate_optional_combo
 from ui.config_bridge import ConfigBridge
 from ui.widgets.base_dialog import BaseModalDialog
 from ui.widgets.base_filter_card import BaseFilterCard
@@ -363,14 +363,6 @@ class VoiceIsolationTSECard(BaseFilterCard):
         model_row.addWidget(self._model_combo)
         self._body_layout.addLayout(model_row)
 
-        self._no_models_label = QLabel(
-            f"No models found in assets/models/voice_isolation/{self._isolation_mode.value}/",
-            self._body,
-        )
-        self._no_models_label.setObjectName("CardStatusLabel")
-        self._no_models_label.setVisible(False)
-        self._body_layout.addWidget(self._no_models_label)
-
         # ── Profile Selection + Record / Delete Row ───────────────────────────
         profile_row = QHBoxLayout()
         profile_row.setContentsMargins(0, 2, 0, 4)
@@ -403,11 +395,6 @@ class VoiceIsolationTSECard(BaseFilterCard):
         profile_row.addWidget(self._delete_btn)
         self._body_layout.addLayout(profile_row)
 
-        self._no_profiles_label = QLabel("No profiles yet. Click Record to add one.", self._body)
-        self._no_profiles_label.setObjectName("CardStatusLabel")
-        self._no_profiles_label.setVisible(False)
-        self._body_layout.addWidget(self._no_profiles_label)
-
         self.sync_tab_order()
 
         # ── Wire signals ──────────────────────────────────────────────────────
@@ -435,59 +422,38 @@ class VoiceIsolationTSECard(BaseFilterCard):
 
     def _populate_models(self, current_name: str = "") -> None:
         self._updating_controls = True
-        self._model_combo.blockSignals(True)
-        self._model_combo.clear()
-
-        available = discover_voice_isolation_models()
-        if not available:
-            self._no_models_label.setVisible(True)
-            self._model_combo.setEnabled(False)
-        else:
-            self._no_models_label.setVisible(False)
-            self._model_combo.setEnabled(True)
-            select_idx = 0
-            for idx, name in enumerate(available):
-                self._model_combo.addItem(name, name)
-                if name == current_name:
-                    select_idx = idx
-            self._model_combo.setCurrentIndex(select_idx)
-
-        self._model_combo.blockSignals(False)
-        self._updating_controls = False
+        try:
+            populate_optional_combo(
+                self._model_combo,
+                discover_voice_isolation_models(),
+                current_name,
+            )
+        finally:
+            self._updating_controls = False
 
     def _populate_profiles(self, current_name: str = "") -> None:
         self._updating_controls = True
-        self._profile_combo.blockSignals(True)
-        self._profile_combo.clear()
-
-        profiles = self._store.list_profiles()
-        if not profiles:
-            self._no_profiles_label.setVisible(True)
-            self._profile_combo.addItem("(No profiles)", "")
-            self._profile_combo.setCurrentIndex(0)
-            self._profile_combo.setEnabled(True)
-            self._delete_btn.setEnabled(False)
-        else:
-            self._no_profiles_label.setVisible(False)
-            self._profile_combo.setEnabled(True)
-            self._profile_combo.addItem("(Select profile)", "")
-            select_idx = 0
-            for idx, prof in enumerate(profiles, start=1):
-                self._profile_combo.addItem(prof.name, prof.name)
-                if prof.name == current_name:
-                    select_idx = idx
-            self._profile_combo.setCurrentIndex(select_idx)
-            self._delete_btn.setEnabled(select_idx > 0)
-
-        self._profile_combo.blockSignals(False)
-        self._updating_controls = False
+        try:
+            profiles = [prof.name for prof in self._store.list_profiles()]
+            selected = populate_optional_combo(self._profile_combo, profiles, current_name)
+            self._delete_btn.setEnabled(bool(selected))
+        finally:
+            self._updating_controls = False
 
     def _on_voiceprint_profiles_changed(self) -> None:
         configured = str(self._get(f"{self._filter_key}.profile_name") or "").strip()
-        self._populate_profiles(current_name=configured)
-        selected = str(self._profile_combo.currentData() or "").strip()
-        if selected != configured:
-            self._set(f"{self._filter_key}.profile_name", selected)
+        self._updating_controls = True
+        try:
+            selected = self._sync_optional_combo(
+                self._profile_combo,
+                f"{self._filter_key}.profile_name",
+                lambda: [prof.name for prof in self._store.list_profiles()],
+                configured,
+                force_repopulate=True,
+            )
+            self._delete_btn.setEnabled(bool(selected))
+        finally:
+            self._updating_controls = False
 
     def _on_model_changed(self, index: int) -> None:
         if self._updating_controls or index < 0:
@@ -544,37 +510,36 @@ class VoiceIsolationTSECard(BaseFilterCard):
         model_name = str(self._get(f"{self._filter_key}.model_name") or "")
         profile_name = str(self._get(f"{self._filter_key}.profile_name") or "")
         self._sync_combo_to_model(model_name)
-        selected_model = str(self._model_combo.currentData() or "").strip()
-        if selected_model and selected_model != model_name:
-            self._set(f"{self._filter_key}.model_name", selected_model)
         self._sync_combo_to_profile(profile_name)
 
     def _sync_combo_to_model(self, model_name: str) -> None:
         if self._updating_controls:
             return
-        for idx in range(self._model_combo.count()):
-            if self._model_combo.itemData(idx) == model_name:
-                self._model_combo.blockSignals(True)
-                try:
-                    self._model_combo.setCurrentIndex(idx)
-                finally:
-                    self._model_combo.blockSignals(False)
-                return
-        self._populate_models(current_name=model_name)
+        self._updating_controls = True
+        try:
+            self._sync_optional_combo(
+                self._model_combo,
+                f"{self._filter_key}.model_name",
+                discover_voice_isolation_models,
+                model_name,
+            )
+        finally:
+            self._updating_controls = False
 
     def _sync_combo_to_profile(self, profile_name: str) -> None:
         if self._updating_controls:
             return
-        for idx in range(self._profile_combo.count()):
-            if self._profile_combo.itemData(idx) == profile_name:
-                self._profile_combo.blockSignals(True)
-                try:
-                    self._profile_combo.setCurrentIndex(idx)
-                finally:
-                    self._profile_combo.blockSignals(False)
-                self._delete_btn.setEnabled(bool(profile_name))
-                return
-        self._populate_profiles(current_name=profile_name)
+        self._updating_controls = True
+        try:
+            selected = self._sync_optional_combo(
+                self._profile_combo,
+                f"{self._filter_key}.profile_name",
+                lambda: [prof.name for prof in self._store.list_profiles()],
+                profile_name,
+            )
+            self._delete_btn.setEnabled(bool(selected))
+        finally:
+            self._updating_controls = False
 
     def _load_voiceprint_initial_state(self) -> None:
         self.load_initial_state()

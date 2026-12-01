@@ -153,6 +153,47 @@ class ComboBoxNavigationFilter(QObject):
         return find_typed_ancestor(widget, KeyboardNavigable)
 
 
+UNSELECTED_COMBO_TEXT = "Not selected"
+
+
+def populate_optional_combo(
+    combo: QComboBox,
+    items: Sequence[str],
+    current_value: str = "",
+    *,
+    empty_label: str = UNSELECTED_COMBO_TEXT,
+) -> str:
+    """Populate a QComboBox with optional entries or an empty placeholder.
+
+    When ``items`` is empty, adds only ``(empty_label, "")`` (``"Not selected"``
+    by default), selects index ``0``, keeps the combo enabled for accessibility
+    and keyboard navigation, and returns ``""``.
+
+    When ``items`` is non-empty, adds only the entries from ``items`` (without
+    inserting ``empty_label``), selects the item matching ``current_value`` (or
+    index ``0`` if no item matches), keeps the combo enabled, and returns the
+    selected item's data string. Never mutates config.
+    """
+    combo.blockSignals(True)
+    try:
+        combo.clear()
+        if not items:
+            combo.addItem(empty_label, "")
+            combo.setCurrentIndex(0)
+            combo.setEnabled(True)
+            return ""
+        select_idx = 0
+        for idx, value in enumerate(items):
+            combo.addItem(value, value)
+            if value == current_value:
+                select_idx = idx
+        combo.setCurrentIndex(select_idx)
+        combo.setEnabled(True)
+        return str(combo.itemData(select_idx) or "")
+    finally:
+        combo.blockSignals(False)
+
+
 def install_combo_navigation_filter(
     combo: QComboBox,
     container: KeyboardNavigable | None = None,
