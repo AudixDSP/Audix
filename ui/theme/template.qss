@@ -7,6 +7,10 @@ QMainWindow, QWidget {
     font-size: 13px;
 }
 
+QLabel {
+    background-color: transparent;
+}
+
 QDialog {
     background-color: @bg_darkest@;
     color: @text_primary@;

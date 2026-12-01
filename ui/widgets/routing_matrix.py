@@ -84,7 +84,10 @@ class _CrosspointButton(QPushButton):
 
         self.setObjectName("RoutingCrosspointButton")
         self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
-        self.setMinimumSize(78, 34)
+        fm = self.fontMetrics()
+        min_w = max(78, fm.horizontalAdvance("100% D") + fm.horizontalAdvance("00"))
+        row_h = max(34, fm.height() + 16)
+        self.setMinimumSize(min_w, row_h)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.clicked.connect(self._on_clicked)
 
@@ -337,7 +340,6 @@ class RoutingMatrixPanel(QWidget, FocusContainerMixin):
         desc_lbl.setObjectName("PageSubtitle")
         title_col.addWidget(desc_lbl)
         header_row.addLayout(title_col)
-        header_row.addStretch()
 
         self._monitor_card = QFrame()
         self._monitor_card.setObjectName("RoutingMonitorHeader")
@@ -358,6 +360,10 @@ class RoutingMatrixPanel(QWidget, FocusContainerMixin):
         self._monitor_device_combo.setObjectName("MonitorDeviceCombo")
         self._monitor_device_combo.setAccessibleName("Monitor Device")
         self._monitor_device_combo.setMinimumWidth(180)
+        self._monitor_device_combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self._monitor_device_combo.setMinimumContentsLength(16)
         install_combo_navigation_filter(self._monitor_device_combo)
         self._monitor_device_combo.currentIndexChanged.connect(self._on_monitor_device_changed)
         mon_layout.addWidget(self._monitor_device_combo)
@@ -374,11 +380,14 @@ class RoutingMatrixPanel(QWidget, FocusContainerMixin):
             display_as_percent=True,
         )
         self._monitor_vol_slider.setAccessibleName("Monitor Volume")
-        self._monitor_vol_slider.setMaximumWidth(230)
+        self._monitor_vol_slider.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self._monitor_vol_slider.slider_widget.setMinimumWidth(
+            max(100, self.fontMetrics().horizontalAdvance("M" * 8))
+        )
         self._monitor_vol_slider.value_changed.connect(self._on_monitor_volume_changed)
-        mon_layout.addWidget(self._monitor_vol_slider)
+        mon_layout.addWidget(self._monitor_vol_slider, stretch=1)
 
-        header_row.addWidget(self._monitor_card)
+        header_row.addWidget(self._monitor_card, stretch=1)
         main_layout.addLayout(header_row)
 
         # 2. Patchbay Grid inside Scroll Area
@@ -401,6 +410,7 @@ class RoutingMatrixPanel(QWidget, FocusContainerMixin):
         self._grid_layout.setContentsMargins(14, 12, 14, 12)
         self._grid_layout.setHorizontalSpacing(8)
         self._grid_layout.setVerticalSpacing(6)
+        self._grid_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
         self._scroll_area.setWidget(self._grid_host)
 
         pane_layout.addWidget(self._scroll_area)
@@ -583,6 +593,10 @@ class RoutingMatrixPanel(QWidget, FocusContainerMixin):
             widget = item.widget()
             if widget is not None:
                 widget.deleteLater()
+        for col in range(self._grid_layout.columnCount()):
+            self._grid_layout.setColumnStretch(col, 0)
+        for row in range(self._grid_layout.rowCount()):
+            self._grid_layout.setRowStretch(row, 0)
         self._cells_map.clear()
         self._grid_buttons.clear()
 
@@ -623,19 +637,31 @@ class RoutingMatrixPanel(QWidget, FocusContainerMixin):
         dest_ids = [*buses, MONITOR_DEST_ID] if self._is_monitor_enabled() else [*buses]
         dest_names = [self._resolve_dest_name(d) for d in dest_ids]
 
+        is_single_dest = len(dest_ids) == 1
+        fm = self.fontMetrics()
+        single_dest_max_w = max(120, fm.horizontalAdvance("100% D") + fm.horizontalAdvance("M" * 6))
+        single_dest_min_w = max(78, fm.horizontalAdvance("100% D") + fm.horizontalAdvance("00"))
+
         # Column headers (Row 0)
         corner_lbl = QLabel("SOURCE")
         corner_lbl.setObjectName("SectionHeaderLabel")
+        corner_lbl.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         self._grid_layout.addWidget(corner_lbl, 0, 0)
 
         for col_offset, dest_name in enumerate(dest_names, start=1):
             col_hdr = QLabel(dest_name)
             col_hdr.setObjectName("SectionHeaderLabel")
             col_hdr.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            col_hdr.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            if is_single_dest:
+                col_hdr.setMinimumWidth(single_dest_min_w)
+                col_hdr.setMaximumWidth(single_dest_max_w)
+                self._grid_layout.setColumnStretch(col_offset, 0)
+            else:
+                self._grid_layout.setColumnStretch(col_offset, 1)
             self._grid_layout.addWidget(col_hdr, 0, col_offset)
-            self._grid_layout.setColumnStretch(col_offset, 1)
 
-        self._grid_layout.setColumnStretch(0, 2)
+        self._grid_layout.setColumnStretch(0, 1 if is_single_dest else 2)
 
         all_sources = self._matrix.list_sources()
         grouped: list[tuple[str, list[SourceDescriptor]]] = []
@@ -662,14 +688,18 @@ class RoutingMatrixPanel(QWidget, FocusContainerMixin):
             self._sync_panel_focus()
             return
 
-        for heading, sources in grouped:
+        for group_idx, (heading, sources) in enumerate(grouped):
             grp_lbl = QLabel(heading)
             grp_lbl.setObjectName("RoutingGroupHeader")
+            grp_lbl.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+            if group_idx > 0:
+                grp_lbl.setContentsMargins(0, 8, 0, 0)
             self._grid_layout.addWidget(grp_lbl, grid_row, 0, 1, len(dest_ids) + 1)
             grid_row += 1
 
             for src in sources:
                 src_box = QWidget()
+                src_box.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
                 src_vbox = QVBoxLayout(src_box)
                 src_vbox.setContentsMargins(2, 2, 8, 2)
                 src_vbox.setSpacing(1)
@@ -696,6 +726,8 @@ class RoutingMatrixPanel(QWidget, FocusContainerMixin):
                         volume_step=self._matrix.volume_step,
                         parent=self._grid_host,
                     )
+                    if is_single_dest:
+                        btn.setMaximumWidth(single_dest_max_w)
                     btn.update_cell(self._matrix.get_cell(src.source_id, dest_id), theme_mode=theme_mode)
                     btn.selected.connect(self._on_crosspoint_selected)
                     btn.toggle_requested.connect(self._on_crosspoint_toggle)
@@ -711,8 +743,6 @@ class RoutingMatrixPanel(QWidget, FocusContainerMixin):
                 self._grid_buttons.append(row_buttons)
                 button_row_idx += 1
                 grid_row += 1
-
-        self._grid_layout.setRowStretch(grid_row, 1)
 
         if prev_selected is not None and prev_selected in self._cells_map:
             self._select_crosspoint(prev_selected[0], prev_selected[1])

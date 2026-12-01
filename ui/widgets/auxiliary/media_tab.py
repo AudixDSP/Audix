@@ -16,6 +16,7 @@ from PyQt6.QtWidgets import (
     QListWidgetItem,
     QPushButton,
     QSizePolicy,
+    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -188,7 +189,38 @@ class MediaPlayerTab(QWidget, FocusContainerMixin):
 
         layout.addLayout(tb_row)
 
-        # ── 2. Playlist Table Widget ──────────────────────────────────
+        # ── 2. Playlist Table / Empty State Stack ─────────────────────
+        self._playlist_stack = QStackedWidget(self)
+
+        self._empty_state = QFrame(self._playlist_stack)
+        self._empty_state.setObjectName("FilterCard")
+        self._empty_state.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        empty_layout = QVBoxLayout(self._empty_state)
+        empty_layout.setContentsMargins(24, 24, 24, 24)
+        empty_layout.setSpacing(10)
+        empty_layout.addStretch(1)
+
+        self._empty_icon_lbl = QLabel(self._empty_state)
+        self._empty_icon_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._empty_icon_lbl.setStyleSheet("background: transparent;")
+        self._empty_icon_lbl.setPixmap(get_icon("fa5s.music").pixmap(QSize(28, 28)))
+        self._empty_icon_lbl.setAccessibleName("")
+        empty_layout.addWidget(self._empty_icon_lbl)
+
+        self._empty_text_lbl = QLabel(
+            "No audio files added — click 'Add Audio Files...' to build a playlist",
+            self._empty_state,
+        )
+        self._empty_text_lbl.setObjectName("PageSubtitle")
+        self._empty_text_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._empty_text_lbl.setWordWrap(True)
+        self._empty_text_lbl.setStyleSheet("background: transparent;")
+        self._empty_text_lbl.setAccessibleName(
+            "No audio files added. Click Add Audio Files to build a playlist."
+        )
+        empty_layout.addWidget(self._empty_text_lbl)
+        empty_layout.addStretch(1)
+
         self._table = PlaylistTable(
             self._on_files_dropped,
             self._on_move_track,
@@ -199,7 +231,11 @@ class MediaPlayerTab(QWidget, FocusContainerMixin):
             on_move_down_callback=self._on_move_down_idx,
         )
         self._table.itemDoubleClicked.connect(lambda item: self._on_track_toggle_play(self._table.row(item)))
-        layout.addWidget(self._table, stretch=1)
+
+        self._playlist_stack.addWidget(self._empty_state)
+        self._playlist_stack.addWidget(self._table)
+        self._playlist_stack.setCurrentIndex(0)
+        layout.addWidget(self._playlist_stack, stretch=1)
 
         # ── 3. Transport Card ─────────────────────────────────────────
         self._now_playing_card = QFrame()
@@ -317,7 +353,7 @@ class MediaPlayerTab(QWidget, FocusContainerMixin):
 
     def _sync_tab_focus(self) -> None:
         """Chain Tab order across playlist controls."""
-        self.sync_dynamic_focus_chain(
+        chain: list[Any] = [
             self._media_toggle,
             self._media_vol_slider.slider_widget,
             [
@@ -327,16 +363,22 @@ class MediaPlayerTab(QWidget, FocusContainerMixin):
                 self._move_down_btn,
                 self._clear_btn,
             ],
-            self._table,
-            self._seek_slider,
+        ]
+        if self._table.count() > 0:
+            chain.append(self._table)
+        chain.extend(
             [
-                self._repeat_btn,
-                self._shuffle_btn,
-                self._prev_btn,
-                self._play_btn,
-                self._next_btn,
-            ],
+                self._seek_slider,
+                [
+                    self._repeat_btn,
+                    self._shuffle_btn,
+                    self._prev_btn,
+                    self._play_btn,
+                    self._next_btn,
+                ],
+            ]
         )
+        self.sync_dynamic_focus_chain(*chain)
 
     def _on_media_enabled_toggled(self, checked: bool) -> None:
         self._bridge.set("background_audio.media_player.enabled", checked)
@@ -592,11 +634,14 @@ class MediaPlayerTab(QWidget, FocusContainerMixin):
             self._table.addItem(item)
 
         if self._table.count() > 0:
+            self._playlist_stack.setCurrentIndex(1)
             if target_row is not None and 0 <= target_row < self._table.count():
                 self._table.focus_track(target_row)
             else:
                 sel = curr_idx if curr_idx >= 0 else (prev_selected if 0 <= prev_selected < self._table.count() else 0)
                 self._table.focus_track(sel)
+        else:
+            self._playlist_stack.setCurrentIndex(0)
 
         self._sync_tab_focus()
 
@@ -614,4 +659,5 @@ class MediaPlayerTab(QWidget, FocusContainerMixin):
         self._shuffle_btn.setIcon(get_icon("fa5s.random", theme_mode=theme_mode))
         self._prev_btn.setIcon(get_icon("fa5s.step-backward", theme_mode=theme_mode))
         self._next_btn.setIcon(get_icon("fa5s.step-forward", theme_mode=theme_mode))
+        self._empty_icon_lbl.setPixmap(get_icon("fa5s.music", theme_mode=theme_mode).pixmap(QSize(28, 28)))
         self._refresh_playlist_table()

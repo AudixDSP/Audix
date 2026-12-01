@@ -6,6 +6,7 @@ from typing import Any
 
 from PyQt6.QtCore import (
     QEasingCurve,
+    QEvent,
     QPropertyAnimation,
     QRectF,
     QSize,
@@ -186,7 +187,7 @@ class Sidebar(QWidget):
             item.setData(Qt.ItemDataRole.AccessibleTextRole, item_data.title)
             self._primary_nav.addItem(item)
 
-        self._primary_nav.setFixedHeight(130)
+        self._fit_nav_list_height(self._primary_nav)
         self._primary_nav.setCurrentRow(0)
         self._primary_nav.itemClicked.connect(self._on_primary_item_activated)
         self._primary_nav.itemActivated.connect(self._on_primary_item_activated)
@@ -218,11 +219,37 @@ class Sidebar(QWidget):
             item.setData(Qt.ItemDataRole.AccessibleTextRole, item_data.title)
             self._bottom_nav.addItem(item)
 
-        self._bottom_nav.setFixedHeight(46)
+        self._fit_nav_list_height(self._bottom_nav)
         self._bottom_nav.setCurrentRow(0)
         self._bottom_nav.itemClicked.connect(self._on_bottom_item_activated)
         self._bottom_nav.itemActivated.connect(self._on_bottom_item_activated)
         layout.addWidget(self._bottom_nav)
+
+    def _fit_nav_list_height(self, nav_list: QListWidget) -> None:
+        """Compute exact height needed to display all items without scrolling or clipping."""
+        count = nav_list.count()
+        total_rows_h = 0
+        for i in range(count):
+            row_h = nav_list.sizeHintForRow(i)
+            if row_h <= 0:
+                item = nav_list.item(i)
+                row_h = item.sizeHint().height() if item is not None else 0
+            total_rows_h += max(0, row_h)
+
+        spacing_h = max(0, count - 1) * nav_list.spacing()
+        margins = nav_list.contentsMargins()
+        frame_h = 2 * nav_list.frameWidth()
+        vp_margins = vp.contentsMargins() if (vp := nav_list.viewport()) is not None else None
+        vp_h = (vp_margins.top() + vp_margins.bottom()) if vp_margins is not None else 0
+
+        total_h = total_rows_h + spacing_h + margins.top() + margins.bottom() + frame_h + vp_h
+        nav_list.setFixedHeight(max(0, total_h))
+
+    def changeEvent(self, a0: QEvent | None) -> None:  # noqa: N802
+        super().changeEvent(a0)
+        if a0 is not None and a0.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange):
+            self._fit_nav_list_height(self._primary_nav)
+            self._fit_nav_list_height(self._bottom_nav)
 
     def is_item_active(self, index: Any) -> bool:
         """Return True if the item at index corresponds to the currently active page."""

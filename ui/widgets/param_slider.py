@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtCore import QEvent, QSize, Qt, pyqtSignal
 from PyQt6.QtGui import QKeyEvent
 from PyQt6.QtWidgets import (
     QHBoxLayout,
@@ -27,10 +27,8 @@ class ValueBox(QStackedWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("ParamValueStack")
-        fm = self.fontMetrics()
-        min_w = fm.horizontalAdvance("-0000.00") + 16
-        self.setMinimumWidth(min_w)
-        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self._update_fixed_width()
 
         # 1. Readout Label (View Mode)
         self._label = QLabel("", self)
@@ -52,6 +50,28 @@ class ValueBox(QStackedWidget):
         self.setCurrentIndex(0)
 
         self._edit.editingFinished.connect(self._on_edit_finished)
+
+    def _compute_fixed_width(self) -> int:
+        """Compute a DPI- and font-aware fixed width for the numeric readout box."""
+        fm = self.fontMetrics()
+        return fm.horizontalAdvance("-0000.00") + fm.horizontalAdvance("00")
+
+    def _update_fixed_width(self) -> None:
+        self.setFixedWidth(self._compute_fixed_width())
+        self.updateGeometry()
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        base = super().sizeHint()
+        return QSize(self._compute_fixed_width(), base.height())
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802
+        base = super().minimumSizeHint()
+        return QSize(self._compute_fixed_width(), base.height())
+
+    def changeEvent(self, a0: QEvent | None) -> None:  # noqa: N802
+        super().changeEvent(a0)
+        if a0 is not None and a0.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange):
+            self._update_fixed_width()
 
     def set_focus_proxy_target(self, target: QWidget | None) -> None:
         """Configure focus proxy on the readout label so focus automatically routes to target on hide."""
@@ -258,7 +278,7 @@ class ParamSlider(QWidget):
         self._label.setAccessibleName("")
         self._label.setAccessibleDescription("")
         self._label.setMinimumWidth(min_label_w)
-        self._label.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        self._label.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         layout.addWidget(self._label)
 
         self._slider = AccessibleSlider(Qt.Orientation.Horizontal, nav_container=nav_container)
@@ -271,7 +291,7 @@ class ParamSlider(QWidget):
 
         self._slider.setValue(int(round(initial * self._scale)))
         self._slider.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        layout.addWidget(self._slider)
+        layout.addWidget(self._slider, stretch=1)
 
         # Right-side container for numeric input box + separate unit label
         val_row = QHBoxLayout()
@@ -286,7 +306,7 @@ class ParamSlider(QWidget):
         trimmed_suffix = self._suffix.strip()
         self._unit_label = QLabel(trimmed_suffix)
         self._unit_label.setObjectName("ParamUnit")
-        self._unit_label.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
+        self._unit_label.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self._unit_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         self._unit_label.setAccessibleName("")
         self._unit_label.setAccessibleDescription("")
