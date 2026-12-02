@@ -28,6 +28,7 @@ class ValueBox(QStackedWidget):
         super().__init__(parent)
         self.setObjectName("ParamValueStack")
         self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self._focus_target: QWidget | None = None
         self._update_fixed_width()
 
         # 1. Readout Label (View Mode)
@@ -74,8 +75,8 @@ class ValueBox(QStackedWidget):
             self._update_fixed_width()
 
     def set_focus_proxy_target(self, target: QWidget | None) -> None:
-        """Configure focus proxy on the readout label so focus automatically routes to target on hide."""
-        self._label.setFocusProxy(target)
+        """Store the widget to restore focus to when inline numeric editing closes."""
+        self._focus_target = target
 
     def text(self) -> str:
         """Return the current displayed text."""
@@ -103,20 +104,22 @@ class ValueBox(QStackedWidget):
         self._edit.selectAll()
 
     def finish_edit(self) -> None:
-        """Switch back to display label mode and emit editingFinished.
-        Focus naturally returns to the slider widget via focusProxy when closing.
-        """
+        """Switch back to display label mode, emit editingFinished, and restore slider focus if active."""
         if self.currentIndex() == 1:
+            restore_focus = self._edit.hasFocus()
             self.editingFinished.emit()
             self.setCurrentIndex(0)
+            if restore_focus and self._focus_target is not None:
+                self._focus_target.setFocus(Qt.FocusReason.OtherFocusReason)
 
     def cancel_edit(self) -> None:
-        """Cancel editing, revert text back to label text, and switch back to view mode.
-        Focus naturally returns to the slider widget via focusProxy when closing.
-        """
+        """Cancel editing, revert text back to label text, and restore slider focus if active."""
         if self.currentIndex() == 1:
+            restore_focus = self._edit.hasFocus()
             self._edit.setText(self._label.text())
             self.setCurrentIndex(0)
+            if restore_focus and self._focus_target is not None:
+                self._focus_target.setFocus(Qt.FocusReason.OtherFocusReason)
 
     def _on_edit_finished(self) -> None:
         if self.currentIndex() == 1:

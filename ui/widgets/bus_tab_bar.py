@@ -16,7 +16,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from ui.accessibility import FocusContainerMixin
+from ui.accessibility import safe_remove_widget, sync_tab_order
 from ui.config_bridge import ConfigBridge
 from ui.theme import get_icon, get_theme_color
 from utils.config import MAX_BUSES
@@ -271,7 +271,7 @@ class AddBusTabItem(QFrame):
         self._icon_lbl.setPixmap(get_icon("fa5s.plus", color=text_col, theme_mode=theme_mode).pixmap(QSize(12, 12)))
 
 
-class BusTabBar(QFrame, FocusContainerMixin):
+class BusTabBar(QFrame):
     """Horizontal Bus Tab Bar placed in the global top header.
 
     Supports:
@@ -356,10 +356,12 @@ class BusTabBar(QFrame, FocusContainerMixin):
 
         # Clear existing bus tabs
         while self._tabs_box.count() > 0:
-            item = self._tabs_box.takeAt(0)
+            item = self._tabs_box.itemAt(0)
             w = item.widget() if item is not None else None
-            if w:
-                w.deleteLater()
+            if w is not None:
+                safe_remove_widget(self._tabs_box, w)
+            else:
+                self._tabs_box.takeAt(0)
         self._tab_items.clear()
 
         # Build bus tabs
@@ -380,6 +382,7 @@ class BusTabBar(QFrame, FocusContainerMixin):
         self._add_tab.setParent(self._tabs_container)
         self._tabs_box.addWidget(self._add_tab)
         self._update_add_tab_visibility()
+        sync_tab_order(*self._tab_items.values(), self._add_tab)
 
     def _on_tab_selected(self, bus_id: str) -> None:
         if bus_id == self._bridge.get_active_bus():

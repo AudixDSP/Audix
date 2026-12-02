@@ -22,7 +22,7 @@ from PyQt6.QtWidgets import (
 )
 
 from core.auxiliary import BackgroundAudioController, RepeatMode
-from ui.accessibility import FocusContainerMixin, announce
+from ui.accessibility import FocusContainerMixin, announce, sync_tab_order
 from ui.config_bridge import ConfigBridge
 from ui.theme import get_icon
 from ui.widgets.auxiliary.playlist_widgets import PlaybackSeekSlider, PlaylistTable, format_time
@@ -378,7 +378,7 @@ class MediaPlayerTab(QWidget, FocusContainerMixin):
                 ],
             ]
         )
-        self.sync_dynamic_focus_chain(*chain)
+        sync_tab_order(*chain)
 
     def _on_media_enabled_toggled(self, checked: bool) -> None:
         self._bridge.set("background_audio.media_player.enabled", checked)
@@ -388,6 +388,7 @@ class MediaPlayerTab(QWidget, FocusContainerMixin):
             checked = bool(value)
             self._media_toggle.set_checked_no_signal(checked)
             self._media_vol_slider.setEnabled(checked)
+            self._sync_tab_focus()
         elif path == "background_audio.media_player.volume":
             self._media_vol_slider.set_value(float(value))
         elif path == "" and isinstance(value, dict):
@@ -398,6 +399,7 @@ class MediaPlayerTab(QWidget, FocusContainerMixin):
                     mp_en = bool(mp["enabled"])
                     self._media_toggle.set_checked_no_signal(mp_en)
                     self._media_vol_slider.setEnabled(mp_en)
+                    self._sync_tab_focus()
                 if "volume" in mp:
                     self._media_vol_slider.set_value(float(mp["volume"]))
 

@@ -16,7 +16,7 @@ from PyQt6.QtWidgets import (
 )
 
 from core.auxiliary import AudioProcessInfo, BackgroundAudioController
-from ui.accessibility import FocusContainerMixin
+from ui.accessibility import FocusContainerMixin, sync_tab_order
 from ui.config_bridge import ConfigBridge
 from ui.theme import get_icon
 from ui.widgets.auxiliary.app_audio_widgets import AppAudioTable
@@ -132,7 +132,7 @@ class AppAudioTab(QWidget, FocusContainerMixin):
         layout.addWidget(self._status_bar)
 
         self.set_focus_root_layout(layout)
-        self.sync_dynamic_focus_chain(
+        sync_tab_order(
             self._app_toggle,
             self._app_vol_slider.slider_widget,
             self._table,
@@ -238,6 +238,7 @@ class AppAudioTab(QWidget, FocusContainerMixin):
             checked = bool(value)
             self._app_toggle.set_checked_no_signal(checked)
             self._app_vol_slider.setEnabled(checked and self._controller.app_source.is_supported)
+            self.sync_tab_order()
             self._update_status_summary()
         elif path == "background_audio.app_audio.volume":
             self._app_vol_slider.set_value(float(value))

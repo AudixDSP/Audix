@@ -22,7 +22,7 @@ from PyQt6.QtWidgets import (
 )
 
 from core.device_manager import AudioDeviceManager
-from ui.accessibility import FocusContainerMixin, install_combo_navigation_filter
+from ui.accessibility import FocusContainerMixin, install_combo_navigation_filter, sync_tab_order
 from ui.config_bridge import ConfigBridge
 from ui.theme import get_icon
 from ui.widgets.param_slider import ParamSlider
@@ -693,8 +693,8 @@ class DeviceSettingsPanel(QWidget):
         return widgets
 
     def sync_tab_order(self) -> None:
-        """No-op: Qt layout hierarchy naturally manages linear, unbroken Tab traversal."""
-        pass
+        """Sync Qt Tab order across both child settings cards in visual order."""
+        sync_tab_order(self)
 
     def set_bus_id(self, bus_id: str) -> None:
         self._bus_id = bus_id

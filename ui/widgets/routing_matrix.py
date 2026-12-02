@@ -30,7 +30,7 @@ from core.routing import (
     SourceDescriptor,
     SourceKind,
 )
-from ui.accessibility import FocusContainerMixin, announce, install_combo_navigation_filter
+from ui.accessibility import FocusContainerMixin, announce, install_combo_navigation_filter, safe_remove_widget, sync_tab_order
 from ui.config_bridge import ConfigBridge
 from ui.theme import get_colors, get_current_theme, get_theme_color
 from ui.widgets.param_slider import ParamSlider
@@ -557,6 +557,7 @@ class RoutingMatrixPanel(QWidget, FocusContainerMixin):
         self._monitor_vol_slider.setEnabled(enabled)
         self._monitor_device_combo.setEnabled(enabled)
         self._bridge.set("background_audio.monitor_enabled", enabled)
+        self._sync_panel_focus()
 
     def _on_monitor_volume_changed(self, value: float) -> None:
         if self._syncing_monitor:
@@ -587,12 +588,12 @@ class RoutingMatrixPanel(QWidget, FocusContainerMixin):
 
     def _clear_grid(self) -> None:
         while self._grid_layout.count():
-            item = self._grid_layout.takeAt(0)
-            if item is None:
-                continue
-            widget = item.widget()
+            item = self._grid_layout.itemAt(0)
+            widget = item.widget() if item is not None else None
             if widget is not None:
-                widget.deleteLater()
+                safe_remove_widget(self._grid_layout, widget)
+            else:
+                self._grid_layout.takeAt(0)
         for col in range(self._grid_layout.columnCount()):
             self._grid_layout.setColumnStretch(col, 0)
         for row in range(self._grid_layout.rowCount()):
@@ -624,9 +625,7 @@ class RoutingMatrixPanel(QWidget, FocusContainerMixin):
                 self._inspector_reset_btn,
             ]
         )
-        self.sync_dynamic_focus_chain(*chain)
-        for prev_w, next_w in zip(chain, chain[1:]):
-            QWidget.setTabOrder(prev_w, next_w)
+        sync_tab_order(*chain)
 
     def _rebuild_grid(self) -> None:
         prev_selected = self._selected_key

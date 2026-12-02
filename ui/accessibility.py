@@ -4,6 +4,7 @@ import contextlib
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
+from PyQt6 import sip
 from PyQt6.QtCore import QCoreApplication, QEvent, QObject, Qt, pyqtSignal
 from PyQt6.QtGui import QKeyEvent
 from PyQt6.QtWidgets import (
@@ -15,14 +16,13 @@ from PyQt6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QScrollArea,
+    QStackedWidget,
     QToolButton,
     QWidget,
 )
 
 from ui.protocols import (
-    CardOptionContainer,
     CompositeSlider,
-    FilterCardProtocol,
     FocusableCollector,
     KeyboardNavigable,
     TabWidgetProvider,
@@ -147,10 +147,6 @@ class ComboBoxNavigationFilter(QObject):
         except Exception as exc:
             _logger.debug("Error in combo event filter: %s", exc)
             return False
-
-    @staticmethod
-    def _find_card(widget: QWidget) -> KeyboardNavigable | None:
-        return find_typed_ancestor(widget, KeyboardNavigable)
 
 
 UNSELECTED_COMBO_TEXT = "Not selected"
@@ -401,121 +397,62 @@ class StandardButtonNavigationFilter(QObject):
         return []
 
 
-class DynamicFocusManager:
-    """Unified manager for dynamic, reorderable container layouts and Tab/arrow focus chains.
-
-    Solves Qt focus chain disconnections when widgets are dynamically added, removed,
-    or reordered inside layouts (DSP Core filter cards, VST3 rack cards, Media Player playlist).
-    """
-
-    @staticmethod
-    def extract_tab_widgets(item: Any, *, include_hidden: bool = False) -> list[QWidget]:
-        """Extract all focusable widgets from an item, card, or widget group in visual order."""
-        if item is None:
-            return []
-        if isinstance(item, (list, tuple)):
-            res: list[QWidget] = []
-            for sub in item:
-                res.extend(DynamicFocusManager.extract_tab_widgets(sub, include_hidden=include_hidden))
-            return res
-        if isinstance(item, TabWidgetProvider):
-            return item.get_all_tab_widgets()
-        if isinstance(item, FocusableCollector):
-            return item.collect_focusables(include_hidden=include_hidden)
-        if isinstance(item, CompositeSlider):
-            target = item.slider_widget
-            if (include_hidden or not target.isHidden()) and target.isEnabled():
-                return [target]
-        if isinstance(item, QWidget) and (include_hidden or not item.isHidden()) and item.isEnabled() and (item.focusPolicy() & (Qt.FocusPolicy.TabFocus | Qt.FocusPolicy.StrongFocus)) != 0:
-            return [item]
+def extract_tab_widgets(item: Any, *, include_hidden: bool = False) -> list[QWidget]:
+    """Extract focusable widgets from a widget, container, or nested sequence in visual order."""
+    if item is None:
         return []
-
-    @staticmethod
-    def sync_tab_order(*groups_or_widgets: Any, include_hidden: bool = False) -> list[QWidget]:
-        """Flatten and dynamically return all focusable controls in visual order.
-
-        Preserves 1:1 synchronization between current visual layout order and Tab traversal
-        without artificially manipulating Qt's native focus ring.
-        """
-        flat_widgets: list[QWidget] = []
-        for grp in groups_or_widgets:
-            flat_widgets.extend(DynamicFocusManager.extract_tab_widgets(grp, include_hidden=include_hidden))
-
-        unique_widgets: list[QWidget] = []
-        seen = set()
-        for w in flat_widgets:
-            if w is not None and w not in seen:
-                seen.add(w)
-                unique_widgets.append(w)
-
-        return unique_widgets
-
-    @staticmethod
-    def safe_remove_widget(layout: QLayout, widget: QWidget) -> None:
-        """Immediately hide, remove from layout, and schedule widget for deletion.
-
-        Hiding the widget immediately drops it from Qt's active focus chain before the
-        next event loop iteration processes deleteLater().
-        """
-        widget.setVisible(False)
-        layout.removeWidget(widget)
-        widget.deleteLater()
-
-    @staticmethod
-    def navigate_card_down(
-        cards: Sequence[QWidget],
-        current_card: QWidget,
-    ) -> bool:
-        """Focus the next card's header in the ordered card list."""
-        if current_card in cards:
-            idx = cards.index(current_card)
-            if idx + 1 < len(cards):
-                next_card = cards[idx + 1]
-                target = next_card.header_widget if isinstance(next_card, FilterCardProtocol) else next_card
-                target.setFocus(Qt.FocusReason.TabFocusReason)
-                return True
-        return False
-
-    @staticmethod
-    def navigate_card_up(
-        cards: Sequence[QWidget],
-        current_card: QWidget,
-        to_last_option: bool = True,
-    ) -> bool:
-        """Focus the previous card (its last option if expanded, else header)."""
-        if current_card in cards:
-            idx = cards.index(current_card)
-            if idx - 1 >= 0:
-                prev_card = cards[idx - 1]
-                is_expanded = prev_card.is_expanded if isinstance(prev_card, FilterCardProtocol) else False
-                if to_last_option and isinstance(prev_card, CardOptionContainer) and is_expanded and prev_card.focus_last_option():
-                    return True
-                target = prev_card.header_widget if isinstance(prev_card, FilterCardProtocol) else prev_card
-                target.setFocus(Qt.FocusReason.TabFocusReason)
-                return True
-        return False
+    if isinstance(item, (list, tuple)):
+        res: list[QWidget] = []
+        for sub in item:
+            res.extend(extract_tab_widgets(sub, include_hidden=include_hidden))
+        return res
+    if isinstance(item, TabWidgetProvider):
+        return item.get_all_tab_widgets()
+    if isinstance(item, FocusableCollector):
+        return item.collect_focusables(include_hidden=include_hidden)
+    if isinstance(item, CompositeSlider):
+        target = item.slider_widget
+        if not sip.isdeleted(target) and (include_hidden or not target.isHidden()) and target.isEnabled():
+            return [target]
+    if isinstance(item, QWidget) and not sip.isdeleted(item) and (include_hidden or not item.isHidden()) and item.isEnabled() and bool(item.focusPolicy() & Qt.FocusPolicy.TabFocus):
+        return [item]
+    return []
 
 
-class DynamicFocusChainMixin:
-    """Unified mixin for container widgets managing dynamic lists/racks of reorderable items."""
+def sync_tab_order(*groups_or_widgets: Any, include_hidden: bool = False) -> list[QWidget]:
+    """Flatten and link focusable controls in visual Tab order via ``QWidget.setTabOrder``."""
+    flat_widgets: list[QWidget] = []
+    for grp in groups_or_widgets:
+        flat_widgets.extend(extract_tab_widgets(grp, include_hidden=include_hidden))
 
-    def sync_dynamic_focus_chain(
-        self,
-        *groups_or_widgets: Any,
-        include_hidden: bool = False,
-    ) -> list[QWidget]:
-        """Re-chain Tab navigation order across all provided controls in sequence."""
-        return DynamicFocusManager.sync_tab_order(*groups_or_widgets, include_hidden=include_hidden)
+    unique_widgets: list[QWidget] = []
+    seen: set[QWidget] = set()
+    for w in flat_widgets:
+        if w is not None and not sip.isdeleted(w) and w not in seen:
+            seen.add(w)
+            unique_widgets.append(w)
+
+    for prev_w, next_w in zip(unique_widgets, unique_widgets[1:]):
+        if prev_w.window() == next_w.window():
+            QWidget.setTabOrder(prev_w, next_w)
+
+    return unique_widgets
 
 
-class FocusContainerMixin(DynamicFocusChainMixin):
+def safe_remove_widget(layout: QLayout, widget: QWidget) -> None:
+    """Immediately hide, remove from layout, and schedule widget for deletion."""
+    widget.setVisible(False)
+    layout.removeWidget(widget)
+    widget.deleteLater()
+
+
+class FocusContainerMixin:
     """Reusable mixin for composite UI containers (cards, panels, dialog sections).
 
     Provides unified, two-tier keyboard accessibility:
-    - Sequential Tab Order (Macro navigation): Naturally traversed through the container's
-      layout tree in visual order without disrupting Qt layout focus hierarchy.
-    - Directional Arrow Navigation (Micro navigation): Returns form/value controls in
-      order, while allowing action/utility buttons to be explicitly excluded via `exclude_from_arrow_nav`.
+    - Sequential Tab Order: Traverses visible, enabled controls in layout order.
+    - Directional Arrow Navigation: Navigates form/value controls in order while
+      skipping utility/action buttons marked with ``exclude_from_arrow_nav``.
     """
 
     def __init__(self, *args, **kwargs) -> None:
@@ -530,10 +467,6 @@ class FocusContainerMixin(DynamicFocusChainMixin):
     def exclude_from_arrow_nav(self, widget: QWidget) -> None:
         """Mark a widget (e.g. an action button) to be skipped during arrow navigation, retaining Tab access."""
         self._arrow_nav_excluded.add(widget)
-
-    def include_in_arrow_nav(self, widget: QWidget) -> None:
-        """Re-include a widget in arrow navigation if previously excluded."""
-        self._arrow_nav_excluded.discard(widget)
 
     def collect_focusables(
         self,
@@ -552,6 +485,37 @@ class FocusContainerMixin(DynamicFocusChainMixin):
 
         focusables: list[QWidget] = []
 
+        def collect_widget(w: QWidget) -> None:
+            if sip.isdeleted(w) or (not include_hidden and (w.isHidden() or not w.isEnabled())):
+                return
+            # ParamSlider or similar composite controls expose inner slider_widget
+            if isinstance(w, CompositeSlider):
+                target = w.slider_widget
+                if not sip.isdeleted(target) and (include_hidden or (not target.isHidden() and target.isEnabled())) and target not in focusables:
+                    focusables.append(target)
+                return
+            if isinstance(w, TabWidgetProvider):
+                for sub in w.get_all_tab_widgets():
+                    if sub not in focusables:
+                        focusables.append(sub)
+                return
+            if isinstance(w, FocusableCollector):
+                for sub in w.collect_focusables(include_hidden=include_hidden):
+                    if sub not in focusables:
+                        focusables.append(sub)
+                return
+            if isinstance(w, QStackedWidget):
+                cur = w.currentWidget()
+                if cur is not None:
+                    collect_widget(cur)
+                return
+            if w.focusPolicy() & Qt.FocusPolicy.TabFocus:
+                if w not in focusables:
+                    focusables.append(w)
+                return
+            if (w_layout := w.layout()) is not None:
+                collect(w_layout)
+
         def collect(lay: QLayout) -> None:
             for i in range(lay.count()):
                 item = lay.itemAt(i)
@@ -559,15 +523,7 @@ class FocusContainerMixin(DynamicFocusChainMixin):
                     continue
                 w = item.widget()
                 if w is not None:
-                    if not include_hidden and (w.isHidden() or not w.isEnabled()):
-                        continue
-                    # ParamSlider or similar composite controls expose inner slider_widget
-                    if isinstance(w, CompositeSlider):
-                        target = w.slider_widget
-                        if (include_hidden or (not target.isHidden() and target.isEnabled())) and target not in focusables:
-                            focusables.append(target)
-                    elif (w.focusPolicy() & Qt.FocusPolicy.TabFocus) and w not in focusables:
-                        focusables.append(w)
+                    collect_widget(w)
                 elif (sub_layout := item.layout()) is not None:
                     collect(sub_layout)
 
@@ -578,8 +534,8 @@ class FocusContainerMixin(DynamicFocusChainMixin):
         self,
         root_layout: QLayout | None = None,
     ) -> None:
-        """No-op: Qt layout hierarchy naturally manages linear, unbroken Tab traversal."""
-        pass
+        """Sync Qt Tab order across this container's focusable controls in layout order."""
+        sync_tab_order(self.collect_focusables(root_layout))
 
     def get_focusable_options(self) -> list[QWidget]:
         """Return ordered list of form controls for arrow navigation, excluding tab-only actions."""

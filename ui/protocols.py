@@ -24,51 +24,11 @@ class KeyboardNavigable(Protocol):
 
 
 @runtime_checkable
-class CardOptionContainer(KeyboardNavigable, Protocol):
-    """Container supporting both option navigation and first/last option focus."""
-
-    def focus_first_option(self) -> bool: ...
-
-    def focus_last_option(self) -> bool: ...
-
-
-@runtime_checkable
 class CompositeSlider(Protocol):
     """Composite control wrapping an inner focusable QSlider."""
 
     @property
     def slider_widget(self) -> QWidget: ...
-
-
-@runtime_checkable
-class FilterCardProtocol(Protocol):
-    """Protocol for filter card actions, expansion, and keyboard traversal."""
-
-    @property
-    def header_widget(self) -> QWidget: ...
-
-    @property
-    def is_expanded(self) -> bool: ...
-
-    def set_expanded(self, expanded: bool) -> None: ...
-
-    def toggle_expanded(self) -> None: ...
-
-    def toggle_filter(self) -> None: ...
-
-    def request_move_up(self) -> None: ...
-
-    def request_move_down(self) -> None: ...
-
-    def request_remove(self) -> None: ...
-
-    def focus_next_card(self) -> None: ...
-
-    def focus_prev_card(self, to_last_option: bool = False) -> None: ...
-
-    def focus_first_option(self) -> bool: ...
-
-    def focus_last_option(self) -> bool: ...
 
 
 @runtime_checkable

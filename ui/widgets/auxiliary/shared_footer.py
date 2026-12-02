@@ -14,7 +14,7 @@ from PyQt6.QtWidgets import (
 )
 
 from core.auxiliary import BackgroundAudioController
-from ui.accessibility import FocusContainerMixin
+from ui.accessibility import FocusContainerMixin, sync_tab_order
 from ui.config_bridge import ConfigBridge
 from ui.widgets.param_slider import ParamSlider
 from ui.widgets.toggle_switch import ToggleSwitch
@@ -107,7 +107,7 @@ class AuxiliaryFooter(QWidget, FocusContainerMixin):
 
     def _sync_footer_focus(self) -> None:
         """Chain Tab order across all footer controls."""
-        self.sync_dynamic_focus_chain(
+        sync_tab_order(
             self._duck_toggle,
             self._duck_threshold_slider.slider_widget,
             self._duck_attenuation_slider.slider_widget,
@@ -119,6 +119,7 @@ class AuxiliaryFooter(QWidget, FocusContainerMixin):
         self._bridge.set("background_audio.ducking.enabled", checked)
         self._duck_threshold_slider.setEnabled(checked)
         self._duck_attenuation_slider.setEnabled(checked)
+        self._sync_footer_focus()
 
     # -- Configuration Synchronization -------------------------------------
 
@@ -128,6 +129,7 @@ class AuxiliaryFooter(QWidget, FocusContainerMixin):
             self._duck_toggle.set_checked_no_signal(checked)
             self._duck_threshold_slider.setEnabled(checked)
             self._duck_attenuation_slider.setEnabled(checked)
+            self._sync_footer_focus()
         elif path == "background_audio.ducking.threshold_db":
             self._duck_threshold_slider.set_value(float(value))
         elif path == "background_audio.ducking.attenuation_db":

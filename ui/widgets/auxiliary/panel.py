@@ -21,7 +21,7 @@ from PyQt6.QtWidgets import (
 )
 
 from core.auxiliary import BackgroundAudioController
-from ui.accessibility import FocusContainerMixin
+from ui.accessibility import FocusContainerMixin, sync_tab_order
 from ui.config_bridge import ConfigBridge
 from ui.theme import get_icon, get_theme_color
 from ui.widgets.auxiliary.app_audio_tab import AppAudioTab
@@ -234,7 +234,7 @@ class AuxiliaryInputsPanel(QWidget, FocusContainerMixin):
     def _sync_panel_focus(self) -> None:
         """Chain Tab order across tab navigation list, active tab page, and shared footer."""
         active_page = self._media_tab if self._active_tab_index == 0 else self._app_tab
-        self.sync_dynamic_focus_chain(
+        sync_tab_order(
             self._tab_nav,
             active_page,
             self._footer,

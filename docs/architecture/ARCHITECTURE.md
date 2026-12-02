@@ -79,7 +79,7 @@ To maintain clean separation of concerns and eliminate circular dependencies or 
 * **DSP Shared Types, Executor & WebRTC Bindings (`dsp/types.py`, `dsp/prepare_executor.py`, `dsp/filters/webrtc/bindings.py`):**
   Isolates `FilterState` and runtime protocols (`dsp/types.py`), the shared off-thread preparation pool (`PrepareExecutor` / `shutdown_prepare_executor` in `dsp/prepare_executor.py`), and native WebRTC ctypes bindings (`dsp/filters/webrtc/bindings.py`) from filter orchestration logic.
 * **Explicit Protocols, Theming & Presentation Components (`ui/protocols.py`, `ui/theme/template.qss`, `ui/widgets/dsp_rack.py`, `ui/widgets/filter_cards/standard_cards.py`):**
-  Declares runtime-checkable `typing.Protocol` interfaces (`Themable`, `KeyboardNavigable`, `CardOptionContainer`, `CompositeSlider`, `FilterCardProtocol`, `SlideNavigable`, `TabWidgetProvider`, `FocusableCollector`, `DSPRackProtocol`), replacing ad-hoc duck typing and widget hierarchy crawling with strict, typed structural contracts. Centralizes QSS styling tokens in `ui/theme/template.qss`, hosts the dynamic filter chain in `DSPRack` (`ui/widgets/dsp_rack.py`), and consolidates standard filter UI cards in `ui/widgets/filter_cards/standard_cards.py`.
+  Declares runtime-checkable `typing.Protocol` interfaces (`Themable`, `KeyboardNavigable`, `CompositeSlider`, `SlideNavigable`, `TabWidgetProvider`, `FocusableCollector`, `DSPRackProtocol`), replacing ad-hoc duck typing and widget hierarchy crawling with strict, typed structural contracts. Centralizes QSS styling tokens in `ui/theme/template.qss`, hosts the dynamic filter chain in `DSPRack` (`ui/widgets/dsp_rack.py`), and consolidates standard filter UI cards in `ui/widgets/filter_cards/standard_cards.py`.
 
 ---
 

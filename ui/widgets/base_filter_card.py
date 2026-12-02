@@ -45,7 +45,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from ui.accessibility import DynamicFocusManager, FocusContainerMixin, announce, populate_optional_combo
+from ui.accessibility import FocusContainerMixin, announce, populate_optional_combo, sync_tab_order
 from ui.config_bridge import ConfigBridge
 from ui.protocols import DSPRackProtocol, find_typed_ancestor
 from ui.theme import get_icon, get_theme_color
@@ -176,29 +176,17 @@ class CardHeaderWidget(QAbstractButton):
             event.accept()
             return
         elif event.key() == Qt.Key.Key_Home:
-            parent = card.parentWidget() if card else None
-            if parent is not None and (p_layout := parent.layout()) is not None:
-                cards = [
-                    w
-                    for i in range(p_layout.count())
-                    if (item := p_layout.itemAt(i)) is not None and isinstance((w := item.widget()), BaseFilterCard)
-                ]
-                if cards:
-                    cards[0].header_widget.setFocus(Qt.FocusReason.TabFocusReason)
-                    event.accept()
-                    return
+            cards = card._get_rack_cards()
+            if cards:
+                cards[0].header_widget.setFocus(Qt.FocusReason.TabFocusReason)
+                event.accept()
+                return
         elif event.key() == Qt.Key.Key_End:
-            parent = card.parentWidget() if card else None
-            if parent is not None and (p_layout := parent.layout()) is not None:
-                cards = [
-                    w
-                    for i in range(p_layout.count())
-                    if (item := p_layout.itemAt(i)) is not None and isinstance((w := item.widget()), BaseFilterCard)
-                ]
-                if cards:
-                    cards[-1].header_widget.setFocus(Qt.FocusReason.TabFocusReason)
-                    event.accept()
-                    return
+            cards = card._get_rack_cards()
+            if cards:
+                cards[-1].header_widget.setFocus(Qt.FocusReason.TabFocusReason)
+                event.accept()
+                return
         super().keyPressEvent(event)
 
 
@@ -464,9 +452,10 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
             self._remove_btn.setIcon(qta.icon("fa5s.trash-alt", color="#e94560"))
 
     def sync_tab_order(self, root_layout: QLayout | None = None) -> None:
-        """Automatically configure navigation container for child sliders."""
+        """Configure navigation container for child sliders and sync card Tab order."""
         for slider in self._sliders.values():
             slider.set_nav_container(self)
+        sync_tab_order(self)
 
     def get_all_tab_widgets(self) -> list[QWidget]:
         """Return all focusable widgets for this card in visual reading order:
@@ -568,15 +557,22 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
 
     def focus_next_card(self) -> None:
         """Move keyboard focus to the next card header in the rack."""
-        DynamicFocusManager.navigate_card_down(self._get_rack_cards(), self)
+        cards = self._get_rack_cards()
+        if self in cards:
+            idx = cards.index(self)
+            if idx + 1 < len(cards):
+                cards[idx + 1].header_widget.setFocus(Qt.FocusReason.TabFocusReason)
 
     def focus_prev_card(self, to_last_option: bool = True) -> None:
         """Move keyboard focus to the previous card (its last option if expanded, else header)."""
-        DynamicFocusManager.navigate_card_up(
-            self._get_rack_cards(),
-            self,
-            to_last_option=to_last_option,
-        )
+        cards = self._get_rack_cards()
+        if self in cards:
+            idx = cards.index(self)
+            if idx - 1 >= 0:
+                prev_card = cards[idx - 1]
+                if to_last_option and prev_card.is_expanded and prev_card.focus_last_option():
+                    return
+                prev_card.header_widget.setFocus(Qt.FocusReason.TabFocusReason)
 
     # -- Accordion Expansion ------------------------------------------------
 
@@ -598,7 +594,6 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
         if self._is_expanded == expanded:
             return
         self._is_expanded = expanded
-        self.expansion_changed.emit(self._is_expanded)
         self._update_header_accessibility()
         announce("Expanded" if self._is_expanded else "Collapsed", self._header)
 
@@ -620,6 +615,7 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
             else:
                 self._content_wrapper.setMaximumHeight(0)
             self._sync_parent_container()
+            self.expansion_changed.emit(self._is_expanded)
             return
 
         self._anim_group = QParallelAnimationGroup(self)
@@ -674,6 +670,7 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
             self._anim_group.finished.connect(_on_collapse_finished)
 
         self._anim_group.start()
+        self.expansion_changed.emit(self._is_expanded)
 
     def _sync_parent_container(self) -> None:
         """Synchronize parent and scroll area container geometries dynamically
