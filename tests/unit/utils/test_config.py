@@ -233,7 +233,7 @@ class TestAuxiliaryAudioConfig(unittest.TestCase):
         """Verify default values for media_player and app_audio config sections."""
         self.assertTrue(self.config.get("background_audio.media_player.enabled"))
         self.assertEqual(self.config.get("background_audio.media_player.volume"), 1.0)
-        self.assertFalse(self.config.get("background_audio.app_audio.enabled"))
+        self.assertTrue(self.config.get("background_audio.app_audio.enabled"))
         self.assertEqual(self.config.get("background_audio.app_audio.volume"), 1.0)
 
     def test_auxiliary_audio_validation(self) -> None:

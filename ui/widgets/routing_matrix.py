@@ -6,8 +6,21 @@ import contextlib
 from typing import Any
 
 from PyQt6 import sip
-from PyQt6.QtCore import Qt, pyqtSignal
-from PyQt6.QtGui import QAction, QCloseEvent, QContextMenuEvent, QFocusEvent, QKeyEvent, QWheelEvent
+from PyQt6.QtCore import QPoint, QRectF, Qt, QTimer, pyqtSignal
+from PyQt6.QtGui import (
+    QAction,
+    QCloseEvent,
+    QColor,
+    QContextMenuEvent,
+    QFocusEvent,
+    QKeyEvent,
+    QMouseEvent,
+    QPainter,
+    QPainterPath,
+    QPaintEvent,
+    QResizeEvent,
+    QWheelEvent,
+)
 from PyQt6.QtWidgets import (
     QComboBox,
     QFrame,
@@ -43,6 +56,16 @@ _GROUP_ORDER: tuple[tuple[SourceKind, str], ...] = (
 )
 
 
+class _MatrixScrollArea(QScrollArea):
+    """Scroll area that ignores Ctrl+Wheel so crosspoint volume adjustment never scrolls the grid."""
+
+    def wheelEvent(self, a0: QWheelEvent | None) -> None:  # noqa: N802
+        if a0 is not None and (a0.modifiers() & Qt.KeyboardModifier.ControlModifier):
+            a0.ignore()
+            return
+        super().wheelEvent(a0)
+
+
 class _CrosspointButton(QPushButton):
     """Compact matrix crosspoint button with 2D arrow navigation, wheel volume, and NVDA state.
 
@@ -51,6 +74,7 @@ class _CrosspointButton(QPushButton):
     """
 
     selected = pyqtSignal(str, str)
+    multi_select_requested = pyqtSignal(str, str)
     toggle_requested = pyqtSignal(str, str)
     volume_delta_requested = pyqtSignal(str, str, float)
     ducking_toggle_requested = pyqtSignal(str, str)
@@ -82,6 +106,7 @@ class _CrosspointButton(QPushButton):
         self._volume_step = volume_step
         self._cell = RouteCell(enabled=False, volume=1.0, ducking=False)
         self._is_selected = False
+        self._last_style_key: tuple[str, bool, bool] | None = None
 
         self.setObjectName("RoutingCrosspointButton")
         self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
@@ -129,6 +154,11 @@ class _CrosspointButton(QPushButton):
 
     def apply_theme(self, theme_mode: str | None = None) -> None:
         mode = theme_mode or get_current_theme()
+        style_key = (mode, self._cell.enabled, self._is_selected)
+        if style_key == self._last_style_key:
+            self.update()
+            return
+        self._last_style_key = style_key
         colors = get_colors(mode)
         if self._cell.enabled:
             bg = colors["bg_selected"] if self._is_selected else colors["bg_button"]
@@ -168,6 +198,33 @@ class _CrosspointButton(QPushButton):
     def _on_clicked(self) -> None:
         self.selected.emit(self._source_id, self._dest_id)
         self.toggle_requested.emit(self._source_id, self._dest_id)
+
+    def mousePressEvent(self, e: QMouseEvent | None) -> None:  # noqa: N802
+        if e is not None and e.button() == Qt.MouseButton.LeftButton and e.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            self.multi_select_requested.emit(self._source_id, self._dest_id)
+            e.accept()
+            return
+        super().mousePressEvent(e)
+
+    def paintEvent(self, a0: QPaintEvent | None) -> None:  # noqa: N802
+        super().paintEvent(a0)
+        if not self._cell.enabled or self._cell.volume <= 0.0:
+            return
+        ratio = max(0.0, min(1.0, self._cell.volume))
+        inner = QRectF(self.rect()).adjusted(2.0, 2.0, -2.0, -2.0)
+        if inner.width() <= 0.0 or inner.height() <= 0.0:
+            return
+        fill_rect = QRectF(inner.left(), inner.top(), inner.width() * ratio, inner.height())
+        colors = get_colors(get_current_theme())
+        fill_color = QColor(colors["toggle_on"])
+        fill_color.setAlpha(36)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        clip = QPainterPath()
+        clip.addRoundedRect(inner, 4.0, 4.0)
+        painter.setClipPath(clip)
+        painter.fillRect(fill_rect, fill_color)
+        painter.end()
 
     # -- KeyboardNavigable protocol methods ---------------------------------
 
@@ -212,18 +269,12 @@ class _CrosspointButton(QPushButton):
             self.toggle_requested.emit(self._source_id, self._dest_id)
             a0.accept()
             return
-        if key in (Qt.Key.Key_Plus, Qt.Key.Key_Equal):
-            mult = 5.0 if (a0.modifiers() & Qt.KeyboardModifier.ShiftModifier) else 1.0
-            self.volume_delta_requested.emit(self._source_id, self._dest_id, self._volume_step * mult)
+        if (a0.modifiers() & Qt.KeyboardModifier.ControlModifier) and key in (Qt.Key.Key_Plus, Qt.Key.Key_Equal):
+            self.volume_delta_requested.emit(self._source_id, self._dest_id, self._volume_step)
             a0.accept()
             return
-        if key == Qt.Key.Key_Minus:
-            mult = 5.0 if (a0.modifiers() & Qt.KeyboardModifier.ShiftModifier) else 1.0
-            self.volume_delta_requested.emit(self._source_id, self._dest_id, -self._volume_step * mult)
-            a0.accept()
-            return
-        if key == Qt.Key.Key_D and self.supports_ducking:
-            self.ducking_toggle_requested.emit(self._source_id, self._dest_id)
+        if (a0.modifiers() & Qt.KeyboardModifier.ControlModifier) and key == Qt.Key.Key_Minus:
+            self.volume_delta_requested.emit(self._source_id, self._dest_id, -self._volume_step)
             a0.accept()
             return
         super().keyPressEvent(a0)
@@ -231,15 +282,17 @@ class _CrosspointButton(QPushButton):
     def wheelEvent(self, a0: QWheelEvent | None) -> None:  # noqa: N802
         if a0 is None:
             return
+        if not (a0.modifiers() & Qt.KeyboardModifier.ControlModifier):
+            a0.ignore()
+            return
         delta = a0.angleDelta().y()
         if delta != 0:
-            step_mult = 5.0 if (a0.modifiers() & Qt.KeyboardModifier.ShiftModifier) else 1.0
             direction = 1.0 if delta > 0 else -1.0
             self.selected.emit(self._source_id, self._dest_id)
-            self.volume_delta_requested.emit(self._source_id, self._dest_id, direction * self._volume_step * step_mult)
+            self.volume_delta_requested.emit(self._source_id, self._dest_id, direction * self._volume_step)
             a0.accept()
             return
-        super().wheelEvent(a0)
+        a0.ignore()
 
     def contextMenuEvent(self, a0: QContextMenuEvent | None) -> None:  # noqa: N802
         if a0 is None:
@@ -282,7 +335,10 @@ class RoutingMatrixPanel(QWidget, FocusContainerMixin):
 
         self._cells_map: dict[tuple[str, str], _CrosspointButton] = {}
         self._grid_buttons: list[list[_CrosspointButton]] = []
+        self._row_headers: list[QFrame] = []
+        self._active_row_idx: int | None = None
         self._selected_key: tuple[str, str] | None = None
+        self._selected_keys: list[tuple[str, str]] = []
         self._syncing_inspector = False
         self._syncing_monitor = False
         self._subscribed = False
@@ -389,14 +445,34 @@ class RoutingMatrixPanel(QWidget, FocusContainerMixin):
         header_row.addWidget(self._monitor_card, stretch=1)
         main_layout.addLayout(header_row)
 
-        # 2. Patchbay Grid inside Scroll Area
+        # 2. Patchbay Grid inside Scroll Area with Sticky Column Header
         self._grid_pane = QFrame()
         self._grid_pane.setObjectName("RoutingPatchbayPane")
         pane_layout = QVBoxLayout(self._grid_pane)
         pane_layout.setContentsMargins(0, 0, 0, 0)
         pane_layout.setSpacing(0)
 
-        self._scroll_area = QScrollArea()
+        self._header_scroll = QScrollArea()
+        self._header_scroll.setWidgetResizable(True)
+        self._header_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self._header_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._header_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._header_scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._header_scroll.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        if (hvp := self._header_scroll.viewport()) is not None:
+            hvp.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+
+        self._header_host = QFrame()
+        self._header_host.setObjectName("RoutingHeaderBar")
+        self._header_host.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._header_layout = QGridLayout(self._header_host)
+        self._header_layout.setContentsMargins(14, 10, 14, 8)
+        self._header_layout.setHorizontalSpacing(8)
+        self._header_layout.setVerticalSpacing(0)
+        self._header_scroll.setWidget(self._header_host)
+        pane_layout.addWidget(self._header_scroll)
+
+        self._scroll_area = _MatrixScrollArea()
         self._scroll_area.setWidgetResizable(True)
         self._scroll_area.setFrameShape(QFrame.Shape.NoFrame)
         self._scroll_area.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -406,13 +482,20 @@ class RoutingMatrixPanel(QWidget, FocusContainerMixin):
         self._grid_host = QWidget()
         self._grid_host.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self._grid_layout = QGridLayout(self._grid_host)
-        self._grid_layout.setContentsMargins(14, 12, 14, 12)
+        self._grid_layout.setContentsMargins(14, 8, 14, 12)
         self._grid_layout.setHorizontalSpacing(8)
         self._grid_layout.setVerticalSpacing(6)
         self._grid_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
         self._scroll_area.setWidget(self._grid_host)
 
-        pane_layout.addWidget(self._scroll_area)
+        if (hsb := self._scroll_area.horizontalScrollBar()) is not None and (
+            hdr_hsb := self._header_scroll.horizontalScrollBar()
+        ) is not None:
+            hsb.valueChanged.connect(hdr_hsb.setValue)
+        if (vsb := self._scroll_area.verticalScrollBar()) is not None:
+            vsb.rangeChanged.connect(lambda _min, _max: QTimer.singleShot(0, self._sync_header_geometry))
+
+        pane_layout.addWidget(self._scroll_area, stretch=1)
         main_layout.addWidget(self._grid_pane, stretch=1)
 
         # 3. Bottom Horizontal Route Inspector Bar
@@ -584,20 +667,67 @@ class RoutingMatrixPanel(QWidget, FocusContainerMixin):
                 return cfg_name.strip()
         return self._matrix.get_bus_name(dest_id)
 
-    def _clear_grid(self) -> None:
-        while self._grid_layout.count():
-            item = self._grid_layout.itemAt(0)
+    @staticmethod
+    def _clear_grid_layout(layout: QGridLayout) -> None:
+        while layout.count():
+            item = layout.itemAt(0)
             widget = item.widget() if item is not None else None
             if widget is not None:
-                safe_remove_widget(self._grid_layout, widget)
+                safe_remove_widget(layout, widget)
             else:
-                self._grid_layout.takeAt(0)
-        for col in range(self._grid_layout.columnCount()):
-            self._grid_layout.setColumnStretch(col, 0)
-        for row in range(self._grid_layout.rowCount()):
-            self._grid_layout.setRowStretch(row, 0)
+                layout.takeAt(0)
+        for col in range(layout.columnCount()):
+            layout.setColumnStretch(col, 0)
+            layout.setColumnMinimumWidth(col, 0)
+        for row in range(layout.rowCount()):
+            layout.setRowStretch(row, 0)
+
+    def _clear_grid(self) -> None:
+        self._clear_grid_layout(self._header_layout)
+        self._clear_grid_layout(self._grid_layout)
         self._cells_map.clear()
         self._grid_buttons.clear()
+        self._row_headers.clear()
+        self._active_row_idx = None
+        self._selected_keys.clear()
+
+    def _sync_header_geometry(self) -> None:
+        """Keep the sticky column header aligned with grid columns and scrollbar width."""
+        if sip.isdeleted(self) or sip.isdeleted(self._header_scroll) or sip.isdeleted(self._scroll_area):
+            return
+        vsb = self._scroll_area.verticalScrollBar()
+        right_pad = vsb.width() if (vsb is not None and vsb.isVisible()) else 0
+        self._header_layout.setContentsMargins(14, 10, 14 + right_pad, 8)
+        hdr_h = self._header_host.sizeHint().height()
+        if hdr_h > 0:
+            self._header_scroll.setFixedHeight(hdr_h)
+
+    def _show_bulk_route_menu(self, label: str, pairs: list[tuple[str, str]], global_pos: QPoint) -> None:
+        """Show a context menu to enable, disable, or reset all crosspoints in a row or column."""
+        if not pairs:
+            return
+        menu = QMenu(self)
+        enable_act = QAction(f"Enable All ({label})", menu)
+        enable_act.triggered.connect(lambda: self._apply_bulk_route(pairs, enabled=True))
+        menu.addAction(enable_act)
+
+        disable_act = QAction(f"Disable All ({label})", menu)
+        disable_act.triggered.connect(lambda: self._apply_bulk_route(pairs, enabled=False))
+        menu.addAction(disable_act)
+
+        reset_act = QAction(f"Reset All ({label})", menu)
+        reset_act.triggered.connect(lambda: self._reset_bulk_route(pairs))
+        menu.addAction(reset_act)
+
+        menu.exec(global_pos)
+
+    def _apply_bulk_route(self, pairs: list[tuple[str, str]], *, enabled: bool) -> None:
+        for source_id, dest_id in pairs:
+            self._matrix.set_cell(source_id, dest_id, enabled=enabled)
+
+    def _reset_bulk_route(self, pairs: list[tuple[str, str]]) -> None:
+        for source_id, dest_id in pairs:
+            self._matrix.reset_cell(source_id, dest_id)
 
     def _is_monitor_enabled(self) -> bool:
         try:
@@ -639,29 +769,9 @@ class RoutingMatrixPanel(QWidget, FocusContainerMixin):
         single_dest_max_w = max(120, fm.horizontalAdvance("100% D") + fm.horizontalAdvance("M" * 6))
         single_dest_min_w = max(78, fm.horizontalAdvance("100% D") + fm.horizontalAdvance("00"))
 
-        # Column headers (Row 0)
-        corner_lbl = QLabel("SOURCE")
-        corner_lbl.setObjectName("SectionHeaderLabel")
-        corner_lbl.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
-        self._grid_layout.addWidget(corner_lbl, 0, 0)
-
-        for col_offset, dest_name in enumerate(dest_names, start=1):
-            col_hdr = QLabel(dest_name)
-            col_hdr.setObjectName("SectionHeaderLabel")
-            col_hdr.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            col_hdr.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-            if is_single_dest:
-                col_hdr.setMinimumWidth(single_dest_min_w)
-                col_hdr.setMaximumWidth(single_dest_max_w)
-                self._grid_layout.setColumnStretch(col_offset, 0)
-            else:
-                self._grid_layout.setColumnStretch(col_offset, 1)
-            self._grid_layout.addWidget(col_hdr, 0, col_offset)
-
-        self._grid_layout.setColumnStretch(0, 1 if is_single_dest else 2)
-
         all_sources = self._matrix.list_sources()
         grouped: list[tuple[str, list[SourceDescriptor]]] = []
+        visible_sources: list[SourceDescriptor] = []
         for kind, heading in _GROUP_ORDER:
             items = [
                 s
@@ -670,8 +780,44 @@ class RoutingMatrixPanel(QWidget, FocusContainerMixin):
             ]
             if items:
                 grouped.append((heading, items))
+                visible_sources.extend(items)
 
-        grid_row = 1
+        # Sticky column headers (placed in _header_layout above _scroll_area)
+        corner_lbl = QLabel("SOURCE")
+        corner_lbl.setObjectName("SectionHeaderLabel")
+        corner_lbl.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        self._header_layout.addWidget(corner_lbl, 0, 0)
+
+        col_headers: list[QLabel] = []
+        for col_offset, (dest_id, dest_name) in enumerate(zip(dest_ids, dest_names), start=1):
+            col_hdr = QLabel(dest_name)
+            col_hdr.setObjectName("SectionHeaderLabel")
+            col_hdr.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            col_hdr.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            if is_single_dest:
+                col_hdr.setMinimumWidth(single_dest_min_w)
+                col_hdr.setMaximumWidth(single_dest_max_w)
+                self._header_layout.setColumnStretch(col_offset, 0)
+                self._grid_layout.setColumnStretch(col_offset, 0)
+            else:
+                self._header_layout.setColumnStretch(col_offset, 1)
+                self._grid_layout.setColumnStretch(col_offset, 1)
+            col_hdr.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+            col_hdr.customContextMenuRequested.connect(
+                lambda pos, lbl=col_hdr, d_id=dest_id, d_name=dest_name: self._show_bulk_route_menu(
+                    d_name,
+                    [(s.source_id, d_id) for s in visible_sources],
+                    lbl.mapToGlobal(pos),
+                )
+            )
+            self._header_layout.addWidget(col_hdr, 0, col_offset)
+            col_headers.append(col_hdr)
+
+        col0_stretch = 1 if is_single_dest else 2
+        self._header_layout.setColumnStretch(0, col0_stretch)
+        self._grid_layout.setColumnStretch(0, col0_stretch)
+
+        grid_row = 0
         button_row_idx = 0
         theme_mode = get_current_theme()
 
@@ -683,8 +829,11 @@ class RoutingMatrixPanel(QWidget, FocusContainerMixin):
             self._selected_key = None
             self._sync_inspector()
             self._sync_panel_focus()
+            self._apply_panel_styles(theme_mode)
+            QTimer.singleShot(0, self._sync_header_geometry)
             return
 
+        row_header_widgets: list[QFrame] = []
         for group_idx, (heading, sources) in enumerate(grouped):
             grp_lbl = QLabel(heading)
             grp_lbl.setObjectName("RoutingGroupHeader")
@@ -695,10 +844,12 @@ class RoutingMatrixPanel(QWidget, FocusContainerMixin):
             grid_row += 1
 
             for src in sources:
-                src_box = QWidget()
+                src_box = QFrame()
+                src_box.setObjectName("RoutingSourceBox")
+                src_box.setProperty("activeRow", False)
                 src_box.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
                 src_vbox = QVBoxLayout(src_box)
-                src_vbox.setContentsMargins(2, 2, 8, 2)
+                src_vbox.setContentsMargins(6, 4, 8, 4)
                 src_vbox.setSpacing(1)
                 name_lbl = QLabel(src.display_name)
                 name_lbl.setObjectName("RoutingSourceName")
@@ -707,7 +858,17 @@ class RoutingMatrixPanel(QWidget, FocusContainerMixin):
                     sub_lbl = QLabel(src.subtitle)
                     sub_lbl.setObjectName("RoutingSourceSubtitle")
                     src_vbox.addWidget(sub_lbl)
+                src_box.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+                src_box.customContextMenuRequested.connect(
+                    lambda pos, box=src_box, s_id=src.source_id, s_name=src.display_name: self._show_bulk_route_menu(
+                        s_name,
+                        [(s_id, d_id) for d_id in dest_ids],
+                        box.mapToGlobal(pos),
+                    )
+                )
                 self._grid_layout.addWidget(src_box, grid_row, 0)
+                row_header_widgets.append(src_box)
+                self._row_headers.append(src_box)
 
                 row_buttons: list[_CrosspointButton] = []
                 for col_idx, (dest_id, dest_name) in enumerate(zip(dest_ids, dest_names)):
@@ -729,6 +890,7 @@ class RoutingMatrixPanel(QWidget, FocusContainerMixin):
                         btn.setMaximumWidth(single_dest_max_w)
                     btn.update_cell(self._matrix.get_cell(src.source_id, dest_id), theme_mode=theme_mode)
                     btn.selected.connect(self._on_crosspoint_selected)
+                    btn.multi_select_requested.connect(self._on_crosspoint_multi_select)
                     btn.toggle_requested.connect(self._on_crosspoint_toggle)
                     btn.volume_delta_requested.connect(self._on_crosspoint_volume_delta)
                     btn.ducking_toggle_requested.connect(self._on_crosspoint_ducking_toggle)
@@ -743,6 +905,16 @@ class RoutingMatrixPanel(QWidget, FocusContainerMixin):
                 button_row_idx += 1
                 grid_row += 1
 
+        col0_min_w = max(corner_lbl.sizeHint().width(), *(w.sizeHint().width() for w in row_header_widgets))
+        self._header_layout.setColumnMinimumWidth(0, col0_min_w)
+        self._grid_layout.setColumnMinimumWidth(0, col0_min_w)
+
+        for col_offset, col_hdr in enumerate(col_headers, start=1):
+            btn_col_min = max((row[col_offset - 1].sizeHint().width() for row in self._grid_buttons), default=0)
+            col_min_w = max(col_hdr.sizeHint().width(), btn_col_min, single_dest_min_w if is_single_dest else 0)
+            self._header_layout.setColumnMinimumWidth(col_offset, col_min_w)
+            self._grid_layout.setColumnMinimumWidth(col_offset, col_min_w)
+
         if prev_selected is not None and prev_selected in self._cells_map:
             self._select_crosspoint(prev_selected[0], prev_selected[1])
         elif self._grid_buttons and self._grid_buttons[0]:
@@ -754,32 +926,79 @@ class RoutingMatrixPanel(QWidget, FocusContainerMixin):
             self._sync_panel_focus()
 
         self._apply_panel_styles(theme_mode)
+        QTimer.singleShot(0, self._sync_header_geometry)
 
     # ------------------------------------------------------------------
     # Crosspoint Interaction Handlers
     # ------------------------------------------------------------------
 
-    def _select_crosspoint(self, source_id: str, dest_id: str) -> None:
+    def _update_row_highlight(self, row_idx: int | None) -> None:
+        if self._active_row_idx == row_idx:
+            return
+        if self._active_row_idx is not None and 0 <= self._active_row_idx < len(self._row_headers):
+            prev_box = self._row_headers[self._active_row_idx]
+            prev_box.setProperty("activeRow", False)
+            if (st := prev_box.style()) is not None:
+                st.unpolish(prev_box)
+                st.polish(prev_box)
+        self._active_row_idx = row_idx
+        if row_idx is not None and 0 <= row_idx < len(self._row_headers):
+            cur_box = self._row_headers[row_idx]
+            cur_box.setProperty("activeRow", True)
+            if (st := cur_box.style()) is not None:
+                st.unpolish(cur_box)
+                st.polish(cur_box)
+
+    def _select_crosspoint(
+        self,
+        source_id: str,
+        dest_id: str,
+        *,
+        multi_select: bool = False,
+    ) -> None:
         key = (source_id, dest_id)
-        if self._selected_key == key:
+        if key not in self._cells_map:
+            return
+        if not multi_select and self._selected_keys == [key] and self._selected_key == key:
             self._sync_inspector()
             return
         theme_mode = get_current_theme()
-        if self._selected_key is not None:
-            prev_btn = self._cells_map.get(self._selected_key)
-            if prev_btn is not None:
-                prev_btn.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
-                prev_btn.set_selected_visual(False, theme_mode=theme_mode)
-        self._selected_key = key
-        btn = self._cells_map.get(key)
-        if btn is not None:
-            btn.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-            btn.set_selected_visual(True, theme_mode=theme_mode)
+        prev_selected_set = set(self._selected_keys)
+
+        if multi_select:
+            if key in self._selected_keys and len(self._selected_keys) > 1:
+                self._selected_keys.remove(key)
+            elif key not in self._selected_keys:
+                self._selected_keys.append(key)
+            self._selected_key = self._selected_keys[-1]
+        else:
+            self._selected_keys = [key]
+            self._selected_key = key
+
+        new_selected_set = set(self._selected_keys)
+        for changed_key in prev_selected_set ^ new_selected_set:
+            btn = self._cells_map.get(changed_key)
+            if btn is not None:
+                btn.setFocusPolicy(
+                    Qt.FocusPolicy.StrongFocus if changed_key == self._selected_key else Qt.FocusPolicy.ClickFocus
+                )
+                btn.set_selected_visual(changed_key in new_selected_set, theme_mode=theme_mode)
+
+        if self._selected_key in self._cells_map:
+            primary_btn = self._cells_map[self._selected_key]
+            primary_btn.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+            self._update_row_highlight(primary_btn._row_idx)
+        else:
+            self._update_row_highlight(None)
+
         self._sync_inspector()
         self._sync_panel_focus()
 
     def _on_crosspoint_selected(self, source_id: str, dest_id: str) -> None:
         self._select_crosspoint(source_id, dest_id)
+
+    def _on_crosspoint_multi_select(self, source_id: str, dest_id: str) -> None:
+        self._select_crosspoint(source_id, dest_id, multi_select=True)
 
     def _on_crosspoint_toggle(self, source_id: str, dest_id: str) -> None:
         current = self._matrix.get_cell(source_id, dest_id)
@@ -839,26 +1058,33 @@ class RoutingMatrixPanel(QWidget, FocusContainerMixin):
     def _sync_inspector(self) -> None:
         self._syncing_inspector = True
         try:
-            if self._selected_key is None or self._selected_key not in self._cells_map:
+            active_keys = [k for k in self._selected_keys if k in self._cells_map]
+            if not active_keys:
                 self._inspector_title.setText("Select a crosspoint to inspect")
                 self._set_inspector_controls_enabled(False)
                 return
 
-            source_id, dest_id = self._selected_key
-            src = self._matrix.get_source(source_id)
-            src_name = src.display_name if src is not None else source_id
-            dest_name = self._resolve_dest_name(dest_id)
+            primary_key = self._selected_key if self._selected_key in self._cells_map else active_keys[0]
+            assert primary_key is not None
+            source_id, dest_id = primary_key
             cell = self._matrix.get_cell(source_id, dest_id)
-            btn = self._cells_map[self._selected_key]
 
-            self._inspector_title.setText(f"{src_name} \u2192 {dest_name}")
+            if len(active_keys) > 1:
+                self._inspector_title.setText(f"{len(active_keys)} Routes Selected")
+                supports_duck = any(self._cells_map[k].supports_ducking for k in active_keys)
+            else:
+                src = self._matrix.get_source(source_id)
+                src_name = src.display_name if src is not None else source_id
+                dest_name = self._resolve_dest_name(dest_id)
+                self._inspector_title.setText(f"{src_name} \u2192 {dest_name}")
+                supports_duck = self._cells_map[primary_key].supports_ducking
+
             self._inspector_enabled.setEnabled(True)
             self._inspector_enabled.set_checked_no_signal(cell.enabled)
 
             self._inspector_volume.setEnabled(True)
             self._inspector_volume.set_value(cell.volume)
 
-            supports_duck = btn.supports_ducking
             self._inspector_ducking.setEnabled(supports_duck)
             self._inspector_ducking.set_checked_no_signal(cell.ducking if supports_duck else False)
 
@@ -867,28 +1093,28 @@ class RoutingMatrixPanel(QWidget, FocusContainerMixin):
             self._syncing_inspector = False
 
     def _on_inspector_enabled_toggled(self, enabled: bool) -> None:
-        if self._syncing_inspector or self._selected_key is None:
+        if self._syncing_inspector or not self._selected_keys:
             return
-        source_id, dest_id = self._selected_key
-        self._matrix.set_cell(source_id, dest_id, enabled=enabled)
+        for source_id, dest_id in self._selected_keys:
+            self._matrix.set_cell(source_id, dest_id, enabled=enabled)
 
     def _on_inspector_volume_changed(self, volume: float) -> None:
-        if self._syncing_inspector or self._selected_key is None:
+        if self._syncing_inspector or not self._selected_keys:
             return
-        source_id, dest_id = self._selected_key
-        self._matrix.set_cell(source_id, dest_id, volume=volume)
+        for source_id, dest_id in self._selected_keys:
+            self._matrix.set_cell(source_id, dest_id, volume=volume)
 
     def _on_inspector_ducking_toggled(self, ducking: bool) -> None:
-        if self._syncing_inspector or self._selected_key is None:
+        if self._syncing_inspector or not self._selected_keys:
             return
-        source_id, dest_id = self._selected_key
-        self._matrix.set_cell(source_id, dest_id, ducking=ducking)
+        for source_id, dest_id in self._selected_keys:
+            self._matrix.set_cell(source_id, dest_id, ducking=ducking)
 
     def _on_inspector_reset_clicked(self) -> None:
-        if self._selected_key is None:
+        if not self._selected_keys:
             return
-        source_id, dest_id = self._selected_key
-        self._matrix.reset_cell(source_id, dest_id)
+        for source_id, dest_id in self._selected_keys:
+            self._matrix.reset_cell(source_id, dest_id)
 
     # ------------------------------------------------------------------
     # Lifecycle & Theming (Themable Protocol)
@@ -902,6 +1128,10 @@ class RoutingMatrixPanel(QWidget, FocusContainerMixin):
         if self._watch_bridge is not None:
             with contextlib.suppress(TypeError, RuntimeError):
                 self._watch_bridge.devices_changed.disconnect(self._on_devices_changed)
+
+    def resizeEvent(self, a0: QResizeEvent | None) -> None:  # noqa: N802
+        super().resizeEvent(a0)
+        self._sync_header_geometry()
 
     def closeEvent(self, a0: QCloseEvent | None) -> None:  # noqa: N802
         self.cleanup()
@@ -931,6 +1161,12 @@ class RoutingMatrixPanel(QWidget, FocusContainerMixin):
                 border: 1px solid {border};
                 border-radius: 8px;
             }}
+            QFrame#RoutingHeaderBar {{
+                background-color: {bg_card};
+                border-bottom: 1px solid {border};
+                border-top-left-radius: 7px;
+                border-top-right-radius: 7px;
+            }}
             QLabel#RoutingGroupHeader {{
                 color: {accent};
                 font-size: 11px;
@@ -946,6 +1182,14 @@ class RoutingMatrixPanel(QWidget, FocusContainerMixin):
             QLabel#RoutingSourceSubtitle {{
                 color: {text_secondary};
                 font-size: 11px;
+            }}
+            QFrame#RoutingSourceBox {{
+                border-left: 2px solid transparent;
+                border-radius: 4px;
+            }}
+            QFrame#RoutingSourceBox[activeRow="true"] {{
+                background-color: {bg_card};
+                border-left: 2px solid {accent};
             }}
             """
         )
