@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 from pathlib import Path
 from typing import Any
 
@@ -19,9 +20,8 @@ from core.auxiliary import BackgroundAudioController
 from ui.accessibility import FocusContainerMixin, sync_tab_order
 from ui.config_bridge import ConfigBridge
 from ui.theme import get_icon
+from ui.widgets.auxiliary._source_bar import build_auxiliary_source_bar
 from ui.widgets.auxiliary.app_audio_widgets import AppAudioTable
-from ui.widgets.param_slider import ParamSlider
-from ui.widgets.toggle_switch import ToggleSwitch
 from utils.config import app_id_from_process_name
 
 
@@ -29,7 +29,7 @@ class AppAudioTab(QWidget, FocusContainerMixin):
     """Tab for configuring live application audio capture (WASAPI Process Loopback).
 
     Unified with Media Player layout:
-    - Middle: stretching focusable table of audio applications (running ∪ persisted)
+    - Middle: stretching focusable table of currently running audio applications
     - Bottom: slim status area displaying overall capture summary
     """
 
@@ -64,59 +64,37 @@ class AppAudioTab(QWidget, FocusContainerMixin):
         layout.setSpacing(10)
 
         # ── 0. App Audio Source Bar (Toggle + Master Volume) ──────────
-        source_card = QFrame()
-        source_card.setObjectName("FilterCard")
-        source_row = QHBoxLayout(source_card)
-        source_row.setContentsMargins(14, 8, 14, 8)
-        source_row.setSpacing(12)
-
-        app_lbl = QLabel("APP AUDIO")
-        app_lbl.setObjectName("SectionHeaderLabel")
-        source_row.addWidget(app_lbl)
-
-        is_app_enabled = bool(self._bridge.get("background_audio", "app_audio", "enabled"))
-        self._app_toggle = ToggleSwitch(checked=is_app_enabled)
-        self._app_toggle.setAccessibleName("App Audio")
-        self._app_toggle.setEnabled(self._controller.app_source.is_supported)
-        self._app_toggle.toggled_signal.connect(self._on_app_enabled_toggled)
-        source_row.addWidget(self._app_toggle)
-
-        app_vol = float(self._bridge.get("background_audio", "app_audio", "volume"))
-        vol_min = float(self._bridge.get("routing_matrix", "volume_min"))
-        vol_max = float(self._bridge.get("routing_matrix", "volume_max"))
-        vol_step = float(self._bridge.get("routing_matrix", "volume_step"))
-        self._app_vol_slider = ParamSlider(
-            "App Vol",
-            vol_min,
-            vol_max,
-            app_vol,
-            step=vol_step,
-            suffix="%",
-            decimals=2,
-            display_as_percent=True,
+        supported = self._controller.app_source.is_supported
+        source_card, self._app_toggle, self._app_vol_slider = build_auxiliary_source_bar(
+            self._bridge,
+            section_title="APP AUDIO",
+            config_section="app_audio",
+            toggle_accessible_name="App Audio",
+            slider_label="App Vol",
+            slider_accessible_name="App Volume",
+            on_toggled=self._on_app_enabled_toggled,
+            supported=supported,
         )
-        self._app_vol_slider.setAccessibleName("App Volume")
-        self._app_vol_slider.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self._app_vol_slider.setEnabled(is_app_enabled and self._controller.app_source.is_supported)
-        self._app_vol_slider.value_changed.connect(lambda v: self._bridge.set("background_audio.app_audio.volume", v))
-        self._app_toggle.toggled_signal.connect(
-            lambda checked: self._app_vol_slider.setEnabled(checked and self._controller.app_source.is_supported)
-        )
-        source_row.addWidget(self._app_vol_slider, stretch=1)
         layout.addWidget(source_card)
 
         # ── 1. Middle: Stretching App Audio List ──────────────────────
+        vol_min = float(self._bridge.get("routing_matrix", "volume_min"))
+        vol_max = float(self._bridge.get("routing_matrix", "volume_max"))
+        vol_step = float(self._bridge.get("routing_matrix", "volume_step"))
         self._table = AppAudioTable(
             on_toggle_callback=self._on_app_toggle,
             on_volume_callback=self._on_app_volume,
+            volume_min=vol_min,
+            volume_max=vol_max,
+            volume_step=vol_step,
             parent=self,
         )
         layout.addWidget(self._table, stretch=1)
 
         # ── 2. Bottom: Slim Status Area ───────────────────────────────
-        self._status_bar = QFrame(self)
-        self._status_bar.setObjectName("AuxiliaryStatusBar")
-        status_layout = QHBoxLayout(self._status_bar)
+        status_bar = QFrame(self)
+        status_bar.setObjectName("AuxiliaryStatusBar")
+        status_layout = QHBoxLayout(status_bar)
         status_layout.setContentsMargins(14, 8, 14, 8)
         status_layout.setSpacing(10)
 
@@ -129,14 +107,21 @@ class AppAudioTab(QWidget, FocusContainerMixin):
         self._status_summary.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         status_layout.addWidget(self._status_summary, stretch=1)
 
-        layout.addWidget(self._status_bar)
+        layout.addWidget(status_bar)
 
-        self.set_focus_root_layout(layout)
         sync_tab_order(
             self._app_toggle,
             self._app_vol_slider.slider_widget,
             self._table,
         )
+
+    def cleanup(self) -> None:
+        """Disconnect external bridge signals."""
+        with contextlib.suppress(TypeError, RuntimeError):
+            self._bridge.config_changed.disconnect(self._on_config_changed)
+        if self._watch_bridge is not None:
+            with contextlib.suppress(TypeError, RuntimeError):
+                self._watch_bridge.sessions_changed.disconnect(self._on_sessions_changed)
 
     def _on_app_enabled_toggled(self, checked: bool) -> None:
         self._bridge.set("background_audio.app_audio.enabled", checked)
@@ -199,18 +184,15 @@ class AppAudioTab(QWidget, FocusContainerMixin):
             enabled = bool(ch_status.get("enabled", False)) if ch_status else False
             volume = float(ch_status.get("volume", 1.0)) if ch_status else 1.0
             status = str(ch_status.get("status", "idle")) if ch_status else "idle"
-            status_msg = str(ch_status.get("status_message", "Idle")) if ch_status else "Idle"
 
             merged_by_id[aid] = {
                 "app_id": aid,
                 "process_name": pname,
                 "display_name": dname,
                 "exe_path": exe_path,
-                "is_running": True,
                 "enabled": enabled,
                 "volume": volume,
                 "status": status,
-                "status_message": status_msg,
             }
 
         self._table.sync_apps(list(merged_by_id.values()))

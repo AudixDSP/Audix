@@ -6,8 +6,10 @@ audio DSP presets.
 
 from __future__ import annotations
 
-import qtawesome as qta
+import contextlib
+
 from PyQt6.QtCore import QSize, Qt
+from PyQt6.QtGui import QCloseEvent
 from PyQt6.QtWidgets import (
     QHBoxLayout,
     QInputDialog,
@@ -38,7 +40,6 @@ class PresetManagerDialog(BaseModalDialog):
         super().__init__(
             title="Audio DSP Presets",
             icon_name="fa5s.sliders-h",
-            icon_color="#e94560",
             parent=parent,
             min_size=QSize(480, 380),
             default_size=QSize(520, 420),
@@ -47,7 +48,6 @@ class PresetManagerDialog(BaseModalDialog):
         self._bus_id = bus_id
         app_name = str(bridge.get("application", "name"))
         self.setWindowTitle(f"Manage Presets — {app_name}")
-        self.setObjectName("PresetManagerDialog")
         self.setAccessibleName("Preset Manager Dialog")
 
         self._setup_ui()
@@ -61,7 +61,6 @@ class PresetManagerDialog(BaseModalDialog):
 
         # Left: Presets List
         self._preset_list = QListWidget()
-        self._preset_list.setObjectName("PresetListWidget")
         self._preset_list.setSelectionMode(QListWidget.SelectionMode.SingleSelection)
         self._preset_list.setAccessibleName("Available Presets")
         self._preset_list.itemSelectionChanged.connect(self._on_selection_changed)
@@ -74,7 +73,7 @@ class PresetManagerDialog(BaseModalDialog):
 
         self._apply_btn = QPushButton(" Apply Preset")
         self._apply_btn.setObjectName("SettingsButton")
-        self._apply_btn.setIcon(qta.icon("fa5s.check", color="#2ea043"))
+        self._apply_btn.setIcon(get_icon("fa5s.check", color=get_theme_color("toggle_on")))
         self._apply_btn.setIconSize(QSize(13, 13))
         self._apply_btn.clicked.connect(self._on_apply_clicked)
         btn_col.addWidget(self._apply_btn)
@@ -102,7 +101,7 @@ class PresetManagerDialog(BaseModalDialog):
 
         self._delete_btn = QPushButton(" Delete")
         self._delete_btn.setObjectName("SettingsButton")
-        self._delete_btn.setIcon(qta.icon("fa5s.trash-alt", color="#e94560"))
+        self._delete_btn.setIcon(get_icon("fa5s.trash-alt", color=get_theme_color("accent")))
         self._delete_btn.setIconSize(QSize(13, 13))
         self._delete_btn.clicked.connect(self._on_delete_clicked)
         btn_col.addWidget(self._delete_btn)
@@ -131,7 +130,7 @@ class PresetManagerDialog(BaseModalDialog):
             item = QListWidgetItem(label)
             item.setData(Qt.ItemDataRole.UserRole, name)
             if is_active:
-                item.setIcon(qta.icon("fa5s.check-circle", color="#2ea043"))
+                item.setIcon(get_icon("fa5s.check-circle", color=get_theme_color("toggle_on")))
             else:
                 item.setIcon(get_icon("fa5s.file-audio", color=get_theme_color("text_muted")))
             self._preset_list.addItem(item)
@@ -163,13 +162,12 @@ class PresetManagerDialog(BaseModalDialog):
         self._rename_btn.setEnabled(has_sel)
         self._delete_btn.setEnabled(has_sel and preset_count > 1)
 
-    def _on_apply_clicked(self, *args) -> None:
+    def _on_apply_clicked(self) -> None:
         name = self._get_selected_preset_name()
         if name:
             self._bridge.apply_preset(name, bus_id=self._bus_id)
-            self._populate_list()
 
-    def _on_save_clicked(self, *args) -> None:
+    def _on_save_clicked(self) -> None:
         name = self._get_selected_preset_name()
         if name:
             reply = QMessageBox.question(
@@ -187,9 +185,8 @@ class PresetManagerDialog(BaseModalDialog):
                 "Preset Saved",
                 f"Current DSP settings saved to preset '{name}'.",
             )
-            self._populate_list()
 
-    def _on_new_clicked(self, *args) -> None:
+    def _on_new_clicked(self) -> None:
         name, ok = QInputDialog.getText(
             self,
             "New Preset",
@@ -207,9 +204,8 @@ class PresetManagerDialog(BaseModalDialog):
                 )
                 return
             self._bridge.create_preset(clean, bus_id=self._bus_id)
-            self._populate_list()
 
-    def _on_rename_clicked(self, *args) -> None:
+    def _on_rename_clicked(self) -> None:
         old_name = self._get_selected_preset_name()
         if not old_name:
             return
@@ -232,9 +228,8 @@ class PresetManagerDialog(BaseModalDialog):
                 )
                 return
             self._bridge.rename_preset(old_name, clean)
-            self._populate_list()
 
-    def _on_delete_clicked(self, *args) -> None:
+    def _on_delete_clicked(self) -> None:
         name = self._get_selected_preset_name()
         if not name:
             return
@@ -257,12 +252,25 @@ class PresetManagerDialog(BaseModalDialog):
         )
         if reply == QMessageBox.StandardButton.Yes:
             self._bridge.delete_preset(name)
-            self._populate_list()
+
+    def _disconnect_signals(self) -> None:
+        with contextlib.suppress(TypeError, RuntimeError):
+            self._bridge.preset_list_changed.disconnect(self._populate_list)
+
+    def done(self, a0: int) -> None:
+        self._disconnect_signals()
+        super().done(a0)
+
+    def closeEvent(self, a0: QCloseEvent | None) -> None:  # noqa: N802
+        self._disconnect_signals()
+        super().closeEvent(a0)
 
     def update_theme(self, theme_mode: str | None = None) -> None:
         """Update icons and items on theme switch."""
         super().update_theme(theme_mode)
+        self._apply_btn.setIcon(get_icon("fa5s.check", color=get_theme_color("toggle_on", theme_mode=theme_mode)))
         self._save_btn.setIcon(get_icon("fa5s.save", theme_mode=theme_mode))
         self._new_btn.setIcon(get_icon("fa5s.plus", theme_mode=theme_mode))
         self._rename_btn.setIcon(get_icon("fa5s.edit", theme_mode=theme_mode))
+        self._delete_btn.setIcon(get_icon("fa5s.trash-alt", color=get_theme_color("accent", theme_mode=theme_mode)))
         self._populate_list()

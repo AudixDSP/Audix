@@ -5,7 +5,6 @@ The audio payload for ONLY the currently-playing track is lazily loaded and deco
 into memory on a background worker thread. When switching tracks, clearing the playlist,
 or advancing, previous audio buffers are immediately dereferenced and purged from memory,
 guaranteeing minimal memory usage and zero audio stuttering/lag.
-Conforms to AudioSource protocol.
 """
 
 from __future__ import annotations
@@ -21,8 +20,8 @@ from pathlib import Path
 
 import numpy as np
 
-from core.auxiliary.audio_source import AudioSource
 from utils.audio_loader import AudioStreamReader, load_audio_file, probe_audio_duration
+from utils.constants import CANONICAL_FRAME_SAMPLES, CANONICAL_SAMPLE_RATE
 from utils.logger import get_logger
 
 _logger = get_logger(__name__)
@@ -52,7 +51,6 @@ class LoadedTrackAudio:
     multi: np.ndarray  # shape (num_samples, channels), float32
     duration_seconds: float
     num_samples: int
-    sample_rate: int = 48000
     reader: AudioStreamReader | None = None
 
     def __init__(
@@ -62,7 +60,6 @@ class LoadedTrackAudio:
         multi: np.ndarray,
         duration_seconds: float,
         num_samples: int,
-        sample_rate: int = 48000,
         reader: AudioStreamReader | None = None,
     ) -> None:
         object.__setattr__(self, "index", index)
@@ -70,29 +67,25 @@ class LoadedTrackAudio:
         object.__setattr__(self, "multi", multi)
         object.__setattr__(self, "duration_seconds", float(duration_seconds))
         object.__setattr__(self, "num_samples", int(num_samples))
-        object.__setattr__(self, "sample_rate", int(sample_rate))
         object.__setattr__(self, "reader", reader)
 
 
-class FileAudioSource(AudioSource):
+class FileAudioSource:
     """File-based media player source for background audio.
 
-    Implements the AudioSource protocol.
     Owns playlist metadata, lazy loading worker, track decoding, seek, and playback cursor.
     Pulls canonical frames on demand on the mixer thread.
     """
 
     def __init__(
         self,
-        target_rate: int = 48000,
+        target_rate: int = CANONICAL_SAMPLE_RATE,
         channels: int = 2,
-        frame_samples: int = 480,
-        on_epoch_advance: Callable[[], None] | None = None,
+        frame_samples: int = CANONICAL_FRAME_SAMPLES,
     ) -> None:
         self._target_rate = target_rate
         self._channels = max(1, channels)
         self._frame_samples = max(1, frame_samples)
-        self._on_epoch_advance = on_epoch_advance
 
         # Source state
         self._enabled: bool = True
@@ -120,7 +113,6 @@ class FileAudioSource(AudioSource):
         self._seek_requested = threading.Event()
         self._pending_seek_position: int = 0
         self._epoch_needed: bool = False
-        self._epoch_track_origin: int = 0
         self._last_epoch_track_index: int = -1
 
         # Subscribers
@@ -174,23 +166,9 @@ class FileAudioSource(AudioSource):
             return self._current_index
 
     @property
-    def playing(self) -> bool:
-        with self._lock:
-            return self._playing
-
-    @property
-    def paused(self) -> bool:
-        with self._lock:
-            return self._paused
-
-    @property
     def active_audio(self) -> LoadedTrackAudio | None:
         with self._lock:
             return self._active_audio
-
-    @property
-    def seek_event(self) -> threading.Event:
-        return self._seek_requested
 
     @property
     def current_track(self) -> PlaylistItem | None:
@@ -198,11 +176,6 @@ class FileAudioSource(AudioSource):
             if 0 <= self._current_index < len(self._playlist):
                 return self._playlist[self._current_index]
             return None
-
-    @property
-    def current_path(self) -> str | None:
-        track = self.current_track
-        return str(track.path) if track else None
 
     @property
     def playlist(self) -> list[PlaylistItem]:
@@ -281,6 +254,19 @@ class FileAudioSource(AudioSource):
         if should_play:
             self.play(0)
 
+    def _sync_active_audio_index_locked(self) -> None:
+        """Rebuild ``_active_audio`` with the updated ``_current_index`` while holding ``_lock``."""
+        if self._active_audio is not None:
+            self._active_audio = LoadedTrackAudio(
+                index=self._current_index,
+                path=self._active_audio.path,
+                multi=self._active_audio.multi,
+                duration_seconds=self._active_audio.duration_seconds,
+                num_samples=self._active_audio.num_samples,
+                reader=self._active_audio.reader,
+            )
+        self._last_epoch_track_index = self._current_index
+
     def remove_track(self, index: int) -> None:
         """Remove a track reference from the playlist safely via Copy-On-Write."""
         with self._lock:
@@ -300,17 +286,7 @@ class FileAudioSource(AudioSource):
                     self._current_index = -1
             elif self._current_index > index:
                 self._current_index -= 1
-                if self._active_audio is not None:
-                    self._active_audio = LoadedTrackAudio(
-                        index=self._current_index,
-                        path=self._active_audio.path,
-                        multi=self._active_audio.multi,
-                        duration_seconds=self._active_audio.duration_seconds,
-                        num_samples=self._active_audio.num_samples,
-                        sample_rate=self._active_audio.sample_rate,
-                        reader=self._active_audio.reader,
-                    )
-                self._last_epoch_track_index = self._current_index
+                self._sync_active_audio_index_locked()
             self._update_shuffle_order()
 
         self._notify_playlist_changed()
@@ -340,17 +316,7 @@ class FileAudioSource(AudioSource):
                 self._current_index += 1
 
             if self._current_index != old_current_index:
-                if self._active_audio is not None:
-                    self._active_audio = LoadedTrackAudio(
-                        index=self._current_index,
-                        path=self._active_audio.path,
-                        multi=self._active_audio.multi,
-                        duration_seconds=self._active_audio.duration_seconds,
-                        num_samples=self._active_audio.num_samples,
-                        sample_rate=self._active_audio.sample_rate,
-                        reader=self._active_audio.reader,
-                    )
-                self._last_epoch_track_index = self._current_index
+                self._sync_active_audio_index_locked()
 
             self._playlist = new_list
             self._update_shuffle_order()
@@ -469,8 +435,6 @@ class FileAudioSource(AudioSource):
                 sample_pos = int(max(0.0, min(position_seconds, max_dur)) * self._target_rate)
                 self._pending_seek_position = sample_pos
                 self._seek_requested.set()
-        if self._on_epoch_advance is not None:
-            self._on_epoch_advance()
 
     def next_track(self) -> None:
         with self._lock:
@@ -577,7 +541,6 @@ class FileAudioSource(AudioSource):
                     multi=multi,
                     duration_seconds=duration_sec,
                     num_samples=num_samples,
-                    sample_rate=self._target_rate,
                     reader=reader,
                 )
                 with self._lock:
@@ -636,7 +599,7 @@ class FileAudioSource(AudioSource):
 
         if self._epoch_needed:
             self._epoch_needed = False
-            return self._epoch_track_origin
+            return self._position
         return None
 
     def pull_frame(self, out: np.ndarray) -> bool:
@@ -668,7 +631,6 @@ class FileAudioSource(AudioSource):
             # Detect epoch change trigger for BroadcastRing
             if loaded.index != self._last_epoch_track_index or seek_applied:
                 self._epoch_needed = True
-                self._epoch_track_origin = self._position
                 self._last_epoch_track_index = loaded.index
 
             frame_len = self._frame_samples
@@ -701,15 +663,7 @@ class FileAudioSource(AudioSource):
                     result = False
                 else:
                     take = min(frame_len, remaining)
-                    if source.ndim == 1:
-                        for ch in range(self._channels):
-                            out[:take, ch] = source[self._position : self._position + take]
-                    elif source.shape[1] < self._channels:
-                        for ch in range(self._channels):
-                            src_ch = min(ch, source.shape[1] - 1)
-                            out[:take, ch] = source[self._position : self._position + take, src_ch]
-                    else:
-                        out[:take, :] = source[self._position : self._position + take, : self._channels]
+                    out[:take, :] = source[self._position : self._position + take, : self._channels]
 
                     if take < frame_len:
                         out[take:, :].fill(0.0)
@@ -731,7 +685,6 @@ class FileAudioSource(AudioSource):
         if self._repeat_mode == RepeatMode.ONE:
             self._position = 0
             self._epoch_needed = True
-            self._epoch_track_origin = 0
             if self._active_audio is not None and self._active_audio.reader is not None:
                 self._active_audio.reader.seek(0)
             return True, None
@@ -742,7 +695,7 @@ class FileAudioSource(AudioSource):
                 if curr_pos + 1 < len(self._shuffle_order):
                     next_index = self._shuffle_order[curr_pos + 1]
                     return True, self._play_locked(next_index)
-                elif self._repeat_mode == RepeatMode.ALL and self._shuffle_order:
+                if self._repeat_mode == RepeatMode.ALL and self._shuffle_order:
                     self._update_shuffle_order()
                     next_index = self._shuffle_order[0]
                     return True, self._play_locked(next_index)
@@ -752,24 +705,18 @@ class FileAudioSource(AudioSource):
             next_index = self._current_index + 1
             if next_index < len(self._playlist):
                 return True, self._play_locked(next_index)
-            elif self._repeat_mode == RepeatMode.ALL and self._playlist:
+            if self._repeat_mode == RepeatMode.ALL and self._playlist:
                 return True, self._play_locked(0)
 
         self._playing = False
         self._position = 0
         return False, None
 
-    def reset(self) -> None:
-        self.stop()
-        with self._lock:
-            self._clear_active_audio_memory()
-
-    def get_playback_status(self, playhead_samples: int | None = None) -> dict[str, object]:
+    def get_playback_status(self) -> dict[str, object]:
         """Returns a snapshot of the playback state for GUI updates."""
         with self._lock:
             track = self.current_track
-            pos_samples = (playhead_samples if playhead_samples is not None else self._position) if self._playing else self._position
-            pos_sec = pos_samples / float(self._target_rate) if self._target_rate else 0.0
+            pos_sec = self._position / float(self._target_rate) if self._target_rate else 0.0
             dur_sec = track.duration_seconds if track else 0.0
             if dur_sec == 0.0 and self._active_audio is not None and self._active_audio.index == self._current_index:
                 dur_sec = self._active_audio.duration_seconds

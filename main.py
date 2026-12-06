@@ -64,8 +64,6 @@ def main() -> None:
         watch_service=system_watch,
         routing_matrix=routing_matrix,
     )
-    initial_mon_vol = float(config.get("background_audio", "monitor_volume"))
-    background_audio.set_monitor_volume(initial_mon_vol)
     if config.get("background_audio", "monitor_enabled"):
         background_audio.set_monitor_enabled(True, config.get("background_audio", "monitor_device_index"))
 
@@ -89,8 +87,7 @@ def main() -> None:
     from ui.main_window import AudixMainWindow
 
     # Ensure smooth crisp rendering on high-DPI Windows displays
-    if hasattr(Qt, "HighDpiScaleFactorRoundingPolicy"):
-        QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
+    QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
 
     app = QApplication(sys.argv)
     app_name = str(config.get("application", "name"))
@@ -103,10 +100,7 @@ def main() -> None:
 
     window = AudixMainWindow(app_context)
 
-    try:
-        start_minimized = bool(config.get("ui", "start_minimized_to_tray"))
-    except Exception:
-        start_minimized = False
+    start_minimized = bool(config.get("ui", "start_minimized_to_tray"))
 
     if not start_minimized:
         window.showMaximized()

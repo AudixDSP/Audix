@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -88,13 +89,11 @@ class DSPRack(QScrollArea):
         bridge: ConfigBridge,
         device_manager: AudioDeviceManager | None = None,
         parent: QWidget | None = None,
-        vst3_manager: VST3Manager | None = None,
         get_vst3_manager: Callable[[str], VST3Manager] | None = None,
         on_open_calibration: Callable[[str], None] | None = None,
         watch_bridge: Any | None = None,
     ) -> None:
         super().__init__(parent)
-        self.setObjectName("DSPCore")
         self.setAccessibleName("")
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.setWidgetResizable(True)
@@ -106,7 +105,6 @@ class DSPRack(QScrollArea):
         self._bus_id = bridge.get_active_bus()
         self._dsp_prefix = f"buses.{self._bus_id}.dsp"
         self._get_vst3_manager = get_vst3_manager
-        self._vst3_manager = vst3_manager
         self._on_open_calibration = on_open_calibration
         self._device_manager = device_manager
 
@@ -128,7 +126,6 @@ class DSPRack(QScrollArea):
 
         # ── 2. Signal Chain Toolbar Row ───────────────────────────────
         toolbar = QWidget()
-        toolbar.setObjectName("SignalChainToolbar")
         tool_lay = QHBoxLayout(toolbar)
         tool_lay.setContentsMargins(0, 4, 0, 4)
         tool_lay.setSpacing(10)
@@ -209,7 +206,6 @@ class DSPRack(QScrollArea):
         # ── 4. Dynamic Filter Cards Container ─────────────────────────
         self._theme_mode: str | None = None
         self._cards_container = QWidget(container)
-        self._cards_container.setObjectName("FilterCardsContainer")
         self._cards_container.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self._cards_layout = QVBoxLayout(self._cards_container)
         self._cards_layout.setContentsMargins(0, 0, 0, 0)
@@ -230,7 +226,7 @@ class DSPRack(QScrollArea):
     def _resolve_vst3_manager(self) -> VST3Manager | None:
         if self._get_vst3_manager is not None:
             return self._get_vst3_manager(self._bus_id)
-        return self._vst3_manager
+        return None
 
     def _create_card(self, filter_id: str) -> BaseFilterCard | None:
         """Instantiate a UI filter card on-demand for the given filter_id or instance_id."""
@@ -298,7 +294,7 @@ class DSPRack(QScrollArea):
         self._cards_by_id.clear()
         self._sync_chain_layout()
 
-    def _on_config_changed(self, path: str, value: Any) -> None:
+    def _on_config_changed(self, path: str, _value: Any) -> None:
         """Sync layout on dsp.chain mutation, bus switch, or full preset reset."""
         chain_key = f"{self._dsp_prefix}.chain"
         if path == "active_bus":
@@ -398,7 +394,7 @@ class DSPRack(QScrollArea):
                     action.setCheckable(True)
                     action.setChecked(True)
                 else:
-                    action.triggered.connect(lambda checked=False, fid=spec.filter_id: self._add_filter(fid))
+                    action.triggered.connect(lambda _checked=False, fid=spec.filter_id: self._add_filter(fid))
 
             if category == "Effects & Plugins":
                 sub_menu.addSeparator()
@@ -465,7 +461,6 @@ class DSPRack(QScrollArea):
         chain.append(inst_id)
         self._bridge.set(f"{self._dsp_prefix}.chain", chain)
 
-        self._sync_chain_layout()
         card = self._cards_by_id.get(inst_id)
         if card is not None:
             card.header_widget.setFocus(Qt.FocusReason.ShortcutFocusReason)
@@ -560,7 +555,6 @@ class DSPRack(QScrollArea):
         chain.append(inst_id)
         self._bridge.set(f"{self._dsp_prefix}.chain", chain)
 
-        self._sync_chain_layout()
         card = self._cards_by_id.get(inst_id)
         if card is not None:
             card.header_widget.setFocus(Qt.FocusReason.ShortcutFocusReason)
@@ -577,7 +571,6 @@ class DSPRack(QScrollArea):
 
         new_chain = current_chain + [filter_id]
         self._bridge.set(f"{self._dsp_prefix}.chain", new_chain)
-        self._sync_chain_layout()
 
         card = self._cards_by_id.get(filter_id)
         if card is not None:
@@ -593,7 +586,6 @@ class DSPRack(QScrollArea):
 
         new_chain = current_chain + to_add
         self._bridge.set(f"{self._dsp_prefix}.chain", new_chain)
-        self._sync_chain_layout()
         announce("Added all filters")
 
     def _open_calibration_wizard(self) -> None:
@@ -609,7 +601,6 @@ class DSPRack(QScrollArea):
         had_focus = self._sort_btn.hasFocus()
         sorted_chain = sort_chain_canonical(current_chain)
         self._bridge.set(f"{self._dsp_prefix}.chain", sorted_chain)
-        self._sync_chain_layout()
         if had_focus:
             self._add_btn.setFocus(Qt.FocusReason.TabFocusReason)
         announce("Sorted filters to standard audio order")
@@ -626,7 +617,6 @@ class DSPRack(QScrollArea):
 
         raw_chain[idx], raw_chain[new_idx] = raw_chain[new_idx], raw_chain[idx]
         self._bridge.set(f"{self._dsp_prefix}.chain", raw_chain)
-        self._sync_chain_layout()
         card = self._cards_by_id.get(card_id)
         if card is not None:
             card.header_widget.setFocus(Qt.FocusReason.ShortcutFocusReason)
@@ -651,21 +641,16 @@ class DSPRack(QScrollArea):
         self._bridge.set(f"{self._dsp_prefix}.chain", new_chain)
 
         # 2. Clean up instance config or disable static filter
+        # (VST3 channel plugins are retired asynchronously by DSPPipeline.prune_retired_filters.)
         if is_instance_id(card_id):
             instances = dict(self._bridge.get(self._dsp_prefix, "instances"))
             if card_id in instances:
                 del instances[card_id]
                 self._bridge.set(f"{self._dsp_prefix}.instances", instances)
-            if get_filter_type(card_id) == "vst3":
-                mgr = self._resolve_vst3_manager()
-                if mgr:
-                    mgr.release_instance(card_id)
         else:
             spec = get_filter_spec(card_id)
             if spec:
                 self._bridge.set(f"{self._dsp_prefix}.{spec.enable_key_rel}", False)
-
-        self._sync_chain_layout()
 
         adj_card = self._cards_by_id.get(adj_cid) if adj_cid else None
         if adj_card is not None and not adj_card.isHidden():
@@ -681,27 +666,6 @@ class DSPRack(QScrollArea):
         """Return ordered list of visible filter cards in the current chain."""
         chain = self._get_chain()
         return [self._cards_by_id[cid] for cid in chain if cid in self._cards_by_id and not self._cards_by_id[cid].isHidden()]
-
-    @property
-    def cards(self) -> list[BaseFilterCard]:
-        return list(self._cards_by_id.values())
-
-    @property
-    def cards_by_id(self) -> dict[str, BaseFilterCard]:
-        return dict(self._cards_by_id)
-
-    def get_card(self, filter_id: str) -> BaseFilterCard | None:
-        """Retrieve a filter card by filter_id."""
-        return self._cards_by_id.get(filter_id)
-
-    @property
-    def vst3_manager(self) -> VST3Manager | None:
-        """Return the current VST3Manager instance."""
-        return self._vst3_manager
-
-    @property
-    def bridge(self) -> ConfigBridge:
-        return self._bridge
 
     @property
     def active_bus_id(self) -> str:
@@ -721,19 +685,25 @@ class DSPRack(QScrollArea):
             return self._device_settings.selected_output()
         return None
 
-    def refresh_devices(self) -> None:
-        if self._device_settings is not None:
-            self._device_settings.refresh_devices()
-
     def update_theme(self, theme_mode: str | None = None) -> None:
         """Propagate theme update to device settings, toolbar, and child cards."""
         self._theme_mode = theme_mode
         if self._device_settings is not None:
             self._device_settings.update_theme(theme_mode)
-        self._calibrate_btn.setIcon(get_icon("fa5s.magic", color=get_theme_color("text_secondary", theme_mode=theme_mode), theme_mode=theme_mode))
-        self._sort_btn.setIcon(get_icon("fa5s.sort-amount-down", color=get_theme_color("text_secondary", theme_mode=theme_mode), theme_mode=theme_mode))
-        self._add_btn.setIcon(get_icon("fa5s.plus", color="#ffffff", theme_mode=theme_mode))
-        self._empty_icon.setPixmap(get_icon("fa5s.stream", color=get_theme_color("text_muted", theme_mode=theme_mode), theme_mode=theme_mode).pixmap(32, 32))
+        self._calibrate_btn.setIcon(get_icon("fa5s.magic", color=get_theme_color("text_secondary", theme_mode=theme_mode)))
+        self._sort_btn.setIcon(get_icon("fa5s.sort-amount-down", color=get_theme_color("text_secondary", theme_mode=theme_mode)))
+        self._add_btn.setIcon(get_icon("fa5s.plus", color="#ffffff"))
+        self._empty_icon.setPixmap(get_icon("fa5s.stream", color=get_theme_color("text_muted", theme_mode=theme_mode)).pixmap(32, 32))
         for card in self._cards_by_id.values():
             if isinstance(card, Themable):
                 card.update_theme(theme_mode)
+
+    def cleanup(self) -> None:
+        """Disconnect external signals and clean up active cards and device settings."""
+        with contextlib.suppress(TypeError, RuntimeError):
+            self._bridge.config_changed.disconnect(self._on_config_changed)
+        if self._device_settings is not None:
+            self._device_settings.cleanup()
+        for card in list(self._cards_by_id.values()):
+            card.cleanup()
+        self._cards_by_id.clear()

@@ -16,6 +16,11 @@ if TYPE_CHECKING:
 _logger = get_logger(__name__)
 
 
+def _is_loopback_name(name: str) -> bool:
+    norm_name = name.lower()
+    return "loopback" in norm_name or "stereo mix" in norm_name or "what u hear" in norm_name
+
+
 class AudioDevicesWatcher(Watcher[AudioDeviceItem]):
     """Monitors system audio endpoints (inputs, outputs, loopbacks).
 
@@ -114,8 +119,7 @@ class AudioDevicesWatcher(Watcher[AudioDeviceItem]):
             is_in = flow == "eCapture"
             is_out = flow == "eRender"
 
-            norm_name = friendly_name.lower()
-            is_loopback = is_out or "loopback" in norm_name or "stereo mix" in norm_name or "what u hear" in norm_name
+            is_loopback = is_out or _is_loopback_name(friendly_name)
 
             is_def_in = bool(def_capture_id and dev_id == def_capture_id)
             is_def_out = bool(def_render_id and dev_id == def_render_id)
@@ -134,7 +138,6 @@ class AudioDevicesWatcher(Watcher[AudioDeviceItem]):
                 is_loopback=is_loopback,
                 is_default_input=is_def_in,
                 is_default_output=is_def_out,
-                channels=2,
                 state=state_str,
                 portaudio_index=pa_idx,
             )
@@ -146,11 +149,15 @@ class AudioDevicesWatcher(Watcher[AudioDeviceItem]):
         """Safe fallback querying sounddevice without stream disruption."""
         snapshot: dict[str, AudioDeviceItem] = {}
         devices: list[dict[str, Any]] = []
+        default_in = None
+        default_out = None
 
         if self._device_manager is not None:
             try:
-                self._device_manager.refresh_device_catalog()
-                devices = list(self._device_manager.query_devices_safe())
+                catalog = self._device_manager.refresh_device_catalog()
+                devices = list(catalog.devices)
+                default_in = catalog.default_input_index
+                default_out = catalog.default_output_index
             except Exception as exc:
                 _logger.debug("Failed querying safe device manager devices: %s", exc)
                 return snapshot
@@ -159,51 +166,35 @@ class AudioDevicesWatcher(Watcher[AudioDeviceItem]):
                 import sounddevice as sd
 
                 devices = list(sd.query_devices())
+                def_dev = sd.default.device
+                if isinstance(def_dev, list | tuple) and len(def_dev) >= 2:
+                    default_in = def_dev[0]
+                    default_out = def_dev[1]
             except Exception as exc:
                 _logger.debug("Failed querying sounddevice fallback devices: %s", exc)
                 return snapshot
 
-        default_in = None
-        default_out = None
-        if self._device_manager is not None:
-            default_in = self._device_manager.default_input_device_index()
-            default_out = self._device_manager.default_output_device_index()
-        else:
-            try:
-                import sounddevice as sd
-            except ImportError:
-                sd = None
-            if sd is not None:
-                try:
-                    def_dev = sd.default.device
-                    if isinstance(def_dev, list | tuple) and len(def_dev) >= 2:
-                        default_in = def_dev[0]
-                        default_out = def_dev[1]
-                except (sd.PortAudioError, OSError, ValueError) as exc:
-                    _logger.debug("Failed querying sounddevice default devices in AudioDevicesWatcher: %s", exc)
-
         for idx, dev in enumerate(devices):
-            name = str(dev.get("name", f"Device {idx}"))
+            dev_idx = int(dev.get("index", idx))
+            name = str(dev.get("name", f"Device {dev_idx}"))
             in_ch = int(dev.get("max_input_channels", 0))
             out_ch = int(dev.get("max_output_channels", 0))
             is_in = in_ch > 0
             is_out = out_ch > 0
 
-            norm_name = name.lower()
-            is_lb = is_out or bool(dev.get("is_loopback", False)) or "loopback" in norm_name or "stereo mix" in norm_name or "what u hear" in norm_name
+            is_lb = is_out or bool(dev.get("is_loopback", False)) or _is_loopback_name(name)
 
-            dev_id = f"endpoint_{idx}_{name.strip().replace(' ', '_')}"
+            dev_id = f"endpoint_{dev_idx}_{name.strip().replace(' ', '_')}"
             item = AudioDeviceItem(
                 id=dev_id,
                 name=name,
                 is_input=is_in,
                 is_output=is_out,
                 is_loopback=is_lb,
-                is_default_input=(idx == default_in),
-                is_default_output=(idx == default_out),
-                channels=max(in_ch, out_ch, 1),
+                is_default_input=(dev_idx == default_in),
+                is_default_output=(dev_idx == default_out),
                 state="active",
-                portaudio_index=idx,
+                portaudio_index=dev_idx,
             )
             snapshot[dev_id] = item
 

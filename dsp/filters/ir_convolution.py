@@ -10,25 +10,8 @@ from typing import Any
 import numpy as np
 
 from dsp.base_filter import PreallocatedFrameFilter
-from utils.logger import get_logger
-from utils.paths import bundled_root, user_ir_dir
-
-_pedalboard = None
-_pedalboard_attempted = False
-
-
-def _get_pedalboard():
-    global _pedalboard, _pedalboard_attempted
-    if not _pedalboard_attempted:
-        _pedalboard_attempted = True
-        try:
-            import pedalboard
-
-            _pedalboard = pedalboard
-        except Exception:
-            _pedalboard = None
-    return _pedalboard
-
+from dsp.filters._pedalboard import get_pedalboard
+from utils.paths import bundled_ir_dir, bundled_root, user_ir_dir
 
 MAX_IR_DURATION_SECONDS: float = 10.0
 
@@ -36,17 +19,44 @@ _WET_GAIN_CACHE: dict[tuple[str, float, int, int], float] = {}
 _WET_GAIN_LOCK = threading.Lock()
 
 
-def invalidate_wet_gain_cache(path: str | Path | None = None) -> None:
-    """Clear cached wet gain entries, optionally for a specific path."""
-    with _WET_GAIN_LOCK:
-        if path is None:
-            _WET_GAIN_CACHE.clear()
-        else:
-            resolved = resolve_ir_path(path)
-            target = os.fspath(resolved) if resolved else str(path)
-            keys_to_remove = [k for k in _WET_GAIN_CACHE if k[0] == target]
-            for k in keys_to_remove:
-                _WET_GAIN_CACHE.pop(k, None)
+def _inspect_ir_file(
+    path_or_name: str | Path | None,
+    max_duration_sec: float = MAX_IR_DURATION_SECONDS,
+) -> tuple[bool, str | None, int, int]:
+    """Validate an IR WAV file off the audio thread and return (valid, err_msg, frames, samplerate)."""
+    if not path_or_name:
+        return False, "No IR file specified", 0, 0
+    p = Path(path_or_name)
+    if not p.is_file():
+        return False, f"IR file not found: {path_or_name}", 0, 0
+
+    try:
+        from pedalboard.io import AudioFile
+
+        with AudioFile(os.fspath(p)) as f:
+            frames = int(f.frames)
+            samplerate = int(f.samplerate)
+            duration = f.duration
+            data = f.read(frames)
+    except Exception as exc:
+        return False, f"Cannot read audio metadata from {p.name}: {exc}", 0, 0
+
+    if frames <= 0:
+        return False, f"IR file has zero audio frames: {p.name}", 0, 0
+    if samplerate <= 0:
+        return False, f"IR file has invalid samplerate ({samplerate}): {p.name}", 0, 0
+
+    if duration > max_duration_sec:
+        return False, (f"IR duration ({duration:.2f}s) exceeds maximum allowed ({max_duration_sec:.1f}s): {p.name}"), 0, 0
+
+    if not np.all(np.isfinite(data)):
+        return False, f"IR file contains NaN or Inf values: {p.name}", 0, 0
+
+    energy = float(np.sqrt(np.sum(data.astype(np.float64) ** 2)))
+    if energy < 1e-8:
+        return False, f"IR file has zero or near-zero energy: {p.name}", 0, 0
+
+    return True, None, frames, samplerate
 
 
 def validate_ir_file(
@@ -63,86 +73,8 @@ def validate_ir_file(
     - Contain non-finite values (NaN / Inf)
     - Have effectively zero acoustic energy (L2 norm < 1e-8)
     """
-    if not path_or_name:
-        return False, "No IR file specified"
-    p = Path(path_or_name)
-    if not p.is_file():
-        return False, f"IR file not found: {path_or_name}"
-
-    try:
-        from pedalboard.io import AudioFile
-
-        with AudioFile(os.fspath(p)) as f:
-            frames = f.frames
-            samplerate = f.samplerate
-            duration = f.duration
-            data = f.read(frames)
-    except Exception as exc:
-        return False, f"Cannot read audio metadata from {p.name}: {exc}"
-
-    if frames <= 0:
-        return False, f"IR file has zero audio frames: {p.name}"
-    if samplerate <= 0:
-        return False, f"IR file has invalid samplerate ({samplerate}): {p.name}"
-
-    if duration > max_duration_sec:
-        return False, (f"IR duration ({duration:.2f}s) exceeds maximum allowed ({max_duration_sec:.1f}s): {p.name}")
-
-    if not np.all(np.isfinite(data)):
-        return False, f"IR file contains NaN or Inf values: {p.name}"
-
-    energy = float(np.sqrt(np.sum(data.astype(np.float64) ** 2)))
-    if energy < 1e-8:
-        return False, f"IR file has zero or near-zero energy: {p.name}"
-
-    return True, None
-
-
-def get_bundled_ir_profiles_dir() -> Path:
-    """Return the bundled read-only assets directory containing default IR WAV files."""
-    return bundled_root() / "assets" / "ir_profiles"
-
-
-def get_user_ir_profiles_dir() -> Path:
-    """Return the user-writable application IR profiles directory in app data (side-effect free)."""
-    return user_ir_dir()
-
-
-def is_user_profile(path_or_name: str | Path | None) -> bool:
-    """Return True if path_or_name resolves to a profile in the user-writable IR directory."""
-    if not path_or_name:
-        return False
-    resolved = resolve_ir_path(path_or_name)
-    if resolved is None:
-        return False
-    user_dir = get_user_ir_profiles_dir().resolve()
-    try:
-        resolved.resolve().relative_to(user_dir)
-        return True
-    except ValueError:
-        return False
-
-
-def sanitize_ir_name(name: str) -> str:
-    """Strip illegal characters and normalize name for filesystem storage."""
-    import re
-
-    clean = re.sub(r'[\\/*?:"<>|]', "", name)
-    clean = re.sub(r"\s+", " ", clean).strip()
-    return clean if clean else "Untitled IR"
-
-
-def list_available_ir_profiles() -> list[str]:
-    """Return unique sorted filenames for available .wav impulse responses across IR directories."""
-    profiles: set[str] = set()
-    user_dir = get_user_ir_profiles_dir()
-    bundled_dir = get_bundled_ir_profiles_dir()
-    for d in (user_dir, bundled_dir):
-        if d.is_dir():
-            for f in d.iterdir():
-                if f.is_file() and f.suffix.lower() == ".wav":
-                    profiles.add(f.name)
-    return sorted(profiles, key=lambda s: s.lower())
+    valid, err_msg, _, _ = _inspect_ir_file(path_or_name, max_duration_sec=max_duration_sec)
+    return valid, err_msg
 
 
 def resolve_ir_path(path_or_name: str | Path | None) -> Path | None:
@@ -165,8 +97,8 @@ def resolve_ir_path(path_or_name: str | Path | None) -> Path | None:
     if candidate.is_absolute() and candidate.is_file():
         return candidate.resolve()
 
-    user_dir = get_user_ir_profiles_dir()
-    bundled_dir = get_bundled_ir_profiles_dir()
+    user_dir = user_ir_dir()
+    bundled_dir = bundled_ir_dir()
 
     # 2. User directory by candidate path or filename
     in_user = user_dir / candidate
@@ -212,34 +144,26 @@ class IRRuntime:
         self,
         conv: Any = None,
         wet_gain: float = 1.0,
-        ir_file: str = "",
         sample_rate: float = 48000.0,
         channels: int = 2,
         frame_samples: int = 480,
     ) -> None:
         self.conv = conv
         self.wet_gain = wet_gain
-        self.ir_file = ir_file
         self.sample_rate = sample_rate
         self.channels = channels
-        self.frame_samples = frame_samples
         self._plugin_input = np.empty((channels, frame_samples), dtype=np.float32)
         self._conv_output = np.empty((frame_samples, channels), dtype=np.float32)
 
     def reset(self) -> None:
-        if self.conv is not None and hasattr(self.conv, "reset"):
+        if self.conv is not None:
             try:  # noqa: SIM105
                 self.conv.reset()
             except (RuntimeError, ValueError, OSError):
                 pass
 
     def close(self) -> None:
-        if self.conv is not None and hasattr(self.conv, "close"):
-            try:
-                self.conv.close()
-            except Exception as exc:
-                logger = get_logger("dsp.ir_convolution")
-                logger.debug("Convolution close error: %s", exc)
+        self.conv = None
 
     def process(self, frame: np.ndarray, out: np.ndarray | None = None) -> np.ndarray:
         """Convolve frame and write into out buffer (or return internal preallocated buffer)."""
@@ -273,7 +197,6 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
     """
 
     filter_key: str = "ir_convolution"
-    is_prewarm: bool = False
 
     def __init__(
         self,
@@ -286,10 +209,10 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
         super().__init__(frame_samples, channels)
         self.sample_rate = sample_rate
         self.filter_key = filter_key
-        self._logger = get_logger(__name__)
 
         settings = settings or {}
-        self.ir_file: str = str(settings.get("ir_file", ""))
+        raw_ir = settings.get("ir_file")
+        self.ir_file: str = str(raw_ir) if raw_ir is not None else ""
         self.mix: float = float(np.clip(float(settings.get("mix", 0.25)), 0.0, 1.0))
         self.gain_db: float = float(np.clip(float(settings.get("gain_db", 0.0)), -12.0, 12.0))
         self._linear_gain: float = float(10.0 ** (self.gain_db / 20.0))
@@ -315,7 +238,7 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
             was_zero = self.mix <= 0.0
             now_positive = new_mix > 0.0
             if was_zero and now_positive:
-                self.request_reset()
+                self.reset()
             self.mix = new_mix
 
         if "gain_db" in params:
@@ -323,11 +246,16 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
             self._linear_gain = float(10.0 ** (self.gain_db / 20.0))
 
         if needs_prep:
-            self.request_reset()
-            if self.enabled:
-                self.request_prepare(force=True)
+            self.reset()
+            self._invalidate_prepared_state()
 
-    def _measure_wet_gain(self, path: str) -> float:
+    def _measure_wet_gain(
+        self,
+        path: str,
+        conv: Any = None,
+        frames: int | None = None,
+        samplerate: int | None = None,
+    ) -> float:
         try:
             cache_mtime = os.path.getmtime(path) if os.path.exists(path) else 0.0
         except OSError:
@@ -337,20 +265,27 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
             if cache_key in _WET_GAIN_CACHE:
                 return _WET_GAIN_CACHE[cache_key]
 
-        pb = _get_pedalboard()
-        if pb is None:
-            raise RuntimeError("pedalboard library is not available")
-        probe = pb.Convolution(path, sample_rate=self.sample_rate)
-        from pedalboard.io import AudioFile
+        if conv is None:
+            pb = get_pedalboard()
+            if pb is None:
+                raise RuntimeError("pedalboard library is not available")
+            probe = pb.Convolution(path, sample_rate=self.sample_rate)
+        else:
+            probe = conv
 
-        with AudioFile(path) as f:
-            frames = f.frames
-            samplerate = f.samplerate
+        if frames is None or samplerate is None:
+            from pedalboard.io import AudioFile
+
+            with AudioFile(path) as f:
+                frames = int(f.frames)
+                samplerate = int(f.samplerate)
+
         ir_len = int(np.ceil(frames * self.sample_rate / samplerate))
         n = (ir_len // self.frame_samples + 2) * self.frame_samples
         imp = np.zeros((self.channels, n), dtype=np.float32)
         imp[:, 0] = 1.0
         out = probe.process(np.ascontiguousarray(imp), self.sample_rate, reset=False)
+        probe.reset()
         energy = float(np.sqrt(np.mean(np.sum(out.astype(np.float64) ** 2, axis=1))))
         gain = 1.0 / max(energy, 1e-8)
 
@@ -363,7 +298,6 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
             return IRRuntime(
                 conv=None,
                 wet_gain=1.0,
-                ir_file="",
                 sample_rate=float(self.sample_rate),
                 channels=self.channels,
                 frame_samples=self.frame_samples,
@@ -373,36 +307,33 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
         if resolved is None or not resolved.is_file():
             raise FileNotFoundError(f"IR file not found or invalid: {self.ir_file}")
 
-        valid, err_msg = validate_ir_file(resolved, MAX_IR_DURATION_SECONDS)
+        valid, err_msg, ir_frames, ir_samplerate = _inspect_ir_file(resolved, MAX_IR_DURATION_SECONDS)
         if not valid:
             raise ValueError(f"IR file validation rejected '{resolved.name}': {err_msg}")
 
-        pb = _get_pedalboard()
+        pb = get_pedalboard()
         if pb is None:
             raise RuntimeError("pedalboard library is not available")
-        conv = pb.Convolution(os.fspath(resolved), sample_rate=self.sample_rate)
-        wet_gain = self._measure_wet_gain(os.fspath(resolved))
+        resolved_str = os.fspath(resolved)
+        conv = pb.Convolution(resolved_str, sample_rate=self.sample_rate)
+        wet_gain = self._measure_wet_gain(resolved_str, conv=conv, frames=ir_frames, samplerate=ir_samplerate)
 
         # Validate IR and buffer shapes during _build_runtime instead of on Tier-2
         test_buf = np.zeros((self.channels, self.frame_samples), dtype=np.float32)
         test_out = conv.process(test_buf, float(self.sample_rate), reset=False)
-        if test_out is None or test_out.shape[1] != self.frame_samples:
-            raise ValueError(f"Pedalboard convolution output shape mismatch: expected (*, {self.frame_samples}), got {getattr(test_out, 'shape', None)}")
-        if hasattr(conv, "reset"):
-            conv.reset()
+        if test_out is None or test_out.shape != (self.channels, self.frame_samples):
+            raise ValueError(
+                f"Pedalboard convolution output shape mismatch: expected {(self.channels, self.frame_samples)}, got {getattr(test_out, 'shape', None)}"
+            )
+        conv.reset()
 
         return IRRuntime(
             conv=conv,
             wet_gain=wet_gain,
-            ir_file=self.ir_file,
             sample_rate=float(self.sample_rate),
             channels=self.channels,
             frame_samples=self.frame_samples,
         )
-
-    def _free_runtime(self, rt: Any) -> None:
-        if isinstance(rt, IRRuntime):
-            rt.close()
 
     def _handle_active_reset(self, rt: Any) -> None:
         if isinstance(rt, IRRuntime):
@@ -411,9 +342,6 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
         self._blend_scratch.fill(0.0)
         self._conv_output.fill(0.0)
         self._output.fill(0.0)
-
-    def _process_bypass(self, frame: np.ndarray) -> tuple[np.ndarray, None]:
-        return frame, None
 
     def _process_active(self, rt: Any, frame: np.ndarray, far_end_ref: np.ndarray | None = None) -> tuple[np.ndarray, None]:
         matrix, mono = self._matrix(frame)

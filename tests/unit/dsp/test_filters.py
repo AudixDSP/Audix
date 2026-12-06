@@ -43,12 +43,11 @@ from dsp.filters import (
     WebRTCNoiseSuppressionFilter,
 )
 from dsp.filters.vst3 import (
-    get_bundled_vst3_dir,
-    get_user_vst3_dir,
     get_vst3_search_paths,
     sanitize_vst3_name,
 )
 from utils.config import ConfigManager
+from utils.paths import bundled_vst3_dir, user_vst3_dir
 
 
 class TestDSPFilterStateLifecycle:
@@ -71,10 +70,10 @@ class TestDSPFilterStateLifecycle:
 
         for flt in filters:
             flt.wait_until_ready()
-            flt.configure(f"buses.bus_1.dsp.{flt.filter_key}.enabled", False)
+            flt.apply_settings({"enabled": False})
             assert flt._reset_gen == flt._reset_seen
 
-            flt.configure(f"buses.bus_1.dsp.{flt.filter_key}.enabled", True)
+            flt.apply_settings({"enabled": True})
             assert flt._reset_gen != flt._reset_seen
 
             flt.process(silent)
@@ -82,8 +81,8 @@ class TestDSPFilterStateLifecycle:
 
         # Standalone check for RNNoise (1D and 2D)
         rnnoise = RNNoiseFilter(480, 1, 48000, {"enabled": False})
-        rnnoise.state = FilterState.READY
-        rnnoise.configure("buses.bus_1.dsp.rnnoise.enabled", True)
+        rnnoise._lifecycle_state = FilterState.READY
+        rnnoise.apply_settings({"enabled": True})
         assert rnnoise._reset_gen != rnnoise._reset_seen
         rnnoise.process(np.zeros((480,), dtype=np.float32))
         assert rnnoise._reset_gen == rnnoise._reset_seen
@@ -237,8 +236,8 @@ class TestVST3PathsAndSanitization(unittest.TestCase):
 
     def test_search_paths_include_bundled_and_user(self) -> None:
         paths = get_vst3_search_paths()
-        self.assertIn(get_bundled_vst3_dir(), paths)
-        self.assertIn(get_user_vst3_dir(), paths)
+        self.assertIn(bundled_vst3_dir(), paths)
+        self.assertIn(user_vst3_dir(), paths)
 
     def test_sanitize_vst3_name(self) -> None:
         self.assertEqual(sanitize_vst3_name("FabFilter Pro-Q 3.vst3"), "FabFilter Pro-Q 3.vst3")
@@ -294,6 +293,62 @@ class TestVST3ManagerCore(unittest.TestCase):
         self.manager.sync_channel_plugins(inst_id)
         mock_ch1_filter.request_prepare.assert_called_once_with(force=True)
         self.assertEqual(clone.raw_state, b"")
+
+    def test_release_instance_skips_live_filter_plugins_until_filter_release(self) -> None:
+        live_plug = MagicMock()
+        non_live_plug = MagicMock()
+        inst_id = "vst3:live-inst"
+
+        flt = VST3Filter(480, 1, 48000, settings={"enabled": False}, filter_key=inst_id, channel=0, vst3_manager=self.manager)
+        from dsp.filters.vst3 import VST3Runtime
+
+        flt._rt = VST3Runtime(plugin=live_plug, channels=1, frame_samples=480)
+        with self.manager._plugins_lock:
+            self.manager._canonical_plugins[inst_id] = live_plug
+            self.manager._channel_plugins[inst_id] = {0: live_plug, 2: non_live_plug}
+            self.manager._plugin_paths[inst_id] = "fake.vst3"
+
+        self.manager.release_instance(inst_id)
+        # Non-live cached clone released; live/retiring filter plugin NOT released yet
+        non_live_plug.release.assert_called_once()
+        live_plug.release.assert_not_called()
+
+        # Off-thread filter release performs the single final plugin release
+        flt.release()
+        live_plug.release.assert_called_once()
+
+    def test_vst3_dynamic_parameter_update_and_disabled_path_change(self) -> None:
+        inst_id = "vst3:dyn-param"
+        canon_plug = MagicMock()
+        canon_plug.gain = 0.5
+        clone_plug = MagicMock()
+        mock_ch1 = MagicMock()
+        mock_ch1.enabled = True
+
+        flt = VST3Filter(
+            480,
+            1,
+            48000,
+            settings={"enabled": False, "path": "a.vst3"},
+            filter_key=inst_id,
+            channel=0,
+            vst3_manager=self.manager,
+        )
+        flt._lifecycle_state = FilterState.READY
+        with self.manager._plugins_lock:
+            self.manager._canonical_plugins[inst_id] = canon_plug
+            self.manager._channel_plugins[inst_id] = {0: canon_plug, 1: clone_plug}
+            self.manager._registered_filters[inst_id][1] = weakref.ref(mock_ch1)
+
+        flt.apply_settings({"parameters.gain": 0.9})
+        self.assertEqual(flt.parameters["gain"], 0.9)
+        self.assertEqual(canon_plug.gain, 0.9)
+        mock_ch1.request_prepare.assert_called_once_with(force=True)
+
+        # Changing path while disabled resets READY state to UNPREPARED
+        flt.apply_settings({"path": "b.vst3"})
+        self.assertEqual(flt.state, FilterState.UNPREPARED)
+        flt.release()
 
 
 class TestMultiBusVST3Isolation(unittest.TestCase):
@@ -403,7 +458,6 @@ class TestNativeFilterBindings(unittest.TestCase):
         h = ctypes.c_void_p(0x9999)
         rt = DeepFilterRuntime(
             handle=h,
-            model_name="test_model",
             frame_samples=480,
             lib=mock_lib,
             params=DeepFilterParams(atten_lim_db=80.0, post_filter_beta=0.02),
@@ -439,9 +493,7 @@ class TestNativeFilterBindings(unittest.TestCase):
     def test_webrtc_apm_structures_and_runtime(self) -> None:
         from dsp.filters.webrtc import (
             WapConfig,
-            WapDownmixMethod,
             WapNoiseSuppressionLevel,
-            WapStats,
             WapStreamConfig,
             WebRTCAPMRuntime,
         )
@@ -450,7 +502,6 @@ class TestNativeFilterBindings(unittest.TestCase):
         cfg.pipeline_maximum_internal_processing_rate = 48000
         cfg.pipeline_multi_channel_render = True
         cfg.pipeline_multi_channel_capture = False
-        cfg.pipeline_capture_downmix_method = WapDownmixMethod.AverageChannels
         cfg.echo_canceller_enabled = True
         cfg.noise_suppression_enabled = True
         cfg.noise_suppression_level = WapNoiseSuppressionLevel.High
@@ -463,17 +514,10 @@ class TestNativeFilterBindings(unittest.TestCase):
         self.assertEqual(scfg.sample_rate_hz, 48000)
         self.assertEqual(scfg.num_channels, 1)
 
-        stats = WapStats()
-        stats.has_echo_return_loss = True
-        stats.echo_return_loss = 15.5
-        self.assertTrue(stats.has_echo_return_loss)
-        self.assertEqual(stats.echo_return_loss, 15.5)
-
         mock_binding = MagicMock()
         mock_binding.wap_process_stream_f32.return_value = 0
         mock_binding.wap_process_reverse_stream_f32.return_value = 0
         mock_binding.wap_set_stream_delay_ms.return_value = 0
-        mock_binding.wap_stream_delay_ms.return_value = 10
         mock_binding.wap_set_capture_fixed_post_gain.return_value = 0
 
         h = ctypes.c_void_p(0x4321)
@@ -505,3 +549,25 @@ class TestNativeFilterBindings(unittest.TestCase):
 
         rt.close()
         mock_binding.wap_destroy.assert_called_once_with(h)
+
+    def test_spare_runtime_reenable_keeps_spare_and_triggers_reset(self) -> None:
+        rnnoise = RNNoiseFilter(480, 1, 48000, {"enabled": True})
+        try:
+            spare_sentinel = MagicMock()
+            active_sentinel = MagicMock()
+            rnnoise._rt = active_sentinel
+            rnnoise._pending_rt = active_sentinel
+            rnnoise._consumed_pending_rt = active_sentinel
+            rnnoise._lifecycle_state = FilterState.READY
+            rnnoise._spare_mgr._spare_rt = spare_sentinel
+            rnnoise._spare_mgr._spare_gen = 1
+            rnnoise._spare_mgr._spare_consumed_gen = -1
+
+            rnnoise.apply_settings({"enabled": False})
+            # Disabling must preserve valid spare rather than destroying it
+            self.assertTrue(rnnoise._spare_mgr.has_spare)
+
+            rnnoise.apply_settings({"enabled": True})
+            self.assertNotEqual(rnnoise._reset_gen, rnnoise._reset_seen)
+        finally:
+            rnnoise.release()

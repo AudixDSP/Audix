@@ -183,11 +183,6 @@ class SystemWatchService:
 
         return subscription
 
-    def get_snapshot(self, key: str) -> Mapping[str, Any]:
-        """Return the most recently cached snapshot for a watcher key."""
-        with self._lock:
-            return dict(self._last_snapshot.get(key, {}))
-
     def _watcher_worker_loop(self, key: str) -> None:
         """Dedicated background execution loop for a single watcher."""
         init_mta_com()

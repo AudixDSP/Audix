@@ -12,7 +12,7 @@ import ctypes
 import json
 import sys
 import threading
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
 from utils.logger import get_logger
@@ -215,16 +215,6 @@ class SchedulingReport:
     power_throttling: str = "skipped"
     process_priority: str = "skipped"
     gil_switch_interval: str = "skipped"
-    details: dict[str, Any] = field(default_factory=dict)
-
-    def describe(self) -> dict[str, Any]:
-        return {
-            "timer_resolution": self.timer_resolution,
-            "power_throttling": self.power_throttling,
-            "process_priority": self.process_priority,
-            "gil_switch_interval": self.gil_switch_interval,
-            "details": dict(self.details),
-        }
 
 
 # ============================================================================
@@ -253,7 +243,6 @@ _active_timer_period: int | None = None
 _original_switch_interval: float | None = None
 _priority_changed: bool = False
 _atexit_registered: bool = False
-_last_report: SchedulingReport | None = None
 _warned_failures: set[str] = set()
 
 
@@ -279,20 +268,6 @@ def get_config() -> dict[str, Any]:
         return dict(_current_perf_cfg)
 
 
-def describe() -> dict[str, Any]:
-    """Return a diagnostic summary of process scheduling settings."""
-    with _state_lock:
-        if _last_report is not None:
-            return _last_report.describe()
-        return {
-            "timer_resolution": "skipped",
-            "power_throttling": "skipped",
-            "process_priority": "skipped",
-            "gil_switch_interval": "skipped",
-            "details": {"status": "uninitialized"},
-        }
-
-
 # ============================================================================
 # Public API
 # ============================================================================
@@ -304,7 +279,7 @@ def apply_process_settings(perf_cfg: Any | None = None) -> SchedulingReport:
     Safe on any OS, never raises, logs failures at WARNING once, idempotent.
     """
     global _active_timer_period, _original_switch_interval, _priority_changed
-    global _atexit_registered, _last_report
+    global _atexit_registered
 
     extracted = _extract_perf_dict(perf_cfg)
     with _state_lock:
@@ -349,7 +324,6 @@ def apply_process_settings(perf_cfg: Any | None = None) -> SchedulingReport:
                 with _state_lock:
                     _active_timer_period = target_ms
                 report.timer_resolution = f"applied ({target_ms} ms)"
-                report.details["effective_timer_ms"] = target_ms
             else:
                 report.timer_resolution = f"failed: error {res}"
                 _warn_once("timer_period", "winmm.timeBeginPeriod(%d) failed with error %d", target_ms, res)
@@ -384,7 +358,6 @@ def apply_process_settings(perf_cfg: Any | None = None) -> SchedulingReport:
             )
             if ret:
                 report.power_throttling = "applied"
-                report.details["power_throttling_opt_out"] = True
             else:
                 err = ctypes.get_last_error()
                 # Unsupported OS versions or virtualization layers fail gracefully
@@ -409,7 +382,6 @@ def apply_process_settings(perf_cfg: Any | None = None) -> SchedulingReport:
                 with _state_lock:
                     _priority_changed = True
                 report.process_priority = f"applied ({pri_name})"
-                report.details["process_priority_class"] = pri_const
             else:
                 err = ctypes.get_last_error()
                 report.process_priority = f"failed: error {err}"
@@ -426,13 +398,9 @@ def apply_process_settings(perf_cfg: Any | None = None) -> SchedulingReport:
                 _original_switch_interval = sys.getswitchinterval()
         sys.setswitchinterval(gil_interval_ms / 1000.0)
         report.gil_switch_interval = f"applied ({gil_interval_ms:.1f} ms)"
-        report.details["gil_switch_interval_ms"] = gil_interval_ms
     except Exception as exc:
         report.gil_switch_interval = f"failed: {exc}"
         _warn_once("gil_switch_interval", "Failed to set GIL switch interval: %s", exc)
-
-    with _state_lock:
-        _last_report = report
 
     return report
 
@@ -573,7 +541,6 @@ def register_current_thread(role: str) -> ThreadRegistration:
 def shutdown() -> None:
     """Revert all process-level scheduling modifications cleanly and idempotently."""
     global _active_timer_period, _original_switch_interval, _priority_changed
-    global _last_report
 
     with _state_lock:
         period_to_end = _active_timer_period
@@ -584,8 +551,6 @@ def shutdown() -> None:
 
         priority_to_restore = _priority_changed
         _priority_changed = False
-
-        _last_report = None
 
     is_windows = sys.platform == "win32"
     api = _win_api() if is_windows else None

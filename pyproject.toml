@@ -8,7 +8,6 @@ ignore = ["E501", "B024", "B027", "B008", "B905", "W293"]
 
 [tool.ruff.lint.per-file-ignores]
 "main.py" = ["E402"]
-"ui/widgets/base_filter_card.py" = ["E402"]
 
 [tool.basedpyright]
 pythonVersion = "3.13"

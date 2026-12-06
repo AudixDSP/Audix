@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import contextlib
 from pathlib import Path
 from typing import Any
 
-import qtawesome as qta
 from PyQt6 import sip
 from PyQt6.QtCore import QObject, QSize, Qt, pyqtSignal
+from PyQt6.QtGui import QIcon
 from PyQt6.QtWidgets import (
     QFileDialog,
     QFrame,
@@ -15,7 +16,6 @@ from PyQt6.QtWidgets import (
     QLabel,
     QListWidgetItem,
     QPushButton,
-    QSizePolicy,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
@@ -24,10 +24,9 @@ from PyQt6.QtWidgets import (
 from core.auxiliary import BackgroundAudioController, RepeatMode
 from ui.accessibility import FocusContainerMixin, announce, sync_tab_order
 from ui.config_bridge import ConfigBridge
-from ui.theme import get_icon
+from ui.theme import get_icon, get_theme_color
+from ui.widgets.auxiliary._source_bar import build_auxiliary_source_bar
 from ui.widgets.auxiliary.playlist_widgets import PlaybackSeekSlider, PlaylistTable, format_time
-from ui.widgets.param_slider import ParamSlider
-from ui.widgets.toggle_switch import ToggleSwitch
 
 
 class BackgroundAudioBridge(QObject):
@@ -86,16 +85,20 @@ class MediaPlayerTab(QWidget, FocusContainerMixin):
 
         self._refresh_playlist_table()
 
-    def _refresh_cached_icons(self) -> None:
-        self._icon_play = qta.icon("fa5s.play", color="#ffffff")
-        self._icon_pause = qta.icon("fa5s.pause", color="#ffffff")
-        self._icon_row_playing = qta.icon("fa5s.volume-up", color="#e94560")
-        self._icon_row_paused = qta.icon("fa5s.pause", color="#e94560")
-        self._icon_row_idle = qta.icon("fa5s.music", color="#8b949e")
+    def _refresh_cached_icons(self, theme_mode: str | None = None) -> None:
+        accent = get_theme_color("accent", theme_mode=theme_mode)
+        secondary = get_theme_color("text_secondary", theme_mode=theme_mode)
+        self._icon_play = get_icon("fa5s.play", color="#ffffff")
+        self._icon_pause = get_icon("fa5s.pause", color="#ffffff")
+        self._icon_row_playing = get_icon("fa5s.volume-up", color=accent)
+        self._icon_row_paused = get_icon("fa5s.pause", color=accent)
+        self._icon_row_idle = get_icon("fa5s.music", color=secondary)
 
     def cleanup(self) -> None:
-        """Close background audio callback bridge on shutdown."""
+        """Close background audio callback bridge and config subscription on shutdown."""
         self._audio_bridge.close()
+        with contextlib.suppress(TypeError, RuntimeError):
+            self._bridge.config_changed.disconnect(self._on_config_changed)
 
     def _setup_ui(self) -> None:
         layout = QVBoxLayout(self)
@@ -103,42 +106,15 @@ class MediaPlayerTab(QWidget, FocusContainerMixin):
         layout.setSpacing(10)
 
         # ── 0. Media Player Source Bar (Toggle + Volume) ──────────────
-        source_card = QFrame()
-        source_card.setObjectName("FilterCard")
-        source_row = QHBoxLayout(source_card)
-        source_row.setContentsMargins(14, 8, 14, 8)
-        source_row.setSpacing(12)
-
-        media_lbl = QLabel("MEDIA PLAYER")
-        media_lbl.setObjectName("SectionHeaderLabel")
-        source_row.addWidget(media_lbl)
-
-        is_media_enabled = bool(self._bridge.get("background_audio", "media_player", "enabled"))
-        self._media_toggle = ToggleSwitch(checked=is_media_enabled)
-        self._media_toggle.setAccessibleName("Media Player")
-        self._media_toggle.toggled_signal.connect(self._on_media_enabled_toggled)
-        source_row.addWidget(self._media_toggle)
-
-        media_vol = float(self._bridge.get("background_audio", "media_player", "volume"))
-        vol_min = float(self._bridge.get("routing_matrix", "volume_min"))
-        vol_max = float(self._bridge.get("routing_matrix", "volume_max"))
-        vol_step = float(self._bridge.get("routing_matrix", "volume_step"))
-        self._media_vol_slider = ParamSlider(
-            "Media Vol",
-            vol_min,
-            vol_max,
-            media_vol,
-            step=vol_step,
-            suffix="%",
-            decimals=2,
-            display_as_percent=True,
+        source_card, self._media_toggle, self._media_vol_slider = build_auxiliary_source_bar(
+            self._bridge,
+            section_title="MEDIA PLAYER",
+            config_section="media_player",
+            toggle_accessible_name="Media Player",
+            slider_label="Media Vol",
+            slider_accessible_name="Media Volume",
+            on_toggled=self._on_media_enabled_toggled,
         )
-        self._media_vol_slider.setAccessibleName("Media Volume")
-        self._media_vol_slider.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self._media_vol_slider.setEnabled(is_media_enabled)
-        self._media_vol_slider.value_changed.connect(lambda v: self._bridge.set("background_audio.media_player.volume", v))
-        self._media_toggle.toggled_signal.connect(self._media_vol_slider.setEnabled)
-        source_row.addWidget(self._media_vol_slider, stretch=1)
         layout.addWidget(source_card)
 
         # ── 1. Playlist Action Toolbar ────────────────────────────────
@@ -192,33 +168,31 @@ class MediaPlayerTab(QWidget, FocusContainerMixin):
         # ── 2. Playlist Table / Empty State Stack ─────────────────────
         self._playlist_stack = QStackedWidget(self)
 
-        self._empty_state = QFrame(self._playlist_stack)
-        self._empty_state.setObjectName("FilterCard")
-        self._empty_state.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        empty_layout = QVBoxLayout(self._empty_state)
+        empty_state = QFrame(self._playlist_stack)
+        empty_state.setObjectName("FilterCard")
+        empty_state.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        empty_layout = QVBoxLayout(empty_state)
         empty_layout.setContentsMargins(24, 24, 24, 24)
         empty_layout.setSpacing(10)
         empty_layout.addStretch(1)
 
-        self._empty_icon_lbl = QLabel(self._empty_state)
+        self._empty_icon_lbl = QLabel(empty_state)
         self._empty_icon_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._empty_icon_lbl.setStyleSheet("background: transparent;")
         self._empty_icon_lbl.setPixmap(get_icon("fa5s.music").pixmap(QSize(28, 28)))
         self._empty_icon_lbl.setAccessibleName("")
         empty_layout.addWidget(self._empty_icon_lbl)
 
-        self._empty_text_lbl = QLabel(
+        empty_text_lbl = QLabel(
             "No audio files added — click 'Add Audio Files...' to build a playlist",
-            self._empty_state,
+            empty_state,
         )
-        self._empty_text_lbl.setObjectName("PageSubtitle")
-        self._empty_text_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._empty_text_lbl.setWordWrap(True)
-        self._empty_text_lbl.setStyleSheet("background: transparent;")
-        self._empty_text_lbl.setAccessibleName(
+        empty_text_lbl.setObjectName("PageSubtitle")
+        empty_text_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        empty_text_lbl.setWordWrap(True)
+        empty_text_lbl.setAccessibleName(
             "No audio files added. Click Add Audio Files to build a playlist."
         )
-        empty_layout.addWidget(self._empty_text_lbl)
+        empty_layout.addWidget(empty_text_lbl)
         empty_layout.addStretch(1)
 
         self._table = PlaylistTable(
@@ -227,20 +201,18 @@ class MediaPlayerTab(QWidget, FocusContainerMixin):
             self._on_track_toggle_play,
             self._on_remove_idx,
             self,
-            on_move_up_callback=self._on_move_up_idx,
-            on_move_down_callback=self._on_move_down_idx,
         )
         self._table.itemDoubleClicked.connect(lambda item: self._on_track_toggle_play(self._table.row(item)))
 
-        self._playlist_stack.addWidget(self._empty_state)
+        self._playlist_stack.addWidget(empty_state)
         self._playlist_stack.addWidget(self._table)
         self._playlist_stack.setCurrentIndex(0)
         layout.addWidget(self._playlist_stack, stretch=1)
 
         # ── 3. Transport Card ─────────────────────────────────────────
-        self._now_playing_card = QFrame()
-        self._now_playing_card.setObjectName("FilterCard")
-        card_layout = QVBoxLayout(self._now_playing_card)
+        now_playing_card = QFrame()
+        now_playing_card.setObjectName("FilterCard")
+        card_layout = QVBoxLayout(now_playing_card)
         card_layout.setContentsMargins(18, 12, 18, 12)
         card_layout.setSpacing(10)
 
@@ -346,9 +318,8 @@ class MediaPlayerTab(QWidget, FocusContainerMixin):
         controls_row.addStretch()
         card_layout.addLayout(controls_row)
 
-        layout.addWidget(self._now_playing_card)
+        layout.addWidget(now_playing_card)
 
-        self.set_focus_root_layout(layout)
         self._sync_tab_focus()
 
     def _sync_tab_focus(self) -> None:
@@ -471,24 +442,6 @@ class MediaPlayerTab(QWidget, FocusContainerMixin):
             if next_idx >= 0:
                 self._table.focus_track(next_idx)
 
-    def _on_move_up_idx(self, row: int) -> None:
-        if row > 0:
-            new_row = row - 1
-            self._controller.move_track(row, new_row)
-            self._refresh_playlist_table(target_row=new_row)
-            playlist = self._controller.playlist
-            title = playlist[new_row].title if 0 <= new_row < len(playlist) else "track"
-            announce(f"Moved {title} to position {new_row + 1}")
-
-    def _on_move_down_idx(self, row: int) -> None:
-        if 0 <= row < self._table.count() - 1:
-            new_row = row + 1
-            self._controller.move_track(row, new_row)
-            self._refresh_playlist_table(target_row=new_row)
-            playlist = self._controller.playlist
-            title = playlist[new_row].title if 0 <= new_row < len(playlist) else "track"
-            announce(f"Moved {title} to position {new_row + 1}")
-
     def _on_clear_playlist(self) -> None:
         self._controller.clear_playlist()
         self._refresh_playlist_table()
@@ -496,13 +449,11 @@ class MediaPlayerTab(QWidget, FocusContainerMixin):
 
     def _on_move_up(self) -> None:
         row = self._table.currentRow()
-        if row > 0:
-            self._on_move_up_idx(row)
+        self._on_move_track(row, row - 1)
 
     def _on_move_down(self) -> None:
         row = self._table.currentRow()
-        if 0 <= row < self._table.count() - 1:
-            self._on_move_down_idx(row)
+        self._on_move_track(row, row + 1)
 
     def _on_move_track(self, from_row: int, to_row: int) -> None:
         if 0 <= from_row < self._table.count() and 0 <= to_row < self._table.count() and from_row != to_row:
@@ -511,6 +462,28 @@ class MediaPlayerTab(QWidget, FocusContainerMixin):
             playlist = self._controller.playlist
             title = playlist[to_row].title if 0 <= to_row < len(playlist) else "track"
             announce(f"Moved {title} to position {to_row + 1}")
+
+    def _format_playlist_row(
+        self,
+        index: int,
+        title: str,
+        duration_seconds: float,
+        curr_idx: int,
+        is_playing: bool,
+        is_paused: bool,
+    ) -> tuple[QIcon, str]:
+        """Format row icon and display text reflecting active/playing/paused track state."""
+        dur_str = format_time(duration_seconds) if duration_seconds > 0.0 else "--:--"
+        prefix = ""
+        icon = self._icon_row_idle
+        if index == curr_idx:
+            if is_playing and not is_paused:
+                prefix = "[Playing] "
+                icon = self._icon_row_playing
+            elif is_paused:
+                prefix = "[Paused] "
+                icon = self._icon_row_paused
+        return icon, f"{prefix}{index + 1}. {title}  ({dur_str})"
 
     # -- UI Refresh & Timer Tick --------------------------------------------
 
@@ -547,6 +520,7 @@ class MediaPlayerTab(QWidget, FocusContainerMixin):
         self._seek_slider.update_position(pos, dur)
 
         # Update active row item status in table
+        is_paused = bool(status["is_paused"])
         for r in range(self._table.count()):
             item = self._table.item(r)
             if not item:
@@ -556,23 +530,14 @@ class MediaPlayerTab(QWidget, FocusContainerMixin):
             if orig_title is None:
                 continue
 
-            dur_str = format_time(orig_dur) if orig_dur else "--:--"
-            is_active = r == curr_idx
-            if is_active:
-                if status["is_playing"] and not status["is_paused"]:
-                    prefix = "[Playing] "
-                    icon = self._icon_row_playing
-                elif status["is_paused"]:
-                    prefix = "[Paused] "
-                    icon = self._icon_row_paused
-                else:
-                    prefix = ""
-                    icon = self._icon_row_idle
-            else:
-                prefix = ""
-                icon = self._icon_row_idle
-
-            new_text = f"{prefix}{r + 1}. {orig_title}  ({dur_str})"
+            icon, new_text = self._format_playlist_row(
+                r,
+                str(orig_title),
+                float(orig_dur or 0.0),
+                curr_idx,
+                is_playing,
+                is_paused,
+            )
             if item.text() != new_text:
                 item.setText(new_text)
                 item.setIcon(icon)
@@ -613,23 +578,14 @@ class MediaPlayerTab(QWidget, FocusContainerMixin):
 
         for i, track in enumerate(playlist):
             dur = track.duration_seconds
-            dur_str = format_time(dur) if dur > 0.0 else "--:--"
-            is_active = i == curr_idx
-            if is_active:
-                if is_playing and not is_paused:
-                    prefix = "[Playing] "
-                    icon = self._icon_row_playing
-                elif is_paused:
-                    prefix = "[Paused] "
-                    icon = self._icon_row_paused
-                else:
-                    prefix = ""
-                    icon = self._icon_row_idle
-            else:
-                prefix = ""
-                icon = self._icon_row_idle
-
-            text = f"{prefix}{i + 1}. {track.title}  ({dur_str})"
+            icon, text = self._format_playlist_row(
+                i,
+                track.title,
+                dur,
+                curr_idx,
+                is_playing,
+                is_paused,
+            )
             item = QListWidgetItem(icon, text)
             item.setData(Qt.ItemDataRole.UserRole, track.title)
             item.setData(Qt.ItemDataRole.UserRole + 1, dur)
@@ -649,7 +605,7 @@ class MediaPlayerTab(QWidget, FocusContainerMixin):
 
     def update_theme(self, theme_mode: str | None = None) -> None:
         """Refresh media player icons for active theme."""
-        self._refresh_cached_icons()
+        self._refresh_cached_icons(theme_mode)
         self._last_is_playing = None
         self._play_btn.setIcon(self._icon_pause if self._controller.is_playing else self._icon_play)
         self._add_files_btn.setIcon(get_icon("fa5s.folder-open", theme_mode=theme_mode))

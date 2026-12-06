@@ -15,12 +15,10 @@ class TestFileAudioSource(unittest.TestCase):
     """Test suite for FileAudioSource playlist, seek, and playback logic."""
 
     def setUp(self) -> None:
-        self.mock_epoch_cb = MagicMock()
         self.source = FileAudioSource(
             target_rate=48000,
             channels=2,
             frame_samples=480,
-            on_epoch_advance=self.mock_epoch_cb,
         )
 
     def tearDown(self) -> None:
@@ -72,12 +70,16 @@ class TestFileAudioSource(unittest.TestCase):
         self.source.set_repeat_mode(RepeatMode.ONE)
         self.assertEqual(self.source.repeat_mode, RepeatMode.ONE)
 
-    def test_seek_triggers_epoch_advance_callback(self) -> None:
+    def test_seek_requests_epoch_advance(self) -> None:
         item = PlaylistItem(path=Path("track.wav"), title="Track", duration_seconds=100.0)
         self.source._playlist = [item]
         self.source._current_index = 0
         self.source.seek(5.0)
-        self.mock_epoch_cb.assert_called_once()
+        self.assertTrue(self.source.is_seek_requested)
+        self.assertEqual(self.source.check_epoch_request(), 240000)
+        self.assertEqual(self.source.position, 240000)
+        self.assertFalse(self.source.is_seek_requested)
+        self.assertIsNone(self.source.check_epoch_request())
 
     def test_read_frame_when_stopped_returns_silence(self) -> None:
         buf = np.ones((480, 2), dtype=np.float32)
@@ -153,9 +155,9 @@ class TestFileAudioSource(unittest.TestCase):
             multi=np.zeros((100, 2), dtype=np.float32),
             duration_seconds=1.0,
             num_samples=100,
-            sample_rate=48000,
         )
-        self.assertEqual(loaded.sample_rate, 48000)
+        self.assertEqual(loaded.num_samples, 100)
+        self.assertFalse(hasattr(loaded, "sample_rate"))
         self.assertFalse(hasattr(loaded, "mono"))
 
     def test_play_none_on_fresh_playlist_sets_current_index_zero(self) -> None:
@@ -188,7 +190,6 @@ class TestFileAudioSource(unittest.TestCase):
             multi=np.ones((480, 2), dtype=np.float32) * 0.25,
             duration_seconds=0.01,
             num_samples=480,
-            sample_rate=48000,
         )
 
         buf = np.zeros((480, 2), dtype=np.float32)

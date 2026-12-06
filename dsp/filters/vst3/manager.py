@@ -13,23 +13,10 @@ from typing import Any
 
 import numpy as np
 
+from dsp.filters._pedalboard import get_pedalboard
+from dsp.types import FilterState
 from utils.logger import get_logger
-
-_pedalboard = None
-_pedalboard_attempted = False
-
-
-def _get_pedalboard() -> Any:
-    global _pedalboard, _pedalboard_attempted
-    if not _pedalboard_attempted:
-        _pedalboard_attempted = True
-        try:
-            import pedalboard
-
-            _pedalboard = pedalboard
-        except Exception:
-            _pedalboard = None
-    return _pedalboard
+from utils.paths import bundled_vst3_dir, ensure_dir, user_vst3_dir
 
 
 def release_plugin(plugin: Any) -> None:
@@ -50,25 +37,6 @@ def release_plugin(plugin: Any) -> None:
 # --- VST3 Filesystem & Discovery Helpers ---
 
 
-def get_bundled_vst3_dir() -> Path:
-    """Return the bundled read-only assets directory containing default VST3 plugins."""
-    from utils.paths import bundled_vst3_dir
-
-    return bundled_vst3_dir()
-
-
-def get_user_vst3_dir(create: bool = False) -> Path:
-    """Return the user-writable application VST3 plugins directory in app data.
-
-    Side-effect free unless create=True.
-    """
-    from utils.paths import ensure_user_vst3_dir, user_vst3_dir
-
-    if create:
-        return ensure_user_vst3_dir()
-    return user_vst3_dir()
-
-
 def is_bundled_vst3(path_or_name: str | Path | None) -> bool:
     """Return True if path_or_name resolves to a plugin in the bundled VST3 directory."""
     if not path_or_name:
@@ -77,7 +45,7 @@ def is_bundled_vst3(path_or_name: str | Path | None) -> bool:
     if resolved is None:
         return False
     try:
-        resolved.resolve().relative_to(get_bundled_vst3_dir().resolve())
+        resolved.resolve().relative_to(bundled_vst3_dir().resolve())
         return True
     except ValueError:
         return False
@@ -91,7 +59,7 @@ def is_user_vst3(path_or_name: str | Path | None) -> bool:
     if resolved is None:
         return False
     try:
-        resolved.resolve().relative_to(get_user_vst3_dir().resolve())
+        resolved.resolve().relative_to(user_vst3_dir().resolve())
         return True
     except ValueError:
         return False
@@ -100,8 +68,8 @@ def is_user_vst3(path_or_name: str | Path | None) -> bool:
 def get_vst3_search_paths() -> list[Path]:
     """Return standard search directories for VST3 plugins on Windows."""
     search_dirs: list[Path] = [
-        get_user_vst3_dir(create=False),
-        get_bundled_vst3_dir(),
+        user_vst3_dir(),
+        bundled_vst3_dir(),
     ]
     prog_files = os.environ.get("PROGRAMFILES", r"C:\Program Files")
     prog_files_x86 = os.environ.get("PROGRAMFILES(X86)", r"C:\Program Files (x86)")
@@ -199,7 +167,7 @@ def import_vst3(source_path: str | Path, overwrite: bool = False) -> Path:
     clean_stem = sanitize_vst3_name(src.stem)
     dest_name = clean_stem + ".vst3"
 
-    dest_dir = get_user_vst3_dir(create=True)
+    dest_dir = ensure_dir(user_vst3_dir())
     dest_path = dest_dir / dest_name
 
     if src.resolve() == dest_path.resolve():
@@ -219,25 +187,6 @@ def import_vst3(source_path: str | Path, overwrite: bool = False) -> Path:
         shutil.copy2(src, dest_path)
 
     return dest_path
-
-
-def scan_standard_paths() -> list[Path]:
-    """Scan standard operating system locations and user VST3 directory for installed plugins."""
-    search_dirs = get_vst3_search_paths()
-    found_plugins: list[Path] = []
-    for d in search_dirs:
-        if not d.exists() or not d.is_dir():
-            continue
-        try:
-            for item in d.glob("**/*.vst3"):
-                if any(item != found and found in item.parents for found in found_plugins):
-                    continue
-                found_plugins.append(item)
-        except (OSError, PermissionError) as exc:
-            logger = get_logger(__name__)
-            logger.debug("Failed scanning directory '%s': %s", d, exc)
-
-    return sorted(set(found_plugins))
 
 
 # --- VST3 Manager Service ---
@@ -274,10 +223,6 @@ class VST3Manager:
     @property
     def bus_id(self) -> str:
         return self._bus_id
-
-    def set_main_thread_runner(self, runner: Callable[[Callable[[], Any]], Any] | None) -> None:
-        """Register a dispatcher that schedules callable execution on the UI main thread."""
-        self._main_thread_runner = runner
 
     @staticmethod
     def snapshot_parameters(plugin: Any) -> dict[str, Any]:
@@ -336,7 +281,7 @@ class VST3Manager:
         parameter_values: dict[str, Any] | None = None,
         raw_state: bytes | None = None,
     ) -> Any:
-        pb = _get_pedalboard()
+        pb = get_pedalboard()
         if pb is None:
             raise RuntimeError("Pedalboard package is not installed.")
 
@@ -401,6 +346,23 @@ class VST3Manager:
                 self._load_locks[key] = lock
             return lock
 
+    def _collect_live_plugins_locked(self, instance_id: str) -> tuple[set[int], set[int]]:
+        """Return (live_plugin_ids, preparing_channels) for non-released registered filters."""
+        live_plug_ids: set[int] = set()
+        preparing_channels: set[int] = set()
+        reg_map = self._registered_filters.get(instance_id, {})
+        for ref in reg_map.values():
+            flt = ref()
+            if flt is None or flt.state == FilterState.RELEASED:
+                continue
+            if flt.state == FilterState.PREPARING:
+                preparing_channels.add(flt.channel)
+            for rt_obj in (getattr(flt, "_rt", None), getattr(flt, "_pending_rt", None)):
+                plug = getattr(rt_obj, "plugin", None) if rt_obj is not None else None
+                if plug is not None:
+                    live_plug_ids.add(id(plug))
+        return live_plug_ids, preparing_channels
+
     def get_canonical_plugin(self, instance_id: str) -> Any | None:
         """Fetch canonical (channel 0) plugin instance for metadata and GUI display."""
         with self._plugins_lock:
@@ -429,17 +391,15 @@ class VST3Manager:
                 if cached_path is not None and cached_path != resolved_str:
                     old_canon = self._canonical_plugins.pop(instance_id, None)
                     old_ch_map = self._channel_plugins.pop(instance_id, None)
-                    reg_map = self._registered_filters.get(instance_id, {})
-                    live_filter_plugs: set[int] = set()
-                    for ref in reg_map.values():
-                        f = ref()
-                        if f is not None:
-                            for rt_obj in (getattr(f, "_rt", None), getattr(f, "_pending_rt", None)):
-                                if rt_obj is not None and getattr(rt_obj, "plugin", None) is not None:
-                                    live_filter_plugs.add(id(rt_obj.plugin))
+                    live_filter_plugs, preparing_channels = self._collect_live_plugins_locked(instance_id)
                     seen_ids: set[int] = set()
-                    for p in ([old_canon] if old_canon is not None else []) + (list(old_ch_map.values()) if old_ch_map else []):
-                        if p is not None and id(p) not in seen_ids and id(p) not in live_filter_plugs:
+                    candidates: list[tuple[int, Any]] = []
+                    if old_canon is not None:
+                        candidates.append((0, old_canon))
+                    if old_ch_map:
+                        candidates.extend(old_ch_map.items())
+                    for ch, p in candidates:
+                        if p is not None and id(p) not in seen_ids and id(p) not in live_filter_plugs and ch not in preparing_channels:
                             seen_ids.add(id(p))
                             stale_to_release.append(p)
                 if channel == 0:
@@ -505,33 +465,76 @@ class VST3Manager:
                 return clone
 
     def release_channel_plugin(self, instance_id: str, channel: int, plugin: Any) -> None:
-        """Clean up channel plugin from internal registry."""
+        """Clean up channel plugin from internal registry and release if no live filter holds it."""
         with self._plugins_lock:
             ch_map = self._channel_plugins.get(instance_id)
             if ch_map and ch_map.get(channel) is plugin:
                 del ch_map[channel]
                 if not ch_map:
                     self._channel_plugins.pop(instance_id, None)
+                    self._plugin_paths.pop(instance_id, None)
             if channel == 0 and self._canonical_plugins.get(instance_id) is plugin:
                 del self._canonical_plugins[instance_id]
-        release_plugin(plugin)
+            live_plug_ids, _ = self._collect_live_plugins_locked(instance_id)
+        if id(plugin) not in live_plug_ids:
+            release_plugin(plugin)
 
     def release_instance(self, instance_id: str) -> None:
-        """Release all channel instances for an instance_id."""
-        plugs: list[Any] = []
+        """Close any open GUI for instance_id and unmap non-live cached state safely.
+
+        Live/retiring VST3Filter instances continue using their active plugins during
+        Tier-2 crossfading and release them off-thread via VST3Filter.release().
+        """
+        with self._gui_lock:
+            if self._active_gui_id == instance_id and self._active_gui_event is not None:
+                self._active_gui_event.set()
+
+        non_live_plugs: list[Any] = []
         with self._plugins_lock:
-            self._canonical_plugins.pop(instance_id, None)
+            live_plug_ids, preparing_channels = self._collect_live_plugins_locked(instance_id)
+            old_canon = self._canonical_plugins.pop(instance_id, None)
             self._plugin_paths.pop(instance_id, None)
-            self._registered_filters.pop(instance_id, None)
             ch_map = self._channel_plugins.pop(instance_id, None)
+            if not live_plug_ids and not preparing_channels:
+                self._registered_filters.pop(instance_id, None)
+            seen_ids: set[int] = set()
+            candidates: list[tuple[int, Any]] = []
+            if old_canon is not None:
+                candidates.append((0, old_canon))
             if ch_map:
-                plugs.extend(ch_map.values())
-        for p in set(plugs):
+                candidates.extend(ch_map.items())
+            for ch, plug in candidates:
+                if (
+                    plug is not None
+                    and id(plug) not in seen_ids
+                    and id(plug) not in live_plug_ids
+                    and ch not in preparing_channels
+                ):
+                    seen_ids.add(id(plug))
+                    non_live_plugs.append(plug)
+
+        for p in non_live_plugs:
             release_plugin(p)
+
+    def update_instance_parameters(self, instance_id: str, updated_params: dict[str, Any]) -> None:
+        """Apply scalar parameter updates to canonical plugin and sync channel 1+ clones."""
+        if not updated_params:
+            return
+        canonical = self.get_canonical_plugin(instance_id)
+        if canonical is None:
+            return
+        for p_name, p_val in updated_params.items():
+            try:
+                if hasattr(canonical, p_name):
+                    setattr(canonical, p_name, p_val)
+            except Exception as exc:
+                self._logger.debug("Failed updating parameter '%s' on %s: %s", p_name, instance_id, exc)
+        self.sync_channel_plugins(instance_id)
 
     def sync_channel_plugins(self, instance_id: str) -> None:
         """Synchronize parameters from canonical plugin (channel 0) to channel 1+ clones via make-before-break."""
         filters_to_reprepare: list[Any] = []
+        filters_to_invalidate: list[Any] = []
         unmanaged_channels: list[int] = []
         with self._plugins_lock:
             canonical = self._canonical_plugins.get(instance_id)
@@ -548,12 +551,17 @@ class VST3Manager:
                 if flt is not None:
                     # Drop cached clone so background prepare builds a fresh clone; Tier-2 retires old via graveyard
                     channel_dict.pop(ch, None)
-                    filters_to_reprepare.append(flt)
+                    if flt.enabled:
+                        filters_to_reprepare.append(flt)
+                    else:
+                        filters_to_invalidate.append(flt)
                 else:
                     unmanaged_channels.append(ch)
 
         for flt in filters_to_reprepare:
             flt.request_prepare(force=True)
+        for flt in filters_to_invalidate:
+            flt._invalidate_prepared_state()
 
         # For any unmanaged channel clones (no registered VST3Filter), replace make-before-break if path known
         if unmanaged_channels and resolved_path:
@@ -614,17 +622,11 @@ class VST3Manager:
                 except Exception as exc:
                     self._logger.warning("Error in plugin editor on_close callback: %s", exc)
 
-    def close_plugin_editor(self, instance_id: str | None = None) -> None:
+    def close_plugin_editor(self) -> None:
         """Programmatically signal close for currently open plugin GUI window."""
         with self._gui_lock:
-            if self._active_gui_id is not None and (instance_id is None or self._active_gui_id == instance_id) and self._active_gui_event is not None:
+            if self._active_gui_id is not None and self._active_gui_event is not None:
                 self._active_gui_event.set()
-
-    def is_editor_open(self, instance_id: str | None = None) -> bool:
-        with self._gui_lock:
-            if instance_id is None:
-                return self._active_gui_id is not None
-            return self._active_gui_id == instance_id
 
     def persist_instance_parameters(self, instance_id: str) -> None:
         if self._config is None:
@@ -651,8 +653,6 @@ class VST3Manager:
 
 __all__ = [
     "VST3Manager",
-    "get_bundled_vst3_dir",
-    "get_user_vst3_dir",
     "get_vst3_search_paths",
     "import_vst3",
     "is_bundled_vst3",
@@ -660,6 +660,5 @@ __all__ = [
     "release_plugin",
     "resolve_vst3_path",
     "sanitize_vst3_name",
-    "scan_standard_paths",
     "validate_vst3_path",
 ]

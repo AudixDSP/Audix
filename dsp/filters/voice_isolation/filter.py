@@ -48,10 +48,7 @@ def resolve_voice_isolation_model_path(
         candidate = model_dir / filename
         if candidate.is_file():
             return candidate
-        discovered = discover_voice_isolation_models()
-        if discovered:
-            return model_dir / f"{discovered[0]}.onnx"
-        return candidate
+        raise FileNotFoundError(f"Voice Isolation ONNX model '{name}' not found at {candidate}.")
 
     default_stem = Path(_DEFAULT_TSE_MODEL).stem
     discovered = discover_voice_isolation_models()
@@ -67,7 +64,6 @@ class VoiceIsolationTSEFilter(PreallocatedFrameFilter):
     """Streaming Target Speaker Extraction (TSE) ONNX filter."""
 
     filter_key: str = "voice_isolation_tse"
-    is_prewarm: bool = False
 
     def __init__(
         self,
@@ -96,10 +92,6 @@ class VoiceIsolationTSEFilter(PreallocatedFrameFilter):
 
         if self.enabled:
             self.request_prepare()
-
-    @property
-    def profile_name(self) -> str:
-        return self._profile_name
 
     @property
     def model_name(self) -> str:
@@ -131,7 +123,6 @@ class VoiceIsolationTSEFilter(PreallocatedFrameFilter):
                 reference_16k=reference_16k,
                 model_path=None,
                 model_runner=self._tse_runner,
-                sample_rate=self.sample_rate,
                 frame_samples=self.frame_samples,
             )
 
@@ -140,7 +131,6 @@ class VoiceIsolationTSEFilter(PreallocatedFrameFilter):
             reference_16k=reference_16k,
             model_path=model_path,
             model_runner=None,
-            sample_rate=self.sample_rate,
             frame_samples=self.frame_samples,
         )
 
@@ -164,8 +154,8 @@ class VoiceIsolationTSEFilter(PreallocatedFrameFilter):
                 self._model_path = new_model_path
                 rebuild = True
 
-        if rebuild and self.enabled:
-            self.request_prepare(force=True)
+        if rebuild:
+            self._invalidate_prepared_state()
 
     def _process_active(
         self,
@@ -188,7 +178,3 @@ class VoiceIsolationTSEFilter(PreallocatedFrameFilter):
             np.copyto(self._output[:, ch], self._mono_out)
 
         return self._result(mono), None
-
-    def _free_runtime(self, rt: Any) -> None:
-        if isinstance(rt, TSEIsolationBackend):
-            rt.release()

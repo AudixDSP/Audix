@@ -144,6 +144,21 @@ class TestAppAudio(unittest.TestCase):
                 self.assertEqual(procs[1].process_name, "spotify.exe")
                 self.assertEqual(procs[1].display_name, "Spotify Premium")
 
+    def test_enumerate_audio_processes_handles_missing_endpoint_comerror(self) -> None:
+        """Gracefully return [] when no default audio endpoint exists (COMError)."""
+        from comtypes import COMError
+
+        mock_pycaw = MagicMock()
+        mock_pycaw.AudioUtilities.GetAllSessions.side_effect = COMError(
+            -2147023728, "Element not found.", (None, None, None, 0, None)
+        )
+        with (
+            patch("sys.platform", "win32"),
+            patch.dict("sys.modules", {"pycaw.pycaw": mock_pycaw, "psutil": MagicMock()}),
+            patch("core.system_watch.platform.com.init_mta_com"),
+        ):
+            self.assertEqual(enumerate_audio_processes(), [])
+
     def test_app_capture_channel_lifecycle_and_mixing(self) -> None:
         """Verify AppCaptureChannel start, data ingestion, gain ramping, and stop."""
         ch = AppCaptureChannel(
@@ -177,12 +192,12 @@ class TestAppAudio(unittest.TestCase):
             test_audio = np.ones((960, 2), dtype=np.float32) * 0.5
             ch._on_capture_data(test_audio.tobytes(), 960)
 
-            # Pull and mix into an output accumulator
-            mix_out = np.zeros((480, 2), dtype=np.float32)
-            has_audio = ch.pull_and_mix(mix_out)
-            self.assertTrue(has_audio)
+            # Pull one canonical frame via read_into
+            out = np.zeros((480, 2), dtype=np.float32)
+            n = ch.read_into(out, 480)
+            self.assertEqual(n, 480)
             # Ramped to 0.8: 0.5 * 0.8 = 0.4
-            np.testing.assert_allclose(mix_out, 0.4, atol=1e-4)
+            np.testing.assert_allclose(out, 0.4, atol=1e-4)
 
             ch._desired_capturing = False
             ch._do_stop_capture()
@@ -211,7 +226,7 @@ class TestAppAudio(unittest.TestCase):
 
     def test_multi_app_source_underrun_isolation(self) -> None:
         """Verify one channel's underrun does not corrupt or zero out another channel's audio."""
-        src = AppAudioSource(target_rate=48000, channels=2, frame_samples=480)
+        src = AppAudioSource(channels=2, frame_samples=480)
         src._enabled = True
 
         ch1 = AppCaptureChannel("app1.exe", root_pid=1001, enabled=True, volume=1.0)
@@ -227,18 +242,25 @@ class TestAppAudio(unittest.TestCase):
 
         src._channels = {"app1_exe": ch1, "app2_exe": ch2}
 
-        out = np.zeros((480, 2), dtype=np.float32)
-        mixed = src.pull_frame(out)
-        self.assertTrue(mixed)
-        # Output must contain Channel 1's audio (0.3) unperturbed by Channel 2's underrun
-        np.testing.assert_allclose(out, 0.3, atol=1e-4)
+        published: dict[str, np.ndarray] = {}
+
+        def _publish(source_id: str, frame: np.ndarray) -> None:
+            published[source_id] = frame.copy()
+
+        scratch = np.zeros((480, 2), dtype=np.float32)
+        pulled = src.pull_channel_frames(_publish, scratch)
+        self.assertTrue(pulled)
+        self.assertIn("app:app1_exe", published)
+        self.assertNotIn("app:app2_exe", published)
+        # Channel 1's audio (0.3) is unperturbed by Channel 2's underrun
+        np.testing.assert_allclose(published["app:app1_exe"], 0.3, atol=1e-4)
         self.assertGreater(ch2.underruns, 0)
         self.assertEqual(ch1.underruns, 0)
         src.close()
 
     def test_app_audio_source_reconcile_and_state(self) -> None:
         """Verify reconcile manages channel states and armed channels."""
-        src = AppAudioSource(target_rate=48000, channels=2, frame_samples=480)
+        src = AppAudioSource(channels=2, frame_samples=480)
         src.set_enabled(True)
 
         # Pre-configure an app (e.g. from config.json)
@@ -353,12 +375,83 @@ class TestAppAudio(unittest.TestCase):
         # Buffer still holds data from perspective of caller (not wiped on caller thread)
         self.assertGreater(ch._accumulator.length, 0)
 
-        # Pull and mix on mixer thread must detect the generation change and safely reset
+        # Consumer read on mixer thread must detect the generation change and safely reset
         out_buf = np.zeros((480, 2), dtype=np.float32)
-        ch.pull_and_mix(out_buf)
+        n = ch.read_into(out_buf, 480)
+        self.assertEqual(n, 0)
 
         self.assertEqual(ch._consumer_generation, ch._generation)
         self.assertEqual(ch._accumulator.length, 0)
+        ch.close()
+
+    def test_oversized_capture_callback_is_chunked_without_truncation(self) -> None:
+        """Verify callbacks larger than _chunk_frames (960) are chunked across slots without losing tail samples."""
+        ch = AppCaptureChannel("burst.exe", root_pid=4321, enabled=True, volume=1.0, frame_samples=480, channels=2)
+        ch._capture = MagicMock()
+        ch._status = "capturing"
+
+        # 1920 frames = 4 canonical frames (exceeds single 960-frame slot)
+        ramp = np.repeat(np.arange(1920, dtype=np.float32)[:, np.newaxis] / 1920.0, 2, axis=1)
+        ch._on_capture_data(ramp.tobytes(), 1920)
+
+        out = np.zeros((480, 2), dtype=np.float32)
+        collected = []
+        for _ in range(4):
+            n = ch.read_into(out, 480)
+            self.assertEqual(n, 480)
+            collected.append(out.copy())
+
+        np.testing.assert_allclose(np.vstack(collected), ramp, atol=1e-6)
+        ch.close()
+
+    def test_multi_dot_executable_reconciles_when_prearmed_by_app_id(self) -> None:
+        """Verify pre-arming via app_id still attaches when the true executable name has multiple dots."""
+        src = AppAudioSource(channels=2, frame_samples=480)
+        src.set_enabled(True)
+        src.set_app_enabled("google_chrome_exe", True)
+        src.set_app_volume("google_chrome_exe", 0.6)
+
+        running = [
+            AudioProcessInfo(
+                process_name="google.chrome.exe",
+                display_name="Google Chrome",
+                root_pid=7777,
+                exe_path=r"C:\Program Files\Google\Chrome\Application\google.chrome.exe",
+            )
+        ]
+        with patch.object(AppCaptureChannel, "_do_start_capture", return_value=True):
+            src.reconcile(running)
+
+        ch = src._channels["google_chrome_exe"]
+        self.assertEqual(ch.process_name, "google.chrome.exe")
+        self.assertEqual(ch.display_name, "Google Chrome")
+        self.assertEqual(ch.root_pid, 7777)
+        self.assertTrue(ch.enabled)
+        self.assertAlmostEqual(ch.volume, 0.6)
+        src.close()
+
+    def test_on_capture_data_does_not_stamp_new_generation_on_concurrent_bump(self) -> None:
+        """Verify stale capture callback cannot tag slots with a concurrently bumped _generation."""
+        ch = AppCaptureChannel("race.exe", root_pid=1234, enabled=True, frame_samples=480, channels=2)
+        ch._capture = MagicMock()
+        ch._status = "capturing"
+        ch._generation = 1
+        ch._active_capture_generation = 1
+
+        orig_commit = ch._queue.commit_write
+
+        def bump_before_commit(valid_rows: int) -> bool:
+            ch._generation = 2
+            return orig_commit(valid_rows)
+
+        payload = np.ones((480, 2), dtype=np.float32) * 0.5
+        with patch.object(ch._queue, "commit_write", side_effect=bump_before_commit):
+            ch._on_capture_data(payload.tobytes(), 480)
+
+        out = np.ones((480, 2), dtype=np.float32)
+        n = ch.read_into(out, 480)
+        self.assertEqual(n, 0)
+        np.testing.assert_allclose(out, 0.0)
         ch.close()
 
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 from typing import Any
 
 from PyQt6.QtWidgets import (
@@ -13,7 +14,6 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from core.auxiliary import BackgroundAudioController
 from ui.accessibility import FocusContainerMixin, sync_tab_order
 from ui.config_bridge import ConfigBridge
 from ui.widgets.param_slider import ParamSlider
@@ -29,12 +29,10 @@ class AuxiliaryFooter(QWidget, FocusContainerMixin):
     def __init__(
         self,
         bridge: ConfigBridge,
-        controller: BackgroundAudioController,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self._bridge = bridge
-        self._controller = controller
 
         self._setup_ui()
         self._bridge.config_changed.connect(self._on_config_changed)
@@ -102,8 +100,12 @@ class AuxiliaryFooter(QWidget, FocusContainerMixin):
         card_layout.addLayout(duck_row)
         main_layout.addWidget(card)
 
-        self.set_focus_root_layout(main_layout)
         self._sync_footer_focus()
+
+    def cleanup(self) -> None:
+        """Disconnect config bridge subscription."""
+        with contextlib.suppress(TypeError, RuntimeError):
+            self._bridge.config_changed.disconnect(self._on_config_changed)
 
     def _sync_footer_focus(self) -> None:
         """Chain Tab order across all footer controls."""

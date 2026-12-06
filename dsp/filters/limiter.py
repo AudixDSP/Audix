@@ -14,18 +14,16 @@ from dsp.numba_filter import NumbaFilter
 
 @dataclass(frozen=True)
 class LimiterParams:
-    enabled: bool
     threshold: float
     release_ms: float
     release: float
 
 
-def _create_limiter_params(enabled: bool, threshold: float, release_ms: float, sample_rate: int) -> LimiterParams:
+def _create_limiter_params(threshold: float, release_ms: float, sample_rate: int) -> LimiterParams:
     threshold = max(0.1, min(float(threshold), 1.0))
     release_ms = max(1.0, float(release_ms))
     release = math.exp(-1.0 / max(1.0, release_ms * sample_rate / 1000.0))
     return LimiterParams(
-        enabled=enabled,
         threshold=threshold,
         release_ms=release_ms,
         release=release,
@@ -55,9 +53,8 @@ class SoftLimiter(NumbaFilter):
 
     def _create_params(self, settings: dict[str, Any]) -> LimiterParams:
         return _create_limiter_params(
-            self.enabled,
-            float(settings["threshold"]),
-            float(settings["release_ms"]),
+            float(settings.get("threshold", 0.95)),
+            float(settings.get("release_ms", 50.0)),
             self.sample_rate,
         )
 
@@ -68,9 +65,7 @@ class SoftLimiter(NumbaFilter):
         self._gain.fill(1.0)
 
     def _compile_kernel(self) -> None:
-        scratch_in = np.zeros((self.frame_samples, self.channels), dtype=np.float32)
-        scratch_out = np.zeros((self.frame_samples, self.channels), dtype=np.float32)
-        scratch_gain = np.ones(self.channels, dtype=np.float32)
+        scratch_in, scratch_out, scratch_gain = self._alloc_compile_scratch(1.0)
         _limiter_frame(
             scratch_in,
             scratch_out,
@@ -89,4 +84,4 @@ class SoftLimiter(NumbaFilter):
             np.float32(params.threshold),
             np.float32(params.release),
         )
-        return self._result(mono), 0.0
+        return self._result(mono), None

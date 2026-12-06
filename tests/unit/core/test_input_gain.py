@@ -30,9 +30,8 @@ class TestInputGain(unittest.TestCase):
         self.config.factory_reset()
         self.config.close()
 
-    def test_input_gain_initial_value_and_step(self):
+    def test_input_gain_initial_value(self):
         self.assertEqual(self.engine.input_gain, 1.0)
-        self.assertEqual(float(self.config.get("engine", "input_gain_step")), 0.01)
 
     def test_input_gain_config_subscription(self):
         self.config.set(f"buses.{self.engine.bus_id}.engine.input_gain", 3.5)

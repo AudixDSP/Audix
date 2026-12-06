@@ -267,6 +267,7 @@ class TestLoopbackReferenceLifecycle(unittest.TestCase):
             # Push another chunk and verify reset clears state
             ref.on_audio(ref_input, 480, None, 0)
             ref.reset()
+            assert ref.queue is not None
             self.assertEqual(ref.queue.size, 0)
             self.assertEqual(ref._accum.length, 0)
             self.assertEqual(ref._accum.head, 0)
@@ -485,14 +486,6 @@ class TestEngineChainTransitionAtomicity(unittest.TestCase):
         self.engine.stop()
         self.config.factory_reset()
         self.config.close()
-
-    def _wait_until(self, predicate, timeout: float = 2.0) -> bool:
-        deadline = time.perf_counter() + timeout
-        while time.perf_counter() < deadline:
-            if predicate():
-                return True
-            time.sleep(0.005)
-        return bool(predicate())
 
     def test_1_remove_active_filter_crossfades_and_commits_after_one_frame(self):
         """1. Remove an active filter via config.set: immediately target_chain lacks it;

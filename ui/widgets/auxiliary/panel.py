@@ -30,7 +30,7 @@ from ui.widgets.auxiliary.shared_footer import AuxiliaryFooter
 
 
 class TabItemDelegate(QStyledItemDelegate):
-    """Custom delegate rendering tab items with active indicator, hover, and focus outlines."""
+    """Custom delegate rendering tab items with active indicator and hover."""
 
     def __init__(self, panel: AuxiliaryInputsPanel | None = None) -> None:
         super().__init__(panel)
@@ -47,11 +47,11 @@ class TabItemDelegate(QStyledItemDelegate):
         is_active = self._panel is not None and index.row() == self._panel.active_tab_index
 
         # Dynamic theme colors
-        accent = QColor(get_theme_color("accent") or "#e94560")
-        bg_dark = QColor(get_theme_color("bg_dark") or "#161b22")
-        bg_darkest = QColor(get_theme_color("bg_darkest") or "#0d1117")
-        bg_hover = QColor(get_theme_color("bg_hover") or "#30363d")
-        border = QColor(get_theme_color("border") or "#30363d")
+        accent = QColor(get_theme_color("accent"))
+        bg_dark = QColor(get_theme_color("bg_dark"))
+        bg_darkest = QColor(get_theme_color("bg_darkest"))
+        bg_hover = QColor(get_theme_color("bg_hover"))
+        border = QColor(get_theme_color("border"))
 
         inner_rect = rect.adjusted(2.0, 1.0, -2.0, -1.0)
         bg = bg_dark if is_active else (bg_hover if is_hover else bg_darkest)
@@ -68,14 +68,6 @@ class TabItemDelegate(QStyledItemDelegate):
             painter.drawRoundedRect(top_bar, 1.0, 1.0)
 
         super().paint(painter, option, index)
-
-        # High-contrast focus outline
-        has_focus = bool(option.state & QStyle.StateFlag.State_HasFocus)
-        if has_focus:
-            focus_col = QColor(get_theme_color("border_focus"))
-            painter.setPen(QPen(focus_col, 2))
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.drawRoundedRect(inner_rect, 6.0, 6.0)
 
         painter.restore()
 
@@ -122,7 +114,6 @@ class AuxiliaryInputsPanel(QWidget, FocusContainerMixin):
         self._watch_bridge = watch_bridge or bridge.watch_bridge
         self._active_tab_index = 0
 
-        self.setObjectName("AuxiliaryInputsPanel")
         self.setAccessibleName("Auxiliary Inputs")
         self.setAccessibleDescription("")
 
@@ -165,7 +156,6 @@ class AuxiliaryInputsPanel(QWidget, FocusContainerMixin):
 
         # ── 2. Two-Tab Section (Media Player & App Audio) ──────────────
         self._tab_nav = AuxiliaryTabNavList()
-        self._tab_nav.setObjectName("AuxiliaryTabNav")
         self._tab_nav.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self._tab_nav.setIconSize(QSize(14, 14))
         self._tab_nav.setAccessibleName("Auxiliary Tabs")
@@ -213,15 +203,14 @@ class AuxiliaryInputsPanel(QWidget, FocusContainerMixin):
         self._update_pane_style()
 
         # ── 3. Shared Section (Always Visible Below Tabs) ─────────────
-        self._footer = AuxiliaryFooter(self._bridge, self._controller, parent=self)
+        self._footer = AuxiliaryFooter(self._bridge, parent=self)
         main_layout.addWidget(self._footer)
 
-        self.set_focus_root_layout(main_layout)
         self._sync_panel_focus()
 
     def _update_pane_style(self, theme_mode: str | None = None) -> None:
-        border = get_theme_color("border", theme_mode=theme_mode) or "#30363d"
-        bg_dark = get_theme_color("bg_dark", theme_mode=theme_mode) or "#161b22"
+        border = get_theme_color("border", theme_mode=theme_mode)
+        bg_dark = get_theme_color("bg_dark", theme_mode=theme_mode)
         self._content_pane.setStyleSheet(f"""
             QFrame#AuxiliaryContentPane {{
                 background-color: {bg_dark};
@@ -272,6 +261,8 @@ class AuxiliaryInputsPanel(QWidget, FocusContainerMixin):
         if self._timer.isActive():
             self._timer.stop()
         self._media_tab.cleanup()
+        self._app_tab.cleanup()
+        self._footer.cleanup()
 
     def _on_tick(self) -> None:
         """Periodic tick driving media transport and app audio status updates."""

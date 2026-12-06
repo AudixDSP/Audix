@@ -14,7 +14,6 @@ from dsp.numba_filter import NumbaFilter
 
 @dataclass(frozen=True)
 class DeEsserParams:
-    enabled: bool
     low_hz: float
     high_hz: float
     threshold_db: float
@@ -32,13 +31,13 @@ class DeEsserParams:
     env_coeff: float
 
 
-def _create_deesser_params(enabled: bool, settings: dict[str, Any], sample_rate: int) -> DeEsserParams:
-    low_hz = float(settings["low_hz"])
-    high_hz = float(settings["high_hz"])
-    threshold_db = float(settings["threshold_db"])
-    ratio = float(settings["ratio"])
-    attack_ms = float(settings["attack_ms"])
-    release_ms = float(settings["release_ms"])
+def _create_deesser_params(settings: dict[str, Any], sample_rate: int) -> DeEsserParams:
+    low_hz = float(settings.get("low_hz", 5000.0))
+    high_hz = float(settings.get("high_hz", 8000.0))
+    threshold_db = float(settings.get("threshold_db", -15.0))
+    ratio = float(settings.get("ratio", 4.0))
+    attack_ms = float(settings.get("attack_ms", 1.0))
+    release_ms = float(settings.get("release_ms", 20.0))
 
     safe_low = max(100.0, low_hz)
     safe_high = max(high_hz, safe_low + 10.0)
@@ -70,7 +69,6 @@ def _create_deesser_params(enabled: bool, settings: dict[str, Any], sample_rate:
     env_coeff = math.exp(-1.0 / max(1.0, 5.0 * sample_rate / 1000.0))
 
     return DeEsserParams(
-        enabled=enabled,
         low_hz=low_hz,
         high_hz=high_hz,
         threshold_db=threshold_db,
@@ -116,7 +114,7 @@ class DeEsser(NumbaFilter):
     filter_key: str = "deesser"
 
     def _create_params(self, settings: dict[str, Any]) -> DeEsserParams:
-        return _create_deesser_params(self.enabled, settings, self.sample_rate)
+        return _create_deesser_params(settings, self.sample_rate)
 
     def _allocate_state(self) -> None:
         self._z1 = np.zeros(self.channels, dtype=np.float32)
@@ -131,12 +129,9 @@ class DeEsser(NumbaFilter):
         self._gain.fill(1.0)
 
     def _compile_kernel(self) -> None:
-        scratch_in = np.zeros((self.frame_samples, self.channels), dtype=np.float32)
-        scratch_out = np.zeros((self.frame_samples, self.channels), dtype=np.float32)
-        scratch_z1 = np.zeros(self.channels, dtype=np.float32)
-        scratch_z2 = np.zeros(self.channels, dtype=np.float32)
-        scratch_bp = np.zeros(self.channels, dtype=np.float32)
-        scratch_gain = np.ones(self.channels, dtype=np.float32)
+        scratch_in, scratch_out, scratch_z1, scratch_z2, scratch_bp, scratch_gain = self._alloc_compile_scratch(
+            0.0, 0.0, 0.0, 1.0
+        )
         _deesser_frame(
             scratch_in,
             scratch_out,
@@ -175,4 +170,4 @@ class DeEsser(NumbaFilter):
             np.float32(params.release),
             np.float32(params.env_coeff),
         )
-        return self._result(mono), 0.0
+        return self._result(mono), None

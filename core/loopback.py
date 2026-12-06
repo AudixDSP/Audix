@@ -30,8 +30,11 @@ except ImportError:
     IUnknown: Any = object
 
 from core.buffer import BoundedFrameQueue
+from core.routing import downmix_to_mono
+from core.system_watch.platform.com import init_mta_com
 from dsp.prepare_executor import PrepareExecutor
 from utils.audio_streams import stop_and_close
+from utils.constants import CANONICAL_FRAME_SAMPLES, CANONICAL_SAMPLE_RATE
 from utils.frame_accumulator import FrameAccumulator
 from utils.logger import get_logger
 from utils.resampler import StreamingResampler
@@ -47,7 +50,6 @@ def enumerate_active_render_devices() -> list[Any]:
     """Return all active Windows Core Audio render (output) endpoints."""
     if sys.platform != "win32":
         return []
-    from core.system_watch.platform.com import init_mta_com
 
     init_mta_com()
     if pc is None:
@@ -67,6 +69,28 @@ def enumerate_active_render_devices() -> list[Any]:
     except Exception as exc:
         _logger.debug("Failed querying Core Audio render devices: %s", exc)
     return render_devs
+
+
+def _activate_audio_client(device: Any = None) -> Any:
+    """Resolve ``device`` (defaulting to system speakers) and activate ``IAudioClient``."""
+    if device is None:
+        spk = pc.AudioUtilities.GetSpeakers()
+        device = getattr(spk, "_dev", spk)
+    client_p = device.Activate(pc.IAudioClient._iid_, comtypes.CLSCTX_ALL, None)
+    return client_p.QueryInterface(pc.IAudioClient)
+
+
+@contextlib.contextmanager
+def _mix_format(audio_client: Any) -> Any:
+    """Yield the dereferenced WAVEFORMATEX mix format and free COM memory on exit."""
+    wfx_ptr = audio_client.GetMixFormat()
+    try:
+        yield wfx_ptr.contents
+    finally:
+        try:
+            ctypes.windll.ole32.CoTaskMemFree(wfx_ptr)
+        except (OSError, AttributeError) as exc:
+            _logger.debug("CoTaskMemFree failed for WASAPI loopback mix format: %s", exc)
 
 
 class IAudioCaptureClient(IUnknown):
@@ -103,9 +127,9 @@ class WasapiLoopbackStream:
         self,
         device_id: str | None = None,
         callback: Callable[..., Any] | None = None,
-        samplerate: float = 48000.0,
+        samplerate: float = float(CANONICAL_SAMPLE_RATE),
         channels: int = 2,
-        blocksize: int = 480,
+        blocksize: int = CANONICAL_FRAME_SAMPLES,
     ) -> None:
         self._device_id = device_id
         self._callback = callback
@@ -142,16 +166,7 @@ class WasapiLoopbackStream:
             self._active = False
             return
 
-        try:
-            from core.system_watch.platform.com import init_mta_com
-
-            init_mta_com()
-        except Exception as exc:
-            _logger.debug("init_mta_com failed in loopback worker, falling back to CoInitialize: %s", exc)
-            try:
-                comtypes.CoInitialize()
-            except OSError as co_exc:
-                _logger.debug("comtypes.CoInitialize failed in loopback worker: %s", co_exc)
+        init_mta_com()
 
         audio_client = None
         capture_client = None
@@ -166,15 +181,8 @@ class WasapiLoopbackStream:
                 except Exception as exc:
                     _logger.debug("Failed looking up device by id %s: %s", self._device_id, exc)
 
-            if device is None:
-                spk = pc.AudioUtilities.GetSpeakers()
-                device = getattr(spk, "_dev", spk)
-
-            client_p = device.Activate(pc.IAudioClient._iid_, comtypes.CLSCTX_ALL, None)
-            audio_client = client_p.QueryInterface(pc.IAudioClient)
-            wfx_ptr = audio_client.GetMixFormat()
-            try:
-                wfx = wfx_ptr.contents
+            audio_client = _activate_audio_client(device)
+            with _mix_format(audio_client) as wfx:
                 self.samplerate = float(wfx.nSamplesPerSec)
                 self.channels = int(wfx.nChannels)
                 bits_per_sample = int(getattr(wfx, "wBitsPerSample", 32))
@@ -192,11 +200,6 @@ class WasapiLoopbackStream:
                     wfx,
                     None,
                 )
-            finally:
-                try:
-                    ctypes.windll.ole32.CoTaskMemFree(wfx_ptr)
-                except (OSError, AttributeError) as exc:
-                    _logger.debug("CoTaskMemFree failed for WASAPI loopback mix format: %s", exc)
             if hr != 0:
                 raise RuntimeError(f"IAudioClient.Initialize failed with HRESULT 0x{hr & 0xFFFFFFFF:08X}")
 
@@ -247,15 +250,10 @@ class WasapiLoopbackStream:
 def open_wasapi_loopback(
     device_index: int | str | None = None,
     callback: Callable[..., Any] | None = None,
-    sample_rate: int | None = None,
-    channels: int | None = None,
-    blocksize: int | None = None,
 ) -> WasapiLoopbackStream:
     """Open a non-blocking Windows WASAPI loopback capture stream."""
     if sys.platform != "win32" or comtypes is None or pc is None:
         raise RuntimeError("Windows Core Audio (comtypes / pycaw) is required for WASAPI loopback capture")
-
-    from core.system_watch.platform.com import init_mta_com
 
     init_mta_com()
 
@@ -277,33 +275,17 @@ def open_wasapi_loopback(
                     target_dev = getattr(d, "_dev", d)
                     break
 
-    probed_rate = float(sample_rate) if sample_rate is not None else 48000.0
-    probed_channels = int(channels) if channels is not None else 2
-    if sample_rate is None or channels is None:
-        try:
-            probe_dev = target_dev
-            if probe_dev is None:
-                spk = pc.AudioUtilities.GetSpeakers()
-                probe_dev = getattr(spk, "_dev", spk)
-            if probe_dev is not None:
-                client_p = probe_dev.Activate(pc.IAudioClient._iid_, comtypes.CLSCTX_ALL, None)
-                probe_client = client_p.QueryInterface(pc.IAudioClient)
-                wfx_ptr = probe_client.GetMixFormat()
-                try:
-                    wfx = wfx_ptr.contents
-                    if sample_rate is None:
-                        probed_rate = float(wfx.nSamplesPerSec)
-                    if channels is None:
-                        probed_channels = int(wfx.nChannels)
-                finally:
-                    try:
-                        ctypes.windll.ole32.CoTaskMemFree(wfx_ptr)
-                    except (OSError, AttributeError) as exc:
-                        _logger.debug("CoTaskMemFree failed during loopback format probe: %s", exc)
-        except Exception as exc:
-            _logger.debug("Failed probing WASAPI loopback mix format, using defaults: %s", exc)
+    probed_rate = float(CANONICAL_SAMPLE_RATE)
+    probed_channels = 2
+    try:
+        probe_client = _activate_audio_client(target_dev)
+        with _mix_format(probe_client) as wfx:
+            probed_rate = float(wfx.nSamplesPerSec)
+            probed_channels = int(wfx.nChannels)
+    except Exception as exc:
+        _logger.debug("Failed probing WASAPI loopback mix format, using defaults: %s", exc)
 
-    resolved_blocksize = blocksize if blocksize is not None else max(2048, int(probed_rate * 0.05))
+    resolved_blocksize = max(2048, int(probed_rate * 0.05))
 
     return WasapiLoopbackStream(
         device_id=target_id,
@@ -323,7 +305,6 @@ class LoopbackReference:
         frame_samples: int,
         converter: str = "sinc_fastest",
         capacity: int = 8,
-        stream: Any = None,
     ) -> None:
         self.target_rate = int(target_rate)
         self.frame_samples = int(frame_samples)
@@ -331,14 +312,11 @@ class LoopbackReference:
         self.capacity = int(capacity)
         self.resampler = StreamingResampler(1, self.converter)
         self.frame = np.zeros((self.frame_samples,), dtype=np.float32)
-        self._stream = None
-        if stream is not None:
-            self.stream = stream
-        else:
-            self.rate: float = float(target_rate)
-            self.channels: int = 1
-            self.block: int = int(frame_samples)
-            self._init_buffers()
+        self._stream: Any = None
+        self.rate: float = float(target_rate)
+        self.channels: int = 1
+        self.block: int = int(frame_samples)
+        self.queue: BoundedFrameQueue | None = None
 
     @property
     def stream(self) -> Any:
@@ -367,8 +345,10 @@ class LoopbackReference:
         resampler_output_cap = int(np.ceil(max_ref_sz * max(self.target_rate / max(self.rate, 1.0), 1.0))) + 32
         self._resampler_output = np.zeros((resampler_output_cap, 1), dtype=np.float32)
 
-    def on_audio(self, indata: Any, frames: int, time: Any, status: Any) -> None:
+    def on_audio(self, indata: Any, frames: int, _time: Any, _status: Any) -> None:
         """Lock-free, zero-allocation Tier-1 callback for speaker loopback frames."""
+        if self.queue is None:
+            return
         reserved = self.queue.reserve_write()
         valid_frames = min(frames, reserved.shape[0])
         if valid_frames > 0 and indata.shape[1] == reserved.shape[1]:
@@ -383,6 +363,8 @@ class LoopbackReference:
 
         Called only from the Tier-2 thread. Zero allocations.
         """
+        if self.queue is None:
+            return
         self.queue.clear()
         self._accum.reset()
         self.resampler.reset()
@@ -394,6 +376,8 @@ class LoopbackReference:
         Discards older backlog to keep time-alignment fresh.
         Zero memory allocations and zero logging on the audio path.
         """
+        if self.queue is None:
+            return None
         while self.queue.size > 2:
             try:
                 self.queue.get_nowait()
@@ -409,14 +393,7 @@ class LoopbackReference:
                 if chunk_rows <= 0:
                     continue
 
-                if self.channels == 1 or chunk.shape[1] == 1:
-                    ref_mono = chunk[:chunk_rows, 0]
-                else:
-                    self._mono_convert[:chunk_rows] = chunk[:chunk_rows, 0]
-                    for ch in range(1, min(self.channels, chunk.shape[1])):
-                        np.add(self._mono_convert[:chunk_rows], chunk[:chunk_rows, ch], out=self._mono_convert[:chunk_rows])
-                    self._mono_convert[:chunk_rows] /= float(self.channels)
-                    ref_mono = self._mono_convert[:chunk_rows]
+                ref_mono = downmix_to_mono(chunk[:chunk_rows, : self.channels], self._mono_convert[:chunk_rows])
 
                 if self.rate != self.target_rate:
                     self._resampler_input[:chunk_rows, 0] = ref_mono
@@ -493,6 +470,7 @@ class LoopbackController:
         self._token: int = 0
         self._open_token: int = -1
         self._opening: bool = False
+        self._opening_device: str | int | None = None
         self._active_device: str | int | None = None
         self._target_device: str | int | None = None
         self._ref: LoopbackReference | None = None
@@ -501,7 +479,6 @@ class LoopbackController:
         self._stopped: bool = False
 
         self._ref_in_use: bool = False
-        self._ref_fetch_errors: int = 0
 
     @property
     def stream(self) -> Any:
@@ -516,13 +493,6 @@ class LoopbackController:
     def active_device(self) -> str | int | None:
         with self._lock:
             return self._active_device
-
-    @property
-    def ref_fetch_errors(self) -> int:
-        return self._ref_fetch_errors
-
-    def reset_errors(self) -> None:
-        self._ref_fetch_errors = 0
 
     def sync(
         self,
@@ -539,13 +509,14 @@ class LoopbackController:
                 self._failed = False
                 self._resync_needed = False
                 self._target_device = None
+                self._opening_device = None
                 self._token += 1
                 ref_to_close, self._ref = self._ref, None
                 self._active_device = None
             elif not self._stopped:
                 self._target_device = target_device
                 if self._opening:
-                    if force_restart or self._active_device != target_device or self._open_token != self._token:
+                    if force_restart or self._opening_device != target_device or self._open_token != self._token:
                         self._failed = False
                         self._token += 1
                         self._resync_needed = True
@@ -560,7 +531,7 @@ class LoopbackController:
                     if self._ref is None and not self._failed:
                         self._opening = True
                         self._resync_needed = False
-                        self._active_device = target_device
+                        self._opening_device = target_device
                         self._open_token = self._token
                         open_request = (self._token, target_device)
 
@@ -580,6 +551,8 @@ class LoopbackController:
         t.start()
 
     def _build_reference(self, device_index: str | int | None = None) -> LoopbackReference | None:
+        if self._device_manager is None:
+            return None
         capacity = int(self._config.get("audio", "queue_capacity"))
         converter = str(self._config.get("audio", "resampler_converter"))
         ref = LoopbackReference(
@@ -588,8 +561,6 @@ class LoopbackController:
             converter=converter,
             capacity=capacity,
         )
-        if self._device_manager is None:
-            return None
         stream = self._device_manager.create_loopback_stream(
             device_index=device_index,
             callback=ref.on_audio,
@@ -600,8 +571,6 @@ class LoopbackController:
         return ref
 
     def _open_worker(self, token: int, device_index: str | int | None = None) -> None:
-        from core.system_watch.platform.com import init_mta_com
-
         init_mta_com()
         ref: LoopbackReference | None = None
         next_open: tuple[int, str | int | None] | None = None
@@ -633,11 +602,12 @@ class LoopbackController:
                 if self._resync_needed and not self._stopped:
                     self._resync_needed = False
                     self._failed = False
-                    self._active_device = self._target_device
+                    self._opening_device = self._target_device
                     self._open_token = self._token
                     next_open = (self._token, self._target_device)
                 else:
                     self._opening = False
+                    self._opening_device = None
 
         if next_open is not None:
             self._spawn_open_worker(next_open[0], next_open[1])
@@ -675,6 +645,7 @@ class LoopbackController:
         with self._lock:
             self._stopped = True
             self._resync_needed = False
+            self._opening_device = None
             self._token += 1
             ref, self._ref = self._ref, None
             self._active_device = None
@@ -702,11 +673,8 @@ class LoopbackController:
                 frame = ref.fetch_frame()
                 return frame if frame is not None else self._zero_ref_frame
             except Exception:
-                self._ref_fetch_errors += 1
-                try:
+                with contextlib.suppress(Exception):
                     ref.reset()
-                except Exception:
-                    self._ref_fetch_errors += 1
                 return self._zero_ref_frame
         finally:
             self._ref_in_use = False

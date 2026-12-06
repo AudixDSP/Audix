@@ -28,21 +28,11 @@ QStackedWidget {
     border-bottom: 1px solid @border@;
 }
 
-#MasterBar {
-    background-color: @bg_master_bar@;
-    border-bottom: 1px solid @border@;
-}
-
 #AppTitle {
     font-size: 22px;
     font-weight: 800;
     color: @accent@;
     letter-spacing: 4px;
-}
-
-#StatusLabel {
-    color: @text_secondary@;
-    font-size: 12px;
 }
 
 #DeviceLabel {
@@ -118,7 +108,7 @@ QPushButton#StartButton {
 }
 
 QPushButton#StartButton:hover {
-    background-color: #2ea043;
+    background-color: @bg_start_btn_hover@;
 }
 
 QPushButton#StopButton {
@@ -147,11 +137,11 @@ QPushButton#RestartButton {
 
 QPushButton#RestartButton:hover {
     background-color: @bg_button_hover@;
-    border-color: @border_focus@;
-    color: @border_focus@;
+    border-color: @accent@;
+    color: @accent@;
 }
 
-QPushButton#SettingsButton, QPushButton#PresetActionButton, QPushButton#PresetEditButton {
+QPushButton#SettingsButton {
     background-color: @bg_settings_btn@;
     color: @text_primary@;
     border: 1px solid @border@;
@@ -160,7 +150,7 @@ QPushButton#SettingsButton, QPushButton#PresetActionButton, QPushButton#PresetEd
     font-size: 12px;
 }
 
-QPushButton#SettingsButton:hover, QPushButton#PresetActionButton:hover, QPushButton#PresetEditButton:hover {
+QPushButton#SettingsButton:hover {
     background-color: @bg_settings_btn_hover@;
     border-color: @accent@;
 }
@@ -193,11 +183,6 @@ QPushButton#CardHeaderActionBtn, QPushButton#CardHeaderRemoveBtn {
     padding: 0px;
 }
 
-QPushButton#CardHeaderActionBtn:hover {
-    background-color: @bg_button_hover@;
-    border-color: @border_btn_hover@;
-}
-
 QPushButton#CardHeaderActionBtn:disabled {
     background-color: @bg_btn_disabled@;
     border-color: @border_disabled_card_btn@;
@@ -223,17 +208,6 @@ QPushButton#HamburgerButton:hover {
     border-color: @accent@;
 }
 
-QToolButton#ChevronButton {
-    background: transparent;
-    border: 1px solid transparent;
-    border-radius: 4px;
-    padding: 0px;
-}
-
-QToolButton#ChevronButton:hover {
-    background-color: @bg_hover@;
-}
-
 /* ── Sidebar ──────────────────────────────────────────────────────────── */
 
 #Sidebar {
@@ -253,7 +227,6 @@ QToolButton#ChevronButton:hover {
     border: none;
     color: @text_primary@;
     font-size: 13px;
-    outline: none;
 }
 
 #SidebarNavList::item {
@@ -272,18 +245,7 @@ QToolButton#ChevronButton:hover {
     background-color: @bg_hover_subtle@;
 }
 
-#SidebarStatus {
-    color: @border_hover@;
-    font-size: 11px;
-    font-style: italic;
-}
-
 /* ── DSP Core ─────────────────────────────────────────────────────────── */
-
-#DSPCore {
-    background-color: @bg_darkest@;
-    border: none;
-}
 
 #RackContainer {
     background-color: @bg_darkest@;
@@ -297,10 +259,6 @@ QToolButton#ChevronButton:hover {
     border-radius: 10px;
 }
 
-#FilterCard:hover {
-    border-color: @border_hover@;
-}
-
 #FilterCard[active="true"] {
     border-left: 3px solid @border_active_card@;
     border-color: @border_active_glow@;
@@ -312,6 +270,7 @@ QToolButton#ChevronButton:hover {
     border-radius: 8px;
 }
 
+#FilterCard:hover,
 #VST3Card:hover {
     border-color: @border_hover@;
 }
@@ -323,16 +282,11 @@ QToolButton#ChevronButton:hover {
 
 #CardHeader {
     background-color: transparent;
-    border: 2px solid transparent;
     border-radius: 6px;
 }
 
 #CardHeader:hover {
     background-color: @card_header_hover@;
-}
-
-#CardHeader:focus {
-    background-color: @card_header_focus@;
 }
 
 #ChevronIcon {
@@ -347,11 +301,6 @@ QToolButton#ChevronButton:hover {
     color: @text_primary@;
 }
 
-#FilterDescription {
-    font-size: 11px;
-    color: @text_secondary@;
-}
-
 #CardSeparator {
     color: @border@;
     margin: 2px 0px;
@@ -363,8 +312,7 @@ QToolButton#ChevronButton:hover {
 
 /* ── Playlist & Tables ────────────────────────────────────────────────── */
 
-QTableWidget,
-#PlaylistScrollArea {
+QTableWidget {
     background-color: @bg_dark@;
     color: @text_primary@;
     border: 1px solid @border@;
@@ -376,43 +324,16 @@ QTableWidget,
     gridline-color: transparent;
     selection-background-color: @bg_selected@;
     selection-color: @accent@;
-    outline: none;
 }
 
-#PlaylistTable {
+#PlaylistTable,
+#AppAudioTable {
     background-color: @bg_dark@;
     color: @text_primary@;
     border: 1px solid @border@;
     border-radius: 8px;
-    gridline-color: transparent;
     selection-background-color: @bg_selected@;
     selection-color: @accent@;
-    outline: none;
-}
-
-#PlaylistContainer {
-    background-color: @bg_dark@;
-}
-
-#PlaylistEmptyLabel {
-    color: @text_secondary@;
-    font-size: 13px;
-    font-style: italic;
-    padding: 16px;
-}
-
-#PlaylistHeader {
-    background-color: @bg_master_bar@;
-    border: 1px solid @border@;
-    border-bottom: 1px solid @border@;
-    border-top-left-radius: 8px;
-    border-top-right-radius: 8px;
-}
-
-#PlaylistHeaderLabel {
-    color: @text_secondary@;
-    font-weight: 700;
-    font-size: 11px;
 }
 
 QTableWidget::item,
@@ -429,64 +350,9 @@ QTableWidget::item:selected,
 }
 
 QTableWidget::item:hover:!selected,
-#PlaylistTable::item:hover:!selected {
+#PlaylistTable::item:hover:!selected,
+#AppAudioTable::item:hover:!selected {
     background-color: @bg_button@;
-}
-
-#PlaylistItemCard {
-    background-color: transparent;
-    border-bottom: 1px solid @bg_hover_subtle@;
-}
-
-#PlaylistItemCard[active="true"] {
-    background-color: @bg_selected@;
-}
-
-QPushButton#PlaylistTrackButton {
-    background-color: transparent;
-    border: 1px solid transparent;
-    border-radius: 4px;
-    text-align: left;
-    padding: 0px;
-}
-
-QPushButton#PlaylistTrackButton:hover {
-    background-color: @bg_button@;
-}
-
-QPushButton#PlaylistTrackButton:focus {
-    background-color: @bg_selected@;
-    border: 1px solid @border_focus@;
-}
-
-#PlaylistItemCard QLabel#PlaylistTitleLabel {
-    color: @text_primary@;
-    font-weight: 500;
-}
-
-#PlaylistItemCard QLabel#PlaylistNumLabel,
-#PlaylistItemCard QLabel#PlaylistDurLabel {
-    color: @text_secondary@;
-}
-
-QPushButton#PlaylistRowButton {
-    background-color: transparent;
-    border: 1px solid transparent;
-    border-radius: 4px;
-    padding: 2px;
-}
-
-QPushButton#PlaylistRowButton:hover {
-    background-color: @bg_button@;
-    border: 1px solid @border@;
-}
-
-QPushButton#PlaylistRowButton:pressed {
-    background-color: @bg_selected@;
-}
-
-QPushButton#PlaylistRowButton:focus {
-    border: 1px solid @border_focus@;
 }
 
 QHeaderView::section {
@@ -501,21 +367,6 @@ QHeaderView::section {
 
 /* ── App Audio Table & Rows ────────────────────────────────────────────── */
 
-#AppAudioTable {
-    background-color: @bg_dark@;
-    color: @text_primary@;
-    border: 1px solid @border@;
-    border-radius: 8px;
-    gridline-color: transparent;
-    selection-background-color: @bg_selected@;
-    selection-color: @accent@;
-    outline: none;
-}
-
-#AppAudioTable:focus {
-    border: 1px solid @border_focus@;
-}
-
 #AppAudioTable::item {
     padding: 0px;
     border-bottom: 1px solid @bg_hover_subtle@;
@@ -526,10 +377,6 @@ QHeaderView::section {
     border-left: 3px solid @accent@;
 }
 
-#AppAudioTable::item:hover:!selected {
-    background-color: @bg_button@;
-}
-
 #AppAudioRow {
     background-color: transparent;
 }
@@ -538,19 +385,6 @@ QHeaderView::section {
     color: @text_primary@;
     font-weight: 600;
     font-size: 13px;
-}
-
-#AppAudioTitle[running="false"] {
-    color: @text_muted@;
-}
-
-#AppAudioSubtitle {
-    color: @text_secondary@;
-    font-size: 11px;
-}
-
-#AppAudioSubtitle[running="false"] {
-    color: @text_muted@;
 }
 
 #AuxiliaryStatusBar {
@@ -603,7 +437,8 @@ QLabel#ParamLabel {
     font-weight: 500;
 }
 
-QLabel#ParamLabel:disabled {
+QLabel#ParamLabel:disabled,
+QLabel#ParamUnit:disabled {
     color: @border_hover@;
 }
 
@@ -621,10 +456,6 @@ QLabel#ParamValueReadout:hover, QLineEdit#ParamValueReadout:hover {
     border-color: @border_hover@;
 }
 
-QLineEdit#ParamValueReadout:focus {
-    border-color: @accent@;
-}
-
 QLabel#ParamValueReadout:disabled, QLineEdit#ParamValueReadout:disabled {
     background-color: @bg_darkest@;
     color: @border_hover@;
@@ -635,10 +466,6 @@ QLabel#ParamUnit {
     color: @text_secondary@;
     font-size: 11px;
     font-weight: 500;
-}
-
-QLabel#ParamUnit:disabled {
-    color: @border_hover@;
 }
 
 QSlider::groove:horizontal:disabled {
@@ -740,10 +567,6 @@ QLineEdit {
     min-height: 24px;
 }
 
-QLineEdit:focus {
-    border-color: @accent@;
-}
-
 QCheckBox {
     color: @text_primary@;
     spacing: 8px;
@@ -811,10 +634,6 @@ QSpinBox {
     min-height: 24px;
 }
 
-QSpinBox:focus {
-    border-color: @accent@;
-}
-
 QSpinBox::up-button, QSpinBox::down-button {
     background-color: @bg_btn_disabled@;
     border: none;
@@ -838,9 +657,18 @@ QSpinBox::up-button:hover, QSpinBox::down-button:hover {
     font-size: 12px;
 }
 
-#DeviceSubLabel {
+#FilterDescription,
+#AppAudioSubtitle,
+#DeviceSubLabel,
+#CardStatusLabel,
+#TrackMetaLabel,
+#SettingsHintText {
     color: @text_secondary@;
     font-size: 11px;
+}
+
+#CardStatusLabel[error="true"] {
+    color: @error@;
 }
 
 #CardSubSectionTitle {
@@ -853,22 +681,6 @@ QSpinBox::up-button:hover, QSpinBox::down-button:hover {
     color: @text_emphasis@;
     font-size: 12px;
     font-weight: 600;
-}
-
-#CardStatusLabel {
-    color: @text_secondary@;
-    font-size: 11px;
-}
-
-#TrackTitleLabel {
-    font-size: 14px;
-    font-weight: 700;
-    color: @text_primary@;
-}
-
-#TrackMetaLabel {
-    color: @text_secondary@;
-    font-size: 11px;
 }
 
 #TrackCountLabel {
@@ -889,13 +701,6 @@ QSpinBox::up-button:hover, QSpinBox::down-button:hover {
     font-size: 11px;
     font-weight: 700;
     letter-spacing: 0.5px;
-}
-
-#SectionDivider {
-    background-color: @border_disabled@;
-    border: none;
-    max-height: 1px;
-    min-height: 1px;
 }
 
 #SignalChainTitle {
@@ -923,17 +728,6 @@ QSpinBox::up-button:hover, QSpinBox::down-button:hover {
     padding: 3px 6px;
     border-radius: 4px;
     border: 1px solid @border@;
-}
-
-#VST3PluginTitle {
-    font-size: 14px;
-    font-weight: 700;
-    color: @text_primary@;
-}
-
-#VST3PluginSubtitle {
-    font-size: 11px;
-    color: @text_secondary@;
 }
 
 #VST3EmptyFrame {
@@ -973,52 +767,31 @@ QSpinBox::up-button:hover, QSpinBox::down-button:hover {
     padding: 10px;
 }
 
-#SettingsHintText {
-    color: @text_secondary@;
-    font-size: 11px;
-}
-
-#SettingDesc {
-    color: @text_secondary@;
-    font-size: 11px;
-    margin-left: 24px;
-}
-
-QListWidget, #PresetListWidget {
+QListWidget {
     background-color: @bg_dark@;
     color: @text_primary@;
     border: 1px solid @border@;
     border-radius: 6px;
     padding: 4px;
-    outline: none;
 }
 
-QListWidget::item, #PresetListWidget::item {
+QListWidget::item {
     padding: 6px 8px;
     border-radius: 4px;
     margin: 1px 0;
 }
 
-QListWidget::item:selected, #PresetListWidget::item:selected {
+QListWidget::item:selected {
     background-color: @bg_selected@;
     color: @accent@;
     font-weight: 600;
 }
 
-QListWidget::item:hover:!selected, #PresetListWidget::item:hover:!selected {
+QListWidget::item:hover:!selected {
     background-color: @bg_button@;
 }
 
 QScrollArea {
     background-color: transparent;
     border: none;
-}
-
-QMessageBox {
-    background-color: @bg_darkest@;
-    color: @text_primary@;
-}
-
-QMessageBox QLabel {
-    color: @text_primary@;
 }

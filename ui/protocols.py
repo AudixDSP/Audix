@@ -32,13 +32,6 @@ class CompositeSlider(Protocol):
 
 
 @runtime_checkable
-class SlideNavigable(Protocol):
-    """Stacked widget supporting sliding transition to a page index."""
-
-    def slide_to_index(self, index: int) -> None: ...
-
-
-@runtime_checkable
 class TabWidgetProvider(Protocol):
     """Component exposing its full sequential tab traversal ring."""
 

@@ -15,6 +15,12 @@ from utils.logger import get_logger
 _logger = get_logger(__name__)
 
 _VK_MAP: dict[str, int] = {}
+_MOD_ALT = 0x0001
+_MOD_CONTROL = 0x0002
+_MOD_SHIFT = 0x0004
+_MOD_WIN = 0x0008
+_MOD_NOREPEAT = 0x4000
+_WM_HOTKEY = 0x0312
 
 if sys.platform == "win32":
     import ctypes
@@ -78,22 +84,9 @@ if sys.platform == "win32":
         "/": 0xBF,
         "`": 0xC0,
     }
-
-    _MOD_ALT = 0x0001
-    _MOD_CONTROL = 0x0002
-    _MOD_SHIFT = 0x0004
-    _MOD_WIN = 0x0008
-    _MOD_NOREPEAT = 0x4000
-    _WM_HOTKEY = 0x0312
 else:
     user32 = None
     wintypes: Any = None
-    _MOD_ALT = 0x0001
-    _MOD_CONTROL = 0x0002
-    _MOD_SHIFT = 0x0004
-    _MOD_WIN = 0x0008
-    _MOD_NOREPEAT = 0x4000
-    _WM_HOTKEY = 0x0312
 
 
 class _WindowsHotkeyEventFilter(QAbstractNativeEventFilter):
@@ -124,8 +117,6 @@ class HotkeyManager(QObject):
 
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
-        self._logger = get_logger(__name__)
-        self._current_hotkey: str | None = None
         self._is_registered = False
         self._native_filter: _WindowsHotkeyEventFilter | None = None
 
@@ -159,7 +150,7 @@ class HotkeyManager(QObject):
                 # Alphanumeric character (ASCII code = Virtual Key code for A-Z, 0-9)
                 key_code = ord(part.upper())
             else:
-                self._logger.warning(f"Unrecognized key token in hotkey string: '{part}'")
+                _logger.warning(f"Unrecognized key token in hotkey string: '{part}'")
                 return None
 
         if key_code is None:
@@ -175,13 +166,13 @@ class HotkeyManager(QObject):
             return True
 
         if sys.platform != "win32" or user32 is None:
-            self._logger.warning("Native global hotkeys are currently implemented for Windows.")
+            _logger.warning("Native global hotkeys are currently implemented for Windows.")
             return False
 
         normalized = hotkey_str.strip().lower()
         parsed = self._parse_hotkey(normalized)
         if parsed is None:
-            self._logger.error(f"Failed to parse hotkey combination: '{hotkey_str}'")
+            _logger.error(f"Failed to parse hotkey combination: '{hotkey_str}'")
             return False
 
         mods, vk = parsed
@@ -190,13 +181,11 @@ class HotkeyManager(QObject):
             success = user32.RegisterHotKey(None, self._HOTKEY_ID, mods, vk)
             if success:
                 self._is_registered = True
-                self._current_hotkey = normalized
                 return True
-            else:
-                self._logger.error(f"RegisterHotKey returned 0 for '{hotkey_str}'. Key combination may already be reserved.")
-                return False
+            _logger.error(f"RegisterHotKey returned 0 for '{hotkey_str}'. Key combination may already be reserved.")
+            return False
         except Exception as exc:
-            self._logger.error(f"Failed to register global hotkey '{hotkey_str}': {exc}")
+            _logger.error(f"Failed to register global hotkey '{hotkey_str}': {exc}")
             return False
 
     def unregister_hotkey(self) -> None:
@@ -205,10 +194,8 @@ class HotkeyManager(QObject):
             try:
                 user32.UnregisterHotKey(None, self._HOTKEY_ID)
             except Exception as exc:
-                self._logger.debug(f"Error unregistering native hotkey: {exc}")
+                _logger.debug(f"Error unregistering native hotkey: {exc}")
             self._is_registered = False
-
-        self._current_hotkey = None
 
     def _on_native_hotkey(self, hotkey_id: int) -> bool:
         """Callback invoked when WM_HOTKEY message matches."""
@@ -216,10 +203,6 @@ class HotkeyManager(QObject):
             self.hotkey_triggered.emit()
             return True
         return False
-
-    @property
-    def current_hotkey(self) -> str | None:
-        return self._current_hotkey
 
     def close(self) -> None:
         """Unregister all hotkeys and clean up native filters on application shutdown."""

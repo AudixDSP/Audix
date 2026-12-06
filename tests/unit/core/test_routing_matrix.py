@@ -364,7 +364,7 @@ class TestAudioRoutingMatrix(unittest.TestCase):
                     self.matrix.set_cell("mic:bus_1", "bus_2", enabled=enabled, volume=0.5)
                     self.matrix.set_cell("media_player", MONITOR_DEST_ID, enabled=enabled, volume=vol)
                     if i == 25:
-                        self.matrix.start_source_epoch("media_player", track_origin=i)
+                        self.matrix.start_source_epoch("media_player")
                     if i == 40:
                         self.matrix.reset_cell("media_player", "bus_1")
                     time.sleep(0.002)

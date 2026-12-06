@@ -23,7 +23,7 @@ from PyQt6.QtWidgets import (
 )
 
 from ui.accessibility import announce, block_wheel_scroll
-from ui.theme import get_icon, get_theme_color
+from ui.theme import get_icon
 from ui.widgets.param_slider import ParamSlider
 from ui.widgets.toggle_switch import ToggleSwitch
 
@@ -66,7 +66,7 @@ def get_app_icon(exe_path: str, theme_mode: str | None = None) -> QIcon:
 class AppAudioRowWidget(QWidget):
     """Row widget representing a single application's capture controls.
 
-    Inner controls (ParamSlider, ToggleSwitch) are configured with NoFocus so they do
+    Inner controls (ParamSlider, ToggleSwitch) are configured with ClickFocus so they do
     not act as Tab stops, preserving table-level keyboard traversal while remaining
     fully mouse-operable.
     """
@@ -77,13 +77,15 @@ class AppAudioRowWidget(QWidget):
         process_name: str,
         display_name: str,
         exe_path: str,
-        is_running: bool,
         enabled: bool,
         volume: float,
         status: str,
-        status_message: str,
         on_toggle_callback: Callable[[str, bool], None],
         on_volume_callback: Callable[[str, float], None],
+        *,
+        volume_min: float,
+        volume_max: float,
+        volume_step: float,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -91,11 +93,12 @@ class AppAudioRowWidget(QWidget):
         self.process_name = process_name
         self.display_name = display_name
         self.exe_path = exe_path
-        self.is_running = is_running
         self.enabled = enabled
         self.volume = volume
         self.status = status
-        self.status_message = status_message
+        self._volume_min = volume_min
+        self._volume_max = volume_max
+        self._volume_step = volume_step
         self._on_toggle = on_toggle_callback
         self._on_volume = on_volume_callback
 
@@ -112,7 +115,6 @@ class AppAudioRowWidget(QWidget):
 
         # 1. App Logo (from executable via QFileIconProvider with theme fallback)
         self._logo_label = QLabel(self)
-        self._logo_label.setObjectName("AppAudioLogo")
         self._logo_label.setFixedSize(28, 28)
         self._logo_label.setScaledContents(True)
         self._logo_label.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -141,10 +143,10 @@ class AppAudioRowWidget(QWidget):
         # 3. Volume Slider (ParamSlider widget standard across the app)
         self._slider = ParamSlider(
             "",
-            0.0,
-            2.0,
+            self._volume_min,
+            self._volume_max,
             initial=self.volume,
-            step=0.01,
+            step=self._volume_step,
             suffix="%",
             decimals=2,
             display_as_percent=True,
@@ -169,7 +171,6 @@ class AppAudioRowWidget(QWidget):
         layout.addWidget(self._toggle)
 
         self.setAccessibleName(self.display_name)
-        self._apply_dimming()
 
     def _update_logo(self, theme_mode: str | None = None) -> None:
         icon = get_app_icon(self.exe_path, theme_mode=theme_mode)
@@ -177,29 +178,11 @@ class AppAudioRowWidget(QWidget):
         self._logo_label.setPixmap(pix)
 
     def _build_subtitle(self) -> str:
-        if not self.is_running:
-            return "Not running"
         if self.status == "capturing":
             return f"{self.process_name} • Capturing"
-        elif self.status == "error":
+        if self.status == "error":
             return f"{self.process_name} • Error"
         return f"{self.process_name} • Ready"
-
-    def _apply_dimming(self) -> None:
-        is_run = self.is_running
-        self._title_label.setProperty("running", "true" if is_run else "false")
-        self._subtitle_label.setProperty("running", "true" if is_run else "false")
-
-        # Visual text color updates based on running state
-        if not is_run:
-            muted = get_theme_color("text_muted") or "#484f58"
-            self._title_label.setStyleSheet(f"QLabel#AppAudioTitle {{ color: {muted}; font-weight: 600; font-size: 13px; }}")
-            self._subtitle_label.setStyleSheet(f"QLabel#AppAudioSubtitle {{ color: {muted}; font-size: 11px; }}")
-        else:
-            primary = get_theme_color("text_primary") or "#e6edf3"
-            secondary = get_theme_color("text_secondary") or "#8b949e"
-            self._title_label.setStyleSheet(f"QLabel#AppAudioTitle {{ color: {primary}; font-weight: 600; font-size: 13px; }}")
-            self._subtitle_label.setStyleSheet(f"QLabel#AppAudioSubtitle {{ color: {secondary}; font-size: 11px; }}")
 
     def _handle_volume_changed(self, value: float) -> None:
         self.volume = value
@@ -212,20 +195,16 @@ class AppAudioRowWidget(QWidget):
 
     def set_state(
         self,
-        is_running: bool,
         enabled: bool,
         volume: float,
         status: str,
-        status_message: str,
         display_name: str | None = None,
         exe_path: str = "",
     ) -> None:
         """Update row state in place with no flicker or signal bounce."""
-        self.is_running = is_running
         self.enabled = enabled
         self.volume = volume
         self.status = status
-        self.status_message = status_message
         if display_name:
             self.display_name = display_name
             self._title_label.setText(display_name)
@@ -235,7 +214,6 @@ class AppAudioRowWidget(QWidget):
             self._update_logo()
 
         self._subtitle_label.setText(self._build_subtitle())
-        self._apply_dimming()
         self.setAccessibleName(self.display_name)
 
         # Update slider without firing redundant signals
@@ -246,17 +224,13 @@ class AppAudioRowWidget(QWidget):
         if self._toggle.isChecked() != enabled:
             self._toggle.set_checked_no_signal(enabled)
 
-    @property
-    def slider(self) -> ParamSlider:
-        return self._slider
-
     def start_value_edit(self) -> None:
         """Open direct numeric value edit on this row's volume slider."""
         self._slider.value_box_widget.start_edit()
 
     def step_volume(self, delta: float) -> float:
         """Step volume by delta, updating slider and firing callback."""
-        new_vol = max(0.0, min(2.0, round(self.volume + delta, 2)))
+        new_vol = max(self._volume_min, min(self._volume_max, round(self.volume + delta, 2)))
         if abs(new_vol - self.volume) > 1e-4:
             self.volume = new_vol
             self._slider.set_value(new_vol)
@@ -276,13 +250,12 @@ class AppAudioRowWidget(QWidget):
 
     def update_theme(self, theme_mode: str | None = None) -> None:
         self._update_logo(theme_mode=theme_mode)
-        self._apply_dimming()
 
 
 class AppAudioRowDelegate(QStyledItemDelegate):
     """Delegate ensuring full row coverage for AppAudioRowWidget without default checkbox indicator margin."""
 
-    def updateEditorGeometry(self, editor: QWidget | None, option: QStyleOptionViewItem, index: QModelIndex) -> None:
+    def updateEditorGeometry(self, editor: QWidget | None, option: QStyleOptionViewItem, index: QModelIndex) -> None:  # noqa: ARG002
         if editor is not None:
             editor.setGeometry(option.rect)
 
@@ -295,7 +268,7 @@ class AppAudioTable(QListWidget):
 
     Keyboard Specification:
     - Up / Down: Move between apps (read natively by screen reader via item focus)
-    - Left / Right: Change current app's volume slider by its step (0.01 / 1%)
+    - Left / Right: Change current app's volume slider by its configured step
     - Enter or Space: Toggle capture on/off for current app
     - Home / End: Jump to first / last app
     - Tab / Shift+Tab: Leave the list cleanly
@@ -306,11 +279,18 @@ class AppAudioTable(QListWidget):
         self,
         on_toggle_callback: Callable[[str, bool], None],
         on_volume_callback: Callable[[str, float], None],
+        *,
+        volume_min: float,
+        volume_max: float,
+        volume_step: float,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self._on_toggle = on_toggle_callback
         self._on_volume = on_volume_callback
+        self._volume_min = volume_min
+        self._volume_max = volume_max
+        self._volume_step = volume_step
 
         self.setObjectName("AppAudioTable")
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
@@ -355,7 +335,7 @@ class AppAudioTable(QListWidget):
             event.accept()
             return
 
-        elif key == Qt.Key.Key_Down:
+        if key == Qt.Key.Key_Down:
             cur = self.currentRow()
             if cur < self.count() - 1:
                 self.setCurrentRow(cur + 1)
@@ -363,35 +343,35 @@ class AppAudioTable(QListWidget):
             return
 
         # 2. Home / End: Jump to first / last app
-        elif key == Qt.Key.Key_Home:
+        if key == Qt.Key.Key_Home:
             if self.count() > 0:
                 self.setCurrentRow(0)
             event.accept()
             return
 
-        elif key == Qt.Key.Key_End:
+        if key == Qt.Key.Key_End:
             if self.count() > 0:
                 self.setCurrentRow(self.count() - 1)
             event.accept()
             return
 
-        # 3. Left / Right: Change current app's volume slider by step (0.01)
-        elif key == Qt.Key.Key_Left:
+        # 3. Left / Right: Change current app's volume slider by configured step
+        if key == Qt.Key.Key_Left:
             w = self._get_current_row_widget()
             if w is not None:
-                w.step_volume(-0.01)
+                w.step_volume(-self._volume_step)
             event.accept()
             return
 
-        elif key == Qt.Key.Key_Right:
+        if key == Qt.Key.Key_Right:
             w = self._get_current_row_widget()
             if w is not None:
-                w.step_volume(0.01)
+                w.step_volume(self._volume_step)
             event.accept()
             return
 
         # 4. Space: Toggle capture on/off for current app
-        elif key == Qt.Key.Key_Space:
+        if key == Qt.Key.Key_Space:
             row_w = self._get_current_row_widget()
             item = self.currentItem()
             if row_w is not None and item is not None:
@@ -401,7 +381,7 @@ class AppAudioTable(QListWidget):
             return
 
         # 5. Enter: Open direct numeric value edit on current app's volume slider
-        elif key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+        if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             row_w = self._get_current_row_widget()
             if row_w is not None:
                 row_w.start_value_edit()
@@ -459,11 +439,9 @@ class AppAudioTable(QListWidget):
             pname = str(app_data.get("process_name", ""))
             dname = str(app_data.get("display_name", ""))
             exe_path = str(app_data.get("exe_path", ""))
-            is_running = bool(app_data.get("is_running", False))
             enabled = bool(app_data.get("enabled", False))
             volume = float(app_data.get("volume", 1.0))
             status = str(app_data.get("status", "idle"))
-            status_message = str(app_data.get("status_message", ""))
 
             if aid in existing:
                 _, item, widget = existing[aid]
@@ -480,13 +458,14 @@ class AppAudioTable(QListWidget):
                         process_name=pname,
                         display_name=dname,
                         exe_path=exe_path,
-                        is_running=is_running,
                         enabled=enabled,
                         volume=volume,
                         status=status,
-                        status_message=status_message,
                         on_toggle_callback=self._handle_row_toggle,
                         on_volume_callback=self._on_volume,
+                        volume_min=self._volume_min,
+                        volume_max=self._volume_max,
+                        volume_step=self._volume_step,
                         parent=self,
                     )
                     if taken_item is not None:
@@ -495,11 +474,9 @@ class AppAudioTable(QListWidget):
                         existing[aid] = (target_idx, taken_item, new_widget)
                 else:
                     widget.set_state(
-                        is_running=is_running,
                         enabled=enabled,
                         volume=volume,
                         status=status,
-                        status_message=status_message,
                         display_name=dname,
                         exe_path=exe_path,
                     )
@@ -516,13 +493,14 @@ class AppAudioTable(QListWidget):
                     process_name=pname,
                     display_name=dname,
                     exe_path=exe_path,
-                    is_running=is_running,
                     enabled=enabled,
                     volume=volume,
                     status=status,
-                    status_message=status_message,
                     on_toggle_callback=self._handle_row_toggle,
                     on_volume_callback=self._on_volume,
+                    volume_min=self._volume_min,
+                    volume_max=self._volume_max,
+                    volume_step=self._volume_step,
                     parent=self,
                 )
                 self.insertItem(target_idx, item)

@@ -11,10 +11,8 @@ from .apm import (
 )
 from .bindings import (
     WapConfig,
-    WapDownmixMethod,
     WapError,
     WapNoiseSuppressionLevel,
-    WapStats,
     WapStreamConfig,
     WebRTCAPMBinding,
     WebRTCAPMError,
@@ -24,10 +22,8 @@ from .ns import WebRTCNoiseSuppressionFilter
 
 __all__ = [
     "WapConfig",
-    "WapDownmixMethod",
     "WapError",
     "WapNoiseSuppressionLevel",
-    "WapStats",
     "WapStreamConfig",
     "WebRTCAECFilter",
     "WebRTCAGCFilter",

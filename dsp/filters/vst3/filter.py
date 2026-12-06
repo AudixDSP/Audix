@@ -7,12 +7,7 @@ from typing import Any
 import numpy as np
 
 from dsp.base_filter import PreallocatedFrameFilter
-from dsp.filters.vst3.manager import (
-    VST3Manager,
-    _get_pedalboard,
-    release_plugin,
-    resolve_vst3_path,
-)
+from dsp.filters.vst3.manager import VST3Manager, release_plugin
 from utils.logger import get_logger
 
 _AUTO_MUTE_PEAK_LINEAR: float = 10.0
@@ -67,7 +62,8 @@ class VST3Runtime:
 
     def close(self) -> None:
         if self.plugin is not None:
-            release_plugin(self.plugin)
+            plug, self.plugin = self.plugin, None
+            release_plugin(plug)
 
     def process(self, frame: np.ndarray, out: np.ndarray) -> bool:
         """Process frame via plugin into out buffer with zero real-time heap allocations.
@@ -81,9 +77,6 @@ class VST3Runtime:
 
         if frame_in.shape[0] != self.frame_samples:
             return False
-
-        if self._plugin_input.shape != (self.channels, self.frame_samples):
-            self._plugin_input = np.empty((self.channels, self.frame_samples), dtype=np.float32)
 
         if frame_in.shape[1] == self.channels:
             np.copyto(self._plugin_input, frame_in.T)
@@ -138,7 +131,6 @@ class VST3Filter(PreallocatedFrameFilter):
     """
 
     filter_key: str = "vst3"
-    is_prewarm: bool = False
 
     def __init__(
         self,
@@ -158,7 +150,8 @@ class VST3Filter(PreallocatedFrameFilter):
         self._logger = get_logger(__name__)
 
         settings = settings or {}
-        self.path: str = str(settings.get("path", ""))
+        raw_path = settings.get("path")
+        self.path: str = str(raw_path) if raw_path is not None else ""
         self.dry_wet: float = float(np.clip(float(settings.get("dry_wet", 1.0)), 0.0, 1.0))
         params = settings.get("parameters")
         self.parameters: dict[str, Any] = dict(params) if isinstance(params, dict) else {}
@@ -167,7 +160,7 @@ class VST3Filter(PreallocatedFrameFilter):
         # Pre-allocated arrays for zero-allocation Tier-2 execution
         self._blend_scratch = np.empty((frame_samples, channels), dtype=np.float32)
 
-        if self._vst3_manager is not None and hasattr(self._vst3_manager, "register_filter"):
+        if self._vst3_manager is not None:
             self._vst3_manager.register_filter(self.filter_key, self.channel, self)
 
         if self.enabled and self.path:
@@ -183,48 +176,44 @@ class VST3Filter(PreallocatedFrameFilter):
 
     def _apply_parameters(self, params: dict[str, Any]) -> None:
         needs_prep = False
+        updated_params: dict[str, Any] = {}
         if "dry_wet" in params:
             self.dry_wet = float(np.clip(float(params["dry_wet"]), 0.0, 1.0))
         if "parameters" in params and isinstance(params["parameters"], dict):
             self.parameters = dict(params["parameters"])
+            updated_params.update(self.parameters)
+        for key, val in params.items():
+            if key.startswith("parameters."):
+                p_name = key[len("parameters.") :]
+                if p_name:
+                    self.parameters[p_name] = val
+                    updated_params[p_name] = val
         if "path" in params:
             new_path = str(params["path"]) if params["path"] is not None else ""
             if new_path != self.path:
                 self.path = new_path
                 needs_prep = True
 
-        if needs_prep and self.enabled:
-            self.request_prepare(force=True)
+        if needs_prep:
+            self._invalidate_prepared_state()
+        elif updated_params and self.channel == 0 and self._vst3_manager is not None:
+            self._vst3_manager.update_instance_parameters(self.filter_key, updated_params)
 
     def _build_runtime(self, gen: int) -> VST3Runtime | None:
         if not self.path:
             return None
 
-        plugin = None
-        if self._vst3_manager is not None:
-            plugin = self._vst3_manager.get_or_load_plugin(
-                instance_id=self.filter_key,
-                path=self.path,
-                channel=self.channel,
-                sample_rate=self.sample_rate,
-                frame_samples=self.frame_samples,
-                parameter_values=self.parameters,
-            )
-        else:
-            pb = _get_pedalboard()
-            if pb is None:
-                raise RuntimeError("Pedalboard package is not installed.")
-            resolved = resolve_vst3_path(self.path)
-            if resolved is None or not resolved.exists():
-                raise FileNotFoundError(f"VST3 plugin not found: {self.path}")
-            plugin = pb.load_plugin(str(resolved), parameter_values=self.parameters or None)
-            prime_buf = np.zeros((2, self.frame_samples), dtype=np.float32)
-            try:
-                plugin.process(prime_buf, float(self.sample_rate), reset=False)
-                if hasattr(plugin, "reset"):
-                    plugin.reset()
-            except Exception as exc:
-                self._logger.debug("Plugin prime warning: %s", exc)
+        if self._vst3_manager is None:
+            raise RuntimeError("VST3Manager is required to load VST3 plugins.")
+
+        plugin = self._vst3_manager.get_or_load_plugin(
+            instance_id=self.filter_key,
+            path=self.path,
+            channel=self.channel,
+            sample_rate=self.sample_rate,
+            frame_samples=self.frame_samples,
+            parameter_values=self.parameters,
+        )
 
         latency = getattr(plugin, "reported_latency_samples", 0) if plugin else 0
         return VST3Runtime(
@@ -238,7 +227,9 @@ class VST3Filter(PreallocatedFrameFilter):
     def _free_runtime(self, rt: Any) -> None:
         if isinstance(rt, VST3Runtime):
             if self._vst3_manager is not None:
-                self._vst3_manager.release_channel_plugin(self.filter_key, self.channel, rt.plugin)
+                plug, rt.plugin = rt.plugin, None
+                if plug is not None:
+                    self._vst3_manager.release_channel_plugin(self.filter_key, self.channel, plug)
             else:
                 rt.close()
 
@@ -253,8 +244,9 @@ class VST3Filter(PreallocatedFrameFilter):
         frame: np.ndarray,
         far_end_ref: np.ndarray | None = None,
     ) -> tuple[np.ndarray, float | None]:
-        if not rt.process(frame, self._output):
-            self._enter_error_state(-1)
+        matrix, mono = self._matrix(frame)
+        if not rt.process(matrix, self._output):
+            self._enter_error_state()
             return frame, None
 
         max_val = float(np.max(self._output))
@@ -262,32 +254,24 @@ class VST3Filter(PreallocatedFrameFilter):
         if max_val > _AUTO_MUTE_PEAK_LINEAR or min_val < -_AUTO_MUTE_PEAK_LINEAR or not (np.isfinite(max_val) and np.isfinite(min_val)):
             # Auto-mute excessive or non-finite plugin output by returning zeroed output buffer
             self._output.fill(0.0)
-            self._error_code = -2
-            if frame.ndim == 1 and self._output.ndim == 2:
-                return self._output[:, 0], 0.0
-            return self._output, 0.0
+            return self._result(mono, sanitize=False), 0.0
 
         if self.dry_wet < 1.0:
-            frame_in = frame[:, np.newaxis] if frame.ndim == 1 else frame
             blend_dry_wet(
-                frame_in,
+                matrix,
                 self._output,
                 self.dry_wet,
                 self._output,
                 self._blend_scratch,
             )
 
-        activity = max(abs(max_val), abs(min_val))
-        if frame.ndim == 1 and self._output.ndim == 2:
-            return self._output[:, 0], activity
-        return self._output, activity
+        out = self._result(mono, sanitize=True)
+        activity = float(max(abs(np.max(out)), abs(np.min(out))))
+        return out, activity
 
 
 __all__ = [
     "VST3Filter",
-    "VST3Manager",
     "VST3Runtime",
     "blend_dry_wet",
-    "release_plugin",
-    "resolve_vst3_path",
 ]

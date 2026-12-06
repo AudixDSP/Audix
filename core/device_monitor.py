@@ -88,18 +88,6 @@ class InputDeviceMonitor:
     def active_device_name(self) -> str:
         return self._active_device_name
 
-    @property
-    def active_device_id(self) -> int:
-        return self._active_device_id
-
-    @property
-    def original_device_id(self) -> int:
-        return self._original_device_id
-
-    @property
-    def original_device_name(self) -> str:
-        return self._original_device_name
-
     def on_stream_finished(self) -> None:
         """Invoked by PortAudio/sounddevice when the stream terminates or errors (Tier-1 context).
 
@@ -108,7 +96,7 @@ class InputDeviceMonitor:
         self._stream_failed.set()
         self._wake_event.set()
 
-    def _on_device_topology_changed(self, changeset: Any = None) -> None:
+    def _on_device_topology_changed(self, _changeset: Any = None) -> None:
         """Triggered when SystemWatchService detects audio device hardware changes."""
         self._wake_event.set()
 
@@ -139,8 +127,9 @@ class InputDeviceMonitor:
             except Exception as exc:
                 self._logger.debug("Failed unsubscribing from audio_devices watch: %s", exc)
             self._watch_subscription = None
-        if self._thread is not None and self._thread.is_alive():
-            self._thread.join(timeout=timeout)
+        if self._thread is not None:
+            if self._thread.is_alive():
+                self._thread.join(timeout=timeout)
             self._thread = None
 
     def _monitor_loop(self) -> None:
@@ -166,6 +155,15 @@ class InputDeviceMonitor:
             if is_failed or self._state in (DeviceState.LOST, DeviceState.RECONNECTING):
                 self._handle_stream_failure()
 
+    def _retries_exhausted(self) -> bool:
+        if self._max_retries is not None and self._retry_count >= self._max_retries:
+            self._state = DeviceState.FAILED
+            self._logger.error(
+                f"Input device recovery failed: retries exhausted ({self._retry_count}/{self._max_retries}). State: FAILED"
+            )
+            return True
+        return False
+
     def _handle_stream_failure(self) -> None:
         if self._state == DeviceState.CONNECTED:
             self._state = DeviceState.LOST
@@ -174,9 +172,7 @@ class InputDeviceMonitor:
         self._state = DeviceState.RECONNECTING
         self._logger.info(f"Attempting input device reconnection on '{self._original_device_name}'. State: RECONNECTING")
 
-        if self._max_retries is not None and self._retry_count >= self._max_retries:
-            self._state = DeviceState.FAILED
-            self._logger.error(f"Input device recovery failed: retries exhausted ({self._retry_count}/{self._max_retries}). State: FAILED")
+        if self._retries_exhausted():
             return
 
         target_id = self._find_original_device()
@@ -195,25 +191,19 @@ class InputDeviceMonitor:
                 if new_stream is not None:
                     stop_and_close(new_stream, name=f"failed input stream on ID {target_id}")
                     self._device_manager.unregister_stream(new_stream)
-                self._retry_count += 1
-                if self._max_retries is not None and self._retry_count >= self._max_retries:
-                    self._state = DeviceState.FAILED
-                    self._logger.error(f"Input device recovery failed: retries exhausted ({self._retry_count}/{self._max_retries}). State: FAILED")
+            else:
+                self._stream_failed.clear()
+                self._engine.replace_input_stream(new_stream)
+                self._active_device_id = target_id
+                self._original_device_id = target_id
+                self._active_device_name = self._original_device_name
+                self._state = DeviceState.CONNECTED
+                self._retry_count = 0
+                self._logger.info(f"Input device stream restored on '{self._active_device_name}' (ID {self._active_device_id}). State: CONNECTED")
                 return
 
-            self._stream_failed.clear()
-            self._engine.replace_input_stream(new_stream)
-            self._active_device_id = target_id
-            self._original_device_id = target_id
-            self._active_device_name = self._original_device_name
-            self._state = DeviceState.CONNECTED
-            self._retry_count = 0
-            self._logger.info(f"Input device stream restored on '{self._active_device_name}' (ID {self._active_device_id}). State: CONNECTED")
-        else:
-            self._retry_count += 1
-            if self._max_retries is not None and self._retry_count >= self._max_retries:
-                self._state = DeviceState.FAILED
-                self._logger.error(f"Input device recovery failed: retries exhausted ({self._retry_count}/{self._max_retries}). State: FAILED")
+        self._retry_count += 1
+        self._retries_exhausted()
 
     def _find_original_device(self) -> int | None:
         """Find the original input device ID if present in the clean device list."""

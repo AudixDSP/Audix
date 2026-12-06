@@ -49,7 +49,6 @@ class TestMediaMonitor(unittest.TestCase):
             device_manager=self.device_mgr,
             config=self.config_mgr,
             target_rate=48000,
-            channels=2,
         )
 
     def tearDown(self) -> None:
@@ -70,7 +69,7 @@ class TestMediaMonitor(unittest.TestCase):
         self.monitor.volume = 3.5
         self.assertEqual(self.monitor.volume, 2.0)
 
-    @patch("core.auxiliary.media_monitor.sd")
+    @patch("core.output_monitor.sd")
     def test_enable_and_disable_stream(self, mock_sd) -> None:
         """Verify enable opens stream on worker thread and disable closes it."""
         mock_sd.query_devices.return_value = {
@@ -99,7 +98,7 @@ class TestMediaMonitor(unittest.TestCase):
         self.assertFalse(self.monitor.is_enabled)
         mock_stream.stop.assert_called()
 
-    @patch("core.auxiliary.media_monitor.sd")
+    @patch("core.output_monitor.sd")
     def test_push_frame_and_output_callback(self, mock_sd) -> None:
         """Verify frames pushed are correctly drained and scaled in output callback."""
         mock_sd.query_devices.return_value = {
@@ -140,6 +139,13 @@ class TestMediaMonitor(unittest.TestCase):
         self.monitor._output_callback(outdata, 480, None, None)
         self.assertLessEqual(queue.size, 2)
 
+    @patch("core.output_monitor.sd")
+    def test_resolve_device_falls_back_to_sd_default_when_dm_returns_none(self, mock_sd) -> None:
+        """When device_manager.default_output_device_index() returns None, fall back to sd.default.device."""
+        self.device_mgr.default_output_device_index.return_value = None
+        mock_sd.default.device = (0, 3)
+        self.assertEqual(self.monitor._resolve_device_index(None), 3)
+
 
 class TestBackgroundAudioMonitoring(unittest.TestCase):
     """Test suite for BackgroundAudioController integration with local monitoring."""
@@ -156,7 +162,55 @@ class TestBackgroundAudioMonitoring(unittest.TestCase):
             wf.setframerate(48000)
             wf.writeframes(pcm.tobytes())
 
-        self.controller = BackgroundAudioController(target_rate=48000, channels=2, start_producer=False)
+        mock_cfg_data: dict[str, Any] = {
+            "audio": {
+                "frame_ms": 10,
+                "target_rate": 48000,
+                "queue_capacity": 64,
+                "resampler_converter": "sinc_fastest",
+                "stream_dtype": "float32",
+                "stream_latency": "low",
+            },
+            "routing_matrix": {
+                "default_cell": {"enabled": False, "volume": 1.0, "ducking": True},
+                "default_mic_self_cell": {"enabled": True, "volume": 1.0},
+                "volume_min": 0.0,
+                "volume_max": 2.0,
+                "volume_step": 0.01,
+            },
+            "background_audio": {
+                "monitor_enabled": False,
+                "monitor_volume": 1.0,
+                "monitor_device_index": None,
+                "media_player": {"enabled": True, "volume": 1.0},
+                "app_audio": {"enabled": False, "volume": 1.0},
+                "ducking": {
+                    "enabled": False,
+                    "threshold_db": -35.0,
+                    "attenuation_db": 12.0,
+                    "attack_ms": 25.0,
+                    "hold_ms": 400.0,
+                    "release_ms": 500.0,
+                },
+            },
+        }
+
+        def _get_cfg(*keys: str) -> Any:
+            curr: Any = mock_cfg_data
+            for k in keys:
+                if not isinstance(curr, dict) or k not in curr:
+                    raise KeyError(k)
+                curr = curr[k]
+            return curr
+
+        self.config_mgr = MagicMock()
+        self.config_mgr.get.side_effect = _get_cfg
+        self.controller = BackgroundAudioController(
+            target_rate=48000,
+            channels=2,
+            config=self.config_mgr,
+            start_producer=False,
+        )
         self.controller.enqueue_file(wav_path, play_when_ready=True)
         deadline = time.monotonic() + 3.0
         while (not self.controller.file_source.is_playing or self.controller.file_source.active_audio is None) and time.monotonic() < deadline:
@@ -199,8 +253,9 @@ class TestBackgroundAudioMonitoring(unittest.TestCase):
 
     def test_monitor_consumes_pushed_frames_without_engine(self) -> None:
         """Verify media monitor output callback consumes pushed frames directly."""
+        self.assertIsNotNone(self.controller._monitor)
         mock_stream = MagicMock()
-        with patch("core.auxiliary.media_monitor.sd") as mock_sd:
+        with patch("core.output_monitor.sd") as mock_sd:
             mock_sd.query_devices.return_value = {
                 "name": "Headphones",
                 "max_output_channels": 2,
@@ -211,9 +266,11 @@ class TestBackgroundAudioMonitoring(unittest.TestCase):
             deadline = time.monotonic() + 1.0
             while not self.controller.monitor_enabled and time.monotonic() < deadline:
                 time.sleep(0.01)
+            self.assertTrue(self.controller.monitor_enabled)
 
             # Clear any frames pushed during startup
-            if self.controller._monitor and self.controller._monitor._queue:
+            assert self.controller._monitor is not None
+            if self.controller._monitor._queue:
                 self.controller._monitor._queue.clear()
 
             # Route media_player to monitor at volume 1.0 and prime frames
@@ -223,9 +280,8 @@ class TestBackgroundAudioMonitoring(unittest.TestCase):
                 self.controller._render_into_ring()
 
             outdata = np.zeros((480, 2), dtype=np.float32)
-            if self.controller._monitor is not None:
-                self.controller._monitor._output_callback(outdata, 480, None, None)
-                np.testing.assert_allclose(outdata, 1.0, rtol=1e-4, atol=1e-4)
+            self.controller._monitor._output_callback(outdata, 480, None, None)
+            np.testing.assert_allclose(outdata, 1.0, rtol=1e-4, atol=1e-4)
 
 
 if __name__ == "__main__":

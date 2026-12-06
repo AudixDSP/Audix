@@ -11,11 +11,11 @@ from PyQt6.QtCore import (
     pyqtProperty,  # pyright: ignore[reportAttributeAccessIssue]
     pyqtSignal,
 )
-from PyQt6.QtGui import QBrush, QColor, QKeyEvent, QPainter, QPen
+from PyQt6.QtGui import QBrush, QColor, QKeyEvent, QPainter
 from PyQt6.QtWidgets import QAbstractButton, QSizePolicy
 
 from ui.protocols import KeyboardNavigable, find_typed_ancestor
-from ui.theme import get_colors, get_current_theme, is_focus_indicator_enabled
+from ui.theme import get_colors, get_current_theme
 
 
 class ToggleSwitch(QAbstractButton):
@@ -114,12 +114,12 @@ class ToggleSwitch(QAbstractButton):
             self._on_clicked()
             event.accept()
             return
-        elif event.key() == Qt.Key.Key_Down:
+        if event.key() == Qt.Key.Key_Down:
             container = self.nav_container
             if isinstance(container, KeyboardNavigable) and container.navigate_option_down(self):
                 event.accept()
                 return
-        elif event.key() == Qt.Key.Key_Up:
+        if event.key() == Qt.Key.Key_Up:
             container = self.nav_container
             if isinstance(container, KeyboardNavigable) and container.navigate_option_up(self):
                 event.accept()
@@ -139,7 +139,7 @@ class ToggleSwitch(QAbstractButton):
 
     # -- painting -----------------------------------------------------------
 
-    def paintEvent(self, e) -> None:  # noqa: N802
+    def paintEvent(self, e) -> None:  # noqa: N802, ARG002
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
 
@@ -156,18 +156,6 @@ class ToggleSwitch(QAbstractButton):
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(QBrush(QColor(r, g, b)))
         p.drawRoundedRect(QRectF(0, 0, self._TRACK_W, self._TRACK_H), self._TRACK_H / 2, self._TRACK_H / 2)
-
-        # High-contrast focus outline when keyboard-focused (if enabled)
-        if self.hasFocus() and is_focus_indicator_enabled():
-            focus_col = QColor(colors["border_focus"])
-            p.setPen(QPen(focus_col, 2))
-            p.setBrush(Qt.BrushStyle.NoBrush)
-            p.drawRoundedRect(
-                QRectF(1, 1, self._TRACK_W - 2, self._TRACK_H - 2),
-                (self._TRACK_H - 2) / 2,
-                (self._TRACK_H - 2) / 2,
-            )
-            p.setPen(Qt.PenStyle.NoPen)
 
         # Handle
         x = self._MARGIN + t * (self._TRACK_W - self._HANDLE_D - 2 * self._MARGIN)

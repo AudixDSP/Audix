@@ -7,6 +7,20 @@ from typing import Any
 
 from utils.constants import CANONICAL_FRAME_MS, CANONICAL_SAMPLE_RATE
 
+_CANONICAL_FORMAT_ERROR = "The canonical audio format must remain 48 kHz with 10 ms frames."
+_MISSING = object()
+
+
+def _get_nested(data: dict[str, Any], parts: tuple[str, ...]) -> Any:
+    """Traverse ``data`` along ``parts``, returning ``_MISSING`` if any key is absent."""
+    curr: Any = data
+    for part in parts:
+        if isinstance(curr, dict) and part in curr:
+            curr = curr[part]
+        else:
+            return _MISSING
+    return curr
+
 
 @dataclass(frozen=True)
 class ValidationRule:
@@ -238,15 +252,8 @@ def _validate_rule(rule: ValidationRule, val: Any, settings: dict[str, Any]) -> 
 
     min_boundary = rule.min_val
     if rule.dynamic_min_path is not None:
-        d_curr: Any = settings
-        d_found = True
-        for d_part in rule.dynamic_min_path:
-            if isinstance(d_curr, dict) and d_part in d_curr:
-                d_curr = d_curr[d_part]
-            else:
-                d_found = False
-                break
-        if d_found and isinstance(d_curr, int | float) and not isinstance(d_curr, bool):
+        d_curr = _get_nested(settings, rule.dynamic_min_path)
+        if d_curr is not _MISSING and isinstance(d_curr, int | float) and not isinstance(d_curr, bool):
             min_boundary = d_curr
 
     if isinstance(val, int | float):
@@ -260,9 +267,9 @@ def _validate_rule(rule: ValidationRule, val: Any, settings: dict[str, Any]) -> 
 def validate_setting_value(key_tuple: tuple[str, ...], value: Any, settings: dict[str, Any]) -> None:
     """Validate a single setting path and value against the configuration schema."""
     if key_tuple == ("audio", "target_rate") and (isinstance(value, bool) or value != CANONICAL_SAMPLE_RATE):
-        raise ValueError("The canonical audio format must remain 48 kHz with 10 ms frames.")
+        raise ValueError(_CANONICAL_FORMAT_ERROR)
     if key_tuple == ("audio", "frame_ms") and (isinstance(value, bool) or value != CANONICAL_FRAME_MS):
-        raise ValueError("The canonical audio format must remain 48 kHz with 10 ms frames.")
+        raise ValueError(_CANONICAL_FORMAT_ERROR)
     rule = VALIDATION_RULE_BY_PATH.get(key_tuple)
     if rule is not None:
         _validate_rule(rule, value, settings)
@@ -272,18 +279,11 @@ def validate_settings(settings: dict[str, Any]) -> None:
     """Validate a complete configuration dictionary against the schema."""
     audio = settings.get("audio", {})
     if audio.get("target_rate") != CANONICAL_SAMPLE_RATE or audio.get("frame_ms") != CANONICAL_FRAME_MS:
-        raise ValueError("The canonical audio format must remain 48 kHz with 10 ms frames.")
+        raise ValueError(_CANONICAL_FORMAT_ERROR)
 
     for rule in VALIDATION_RULES:
-        curr: Any = settings
-        found = True
-        for part in rule.path:
-            if isinstance(curr, dict) and part in curr:
-                curr = curr[part]
-            else:
-                found = False
-                break
-        if not found:
+        curr = _get_nested(settings, rule.path)
+        if curr is _MISSING:
             continue
 
         _validate_rule(rule, curr, settings)

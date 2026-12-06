@@ -39,12 +39,12 @@ class SidetoneMonitor(AudioOutputMonitor):
             worker_name="sidetone-worker",
             stream_label="sidetone output stream",
             enable_mono_resampler=True,
+            volume_max=float(config.get("sidetone", "volume_max")),
         )
 
-        if self._config is not None:
-            self._config.subscribe(self._on_config_changed)
-            if bool(self._config.get("sidetone", "enabled")):
-                self.enable(self._config.get("sidetone", "device_index"))
+        self._config.subscribe(self._on_config_changed)
+        if bool(self._config.get("sidetone", "enabled")):
+            self.enable(self._config.get("sidetone", "device_index"))
 
     def _on_config_changed(self, path: str, value: Any) -> None:
         if path == "sidetone.enabled":
@@ -64,8 +64,6 @@ class SidetoneMonitor(AudioOutputMonitor):
                     self.volume = float(st_conf["volume"])
                 dev_idx = st_conf.get("device_index")
                 dev_idx = int(dev_idx) if dev_idx is not None else None
-                if dev_idx != self._active_device_index:
-                    self.set_device(dev_idx)
                 if bool(st_conf.get("enabled")):
                     self.enable(dev_idx)
                 else:
@@ -97,7 +95,7 @@ class SidetoneMonitor(AudioOutputMonitor):
 
     def ensure_active(self) -> None:
         """Ensure sidetone monitoring stream is actively running if enabled in config."""
-        if self._config is None or not bool(self._config.get("sidetone", "enabled")):
+        if not bool(self._config.get("sidetone", "enabled")):
             return
         with self._cv:
             needs_open = (not self._enabled) or (not self._is_stream_active())
@@ -107,11 +105,10 @@ class SidetoneMonitor(AudioOutputMonitor):
 
     def close(self) -> None:
         """Shut down the background worker and close streams on engine exit."""
-        if self._config is not None:
-            try:
-                self._config.unsubscribe(self._on_config_changed)
-            except Exception as exc:
-                self._logger.debug("Failed unregistering sidetone config listener: %s", exc)
+        try:
+            self._config.unsubscribe(self._on_config_changed)
+        except Exception as exc:
+            self._logger.debug("Failed unregistering sidetone config listener: %s", exc)
         super().close()
 
     def _handle_set_device(self, target_device: int | None) -> None:
@@ -138,15 +135,17 @@ class SidetoneMonitor(AudioOutputMonitor):
                 except Exception:
                     name_matches = False
             if not name_matches:
+                matched_id: int | None = None
                 try:
                     host_idx = self._device_manager.default_host_api_index()
                     _, outputs = self._device_manager.get_clean_device_list(host_idx)
                     for dev_id, dev_name in outputs.items():
                         if dev_name == saved_name:
-                            device_index = dev_id
+                            matched_id = dev_id
                             break
                 except Exception as exc:
                     self._logger.debug("Failed resolving sidetone device by saved_name: %s", exc)
+                device_index = matched_id
 
         if device_index is None and self._device_manager is not None:
             device_index = self._device_manager.default_output_device_index()

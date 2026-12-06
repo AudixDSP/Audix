@@ -53,6 +53,7 @@ class FilterSpec:
         filter_key: str | None = None,
         channel_idx: int = 0,
         vst3_manager: Any | None = None,
+        auto_prepare: bool = True,
     ) -> BaseFilter:
         """Instantiate the filter dynamically using the uniform factory specification."""
         return self.factory(
@@ -63,6 +64,7 @@ class FilterSpec:
             filter_key=filter_key,
             channel_idx=channel_idx,
             vst3_manager=vst3_manager,
+            auto_prepare=auto_prepare,
         )
 
 
@@ -85,6 +87,14 @@ def _build_filter_factory(filter_id: str, filter_cls: type) -> Callable[..., Bas
             sample_rate=sample_rate,
             settings=settings,
             filter_key=filter_key or "ir_convolution",
+        )
+    elif filter_id.startswith("webrtc_"):
+        return lambda frame_samples, channels, sample_rate, settings, filter_key=None, channel_idx=0, vst3_manager=None, auto_prepare=True, **_kw: filter_cls(
+            frame_samples=frame_samples,
+            channels=channels,
+            sample_rate=sample_rate,
+            settings=settings,
+            auto_prepare=auto_prepare,
         )
     else:
         return lambda frame_samples, channels, sample_rate, settings, filter_key=None, channel_idx=0, vst3_manager=None, **_kw: filter_cls(
@@ -138,14 +148,6 @@ def make_instance_id(filter_type: str, instance_uuid: str | None = None) -> str:
     """Generate a unique multi-instance filter ID: <type>:<uuid>."""
     uid = instance_uuid if instance_uuid is not None else uuid.uuid4().hex[:8]
     return f"{filter_type}:{uid}"
-
-
-def parse_instance_id(filter_id: str) -> tuple[str, str | None]:
-    """Parse a filter ID into (filter_type, instance_uuid). Returns (filter_id, None) for static IDs."""
-    if ":" in filter_id:
-        ftype, _, uid = filter_id.partition(":")
-        return ftype, uid
-    return filter_id, None
 
 
 def is_instance_id(filter_id: str) -> bool:

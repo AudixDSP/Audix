@@ -6,9 +6,6 @@ from collections.abc import Mapping
 
 from core.auxiliary.process_discovery import enumerate_audio_processes
 from core.system_watch.models import WATCHER_AUDIO_SESSIONS, AudioSessionItem, Watcher
-from utils.logger import get_logger
-
-_logger = get_logger(__name__)
 
 
 class AudioSessionsWatcher(Watcher[AudioSessionItem]):

@@ -9,8 +9,6 @@ from PyQt6 import sip
 from PyQt6.QtCore import QSize, Qt
 from PyQt6.QtGui import QCursor
 from PyQt6.QtWidgets import (
-    QHBoxLayout,
-    QLabel,
     QPushButton,
     QWidget,
 )
@@ -38,7 +36,6 @@ class VST3Card(BaseFilterCard):
         dsp_prefix: str,
         vst3_manager: VST3Manager | None = None,
         parent: QWidget | None = None,
-        initially_expanded: bool = False,
     ) -> None:
         self.instance_id = instance_id
         self._manager = vst3_manager
@@ -58,8 +55,6 @@ class VST3Card(BaseFilterCard):
         if latency > 0:
             sub_text += f" • {latency} smp latency"
 
-        dry_wet = float(bridge.get(dsp_prefix, "instances", instance_id, "dry_wet"))
-
         super().__init__(
             bridge,
             card_title,
@@ -67,26 +62,21 @@ class VST3Card(BaseFilterCard):
             dsp_prefix=dsp_prefix,
             description=sub_text,
             parent=parent,
-            initially_expanded=initially_expanded,
             enable_config_key=f"instances.{instance_id}.enabled",
         )
         self.setObjectName("VST3Card")
 
         # ── 1. Base Controls: Blend / Mix Slider ─────────────────────
-        self._dry_wet_slider = ParamSlider(
+        self._add_slider(
             "Blend",
+            "dry_wet",
             0.0,
             1.0,
-            initial=dry_wet,
             step=0.01,
             suffix="%",
             decimals=2,
-            parent=self._body,
             display_as_percent=True,
         )
-        self._dry_wet_slider.value_changed.connect(self._on_dry_wet_changed)
-        self._body_layout.addWidget(self._dry_wet_slider)
-        self._sliders["dry_wet"] = self._dry_wet_slider
 
         # ── 2. Dynamic Plugin Parameters (Inline without popup modal) ──
         self._build_dynamic_parameters(canonical)
@@ -105,9 +95,6 @@ class VST3Card(BaseFilterCard):
 
         self.load_initial_state()
         self.sync_tab_order()
-
-    def _on_dry_wet_changed(self, value: float) -> None:
-        self._bridge.set(f"{self._dsp_prefix}.instances.{self.instance_id}.dry_wet", value)
 
     def _build_dynamic_parameters(self, canonical: Any | None) -> None:
         """Dynamically render scalar parameters exposed by the VST3 plugin without opening a modal."""
@@ -136,16 +123,13 @@ class VST3Card(BaseFilterCard):
             label = label.replace("_", " ").title()
 
             if isinstance(val, bool) or getattr(p_obj, "type", None) == "boolean":
-                row = QHBoxLayout()
-                lbl = QLabel(label, self._body)
-                lbl.setStyleSheet("font-size: 11px; font-weight: 500;")
-                toggle = ToggleSwitch(parent=self._body)
+                toggle = self._add_toggle_row(
+                    label,
+                    label_object_name=None,
+                    label_style="font-size: 11px; font-weight: 500;",
+                )
                 toggle.set_checked_no_signal(bool(val))
                 toggle.toggled_signal.connect(lambda chk, name=p_name: self._on_dynamic_param_toggle(name, chk))
-                row.addWidget(lbl)
-                row.addStretch()
-                row.addWidget(toggle)
-                self._body_layout.addLayout(row)
                 self._param_widgets[p_name] = toggle
                 count += 1
             elif isinstance(val, (int, float)):
@@ -238,6 +222,5 @@ class VST3Card(BaseFilterCard):
                 get_icon(
                     "fa5s.window-restore",
                     color=get_theme_color("text_secondary", theme_mode=theme_mode),
-                    theme_mode=theme_mode,
                 )
             )

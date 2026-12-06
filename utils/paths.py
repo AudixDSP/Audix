@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import sys
 import time
 from functools import lru_cache
 from pathlib import Path
+from typing import Any
 
 
 def bundled_root() -> Path:
@@ -18,12 +20,24 @@ def bundled_root() -> Path:
 
 
 @lru_cache(maxsize=1)
-def get_application_name() -> str:
-    """Retrieve application name strictly from bundled config-default.json."""
+def _load_default_config_cached() -> dict[str, Any]:
     default_cfg = bundled_root() / "config-default.json"
     with default_cfg.open("r", encoding="utf-8") as f:
         data = json.load(f)
-    return str(data["application"]["name"])
+    if not isinstance(data, dict):
+        raise ValueError(f"Default configuration must be a JSON object: {default_cfg}")
+    return data
+
+
+def load_default_config() -> dict[str, Any]:
+    """Load and return a fresh deep copy of bundled config-default.json."""
+    return copy.deepcopy(_load_default_config_cached())
+
+
+@lru_cache(maxsize=1)
+def get_application_name() -> str:
+    """Retrieve application name strictly from bundled config-default.json."""
+    return str(_load_default_config_cached()["application"]["name"])
 
 
 def _user_data_base() -> Path:
@@ -40,11 +54,9 @@ def app_data_dir() -> Path:
     return _user_data_base() / get_application_name()
 
 
-def user_config_path(application_name: str | None = None) -> Path:
+def user_config_path(application_name: str) -> Path:
     """Resolve the writable user configuration file location (side-effect free)."""
-    if application_name is not None:
-        return _user_data_base() / application_name / "config.json"
-    return app_data_dir() / "config.json"
+    return _user_data_base() / application_name / "config.json"
 
 
 def user_ir_dir() -> Path:
@@ -86,21 +98,6 @@ def ensure_dir(path: Path) -> Path:
     """Explicitly create directory with parent hierarchy if it does not exist."""
     path.mkdir(parents=True, exist_ok=True)
     return path
-
-
-def ensure_user_vst3_dir() -> Path:
-    """Explicitly create user VST3 directory."""
-    return ensure_dir(user_vst3_dir())
-
-
-def ensure_user_logs_dir() -> Path:
-    """Explicitly create user logs directory."""
-    return ensure_dir(user_logs_dir())
-
-
-def ensure_numba_cache_dir() -> Path:
-    """Explicitly create user Numba cache directory."""
-    return ensure_dir(numba_cache_dir())
 
 
 def atomic_replace(source: Path, destination: Path, max_attempts: int = 4, retry_delay_s: float = 0.02) -> None:

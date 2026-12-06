@@ -6,6 +6,7 @@ import concurrent.futures
 import queue
 import threading
 import weakref
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from dsp.types import FilterState
@@ -13,6 +14,7 @@ from utils.logger import get_logger
 
 if TYPE_CHECKING:
     from dsp.base_filter import BaseFilter
+    from dsp.pipeline import DSPPipeline
 
 _STOP_SENTINEL = object()
 
@@ -52,9 +54,17 @@ class PrepareExecutor:
             with inst._reg_lock:
                 inst._registered_filters.discard(flt)
 
+    @classmethod
+    def unregister_pipeline(cls, pipeline: DSPPipeline) -> None:
+        inst = cls._instance
+        if inst is not None:
+            with inst._reg_lock:
+                inst._registered_pipelines.discard(pipeline)
+
     def __init__(self, workers: int = 1) -> None:
-        self._queue: queue.Queue[tuple[BaseFilter | None, Any]] = queue.Queue()
+        self._queue: queue.Queue[tuple[Any, Any]] = queue.Queue()
         self._registered_filters: weakref.WeakSet[Any] = weakref.WeakSet()
+        self._registered_pipelines: weakref.WeakSet[Any] = weakref.WeakSet()
         self._reg_lock = threading.Lock()
         self._drain_lock = threading.Lock()
         self._logger = get_logger("dsp.PrepareExecutor")
@@ -73,13 +83,16 @@ class PrepareExecutor:
 
         self._set_worker_count(self._target_workers)
 
-    def submit_retire(self, flt: BaseFilter, rt: Any = None) -> concurrent.futures.Future[Any]:
+    def submit_retire(self, flt: BaseFilter | Callable[[], Any], rt: Any = None) -> concurrent.futures.Future[Any]:
         """Submit a retired runtime destruction task to _retire_pool off the audio thread."""
-        filter_id = flt.filter_id
-        with self._reg_lock:
-            self._registered_filters.add(flt)
-
-        future = self._retire_pool.submit(flt._free_runtime, rt)
+        if callable(flt) and rt is None and not hasattr(flt, "_free_runtime"):
+            filter_id = getattr(flt, "__name__", "callback")
+            future = self._retire_pool.submit(flt)
+        else:
+            filter_id = flt.filter_id  # type: ignore[union-attr]
+            with self._reg_lock:
+                self._registered_filters.add(flt)
+            future = self._retire_pool.submit(flt._free_runtime, rt)  # type: ignore[union-attr]
         with self._retire_lock:
             self._retire_futures.add(future)
         future.add_done_callback(lambda f: self._retire_done(f, filter_id))
@@ -88,9 +101,6 @@ class PrepareExecutor:
     def _retire_done(self, future: concurrent.futures.Future[Any], filter_id: str = "") -> None:
         with self._retire_lock:
             self._retire_futures.discard(future)
-        self._on_done(future, filter_id)
-
-    def _on_done(self, future: concurrent.futures.Future[Any], filter_id: str = "") -> None:
         try:
             future.result()
         except Exception:
@@ -140,12 +150,31 @@ class PrepareExecutor:
             self._registered_filters.add(flt)
         self._queue.put((flt, "spare"))
 
+    def register_pipeline(self, pipeline: DSPPipeline) -> None:
+        """Register a DSPPipeline weakly for off-thread retired filter pruning."""
+        with self._reg_lock:
+            self._registered_pipelines.add(pipeline)
+
+    def submit_prune(self, pipeline: DSPPipeline) -> None:
+        """Non-blocking prune request queued from Tier-2 when retired filters await teardown."""
+        if self._running:
+            self._queue.put_nowait((pipeline, "prune"))
+
     def _drain_all_graveyards(self) -> None:
         if not self._drain_lock.acquire(blocking=False):
             return
         try:
             with self._reg_lock:
                 filters = list(self._registered_filters)
+                pipelines = list(self._registered_pipelines)
+            for pipeline in pipelines:
+                try:
+                    pipeline.prune_retired_filters()
+                except Exception:
+                    self._logger.error(
+                        "Failed to prune retired DSP filters",
+                        exc_info=True,
+                    )
             for flt in filters:
                 try:
                     flt._drain_graveyard()
@@ -181,11 +210,21 @@ class PrepareExecutor:
             self._workers.clear()
             self._worker_stops.clear()
 
-        # Drain graveyards for all registered filters
+        # Drain graveyards for all registered pipelines and filters
         with self._drain_lock:
             with self._reg_lock:
                 filters = list(self._registered_filters)
+                pipelines = list(self._registered_pipelines)
                 self._registered_filters.clear()
+                self._registered_pipelines.clear()
+            for pipeline in pipelines:
+                try:
+                    pipeline.prune_retired_filters()
+                except Exception:
+                    self._logger.error(
+                        "Failed to prune retired DSP filters during shutdown",
+                        exc_info=True,
+                    )
             for flt in filters:
                 try:
                     flt._drain_graveyard()
@@ -210,11 +249,6 @@ class PrepareExecutor:
         if self._retire_pool is not None:
             self._retire_pool.shutdown(wait=wait, cancel_futures=False)
 
-        # Clear singleton instance if this is the shared instance
-        with PrepareExecutor._lock:
-            if PrepareExecutor._instance is self:
-                PrepareExecutor._instance = None
-
     def _run_loop(self, stop_event: threading.Event | None = None) -> None:
         while self._running and (stop_event is None or not stop_event.is_set()):
             try:
@@ -229,6 +263,11 @@ class PrepareExecutor:
                 break
 
             try:
+                if gen == "prune":
+                    if flt is not None:
+                        flt.prune_retired_filters()
+                    continue
+
                 if gen == "spare":
                     if flt is not None and flt.state != FilterState.RELEASED:
                         try:

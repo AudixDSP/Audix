@@ -87,7 +87,7 @@ class SpareRuntimeManager:
             if filter_instance._lifecycle_state == FilterState.RELEASED:
                 return
             generation = filter_instance._cfg_gen
-        destroy_fn = filter_instance.destroy_runtime
+        destroy_fn = filter_instance._free_runtime
 
         with self._lock:
             if self._spare_rt is not None and self._spare_gen != self._spare_consumed_gen and self._spare_gen == generation:

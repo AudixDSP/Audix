@@ -158,6 +158,89 @@ class TestDSPPipelineDynamicChain(unittest.TestCase):
                 np.testing.assert_array_equal(out, np.zeros(shape, dtype=np.float32))
                 np.testing.assert_array_equal(frame, expected_input)
 
+    def test_default_pipeline_construction_without_config_or_filters(self) -> None:
+        """DSPPipeline(config=None, filters=None) must instantiate all default filters cleanly."""
+        pipeline = DSPPipeline()
+        try:
+            frame = np.zeros(480, dtype=np.float32)
+            out, prob = pipeline.process(frame)
+            np.testing.assert_array_equal(out, frame)
+            self.assertIsNone(prob)
+        finally:
+            pipeline.release()
+
+    def test_plan_commit_sequence_and_dynamic_filter_retirement(self) -> None:
+        """Out-of-order commits must not revert _planned_chain, and dynamic filters release on prune."""
+        pipeline = DSPPipeline(
+            self.filters_by_id,
+            active_chain_ids=["highpass", "noise_gate"],
+        )
+        try:
+            planned1, target1 = pipeline.plan_chain(["highpass"])
+            # Simulate stale commit of an older tuple; _planned_chain must remain owned by control thread
+            pipeline.commit_chain((self.filter_a, self.filter_b, self.filter_c))
+            self.assertEqual(pipeline._planned_chain, planned1)
+
+            pipeline.commit_chain(planned1)
+            pipeline.commit_chain(target1)
+            self.assertEqual(pipeline.active_chain, target1)
+            self.assertFalse(self.filter_b.retiring)
+
+            # Dynamic filter retirement & prune
+            planned2, target2 = pipeline.plan_chain(["highpass", "vst3:dyn1"])
+            self.assertIn("vst3:dyn1", pipeline.filters_by_id)
+            dyn_flt = pipeline.filters_by_id["vst3:dyn1"]
+            pipeline.commit_chain(planned2)
+            pipeline.commit_chain(target2)
+
+            planned3, target3 = pipeline.plan_chain(["highpass"])
+            pipeline.commit_chain(planned3)
+            pipeline.commit_chain(target3)
+            pipeline.prune_retired_filters()
+            self.assertNotIn("vst3:dyn1", pipeline.filters_by_id)
+            self.assertEqual(dyn_flt.state.name, "RELEASED")
+        finally:
+            pipeline.release()
+
+    def test_webrtc_session_fadeout_on_disable_and_clean_teardown(self) -> None:
+        """Disabling last WebRTC member in session mode must crossfade wet->dry and release cleanly."""
+        from dsp.filters.webrtc import WebRTCAECFilter, WebRTCNoiseSuppressionFilter
+
+        aec = WebRTCAECFilter(480, 1, 48000, {"enabled": False})
+        ns = WebRTCNoiseSuppressionFilter(480, 1, 48000, {"enabled": True})
+        pipeline = DSPPipeline({"webrtc_aec": aec, "webrtc_ns": ns}, active_chain_ids=["webrtc_aec", "webrtc_ns"])
+        session = pipeline._webrtc_session
+        self.assertIsNotNone(session)
+        assert session is not None
+
+        mock_rt = MagicMock()
+        mock_rt.process_stream.side_effect = lambda f: (np.full(480, -1.0, dtype=np.float32), 0)
+        session._rt = mock_rt
+        session._pending_rt = mock_rt
+        session._consumed_pending_rt = mock_rt
+        session._lifecycle_state = session.state.READY
+
+        frame = np.ones(480, dtype=np.float32)
+        # First frame steady-state wet (-1.0)
+        out1, _ = pipeline.process(frame)
+        self.assertAlmostEqual(float(out1[0]), -1.0, places=5)
+
+        # Disable last enabled member -> next frame must crossfade (-1.0 -> +1.0), not hard-cut
+        ns.apply_settings({"enabled": False})
+        out_fade, _ = pipeline.process(frame)
+        self.assertAlmostEqual(float(out_fade[0]), -1.0, delta=0.05)
+        self.assertAlmostEqual(float(out_fade[-1]), 1.0, delta=0.05)
+
+        # Subsequent frame is bit-exact dry bypass
+        out_bypass, _ = pipeline.process(frame)
+        np.testing.assert_array_equal(out_bypass, frame)
+
+        # Teardown must not schedule spurious re-prepare
+        ns.apply_settings({"enabled": True})
+        session.request_prepare = MagicMock()  # type: ignore[method-assign]
+        pipeline.release()
+        session.request_prepare.assert_not_called()
+
 
 class TestPipelineCrossfading(unittest.TestCase):
     """Verify 1-frame smooth crossfade between bypass and active states."""

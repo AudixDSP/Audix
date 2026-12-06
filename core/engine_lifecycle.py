@@ -112,18 +112,6 @@ class EngineLifecycle:
         with self._lock:
             return self._engines.get(bus_id)
 
-    def get_monitor(self, bus_id: str) -> Any | None:
-        with self._lock:
-            return self._monitors.get(bus_id)
-
-    def get_in_stream(self, bus_id: str) -> Any | None:
-        with self._lock:
-            return self._in_streams.get(bus_id)
-
-    def get_out_stream(self, bus_id: str) -> Any | None:
-        with self._lock:
-            return self._out_streams.get(bus_id)
-
     def running_bus_ids(self) -> list[str]:
         with self._lock:
             return list(self._engines.keys())
@@ -269,6 +257,34 @@ class EngineLifecycle:
             if cmd.completion_event is not None:
                 cmd.completion_event.set()
 
+    def _teardown_bus_resources(
+        self,
+        bus_id: str,
+        monitor: Any,
+        in_stream: Any,
+        out_stream: Any,
+        engine: Any,
+        *,
+        context: str = "stop",
+    ) -> None:
+        if monitor is not None:
+            try:
+                monitor.stop()
+            except Exception as exc:
+                self._logger.error("Error stopping monitor during %s for bus '%s': %s", context, bus_id, exc, exc_info=True)
+
+        for label, stream in (("output", out_stream), ("input", in_stream)):
+            if stream is not None:
+                stop_and_close(stream, name=f"bus '{bus_id}' {label} stream ({context})")
+                if self._dm is not None:
+                    self._dm.unregister_stream(stream)
+
+        if engine is not None:
+            try:
+                engine.stop()
+            except Exception as exc:
+                self._logger.error("Error stopping engine during %s for bus '%s': %s", context, bus_id, exc, exc_info=True)
+
     def _execute_stop(self, bus_id: str | None) -> None:
         if not bus_id:
             return
@@ -279,27 +295,7 @@ class EngineLifecycle:
             in_stream = self._in_streams.pop(bus_id, None)
             engine = self._engines.pop(bus_id, None)
 
-        if monitor is not None:
-            try:
-                monitor.stop()
-            except Exception as exc:
-                self._logger.error(f"Error stopping monitor for bus '{bus_id}': {exc}", exc_info=True)
-
-        if out_stream is not None:
-            stop_and_close(out_stream, name=f"bus '{bus_id}' output stream")
-            if self._dm is not None:
-                self._dm.unregister_stream(out_stream)
-
-        if in_stream is not None:
-            stop_and_close(in_stream, name=f"bus '{bus_id}' input stream")
-            if self._dm is not None:
-                self._dm.unregister_stream(in_stream)
-
-        if engine is not None:
-            try:
-                engine.stop()
-            except Exception as exc:
-                self._logger.error(f"Error stopping engine for bus '{bus_id}': {exc}", exc_info=True)
+        self._teardown_bus_resources(bus_id, monitor, in_stream, out_stream, engine, context="stop")
 
         if self._on_stopped is not None:
             try:
@@ -338,24 +334,7 @@ class EngineLifecycle:
         out_stream: Any,
         engine: Any,
     ) -> None:
-        if monitor is not None:
-            try:
-                monitor.stop()
-            except Exception as mon_exc:
-                self._logger.error("Error stopping device monitor during rollback for bus '%s': %s", bus_id, mon_exc, exc_info=True)
-        if in_stream is not None:
-            stop_and_close(in_stream, name=f"bus '{bus_id}' failed input stream")
-            if self._dm is not None:
-                self._dm.unregister_stream(in_stream)
-        if out_stream is not None:
-            stop_and_close(out_stream, name=f"bus '{bus_id}' failed output stream")
-            if self._dm is not None:
-                self._dm.unregister_stream(out_stream)
-        if engine is not None:
-            try:
-                engine.stop()
-            except Exception as eng_exc:
-                self._logger.error("Error stopping engine during rollback for bus '%s': %s", bus_id, eng_exc, exc_info=True)
+        self._teardown_bus_resources(bus_id, monitor, in_stream, out_stream, engine, context="rollback")
 
     def _execute_start(self, cmd: _Command) -> None:
         bus_id = str(cmd.bus_id)
@@ -364,14 +343,20 @@ class EngineLifecycle:
         vst3_manager = cmd.vst3_manager
 
         # Start implies stopping the existing engine for that bus first
-        if bus_id in self._engines or bus_id in self._in_streams or bus_id in self._out_streams:
+        with self._lock:
+            has_existing = (
+                bus_id in self._engines
+                or bus_id in self._monitors
+                or bus_id in self._in_streams
+                or bus_id in self._out_streams
+            )
+        if has_existing:
             self._execute_stop(bus_id)
 
         engine = None
         monitor = None
         in_stream = None
         out_stream = None
-        started_successfully = False
 
         try:
             # Delegate device resolution to AudioDeviceManager
@@ -381,23 +366,15 @@ class EngineLifecycle:
             sc = self._dm.get_stream_config(input_dev, output_dev, frame_ms)
 
             # Persist selected devices if bus has none saved yet
-            try:
-                if not self._config.get("buses", bus_id, "device", "saved_input_name"):
-                    in_info = self._dm.query_devices_safe(input_dev)
-                    in_name = in_info.get("name") if in_info else None
-                    if in_name:
-                        self._config.set(f"buses.{bus_id}.device.saved_input_name", in_name)
-            except Exception as exc:
-                self._logger.debug("Failed querying/persisting saved_input_name for bus '%s': %s", bus_id, exc)
-
-            try:
-                if not self._config.get("buses", bus_id, "device", "saved_output_name"):
-                    out_info = self._dm.query_devices_safe(output_dev)
-                    out_name = out_info.get("name") if out_info else None
-                    if out_name:
-                        self._config.set(f"buses.{bus_id}.device.saved_output_name", out_name)
-            except Exception as exc:
-                self._logger.debug("Failed querying/persisting saved_output_name for bus '%s': %s", bus_id, exc)
+            for key, dev_id in (("saved_input_name", input_dev), ("saved_output_name", output_dev)):
+                try:
+                    if not self._config.get("buses", bus_id, "device", key):
+                        info = self._dm.query_devices_safe(dev_id)
+                        dev_name = info.get("name") if info else None
+                        if dev_name:
+                            self._config.set(f"buses.{bus_id}.device.{key}", dev_name)
+                except Exception as exc:
+                    self._logger.debug("Failed querying/persisting %s for bus '%s': %s", key, bus_id, exc)
 
             # Construct engine via injectable factory
             engine = self._engine_factory(
@@ -420,7 +397,7 @@ class EngineLifecycle:
             )
 
             # Hold PortAudio lock from creation through start() completion
-            with self._dm._lock:
+            with self._dm.device_gate():
                 in_stream, out_stream = self._dm.create_streams(
                     input_dev,
                     output_dev,
@@ -444,37 +421,20 @@ class EngineLifecycle:
                 self._in_streams[bus_id] = in_stream
                 self._out_streams[bus_id] = out_stream
 
-            started_successfully = True
-
             if self._on_started is not None:
                 try:
                     self._on_started(bus_id)
                 except Exception as cb_exc:
                     self._logger.error(f"Error in on_started callback: {cb_exc}", exc_info=True)
 
-        except (sd.PortAudioError, OSError, RuntimeError) as exc:
-            self._logger.error(
-                "Audio stream open / engine start failed for bus '%s': %s",
-                bus_id,
-                exc,
-                exc_info=True,
-            )
-            if not started_successfully:
-                self._rollback_failed_start(bus_id, monitor, in_stream, out_stream, engine)
-            if self._on_failed is not None:
-                try:
-                    self._on_failed(bus_id, str(exc))
-                except Exception as cb_exc:
-                    self._logger.error("Error in on_failed callback: %s", cb_exc, exc_info=True)
         except Exception as exc:
-            self._logger.error(
-                "Unexpected failure starting engine for bus '%s': %s",
-                bus_id,
-                exc,
-                exc_info=True,
+            msg = (
+                "Audio stream open / engine start failed for bus '%s': %s"
+                if isinstance(exc, (sd.PortAudioError, OSError, RuntimeError))
+                else "Unexpected failure starting engine for bus '%s': %s"
             )
-            if not started_successfully:
-                self._rollback_failed_start(bus_id, monitor, in_stream, out_stream, engine)
+            self._logger.error(msg, bus_id, exc, exc_info=True)
+            self._rollback_failed_start(bus_id, monitor, in_stream, out_stream, engine)
             if self._on_failed is not None:
                 try:
                     self._on_failed(bus_id, str(exc))

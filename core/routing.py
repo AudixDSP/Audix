@@ -17,6 +17,7 @@ import numpy as np
 
 from core.auxiliary.ducking import DuckingProcessor
 from core.broadcast_ring import BroadcastRing, RingReader
+from utils.constants import CANONICAL_FRAME_MS, CANONICAL_SAMPLE_RATE
 from utils.gain_ramp import GainRamp
 from utils.logger import get_logger
 
@@ -92,8 +93,6 @@ class _RouteTap:
     read_pos: float = 0.0
     step: float = 1.0
     epoch_seen: object = None
-    underruns: int = 0
-    resyncs: int = 0
 
 
 @dataclass(frozen=True)
@@ -104,6 +103,31 @@ class _DestPlan:
     taps: tuple[_RouteTap, ...]
     ducker: DuckingProcessor | None = None
     sidechain_scratch: np.ndarray | None = None
+
+
+def downmix_to_mono(src: np.ndarray, scratch: np.ndarray) -> np.ndarray:
+    """Return a 1D mono view of ``src`` without allocating, using ``scratch`` when downmixing."""
+    if src.ndim == 1:
+        return src
+    if src.shape[1] == 1:
+        return src[:, 0]
+    np.mean(src, axis=1, out=scratch)
+    return scratch
+
+
+def _adapt_channels(src: np.ndarray, dst: np.ndarray) -> None:
+    """Copy/adapt ``src`` into pre-allocated 2D buffer ``dst`` without heap allocations."""
+    ch = dst.shape[1]
+    if src.ndim == 1 or src.shape[1] == 1:
+        mono = src if src.ndim == 1 else src[:, 0]
+        for c in range(ch):
+            np.copyto(dst[:, c], mono)
+    elif ch == 1:
+        np.mean(src, axis=1, out=dst[:, 0])
+    else:
+        for c in range(ch):
+            src_c = c if c < src.shape[1] else 0
+            np.copyto(dst[:, c], src[:, src_c])
 
 
 def _read_config_section(config: Any, section: str) -> dict[str, Any]:
@@ -158,14 +182,14 @@ class AudioRoutingMatrix:
 
         audio_cfg = _read_config_section(config, "audio")
         if target_rate is None:
-            raw_rate = audio_cfg.get("target_rate", 48000)
+            raw_rate = audio_cfg.get("target_rate", CANONICAL_SAMPLE_RATE)
             self._target_rate = max(8000, int(raw_rate))
         else:
             self._target_rate = max(8000, int(target_rate))
 
         if frame_samples is None:
-            raw_frame_ms = audio_cfg.get("frame_ms", 10)
-            frame_ms = float(raw_frame_ms) if isinstance(raw_frame_ms, (int, float)) else 10.0
+            raw_frame_ms = audio_cfg.get("frame_ms", CANONICAL_FRAME_MS)
+            frame_ms = float(raw_frame_ms) if isinstance(raw_frame_ms, (int, float)) else float(CANONICAL_FRAME_MS)
             self._frame_samples = max(1, int(round(self._target_rate * (frame_ms / 1000.0))))
         else:
             self._frame_samples = max(1, int(frame_samples))
@@ -260,14 +284,6 @@ class AudioRoutingMatrix:
     # ------------------------------------------------------------------
 
     @property
-    def target_rate(self) -> int:
-        return self._target_rate
-
-    @property
-    def channels(self) -> int:
-        return self._channels
-
-    @property
     def frame_samples(self) -> int:
         return self._frame_samples
 
@@ -291,10 +307,6 @@ class AudioRoutingMatrix:
     def is_config_synced(self) -> bool:
         """Whether this routing matrix is subscribed to live config updates."""
         return self._config_subscribed
-
-    @property
-    def default_mic_self_cell(self) -> RouteCell:
-        return self._default_mic_self_cell
 
     @property
     def monitor_enabled(self) -> bool:
@@ -563,6 +575,12 @@ class AudioRoutingMatrix:
         with self._lock:
             return self._get_cell_locked(source_id, dest_id)
 
+    def _refresh_cell_plan_locked(self, source_id: str, dest_id: str) -> None:
+        if self._is_self_mic_pair_locked(source_id, dest_id):
+            self._rebuild_self_mic_cells_locked()
+        elif dest_id == MONITOR_DEST_ID or dest_id in self._buses:
+            self._rebuild_dest_plan_locked(dest_id)
+
     def set_cell(
         self,
         source_id: str,
@@ -575,7 +593,6 @@ class AudioRoutingMatrix:
         """Update one crosspoint cell in memory and publish COW plan updates."""
         with self._lock:
             current = self._get_cell_locked(source_id, dest_id)
-            is_self_mic = self._is_self_mic_pair_locked(source_id, dest_id)
             is_mic = self._is_microphone_source_locked(source_id)
             next_enabled = current.enabled if enabled is None else bool(enabled)
             next_volume = current.volume if volume is None else self._clamp_volume(volume)
@@ -590,10 +607,7 @@ class AudioRoutingMatrix:
                 return updated
 
             self._cells[(source_id, dest_id)] = updated
-            if is_self_mic:
-                self._rebuild_self_mic_cells_locked()
-            elif dest_id == MONITOR_DEST_ID or dest_id in self._buses:
-                self._rebuild_dest_plan_locked(dest_id)
+            self._refresh_cell_plan_locked(source_id, dest_id)
         self._notify(RoutingChangeEvent(kind="cell_changed", source_id=source_id, dest_id=dest_id))
         return updated
 
@@ -602,10 +616,7 @@ class AudioRoutingMatrix:
         with self._lock:
             self._cells.pop((source_id, dest_id), None)
             default = self._default_cell_for_locked(source_id, dest_id)
-            if self._is_self_mic_pair_locked(source_id, dest_id):
-                self._rebuild_self_mic_cells_locked()
-            elif dest_id == MONITOR_DEST_ID or dest_id in self._buses:
-                self._rebuild_dest_plan_locked(dest_id)
+            self._refresh_cell_plan_locked(source_id, dest_id)
         self._notify(RoutingChangeEvent(kind="cell_changed", source_id=source_id, dest_id=dest_id))
         return default
 
@@ -741,27 +752,16 @@ class AudioRoutingMatrix:
         # Channel-adapt into pre-allocated scratch without heap allocation
         take = min(n, entry.publish_scratch.shape[0])
         scratch = entry.publish_scratch[:take]
-        if frame.ndim == 1:
-            for c in range(ch):
-                np.copyto(scratch[:, c], frame[:take])
-        elif frame.shape[1] == 1:
-            for c in range(ch):
-                np.copyto(scratch[:, c], frame[:take, 0])
-        elif ch == 1:
-            np.mean(frame[:take], axis=1, out=scratch[:, 0])
-        else:
-            for c in range(ch):
-                src_c = c if c < frame.shape[1] else 0
-                np.copyto(scratch[:, c], frame[:take, src_c])
+        _adapt_channels(frame[:take], scratch)
         ring.write(scratch)
 
-    def start_source_epoch(self, source_id: str, track_origin: int = 0) -> None:
+    def start_source_epoch(self, source_id: str) -> None:
         """Start a new continuous timeline epoch on ``source_id``'s BroadcastRing."""
         entry = self._ring_entries.get(source_id)
         if entry is None:
             with self._lock:
                 entry = self._ensure_ring_locked(source_id)
-        entry.ring.start_new_epoch(track_origin)
+        entry.ring.start_new_epoch()
 
     def _read_tap_frame(self, tap: _RouteTap, n: int) -> bool:
         """Read ``n`` interpolated samples from ``tap.ring`` into ``tap.frame`` with drift control."""
@@ -777,12 +777,10 @@ class AudioRoutingMatrix:
 
         lag = write_pos - tap.read_pos
         if lag < n * tap.step + 4:
-            tap.underruns += 1
             return False
 
         if lag > _MAX_LAG_FRAMES * frame_samples or lag > ring.capacity - 2 * frame_samples:
             tap.read_pos = float(write_pos - _TARGET_LAG_FRAMES * frame_samples)
-            tap.resyncs += 1
             lag = write_pos - tap.read_pos
 
         err = (lag - n) - _TARGET_LAG_FRAMES * frame_samples
@@ -802,24 +800,13 @@ class AudioRoutingMatrix:
     ) -> None:
         """Sum ``tap.frame[:n]`` in-place into ``output[:n]`` with zero allocations."""
         src = tap.frame[:n]
-        if output.ndim == 1:
-            if src.shape[1] > 1:
-                scratch = tap.mono_scratch[:n]
-                np.mean(src, axis=1, out=scratch)
-                np.add(output[:n], scratch, out=output[:n])
-            else:
-                np.add(output[:n], src[:, 0], out=output[:n])
-            return
-
-        if mono:
-            if src.shape[1] > 1:
-                scratch = tap.mono_scratch[:n]
-                np.mean(src, axis=1, out=scratch)
-                for ch in range(output.shape[1]):
-                    np.add(output[:n, ch], scratch, out=output[:n, ch])
+        if output.ndim == 1 or mono:
+            mono_src = downmix_to_mono(src, tap.mono_scratch[:n])
+            if output.ndim == 1:
+                np.add(output[:n], mono_src, out=output[:n])
             else:
                 for ch in range(output.shape[1]):
-                    np.add(output[:n, ch], src[:, 0], out=output[:n, ch])
+                    np.add(output[:n, ch], mono_src, out=output[:n, ch])
             return
 
         for ch in range(output.shape[1]):
@@ -868,12 +855,10 @@ class AudioRoutingMatrix:
                     m_n = min(n, mic_frame.shape[0])
                     if m_n < n:
                         sc.fill(0.0)
-                    if mic_frame.ndim == 1:
-                        np.copyto(sc[:m_n], mic_frame[:m_n])
-                    elif mic_frame.shape[1] == 1:
-                        np.copyto(sc[:m_n], mic_frame[:m_n, 0])
-                    else:
-                        np.mean(mic_frame[:m_n], axis=1, out=sc[:m_n])
+                    sc_slice = sc[:m_n]
+                    mono_mic = downmix_to_mono(mic_frame[:m_n], sc_slice)
+                    if mono_mic is not sc_slice:
+                        np.copyto(sc_slice, mono_mic)
                 else:
                     sc.fill(0.0)
 
@@ -882,19 +867,13 @@ class AudioRoutingMatrix:
                         vol = tap.target_volume
                         if vol <= 0.0:
                             continue
-                        src = tap.frame[:n]
-                        if src.shape[1] > 1:
-                            np.mean(src, axis=1, out=tap.mono_scratch[:n])
-                            if vol != 1.0:
-                                np.multiply(tap.mono_scratch[:n], vol, out=tap.mono_scratch[:n])
-                            np.add(sc, tap.mono_scratch[:n], out=sc)
-                        elif vol != 1.0:
-                            np.multiply(src[:, 0], vol, out=tap.mono_scratch[:n])
-                            np.add(sc, tap.mono_scratch[:n], out=sc)
-                        else:
-                            np.add(sc, src[:, 0], out=sc)
+                        mono_tap = downmix_to_mono(tap.frame[:n], tap.mono_scratch[:n])
+                        if vol != 1.0:
+                            np.multiply(mono_tap, vol, out=tap.mono_scratch[:n])
+                            mono_tap = tap.mono_scratch[:n]
+                        np.add(sc, mono_tap, out=sc)
                 sidechain = sc
-            _, duck_end = ducker.process_frame(sidechain, n)
+            _, duck_end = ducker.process_frame(sidechain)
 
         for tap in plan.taps:
             if not tap.frame_ready:

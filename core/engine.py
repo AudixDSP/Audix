@@ -5,18 +5,17 @@ from __future__ import annotations
 import contextlib
 import queue
 import threading
-import time
 from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
 
 from core.auxiliary.controller import BackgroundAudioController
-from core.buffer import BoundedFrameQueue
+from core.buffer import BoundedFrameQueue, OutputQueueDrainer
 from core.config_router import ConfigRouter
 from core.device_manager import AudioDeviceManager
 from core.loopback import LoopbackController
-from core.routing import SourceDescriptor, SourceKind
+from core.routing import SourceDescriptor, SourceKind, downmix_to_mono
 from core.sidetone import SidetoneMonitor
 from dsp.pipeline import DSPPipeline
 from dsp.prepare_executor import PrepareExecutor
@@ -63,7 +62,6 @@ class AudioEngine:
         self._logger = get_logger(__name__)
         self._config = config
         self._vst3_manager = vst3_manager
-        self.input_device = stream_config.get("input_device")
         self.output_device = stream_config.get("output_device")
         self.input_channels, self.output_channels = stream_config["in_channels"], stream_config["out_channels"]
         self.channels = min(self.input_channels, self.output_channels)
@@ -92,10 +90,6 @@ class AudioEngine:
         self._out_target = self._output_prefill_min_frames
         self._out_quiet_callbacks = 0
         self._output_settings = self._build_output_settings()
-
-        self._input_overflow_drops = 0
-        self._output_trim_drops = 0
-        self._output_underruns = 0
 
         self._bus_id = str(bus_id) if bus_id is not None else str(config.get_active_bus())
         self._sidetone_source_bus: str | None = str(config.get("sidetone", "source_bus"))
@@ -128,7 +122,6 @@ class AudioEngine:
         self._sidetone_monitor = sidetone_monitor
         self._background_audio = background_audio
         if self._background_audio is not None:
-            self._background_audio.attach_monitor(config=config, device_manager=self._device_manager)
             self._background_audio.register_bus(self._bus_id)
             rm = self._background_audio.routing_matrix
             if rm is not None:
@@ -183,14 +176,8 @@ class AudioEngine:
         self._multi_channel_scratch = np.empty((self._frame_samples,), dtype=np.float32)
         self._duck_sidechain_mono = np.empty((self._frame_samples,), dtype=np.float32)
         self._duck_sidechain_multi = np.empty((self._frame_samples, self.channels), dtype=np.float32)
-        self._pending_output: np.ndarray | None = None
-        self._pending_length = 0
-        self._pending_offset = 0
-        self._holding_output_slot = False
+        self._out_drainer = OutputQueueDrainer()
         self._callback_errors = 0
-        self._processing_errors = 0
-        self._reset_errors = 0
-        self._stopped = False
 
         # Thread-safe reset coordination flags (per ARCHITECTURE.md "Strict Unidirectional
         # Thread Decoupling" invariant). These allow the UI thread to request state reset
@@ -201,10 +188,8 @@ class AudioEngine:
         self._input_stream = None
         self.running = threading.Event()
         self.running.set()
-        # Telemetry metrics counters (§7.4, §9)
+        # Telemetry metrics counter (§7.4, §9)
         self._dropped_frames: int = 0
-        self._max_process_ms: float = 0.0
-        self._xruns: int = 0
         self._config_router = ConfigRouter(self, bus_id=self._bus_id, config=self._config)
         self.worker = threading.Thread(target=self._processing_loop, name=f"audio-core-{self._bus_id}", daemon=True)
         self._loopback = LoopbackController(
@@ -246,27 +231,19 @@ class AudioEngine:
         for pipeline in self._pipelines:
             pipeline.prepare()
 
-    def _apply_chain(self, chain_ids: list[str]) -> None:
-        with self._chain_lock:
-            results = [p.plan_chain(chain_ids) for p in self._pipelines]
-            self._pending_plan = _ChainPlan(
-                tuple(r[0] for r in results),
-                tuple(r[1] for r in results),
-            )
-
     @property
     def pipelines(self) -> tuple[DSPPipeline, ...]:
         """All channel DSP pipelines owned by this engine."""
         return tuple(self._pipelines)
 
-    @property
-    def config_router(self) -> ConfigRouter:
-        """Configuration router coordinating configuration events for this engine."""
-        return self._config_router
-
     def set_chain_order(self, chain: list[str]) -> None:
         """Atomically stage a new DSP chain order across all pipelines."""
-        self._apply_chain(chain)
+        with self._chain_lock:
+            results = [p.plan_chain(chain) for p in self._pipelines]
+            self._pending_plan = _ChainPlan(
+                tuple(r[0] for r in results),
+                tuple(r[1] for r in results),
+            )
 
     def attach_calibration_tap(self, tap: Any) -> None:
         """Attach a lock-free calibration audio tap via atomic reference assignment."""
@@ -324,7 +301,7 @@ class AudioEngine:
 
     def get_status_snapshot(self) -> dict[str, Any]:
         """Return a thread-safe snapshot of engine state and metrics."""
-        bg_targeted = self.background_audio.is_bus_targeted(self.bus_id) if self.background_audio is not None else False
+        bg_targeted = self._background_audio.is_bus_targeted(self.bus_id) if self._background_audio is not None else False
         return {
             "bus_id": self.bus_id,
             "running": self.running.is_set(),
@@ -334,8 +311,7 @@ class AudioEngine:
             "input_gain": self.input_gain,
             "output_gain": self.output_gain,
             "dropped_frames": self.dropped_frames,
-            "max_process_ms": self.max_process_ms,
-            "xruns": self.xruns,
+            "callback_errors": self.callback_errors,
             "background_audio_targeted": bg_targeted,
             "loopback_active": self.loopback_stream is not None,
             "vad_gate_enabled": self.vad_gate_enabled,
@@ -343,10 +319,8 @@ class AudioEngine:
         }
 
     # The callbacks only transfer audio to/from bounded queues; they never run DSP.
-    def input_callback(self, indata, frames, time, status) -> None:
+    def input_callback(self, indata, frames, _time, _status) -> None:
         try:
-            if status:
-                self._xruns += 1
             reserved = self.input_queue.reserve_write()
             valid_frames = min(frames, reserved.shape[0])
             if valid_frames > 0 and indata.shape[1] == reserved.shape[1]:
@@ -357,10 +331,8 @@ class AudioEngine:
         except Exception:
             self._callback_errors += 1
 
-    def output_callback(self, outdata, frames, time, status) -> None:
+    def output_callback(self, outdata, frames, _time, _status) -> None:
         try:
-            if status:
-                self._xruns += 1
             cfg = self._output_settings
             if not cfg.adaptive_buffering:
                 self._out_target = cfg.prefill_min_frames
@@ -370,37 +342,17 @@ class AudioEngine:
             if self._reset_output_requested.is_set():
                 # Drain all pending frames from the queue to maintain consistency.
                 self.output_queue.clear()
-                self._pending_output = None
-                self._pending_length = 0
-                self._pending_offset = 0
-                self._holding_output_slot = False
+                self._out_drainer.reset()
                 self._out_primed = False
                 self._out_quiet_callbacks = 0
                 # Preserves learned self._out_target per task specification
                 self._reset_output_requested.clear()
 
-            high_watermark = self._out_target + cfg.trim_headroom_frames
-            if self.output_queue.size > high_watermark:
-                if self._holding_output_slot:
-                    try:  # noqa: SIM105
-                        self.output_queue.commit_read()
-                    except queue.Empty:
-                        pass
-                    self._pending_output = None
-                    self._pending_length = 0
-                    self._pending_offset = 0
-                    self._holding_output_slot = False
-                trim_target = self._out_target + 1
-                while self.output_queue.size > trim_target:
-                    try:
-                        self.output_queue.get_nowait()
-                    except queue.Empty:
-                        break
-                    except Exception:
-                        self._callback_errors += 1
-                        break
-                    self._dropped_frames += 1
-                    self._output_trim_drops += 1
+            self._dropped_frames += self._out_drainer.trim_backlog(
+                self.output_queue,
+                high_watermark=self._out_target + cfg.trim_headroom_frames,
+                trim_target=self._out_target + 1,
+            )
 
             if not self._out_primed:
                 if self.output_queue.size >= self._out_target:
@@ -409,37 +361,9 @@ class AudioEngine:
                     outdata.fill(0.0)
                     return
 
-            offset = 0
-            underrun_occurred = False
-            while offset < frames:
-                if self._pending_output is None or self._pending_offset >= self._pending_length:
-                    if self._holding_output_slot:
-                        self.output_queue.commit_read()
-                        self._holding_output_slot = False
-                    if self.output_queue.empty():
-                        underrun_occurred = True
-                        break
-                    self._pending_output, self._pending_length = self.output_queue.reserve_read()
-                    self._holding_output_slot = True
-                    self._pending_offset = 0
-                available = self._pending_length - self._pending_offset
-                needed = frames - offset
-                count = min(available, needed)
-                np.copyto(
-                    outdata[offset : offset + count],
-                    self._pending_output[self._pending_offset : self._pending_offset + count],
-                )
-                self._pending_offset += count
-                offset += count
-                if self._holding_output_slot and self._pending_offset >= self._pending_length:
-                    self.output_queue.commit_read()
-                    self._holding_output_slot = False
-
-            if offset < frames:
-                outdata[offset:frames].fill(0.0)
+            underrun_occurred = self._out_drainer.drain_frames(self.output_queue, outdata, frames)
 
             if underrun_occurred:
-                self._output_underruns += 1
                 self._out_primed = False
                 self._out_quiet_callbacks = 0
                 if cfg.adaptive_buffering:
@@ -492,8 +416,8 @@ class AudioEngine:
                             pipeline.reset()
                         if self._background_audio is not None:
                             self._background_audio.reset_ducking(self._bus_id)
-                    except Exception:
-                        self._reset_errors += 1
+                    except Exception as exc:
+                        self._logger.error("Error resetting engine state in processing loop: %s", exc, exc_info=True)
                     finally:
                         self._reset_requested.clear()
                         # Signal the output callback to perform its part of the reset.
@@ -507,13 +431,8 @@ class AudioEngine:
                     continue
                 mono = self.force_mono or self.input_channels == 1 or self.output_channels == 1
                 try:
-                    t0 = time.perf_counter()
                     self._process_frame_stream(chunk, chunk_rows, mono=mono)
-                    elapsed_ms = (time.perf_counter() - t0) * 1000.0
-                    if elapsed_ms > self._max_process_ms:
-                        self._max_process_ms = elapsed_ms
                 except Exception:
-                    self._processing_errors += 1
                     self._fill_output_silence()
                 finally:
                     try:  # noqa: SIM105
@@ -528,7 +447,6 @@ class AudioEngine:
                 try:
                     self.input_queue.get_nowait()
                     self._dropped_frames += 1
-                    self._input_overflow_drops += 1
                 except queue.Empty:
                     break
 
@@ -589,14 +507,7 @@ class AudioEngine:
 
     def _process_frame_stream(self, chunk: np.ndarray, chunk_rows: int, mono: bool) -> None:
         if mono:
-            if self.input_channels == 1:
-                mono_in = chunk[:chunk_rows, 0]
-            else:
-                self._mono_convert[:chunk_rows] = chunk[:chunk_rows, 0]
-                for channel in range(1, self.input_channels):
-                    np.add(self._mono_convert[:chunk_rows], chunk[:chunk_rows, channel], out=self._mono_convert[:chunk_rows])
-                self._mono_convert[:chunk_rows] /= float(self.input_channels)
-                mono_in = self._mono_convert[:chunk_rows]
+            mono_in = downmix_to_mono(chunk[:chunk_rows, : self.input_channels], self._mono_convert[:chunk_rows])
 
             if self.input_rate != self._target_rate:
                 self._mono_resampler_input[:chunk_rows, 0] = mono_in
@@ -650,11 +561,12 @@ class AudioEngine:
             self._apply_input_gain(processed)
             if self._background_audio is not None:
                 rm = self._background_audio.routing_matrix
-                if rm.has_external_routes(self._mic_source_id):
-                    rm.publish_source_frame(self._mic_source_id, processed)
-                cell = rm.get_self_mic_cell(self._bus_id)
-                target_g = cell.volume if cell.enabled else 0.0
-                self._self_mic_ramp.apply(processed, target_g)
+                if rm is not None:
+                    if rm.has_external_routes(self._mic_source_id):
+                        rm.publish_source_frame(self._mic_source_id, processed)
+                    cell = rm.get_self_mic_cell(self._bus_id)
+                    target_g = cell.volume if cell.enabled else 0.0
+                    self._self_mic_ramp.apply(processed, target_g)
                 duck_sidechain = (
                     self._duck_sidechain_mono[: processed.shape[0]]
                     if mono
@@ -726,10 +638,6 @@ class AudioEngine:
         # then set _reset_output_requested. The output callback clears both flags.
 
     @property
-    def sidetone_monitor(self) -> SidetoneMonitor | None:
-        return self._sidetone_monitor
-
-    @property
     def input_stream(self):
         return self._input_stream
 
@@ -748,7 +656,6 @@ class AudioEngine:
         self.reset_state()
 
     def stop(self) -> None:
-        self._stopped = True
         self._calibration_tap = None
         self.running.clear()
         self.input_queue.wake()
@@ -787,32 +694,11 @@ class AudioEngine:
                 self._logger.error("Error releasing pipeline in stop(): %s", exc, exc_info=True)
 
     @property
-    def background_audio(self) -> BackgroundAudioController | None:
-        return self._background_audio
-
-    @property
     def dropped_frames(self) -> int:
         """Total count of audio frames dropped due to queue backpressure or overflow."""
         return self._dropped_frames
 
     @property
-    def max_process_ms(self) -> float:
-        """Peak execution duration in milliseconds for processing a single frame."""
-        return self._max_process_ms
-
-    @property
-    def xruns(self) -> int:
-        """Total count of hardware buffer underflow / overflow events reported by audio driver."""
-        return self._xruns
-
-    def reset_telemetry(self) -> None:
-        """Reset telemetry metric counters to zero."""
-        self._dropped_frames = 0
-        self._max_process_ms = 0.0
-        self._xruns = 0
-        self._output_underruns = 0
-        self._input_overflow_drops = 0
-        self._output_trim_drops = 0
-        self._processing_errors = 0
-        self._reset_errors = 0
-        self._loopback.reset_errors()
+    def callback_errors(self) -> int:
+        """Total count of exceptions caught inside Tier-1 audio callbacks."""
+        return self._callback_errors

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 from PyQt6.QtCore import (
@@ -14,7 +15,7 @@ from PyQt6.QtCore import (
     pyqtProperty,  # pyright: ignore[reportAttributeAccessIssue]
     pyqtSignal,
 )
-from PyQt6.QtGui import QBrush, QColor, QCursor, QKeyEvent, QPainter, QPen
+from PyQt6.QtGui import QBrush, QColor, QCursor, QKeyEvent, QPainter
 from PyQt6.QtWidgets import (
     QHBoxLayout,
     QLabel,
@@ -27,7 +28,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from ui.theme import get_colors, get_current_theme, get_icon, is_focus_indicator_enabled
+from ui.theme import get_colors, get_current_theme, get_icon
 
 
 class NavigationItem:
@@ -80,15 +81,6 @@ class NavItemDelegate(QStyledItemDelegate):
 
         # Draw icon & text using standard style
         super().paint(painter, option, index)
-
-        # Draw high-contrast focus outline when keyboard-focused (if enabled)
-        has_focus = bool(option.state & QStyle.StateFlag.State_HasFocus)
-        if has_focus and is_focus_indicator_enabled():
-            focus_col = QColor(colors["border_focus"])
-            painter.setPen(QPen(focus_col, 2))
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.drawRoundedRect(inner_rect, 6.0, 6.0)
-            painter.setPen(Qt.PenStyle.NoPen)
 
         painter.restore()
 
@@ -162,67 +154,59 @@ class Sidebar(QWidget):
         layout.addLayout(top_row)
 
         # ── Primary Navigation List (DSP Core / Auxiliary Inputs) ─────
-        self._primary_nav = SidebarNavList(self)
-        self._primary_nav.setObjectName("SidebarNavList")
-        self._primary_nav.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self._primary_nav.setIconSize(QSize(18, 18))
-        self._primary_nav.setAccessibleName("Sidebar")
-        self._primary_nav.setItemDelegate(NavItemDelegate(self))
-        self._primary_nav.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self._primary_nav.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-
         self._primary_items = [
             NavigationItem("fa5s.wave-square", "DSP Core", page_index=0),
             NavigationItem("fa5s.sliders-h", "Auxiliary Inputs", page_index=1),
             NavigationItem("fa5s.th", "Routing Matrix", page_index=2),
         ]
-
-        for item_data in self._primary_items:
-            item = QListWidgetItem(
-                get_icon(item_data.icon_name),
-                f"   {item_data.title}",
-            )
-            item.setSizeHint(QSize(0, 42))
-            item.setData(Qt.ItemDataRole.AccessibleTextRole, item_data.title)
-            self._primary_nav.addItem(item)
-
-        self._fit_nav_list_height(self._primary_nav)
-        self._primary_nav.setCurrentRow(0)
-        self._primary_nav.itemClicked.connect(self._on_primary_item_activated)
-        self._primary_nav.itemActivated.connect(self._on_primary_item_activated)
+        self._primary_nav = self._create_nav_list(
+            self._primary_items,
+            lambda item: self._on_nav_item_activated(self._primary_nav, self._primary_items, item),
+        )
         layout.addWidget(self._primary_nav)
 
         # Spacer pushes Settings to the bottom of the sidebar
         layout.addStretch(1)
 
         # ── Bottom Navigation List (Settings) ─────────────────────────
-        self._bottom_nav = SidebarNavList(self)
-        self._bottom_nav.setObjectName("SidebarNavList")
-        self._bottom_nav.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self._bottom_nav.setIconSize(QSize(18, 18))
-        self._bottom_nav.setAccessibleName("Sidebar")
-        self._bottom_nav.setItemDelegate(NavItemDelegate(self))
-        self._bottom_nav.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self._bottom_nav.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-
         self._bottom_items = [
             NavigationItem("fa5s.cog", "Settings", page_index=3),
         ]
+        self._bottom_nav = self._create_nav_list(
+            self._bottom_items,
+            lambda item: self._on_nav_item_activated(self._bottom_nav, self._bottom_items, item),
+        )
+        layout.addWidget(self._bottom_nav)
 
-        for item_data in self._bottom_items:
+    def _create_nav_list(
+        self,
+        items: list[NavigationItem],
+        on_activated: Callable[[QListWidgetItem], None],
+    ) -> SidebarNavList:
+        """Create and populate a styled sidebar navigation list."""
+        nav_list = SidebarNavList(self)
+        nav_list.setObjectName("SidebarNavList")
+        nav_list.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        nav_list.setIconSize(QSize(18, 18))
+        nav_list.setAccessibleName("Sidebar")
+        nav_list.setItemDelegate(NavItemDelegate(self))
+        nav_list.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        nav_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+
+        for item_data in items:
             item = QListWidgetItem(
                 get_icon(item_data.icon_name),
                 f"   {item_data.title}",
             )
             item.setSizeHint(QSize(0, 42))
             item.setData(Qt.ItemDataRole.AccessibleTextRole, item_data.title)
-            self._bottom_nav.addItem(item)
+            nav_list.addItem(item)
 
-        self._fit_nav_list_height(self._bottom_nav)
-        self._bottom_nav.setCurrentRow(0)
-        self._bottom_nav.itemClicked.connect(self._on_bottom_item_activated)
-        self._bottom_nav.itemActivated.connect(self._on_bottom_item_activated)
-        layout.addWidget(self._bottom_nav)
+        self._fit_nav_list_height(nav_list)
+        nav_list.setCurrentRow(0)
+        nav_list.itemClicked.connect(on_activated)
+        nav_list.itemActivated.connect(on_activated)
+        return nav_list
 
     def _fit_nav_list_height(self, nav_list: QListWidget) -> None:
         """Compute exact height needed to display all items without scrolling or clipping."""
@@ -296,63 +280,40 @@ class Sidebar(QWidget):
 
         self._brand_label.setVisible(not collapsed)
 
-        # Update primary navigation items text and tooltips
-        for i, item_data in enumerate(self._primary_items):
-            item = self._primary_nav.item(i)
-            if item is None:
-                continue
-            item.setIcon(get_icon(item_data.icon_name))
-            if collapsed:
-                item.setText("")
-                item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-            else:
-                item.setText(f"   {item_data.title}")
-                item.setTextAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
-            item.setData(Qt.ItemDataRole.AccessibleTextRole, item_data.title)
-
-        # Update bottom navigation items text and tooltips
-        for i, item_data in enumerate(self._bottom_items):
-            item = self._bottom_nav.item(i)
-            if item is None:
-                continue
-            item.setIcon(get_icon(item_data.icon_name))
-            if collapsed:
-                item.setText("")
-                item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-            else:
-                item.setText(f"   {item_data.title}")
-                item.setTextAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
-            item.setData(Qt.ItemDataRole.AccessibleTextRole, item_data.title)
+        for nav_list, items in ((self._primary_nav, self._primary_items), (self._bottom_nav, self._bottom_items)):
+            for i, item_data in enumerate(items):
+                item = nav_list.item(i)
+                if item is None:
+                    continue
+                item.setIcon(get_icon(item_data.icon_name))
+                if collapsed:
+                    item.setText("")
+                    item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                else:
+                    item.setText(f"   {item_data.title}")
+                    item.setTextAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+                item.setData(Qt.ItemDataRole.AccessibleTextRole, item_data.title)
 
     def update_theme(self, theme_mode: str | None = None) -> None:
         """Refresh sidebar icons for the active theme."""
         self._hamburger_btn.setIcon(get_icon("fa5s.bars", theme_mode=theme_mode))
-        for i, item_data in enumerate(self._primary_items):
-            item = self._primary_nav.item(i)
-            if item is not None:
-                item.setIcon(get_icon(item_data.icon_name, theme_mode=theme_mode))
-        for i, item_data in enumerate(self._bottom_items):
-            item = self._bottom_nav.item(i)
-            if item is not None:
-                item.setIcon(get_icon(item_data.icon_name, theme_mode=theme_mode))
-
-    @property
-    def is_collapsed(self) -> bool:
-        return self._is_collapsed
+        for nav_list, items in ((self._primary_nav, self._primary_items), (self._bottom_nav, self._bottom_items)):
+            for i, item_data in enumerate(items):
+                item = nav_list.item(i)
+                if item is not None:
+                    item.setIcon(get_icon(item_data.icon_name, theme_mode=theme_mode))
 
     # -- Navigation item click / activation handling -----------------------
 
-    def _on_primary_item_activated(self, item: QListWidgetItem) -> None:
-        row = self._primary_nav.row(item)
-        if 0 <= row < len(self._primary_items):
-            page_idx = self._primary_items[row].page_index
-            self.select_page(page_idx)
-            self.page_changed.emit(page_idx)
-
-    def _on_bottom_item_activated(self, item: QListWidgetItem) -> None:
-        row = self._bottom_nav.row(item)
-        if 0 <= row < len(self._bottom_items):
-            page_idx = self._bottom_items[row].page_index
+    def _on_nav_item_activated(
+        self,
+        nav_list: QListWidget,
+        items: list[NavigationItem],
+        item: QListWidgetItem,
+    ) -> None:
+        row = nav_list.row(item)
+        if 0 <= row < len(items):
+            page_idx = items[row].page_index
             self.select_page(page_idx)
             self.page_changed.emit(page_idx)
 

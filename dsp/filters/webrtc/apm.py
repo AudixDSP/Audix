@@ -3,15 +3,15 @@
 from __future__ import annotations
 
 import ctypes
+from collections.abc import Sequence
 from typing import Any
 
 import numpy as np
 
-from dsp.base_filter import SpareRuntimeFilter
+from dsp.base_filter import BaseFilter, SpareRuntimeFilter
 from dsp.filters.webrtc.bindings import (
     WapConfig,
     WapError,
-    WapStats,
     WapStreamConfig,
     WebRTCAPMBinding,
     WebRTCAPMError,
@@ -33,7 +33,6 @@ class WebRTCAPMRuntime:
         sample_rate: int = 48000,
     ) -> None:
         self.binding = binding
-        self._lib = binding
         self.handle: Any = handle
         self.frame_samples = frame_samples
         self.channels = channels
@@ -57,10 +56,6 @@ class WebRTCAPMRuntime:
         self._ret_buf_1d = np.zeros(frame_samples, dtype=np.float32)
         self._ret_buf_2d = np.zeros((frame_samples, channels), dtype=np.float32)
 
-        # Ping-pong WapStats structs for zero-allocation Tier-2 statistics snapshots
-        self._stats_bufs = (WapStats(), WapStats())
-        self._stats_idx = 0
-
         self._closed = False
 
     def reset(self) -> None:
@@ -71,6 +66,17 @@ class WebRTCAPMRuntime:
         self.rev_out_buf.fill(0.0)
         self._ret_buf_1d.fill(0.0)
         self._ret_buf_2d.fill(0.0)
+
+    def _copy_to_planar(self, frame: np.ndarray, dst: np.ndarray) -> None:
+        if frame.ndim == 1:
+            for ch in range(self.channels):
+                np.copyto(dst[ch], frame)
+        else:
+            in_cols = frame.shape[1]
+            for ch in range(self.channels):
+                col = ch if ch < in_cols else 0
+                np.copyto(dst[ch], frame[:, col])
+        np.nan_to_num(dst, copy=False, nan=0.0, posinf=0.0, neginf=0.0)
 
     def process_stream(self, frame: np.ndarray) -> tuple[np.ndarray, int]:
         """Process forward capture frame in-place with zero memory allocation.
@@ -83,17 +89,10 @@ class WebRTCAPMRuntime:
         if frame.shape[0] != self.frame_samples:
             return frame, WapError.BadDataLength
 
-        if frame.ndim == 1:
-            for ch in range(self.channels):
-                np.copyto(self.in_buf[ch], frame)
-        else:
-            in_cols = frame.shape[1]
-            for ch in range(self.channels):
-                col = ch if ch < in_cols else 0
-                np.copyto(self.in_buf[ch], frame[:, col])
+        self._copy_to_planar(frame, self.in_buf)
 
         err = int(
-            self._lib.wap_process_stream_f32(
+            self.binding.wap_process_stream_f32(
                 self.handle,
                 self.in_ptrs,
                 self.stream_cfg,
@@ -109,10 +108,12 @@ class WebRTCAPMRuntime:
         if frame.ndim == 1:
             np.copyto(self._ret_buf_1d, self.out_buf[0])
             return self._ret_buf_1d, 0
-        else:
-            for ch in range(min(self.channels, frame.shape[1])):
-                np.copyto(self._ret_buf_2d[:, ch], self.out_buf[ch])
-            return self._ret_buf_2d, 0
+        n_copy = min(self.channels, frame.shape[1])
+        for ch in range(n_copy):
+            np.copyto(self._ret_buf_2d[:, ch], self.out_buf[ch])
+        if n_copy < self.channels:
+            self._ret_buf_2d[:, n_copy:].fill(0.0)
+        return self._ret_buf_2d, 0
 
     def process_reverse_stream(self, ref_frame: np.ndarray) -> int:
         """Process reverse (render reference) frame in-place with zero memory allocation.
@@ -125,17 +126,10 @@ class WebRTCAPMRuntime:
         if ref_frame.shape[0] != self.frame_samples:
             return WapError.BadDataLength
 
-        if ref_frame.ndim == 1:
-            for ch in range(self.channels):
-                np.copyto(self.rev_in_buf[ch], ref_frame)
-        else:
-            ref_cols = ref_frame.shape[1]
-            for ch in range(self.channels):
-                col = ch if ch < ref_cols else 0
-                np.copyto(self.rev_in_buf[ch], ref_frame[:, col])
+        self._copy_to_planar(ref_frame, self.rev_in_buf)
 
-        err = int(
-            self._lib.wap_process_reverse_stream_f32(
+        return int(
+            self.binding.wap_process_reverse_stream_f32(
                 self.handle,
                 self.rev_in_ptrs,
                 self.stream_cfg,
@@ -143,17 +137,6 @@ class WebRTCAPMRuntime:
                 self.rev_out_ptrs,
             )
         )
-        return err
-
-    def get_statistics(self) -> WapStats | None:
-        if self._closed or not self.handle:
-            return None
-        stats = self._stats_bufs[self._stats_idx]
-        err = self._lib.wap_get_statistics(self.handle, ctypes.byref(stats))
-        if err != 0:
-            return None
-        self._stats_idx ^= 1
-        return stats
 
     def set_delay_ms(self, delay_ms: int) -> int:
         if self._closed or not self.handle:
@@ -161,7 +144,7 @@ class WebRTCAPMRuntime:
         return int(self.binding.wap_set_stream_delay_ms(self.handle, int(delay_ms)))
 
     def set_capture_fixed_post_gain(self, gain_db: float) -> int:
-        if self._closed or not self.handle or not self.binding.wap_set_capture_fixed_post_gain:
+        if self._closed or not self.handle:
             return WapError.NullPointer
         return int(self.binding.wap_set_capture_fixed_post_gain(self.handle, float(gain_db)))
 
@@ -174,6 +157,26 @@ class WebRTCAPMRuntime:
                 logger.debug("wap_destroy error on close: %s", exc)
             self.handle = None
             self._closed = True
+
+
+def _run_apm_runtime(
+    owner: BaseFilter,
+    rt: WebRTCAPMRuntime,
+    frame: np.ndarray,
+    far_end_ref: np.ndarray | None,
+    consumes_ref: bool,
+) -> tuple[np.ndarray, float | None]:
+    """Execute optional reverse stream and forward stream on WebRTCAPMRuntime."""
+    if consumes_ref and far_end_ref is not None:
+        err = rt.process_reverse_stream(far_end_ref)
+        if err != 0:
+            owner._enter_error_state()
+            return frame, None
+    out, err = rt.process_stream(frame)
+    if err != 0:
+        owner._enter_error_state()
+        return frame, None
+    return out, None
 
 
 class WebRTCAPMSession(SpareRuntimeFilter):
@@ -189,7 +192,6 @@ class WebRTCAPMSession(SpareRuntimeFilter):
     """
 
     filter_key: str = "webrtc_apm_session"
-    is_prewarm: bool = False
 
     def __init__(
         self,
@@ -209,12 +211,18 @@ class WebRTCAPMSession(SpareRuntimeFilter):
         self._frame_active: bool = False
 
     @property
-    def members(self) -> tuple[WebRTCAPMFilter, ...]:
-        return self._members
-
-    @property
     def has_active_runtime(self) -> bool:
         return self._rt is not None
+
+    def _is_processing_active(self) -> bool:
+        return super()._is_processing_active() and any(
+            m.enabled and not m._retiring and m._lifecycle_state != FilterState.RELEASED
+            for m in self._members
+        )
+
+    def needs_fade_out(self) -> bool:
+        """Return True when the session was active on the prior frame and now needs a 1-frame fade-out."""
+        return self._was_active and self._rt is not None and not self._is_processing_active()
 
     def attach(self, member: WebRTCAPMFilter) -> None:
         """Attach a WebRTCAPMFilter to this shared session (control thread)."""
@@ -228,21 +236,26 @@ class WebRTCAPMSession(SpareRuntimeFilter):
         """Reconfigure shared native handle when a member toggles or mutates WapConfig params."""
         any_enabled = any(m.enabled and m._lifecycle_state != FilterState.RELEASED for m in self._members)
         self.enabled = any_enabled
-        self._spare_mgr.invalidate(self.destroy_runtime)
         if any_enabled:
-            self.request_reset()
+            self._spare_mgr.invalidate(self._free_runtime)
+            self.reset()
             self.request_prepare(force=True)
-        else:
-            self.request_reset()
 
     def on_member_released(self, member: WebRTCAPMFilter) -> None:
         """Detach a released member and reconfigure or release the session if no members remain."""
+        if self._lifecycle_state == FilterState.RELEASED:
+            return
         remaining = tuple(m for m in self._members if m is not member and m._lifecycle_state != FilterState.RELEASED)
         self._members = remaining
         if not remaining:
             self.release()
         else:
             self.on_member_changed()
+
+    def release(self) -> None:
+        """Detach members and release session resources without triggering member-removal re-prepares."""
+        self._members = ()
+        super().release()
 
     def begin_frame(self) -> None:
         """Mark the start of a pipeline frame on Tier-2 (lock-free, zero-alloc)."""
@@ -251,11 +264,13 @@ class WebRTCAPMSession(SpareRuntimeFilter):
 
     def end_frame(self) -> None:
         """Mark the end of a pipeline frame on Tier-2 (lock-free, zero-alloc)."""
+        if not self._has_processed and self._processed_frame_seq != self._frame_seq:
+            self._has_processed = True
+            self._was_active = False
         self._frame_active = False
 
     def process_member(
         self,
-        member: WebRTCAPMFilter,
         frame: np.ndarray,
         far_end_ref: np.ndarray | None = None,
     ) -> tuple[np.ndarray, float | None]:
@@ -267,54 +282,23 @@ class WebRTCAPMSession(SpareRuntimeFilter):
             self._processed_frame_seq = self._frame_seq
         return out, prob
 
-    def _build_runtime(self, *args: Any, **kwargs: Any) -> WebRTCAPMRuntime | None:
+    def _build_runtime(self, gen: int) -> WebRTCAPMRuntime | None:
         enabled_members = [m for m in self._members if m.enabled and m._lifecycle_state != FilterState.RELEASED]
         if not enabled_members:
             return None
-
-        expected_samples = self.sample_rate // 100
-        if self.frame_samples != expected_samples:
-            raise ValueError(
-                f"WebRTC APM requires 10ms frames ({expected_samples} samples at {self.sample_rate} Hz), "
-                f"got {self.frame_samples}"
-            )
-
-        binding = get_webrtc_binding()
-        if binding is None:
-            raise WebRTCAPMError("WebRTC APM native library not available.")
-
-        cfg = binding.wap_config_default()
-        for member in enabled_members:
-            member._apply_wap_config(cfg)
-
-        handle = binding.wap_create_with_config(cfg)
-        if not handle:
-            raise WebRTCAPMError("Failed to create shared WebRTC APM instance.")
-
-        scfg = WapStreamConfig(self.sample_rate, self.channels)
-        err = binding.wap_initialize(handle, scfg, scfg, scfg, scfg)
-        if err != 0:
-            binding.wap_destroy(handle)
-            raise WebRTCAPMError(f"Failed to initialize shared WebRTC APM stream (err: {err}).")
-
-        for member in enabled_members:
-            member._init_runtime_instance(binding, handle)
-
-        return WebRTCAPMRuntime(
-            binding=binding,
-            handle=handle,
+        return _create_apm_runtime(
+            members=enabled_members,
             frame_samples=self.frame_samples,
             channels=self.channels,
             sample_rate=self.sample_rate,
+            label="shared session",
         )
 
-    def _reset_in_place(self, rt: Any) -> None:
-        if isinstance(rt, WebRTCAPMRuntime):
-            rt.reset()
-
-    def _free_runtime(self, rt: Any) -> None:
-        if isinstance(rt, WebRTCAPMRuntime):
-            rt.close()
+    def _handle_active_reset(self, rt: Any) -> None:
+        super()._handle_active_reset(rt)
+        for member in self._members:
+            if member.enabled and not member._retiring and member._lifecycle_state != FilterState.RELEASED:
+                member._rearm_dynamic_params()
 
     def _process_active(
         self,
@@ -324,27 +308,57 @@ class WebRTCAPMSession(SpareRuntimeFilter):
     ) -> tuple[np.ndarray, float | None]:
         consumes_ref = False
         for member in self._members:
-            if member.enabled and not member._retiring and member._lifecycle_state != FilterState.RELEASED:
+            if member._lifecycle_state != FilterState.RELEASED and (member.enabled or member._retiring):
                 member._pre_process_runtime(rt)
                 if member.consumes_far_end_ref:
                     consumes_ref = True
 
-        if consumes_ref and far_end_ref is not None:
-            err = rt.process_reverse_stream(far_end_ref)
-            if err != 0:
-                self._enter_error_state(err)
-                return frame, None
+        return _run_apm_runtime(self, rt, frame, far_end_ref, consumes_ref)
 
-        out, err = rt.process_stream(frame)
-        if err != 0:
-            self._enter_error_state(err)
-            return frame, None
 
-        for member in self._members:
-            if member.enabled and not member._retiring and member._lifecycle_state != FilterState.RELEASED:
-                member._post_process_runtime(rt)
+def _create_apm_runtime(
+    members: Sequence[WebRTCAPMFilter],
+    frame_samples: int,
+    channels: int,
+    sample_rate: int,
+    label: str,
+) -> WebRTCAPMRuntime:
+    """Validate 10 ms framing, configure WapConfig across members, and initialize native handle."""
+    expected_samples = sample_rate // 100
+    if frame_samples != expected_samples:
+        raise ValueError(
+            f"WebRTC APM requires 10ms frames ({expected_samples} samples at {sample_rate} Hz), "
+            f"got {frame_samples}"
+        )
 
-        return out, None
+    binding = get_webrtc_binding()
+    if binding is None:
+        raise WebRTCAPMError("WebRTC APM native library not available.")
+
+    cfg = binding.wap_config_default()
+    for member in members:
+        member._apply_wap_config(cfg)
+
+    handle = binding.wap_create_with_config(cfg)
+    if not handle:
+        raise WebRTCAPMError(f"Failed to create WebRTC APM instance for {label}.")
+
+    scfg = WapStreamConfig(sample_rate, channels)
+    err = binding.wap_initialize(handle, scfg, scfg, scfg, scfg)
+    if err != 0:
+        binding.wap_destroy(handle)
+        raise WebRTCAPMError(f"Failed to initialize WebRTC APM stream for {label} (err: {err}).")
+
+    for member in members:
+        member._init_runtime_instance(binding, handle)
+
+    return WebRTCAPMRuntime(
+        binding=binding,
+        handle=handle,
+        frame_samples=frame_samples,
+        channels=channels,
+        sample_rate=sample_rate,
+    )
 
 
 class WebRTCAPMFilter(SpareRuntimeFilter):
@@ -352,7 +366,6 @@ class WebRTCAPMFilter(SpareRuntimeFilter):
 
     consumes_far_end_ref: bool = False
     reports_vad: bool = False
-    is_prewarm: bool = False
 
     def __init__(
         self,
@@ -384,7 +397,7 @@ class WebRTCAPMFilter(SpareRuntimeFilter):
                 self._graveyard.put_nowait(old_rt)
             if pending is not None and pending is not old_rt:
                 self._graveyard.put_nowait(pending)
-        self._spare_mgr.invalidate(self.destroy_runtime)
+        self._spare_mgr.invalidate(self._free_runtime)
         self._drain_graveyard()
 
     @property
@@ -394,10 +407,6 @@ class WebRTCAPMFilter(SpareRuntimeFilter):
         if self._apm_session is not None:
             return self._apm_session.state
         return self._lifecycle_state
-
-    @state.setter
-    def state(self, value: FilterState) -> None:
-        self._lifecycle_state = value
 
     @property
     def is_ready(self) -> bool:
@@ -424,12 +433,6 @@ class WebRTCAPMFilter(SpareRuntimeFilter):
             return self._apm_session.last_error
         return self._last_error
 
-    @property
-    def error_code(self) -> int:
-        if self._apm_session is not None:
-            return self._apm_session.error_code
-        return self._error_code
-
     def request_prepare(self, force: bool = False) -> None:
         if self._apm_session is not None:
             self._apm_session.request_prepare(force=force)
@@ -454,9 +457,11 @@ class WebRTCAPMFilter(SpareRuntimeFilter):
         super().warm_up()
 
     def reset(self) -> None:
-        super().reset()
         if self._apm_session is not None:
+            BaseFilter.reset(self)
             self._apm_session.reset()
+            return
+        super().reset()
 
     def release(self) -> None:
         session = self._apm_session
@@ -468,7 +473,8 @@ class WebRTCAPMFilter(SpareRuntimeFilter):
     def _set_enabled(self, new_enabled: bool) -> None:
         if self._apm_session is not None:
             if new_enabled != self.enabled:
-                self.request_reset()
+                if new_enabled:
+                    self.reset()
                 self.enabled = new_enabled
                 self._apm_session.on_member_changed()
             return
@@ -478,8 +484,8 @@ class WebRTCAPMFilter(SpareRuntimeFilter):
         if self._apm_session is not None:
             self._apm_session.on_member_changed()
         else:
-            self._spare_mgr.invalidate(self.destroy_runtime)
-            self.request_prepare(force=True)
+            self._spare_mgr.invalidate(self._free_runtime)
+            self._invalidate_prepared_state()
 
     def _run_prepare(self, gen: int) -> None:
         if self._apm_session is not None:
@@ -494,68 +500,36 @@ class WebRTCAPMFilter(SpareRuntimeFilter):
     def _apply_wap_config(self, cfg: WapConfig) -> None:
         raise NotImplementedError
 
-    def _build_wap_config(self, binding: WebRTCAPMBinding) -> WapConfig:
-        cfg = binding.wap_config_default()
-        self._apply_wap_config(cfg)
-        return cfg
-
     def _init_runtime_instance(self, binding: WebRTCAPMBinding, handle: ctypes.c_void_p) -> None:
         pass
 
     def _pre_process_runtime(self, rt: WebRTCAPMRuntime) -> None:
         pass
 
-    def _post_process_runtime(self, rt: WebRTCAPMRuntime) -> None:
+    def _rearm_dynamic_params(self) -> None:
         pass
 
-    def _create_runtime_instance(self, binding: WebRTCAPMBinding) -> WebRTCAPMRuntime:
-        expected_samples = self.sample_rate // 100
-        if self.frame_samples != expected_samples:
-            raise ValueError(
-                f"WebRTC APM requires 10ms frames ({expected_samples} samples at {self.sample_rate} Hz), "
-                f"got {self.frame_samples}"
-            )
-        cfg = self._build_wap_config(binding)
-        handle = binding.wap_create_with_config(cfg)
-        if not handle:
-            raise WebRTCAPMError(f"Failed to create WebRTC APM instance for {self.__class__.__name__}.")
+    def _handle_active_reset(self, rt: Any) -> None:
+        super()._handle_active_reset(rt)
+        self._rearm_dynamic_params()
 
-        scfg = WapStreamConfig(self.sample_rate, self.channels)
-        err = binding.wap_initialize(handle, scfg, scfg, scfg, scfg)
-        if err != 0:
-            binding.wap_destroy(handle)
-            raise WebRTCAPMError(f"Failed to initialize WebRTC APM stream for {self.__class__.__name__} (err: {err}).")
-
-        self._init_runtime_instance(binding, handle)
-
-        return WebRTCAPMRuntime(
-            binding=binding,
-            handle=handle,
+    def _build_runtime(self, gen: int) -> WebRTCAPMRuntime:
+        return _create_apm_runtime(
+            members=[self],
             frame_samples=self.frame_samples,
             channels=self.channels,
             sample_rate=self.sample_rate,
+            label=self.__class__.__name__,
         )
-
-    def _build_runtime(self, *args: Any, **kwargs: Any) -> WebRTCAPMRuntime:
-        binding = get_webrtc_binding()
-        if binding is None:
-            raise WebRTCAPMError("WebRTC APM native library not available.")
-        return self._create_runtime_instance(binding)
-
-    def _reset_in_place(self, rt: Any) -> None:
-        if isinstance(rt, WebRTCAPMRuntime):
-            rt.reset()
-
-    def _free_runtime(self, rt: Any) -> None:
-        if isinstance(rt, WebRTCAPMRuntime):
-            rt.close()
 
     def process(self, frame: np.ndarray, far_end_ref: np.ndarray | None = None) -> tuple[np.ndarray, float | None]:
         session = self._apm_session
         if session is not None:
-            if self._lifecycle_state == FilterState.RELEASED or not self.enabled or self._retiring:
-                return self._process_bypass(frame)
-            return session.process_member(self, frame, far_end_ref)
+            if self._lifecycle_state != FilterState.RELEASED and (
+                (self.enabled and not self._retiring) or session.needs_fade_out()
+            ):
+                return session.process_member(frame, far_end_ref)
+            return self._process_bypass(frame)
         return super().process(frame, far_end_ref)
 
     def _process_active(
@@ -565,17 +539,7 @@ class WebRTCAPMFilter(SpareRuntimeFilter):
         far_end_ref: np.ndarray | None = None,
     ) -> tuple[np.ndarray, float | None]:
         self._pre_process_runtime(rt)
-        if self.consumes_far_end_ref and far_end_ref is not None:
-            err = rt.process_reverse_stream(far_end_ref)
-            if err != 0:
-                self._enter_error_state(err)
-                return frame, None
-        out, err = rt.process_stream(frame)
-        if err != 0:
-            self._enter_error_state(err)
-            return frame, None
-        self._post_process_runtime(rt)
-        return out, None
+        return _run_apm_runtime(self, rt, frame, far_end_ref, self.consumes_far_end_ref)
 
 
 __all__ = [

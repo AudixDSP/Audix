@@ -63,7 +63,6 @@ class TestSystemWatchBridge(unittest.TestCase):
             is_loopback=False,
             is_default_input=True,
             is_default_output=False,
-            channels=2,
             state="active",
             portaudio_index=1,
         )
@@ -75,7 +74,6 @@ class TestSystemWatchBridge(unittest.TestCase):
             is_loopback=True,
             is_default_input=False,
             is_default_output=True,
-            channels=2,
             state="active",
             portaudio_index=2,
         )
@@ -85,7 +83,6 @@ class TestSystemWatchBridge(unittest.TestCase):
             is_input=True,
             is_output=True,
             is_loopback=False,
-            channels=2,
             state="unplugged",
             portaudio_index=None,
         )

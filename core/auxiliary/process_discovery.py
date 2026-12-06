@@ -19,7 +19,7 @@ _MIN_WINDOWS_BUILD = 20348
 def is_app_audio_supported() -> tuple[bool, str]:
     """Feature-detect whether WASAPI Process Loopback is supported on this system."""
     if sys.platform != "win32":
-        return False, "App Audio capture requires Windows 10 (Build 2004+) or Windows 11."
+        return False, f"App Audio capture requires Windows 10 (Build {_MIN_WINDOWS_BUILD}+) or Windows 11."
 
     try:
         win_ver = sys.getwindowsversion()
@@ -142,6 +142,12 @@ def get_exe_file_description(exe_path: str) -> str | None:
     return None
 
 
+def fallback_display_name(process_name: str) -> str:
+    """Derive a friendly fallback display name from an executable filename."""
+    stem = Path(process_name).stem
+    return stem.capitalize() if stem.islower() else stem
+
+
 @dataclass(frozen=True)
 class AudioProcessInfo:
     """Core enumeration record for a running audio application."""
@@ -162,6 +168,8 @@ def enumerate_audio_processes() -> list[AudioProcessInfo]:
     if sys.platform != "win32":
         return []
 
+    from comtypes import COMError
+
     from core.system_watch.platform.com import init_mta_com
 
     init_mta_com()
@@ -175,7 +183,7 @@ def enumerate_audio_processes() -> list[AudioProcessInfo]:
 
         try:
             sessions = AudioUtilities.GetAllSessions()
-        except (OSError, RuntimeError) as exc:
+        except (OSError, RuntimeError, COMError) as exc:
             _logger.warning("Failed enumerating WASAPI audio sessions: %s", exc)
             return []
 
@@ -218,8 +226,7 @@ def enumerate_audio_processes() -> list[AudioProcessInfo]:
                         display_name = file_desc
 
                 if not display_name:
-                    stem = Path(pname).stem
-                    display_name = stem.capitalize() if stem.islower() else stem
+                    display_name = fallback_display_name(pname)
 
                 apps_by_name[pname] = AudioProcessInfo(
                     process_name=pname,
@@ -227,14 +234,14 @@ def enumerate_audio_processes() -> list[AudioProcessInfo]:
                     root_pid=root_pid,
                     exe_path=exe_path,
                 )
-            except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, OSError):
+            except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, OSError, COMError):
                 continue
             finally:
                 del proc
                 del session
 
         return sorted(apps_by_name.values(), key=lambda a: a.display_name.lower())
-    except (OSError, RuntimeError) as exc:
+    except (OSError, RuntimeError, COMError) as exc:
         _logger.warning("Unexpected error in enumerate_audio_processes: %s", exc)
         return []
 
@@ -242,6 +249,7 @@ def enumerate_audio_processes() -> list[AudioProcessInfo]:
 __all__ = [
     "AudioProcessInfo",
     "enumerate_audio_processes",
+    "fallback_display_name",
     "find_root_process",
     "get_exe_file_description",
     "is_app_audio_supported",

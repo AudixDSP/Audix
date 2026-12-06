@@ -15,19 +15,11 @@ from typing import Any
 
 from utils.dict_ops import merge_dicts as _merge
 from utils.logger import get_logger
-from utils.paths import atomic_replace, bundled_root, ensure_dir
-
-
-@functools.lru_cache(maxsize=1)
-def _load_default_bus_template() -> dict[str, Any]:
-    default_cfg = bundled_root() / "config-default.json"
-    with default_cfg.open("r", encoding="utf-8") as f:
-        data = json.load(f)
-    return data["buses"]["bus_1"]
+from utils.paths import atomic_replace, ensure_dir, load_default_config
 
 
 def _get_default_bus_template() -> dict[str, Any]:
-    return copy.deepcopy(_load_default_bus_template())
+    return load_default_config()["buses"]["bus_1"]
 
 
 def extract_bus_preset(bus_cfg: dict[str, Any], name: str = "", description: str = "") -> dict[str, Any]:
@@ -111,7 +103,6 @@ _PRESET_DELTAS: dict[str, dict[str, Any]] = {
                     "makeup_gain_db": 3.0,
                     "attack_ms": 12.0,
                 },
-                "agc": {"max_gain_db": 8.0},
             },
         },
     },

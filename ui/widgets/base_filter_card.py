@@ -6,10 +6,10 @@ without layout jumping, lag, or visual clutter.
 
 from __future__ import annotations
 
+import contextlib
 from collections.abc import Callable, Sequence
 from typing import Any
 
-import qtawesome as qta
 from PyQt6 import sip
 from PyQt6.QtCore import (
     QEasingCurve,
@@ -35,7 +35,6 @@ from PyQt6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
-    QLayout,
     QPushButton,
     QScrollArea,
     QSizePolicy,
@@ -45,17 +44,21 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from ui.accessibility import FocusContainerMixin, announce, populate_optional_combo, sync_tab_order
+from ui.accessibility import (
+    FocusContainerMixin,
+    announce,
+    install_combo_navigation_filter,
+    populate_optional_combo,
+    sync_tab_order,
+)
 from ui.config_bridge import ConfigBridge
 from ui.protocols import DSPRackProtocol, find_typed_ancestor
 from ui.theme import get_icon, get_theme_color
+from ui.widgets.param_slider import ParamSlider
+from ui.widgets.toggle_switch import ToggleSwitch
 from utils.logger import get_logger
 
 _logger = get_logger(__name__)
-import contextlib
-
-from ui.widgets.param_slider import ParamSlider
-from ui.widgets.toggle_switch import ToggleSwitch
 
 
 class RotatingChevron(QWidget):
@@ -64,7 +67,7 @@ class RotatingChevron(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._angle: float = 0.0  # 0.0 = pointing right (collapsed), 90.0 = pointing down (expanded)
-        self._color = QColor("#8b949e")
+        self._color = QColor(get_theme_color("text_secondary"))
         self.setObjectName("ChevronIcon")
         self.setFixedSize(16, 16)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
@@ -82,11 +85,7 @@ class RotatingChevron(QWidget):
         self._angle = angle
         self.update()
 
-    def set_color(self, color: QColor) -> None:
-        self._color = color
-        self.update()
-
-    def paintEvent(self, a0) -> None:  # noqa: N802
+    def paintEvent(self, a0) -> None:  # noqa: N802, ARG002
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.translate(8.0, 8.0)
@@ -117,7 +116,7 @@ class CardHeaderWidget(QAbstractButton):
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.setCheckable(True)
 
-    def paintEvent(self, e) -> None:  # noqa: N802
+    def paintEvent(self, e) -> None:  # noqa: N802, ARG002
         opt = QStyleOption()
         opt.initFrom(self)
         p = QPainter(self)
@@ -138,7 +137,7 @@ class CardHeaderWidget(QAbstractButton):
                 card.request_move_up()
                 event.accept()
                 return
-            elif event.key() == Qt.Key.Key_Down:
+            if event.key() == Qt.Key.Key_Down:
                 card.request_move_down()
                 event.accept()
                 return
@@ -151,36 +150,36 @@ class CardHeaderWidget(QAbstractButton):
             card.set_expanded(True)
             event.accept()
             return
-        elif event.key() == Qt.Key.Key_Left:
+        if event.key() == Qt.Key.Key_Left:
             card.set_expanded(False)
             event.accept()
             return
-        elif event.key() == Qt.Key.Key_Space:
+        if event.key() == Qt.Key.Key_Space:
             card.toggle_filter()
             event.accept()
             return
-        elif event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             card.toggle_expanded()
             event.accept()
             return
-        elif event.key() == Qt.Key.Key_Down:
+        if event.key() == Qt.Key.Key_Down:
             if card.is_expanded and card.focus_first_option():
                 event.accept()
                 return
             card.focus_next_card()
             event.accept()
             return
-        elif event.key() == Qt.Key.Key_Up:
+        if event.key() == Qt.Key.Key_Up:
             card.focus_prev_card(to_last_option=True)
             event.accept()
             return
-        elif event.key() == Qt.Key.Key_Home:
+        if event.key() == Qt.Key.Key_Home:
             cards = card._get_rack_cards()
             if cards:
                 cards[0].header_widget.setFocus(Qt.FocusReason.TabFocusReason)
                 event.accept()
                 return
-        elif event.key() == Qt.Key.Key_End:
+        if event.key() == Qt.Key.Key_End:
             cards = card._get_rack_cards()
             if cards:
                 cards[-1].header_widget.setFocus(Qt.FocusReason.TabFocusReason)
@@ -206,19 +205,17 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
         dsp_prefix: str,
         description: str = "",
         parent: QWidget | None = None,
-        initially_expanded: bool = False,
         enable_config_key: str | None = None,
     ) -> None:
         super().__init__(parent)
         self._bridge = bridge
         self._dsp_prefix = dsp_prefix
-        section = config_prefix
-        self._config_prefix = f"{dsp_prefix}.{section}" if section else dsp_prefix
+        self._config_prefix = f"{dsp_prefix}.{config_prefix}" if config_prefix else dsp_prefix
         self._enable_key = f"{dsp_prefix}.{enable_config_key}" if enable_config_key else f"{self._config_prefix}.enabled"
         self._title = title
-        self._description = description
         self._sliders: dict[str, ParamSlider] = {}
-        self._is_expanded = initially_expanded
+        self._toggles: dict[str, ToggleSwitch] = {}
+        self._is_expanded = False
         self._anim_group: QParallelAnimationGroup | None = None
         self._chain_index: int = -1
         self._rack: DSPRackProtocol | None = None
@@ -241,7 +238,7 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
 
         # Rotating chevron indicator (vertically centered in header)
         self._chevron = RotatingChevron(self._header)
-        self._chevron.set_angle(90.0 if self._is_expanded else 0.0)
+        self._chevron.set_angle(0.0)
         header_layout.addWidget(self._chevron, alignment=Qt.AlignmentFlag.AlignVCenter)
 
         # Position index badge on the left before the title
@@ -253,14 +250,14 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
         title_col = QVBoxLayout()
         title_col.setSpacing(2)
 
-        self._title_label = QLabel(title)
-        self._title_label.setObjectName("FilterTitle")
-        title_col.addWidget(self._title_label)
+        title_label = QLabel(title)
+        title_label.setObjectName("FilterTitle")
+        title_col.addWidget(title_label)
 
         if description:
-            self._desc_label = QLabel(description)
-            self._desc_label.setObjectName("FilterDescription")
-            title_col.addWidget(self._desc_label)
+            desc_label = QLabel(description)
+            desc_label.setObjectName("FilterDescription")
+            title_col.addWidget(desc_label)
 
         header_layout.addLayout(title_col)
         header_layout.addStretch()
@@ -274,7 +271,7 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
         self._up_btn.setFixedSize(28, 28)
         self._up_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self._up_btn.setAccessibleName(f"Move up {short_title}")
-        self._up_btn.clicked.connect(self._on_move_up_clicked)
+        self._up_btn.clicked.connect(self.request_move_up)
         header_layout.addWidget(self._up_btn, alignment=Qt.AlignmentFlag.AlignVCenter)
 
         self._down_btn = QPushButton(self._header)
@@ -284,17 +281,17 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
         self._down_btn.setFixedSize(28, 28)
         self._down_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self._down_btn.setAccessibleName(f"Move down {short_title}")
-        self._down_btn.clicked.connect(self._on_move_down_clicked)
+        self._down_btn.clicked.connect(self.request_move_down)
         header_layout.addWidget(self._down_btn, alignment=Qt.AlignmentFlag.AlignVCenter)
 
         self._remove_btn = QPushButton(self._header)
         self._remove_btn.setObjectName("CardHeaderRemoveBtn")
-        self._remove_btn.setIcon(qta.icon("fa5s.trash-alt", color="#e94560"))
+        self._remove_btn.setIcon(get_icon("fa5s.trash-alt", color=get_theme_color("accent")))
         self._remove_btn.setIconSize(QSize(12, 12))
         self._remove_btn.setFixedSize(28, 28)
         self._remove_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self._remove_btn.setAccessibleName(f"Remove {short_title}")
-        self._remove_btn.clicked.connect(self._on_remove_clicked)
+        self._remove_btn.clicked.connect(self.request_remove)
         header_layout.addWidget(self._remove_btn, alignment=Qt.AlignmentFlag.AlignVCenter)
 
         for btn in (self._up_btn, self._down_btn, self._remove_btn):
@@ -314,7 +311,6 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
 
         # ── 2. Content Wrapper (Zero-Jump container for separator + body) ─
         self._content_wrapper = QWidget(self)
-        self._content_wrapper.setObjectName("CardContentWrapper")
         wrapper_layout = QVBoxLayout(self._content_wrapper)
         wrapper_layout.setContentsMargins(0, 0, 0, 0)
         wrapper_layout.setSpacing(6)
@@ -333,35 +329,15 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
 
         self._main_layout.addWidget(self._content_wrapper)
 
-        if not self._is_expanded:
-            self._content_wrapper.setMaximumHeight(0)
-            self._content_wrapper.setVisible(False)
-            self._sep.setVisible(False)
-            self._body.setVisible(False)
-        else:
-            self._content_wrapper.setMaximumHeight(QWIDGETSIZE_MAX)
-            self._content_wrapper.setVisible(True)
-            self._sep.setVisible(True)
-            self._body.setVisible(True)
+        self._content_wrapper.setMaximumHeight(0)
+        self._content_wrapper.setVisible(False)
+        self._sep.setVisible(False)
+        self._body.setVisible(False)
 
         # ── Wiring ────────────────────────────────────────────────────
         self._toggle.toggled_signal.connect(self._on_toggle)
         bridge.config_changed.connect(self._on_config_changed)
         self.set_focus_root_layout(self._body_layout)
-
-    @property
-    def title(self) -> str:
-        return self._title
-
-    @property
-    def toggle(self) -> ToggleSwitch:
-        """Expose header toggle switch widget."""
-        return self._toggle
-
-    @property
-    def is_filter_enabled(self) -> bool:
-        """Return True if filter toggle switch is checked."""
-        return self._toggle.isChecked()
 
     def _update_active_style(self, enabled: bool) -> None:
         """Sync dynamic QSS 'active' property and repolish widget."""
@@ -380,13 +356,6 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
             self._anim_group = None
         with contextlib.suppress(TypeError, RuntimeError):
             self._bridge.config_changed.disconnect(self._on_config_changed)
-
-    def set_filter_enabled(self, enabled: bool) -> None:
-        """Set filter enabled state updating header and toggle without feedback signal."""
-        state = bool(enabled)
-        self._toggle.set_checked_no_signal(state)
-        self._header.setChecked(state)
-        self._update_active_style(state)
 
     @property
     def short_title(self) -> str:
@@ -429,23 +398,14 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
         """Request removing this card from the signal chain."""
         self.remove_requested.emit()
 
-    def _on_move_up_clicked(self) -> None:
-        self.request_move_up()
-
-    def _on_move_down_clicked(self) -> None:
-        self.request_move_down()
-
-    def _on_remove_clicked(self) -> None:
-        self.request_remove()
-
     def update_theme(self, theme_mode: str | None = None) -> None:
         """Refresh icons for the active theme."""
         color = get_theme_color("text_secondary", theme_mode=theme_mode)
-        self._up_btn.setIcon(get_icon("fa5s.arrow-up", color=color, theme_mode=theme_mode))
-        self._down_btn.setIcon(get_icon("fa5s.arrow-down", color=color, theme_mode=theme_mode))
-        self._remove_btn.setIcon(qta.icon("fa5s.trash-alt", color="#e94560"))
+        self._up_btn.setIcon(get_icon("fa5s.arrow-up", color=color))
+        self._down_btn.setIcon(get_icon("fa5s.arrow-down", color=color))
+        self._remove_btn.setIcon(get_icon("fa5s.trash-alt", color=get_theme_color("accent", theme_mode=theme_mode)))
 
-    def sync_tab_order(self, root_layout: QLayout | None = None) -> None:
+    def sync_tab_order(self) -> None:
         """Configure navigation container for child sliders and sync card Tab order."""
         for slider in self._sliders.values():
             slider.set_nav_container(self)
@@ -486,9 +446,8 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
             if idx + 1 < len(options):
                 options[idx + 1].setFocus(Qt.FocusReason.TabFocusReason)
                 return True
-            else:
-                self.focus_next_card()
-                return True
+            self.focus_next_card()
+            return True
         return False
 
     def navigate_option_up(self, current_widget: QWidget) -> bool:
@@ -499,9 +458,8 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
             if idx - 1 >= 0:
                 options[idx - 1].setFocus(Qt.FocusReason.TabFocusReason)
                 return True
-            else:
-                self._header.setFocus(Qt.FocusReason.TabFocusReason)
-                return True
+            self._header.setFocus(Qt.FocusReason.TabFocusReason)
+            return True
         return False
 
     def toggle_filter(self) -> None:
@@ -512,10 +470,15 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
         self._toggle.set_checked_animated(new_state)
         self._on_toggle(new_state)
 
-    @property
-    def chain_index(self) -> int:
-        """Visual order index in the active chain."""
-        return self._chain_index
+    def _disable_with_warning(self, message: str, tooltip: str = "") -> None:
+        """Display a warning banner inside the card body and disable the toggle."""
+        warning_label = QLabel(message, self._body)
+        warning_label.setObjectName("CardStatusLabel")
+        warning_label.setProperty("error", "true")
+        self._body_layout.addWidget(warning_label)
+        self._toggle.setEnabled(False)
+        if tooltip:
+            self._toggle.setToolTip(tooltip)
 
     def set_rack(self, rack: Any) -> None:
         """Set explicit reference to the parent DSP rack container."""
@@ -707,7 +670,6 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
 
     def _refresh_extra(self) -> None:
         """No-op hook for subclasses to refresh custom controls on reset or preset change."""
-        pass
 
     def _sync_optional_combo(
         self,
@@ -734,7 +696,73 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
             self._set(rel_key, selected)
         return selected
 
-    # -- Slider helpers -----------------------------------------------------
+    # -- Body control builders ----------------------------------------------
+
+    def _add_combo_row(
+        self,
+        label_text: str,
+        *,
+        accessible_name: str,
+        label_width: int = 56,
+        items: Sequence[tuple[str, Any]] = (),
+        extra_widgets: Sequence[QWidget] = (),
+    ) -> QComboBox:
+        """Create a labelled ``QComboBox`` row and add it to the card body."""
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 2, 0, 4)
+        row.setSpacing(8)
+
+        lbl = QLabel(label_text, self._body)
+        lbl.setObjectName("CardFieldLabel")
+        lbl.setFixedWidth(label_width)
+        row.addWidget(lbl)
+
+        combo = QComboBox(self._body)
+        combo.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        combo.setAccessibleName(accessible_name)
+        install_combo_navigation_filter(combo)
+        for item_label, item_data in items:
+            combo.addItem(item_label, item_data)
+        row.addWidget(combo)
+
+        for widget in extra_widgets:
+            row.addWidget(widget)
+
+        self._body_layout.addLayout(row)
+        return combo
+
+    def _add_toggle_row(
+        self,
+        label_text: str,
+        param_name: str | None = None,
+        *,
+        accessible_name: str | None = None,
+        label_object_name: str | None = "CardSubSectionTitle",
+        label_style: str | None = None,
+    ) -> ToggleSwitch:
+        """Create a labelled ``ToggleSwitch`` row, optionally wired to config."""
+        row = QHBoxLayout()
+        lbl = QLabel(label_text, self._body)
+        if label_object_name:
+            lbl.setObjectName(label_object_name)
+        if label_style:
+            lbl.setStyleSheet(label_style)
+        row.addWidget(lbl)
+        row.addStretch()
+
+        toggle = ToggleSwitch(parent=self._body)
+        toggle.setAccessibleName(accessible_name or label_text)
+        row.addWidget(toggle)
+        self._body_layout.addLayout(row)
+
+        if param_name is not None:
+            self._toggles[param_name] = toggle
+            config_path = f"{self._config_prefix}.{param_name}"
+            toggle.toggled_signal.connect(lambda checked, p=config_path: self._bridge.set(p, checked))
+
+        self.sync_tab_order()
+        return toggle
 
     def _add_slider(
         self,
@@ -792,6 +820,8 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
             param = path[len(prefix) :]
             if param in self._sliders:
                 self._sliders[param].set_value(float(value))
+            elif param in self._toggles:
+                self._toggles[param].set_checked_no_signal(bool(value))
 
     # -- Initial state loader -----------------------------------------------
 
@@ -807,6 +837,11 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
                 val = self._bridge.get(f"{self._config_prefix}.{param_name}")
                 if val is not None:
                     slider.set_value(float(val))
+
+            for param_name, toggle in self._toggles.items():
+                val = self._bridge.get(f"{self._config_prefix}.{param_name}")
+                if val is not None:
+                    toggle.set_checked_no_signal(bool(val))
         except (KeyError, TypeError) as exc:
             # Boundary: config key not yet initialized; retain card defaults
             _logger.debug("Config key not yet initialized in %s: %s", self._config_prefix, exc)

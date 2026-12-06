@@ -49,9 +49,6 @@ class TestEngineEncapsulationAndThreadSafety(unittest.TestCase):
                 self.is_bus_targeted_called = True
                 return bus_id == "bus_1"
 
-            def attach_monitor(self, *args, **kwargs):
-                pass
-
             def register_bus(self, bus_id: str):
                 pass
 
@@ -250,7 +247,7 @@ class TestEngineEncapsulationAndThreadSafety(unittest.TestCase):
             engine.output_queue.empty = MagicMock(return_value=False)  # type: ignore[method-assign]
             engine.output_queue.reserve_read = MagicMock(side_effect=RuntimeError("Output failure"))  # type: ignore[method-assign]
             engine._out_primed = True
-            engine._pending_output = None
+            engine._out_drainer.reset()
             outdata = np.ones((480, 1), dtype=np.float32)
             before = engine._callback_errors
             engine.output_callback(outdata, 480, None, 0)

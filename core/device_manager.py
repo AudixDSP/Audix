@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import threading
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -14,8 +16,6 @@ except ImportError as exc:
 from core.loopback import open_wasapi_loopback
 from utils.audio_streams import stop_and_close
 from utils.logger import get_logger
-
-_logger = get_logger(__name__)
 
 
 @dataclass(frozen=True)
@@ -55,10 +55,11 @@ class AudioDeviceManager:
         with self._lock:
             return sd.query_devices(*args, **kwargs)
 
-    def query_hostapis_safe(self, *args, **kwargs) -> Any:
-        """Query sounddevice host APIs under the PortAudio lock."""
+    @contextlib.contextmanager
+    def device_gate(self) -> Iterator[None]:
+        """Acquire the shared PortAudio/device-lifecycle gate (re-entrant)."""
         with self._lock:
-            return sd.query_hostapis(*args, **kwargs)
+            yield
 
     # ── Stream Ownership Invariants ───────────────────────────────────
 
@@ -200,19 +201,10 @@ class AudioDeviceManager:
 
     def list_host_apis(self) -> list[dict[str, Any]]:
         """Return host APIs from the cached catalog without blocking on audio locks."""
-        if self._cached_catalog.host_apis:
-            return [dict(a) for a in self._cached_catalog.host_apis]
-        # Fallback if catalog not yet populated
-        with self._lock:
-            return [
-                {
-                    "index": index,
-                    "name": api["name"],
-                    "default_input_device": api["default_input_device"],
-                    "default_output_device": api["default_output_device"],
-                }
-                for index, api in enumerate(sd.query_hostapis())
-            ]
+        cat = self._cached_catalog
+        if not cat.host_apis:
+            cat = self.refresh_device_catalog()
+        return [dict(a) for a in cat.host_apis]
 
     def default_host_api_index(self) -> int | None:
         """Return the configured default host API index from cached catalog."""
@@ -230,17 +222,7 @@ class AudioDeviceManager:
         """Return inputs and outputs dictionaries from cached catalog lock-free."""
         cat = self._cached_catalog
         if not cat.devices:
-            # Fallback if unpopulated
-            with self._lock:
-                inputs, outputs = {}, {}
-                for index, device in enumerate(sd.query_devices()):
-                    if host_api_index is not None and device.get("hostapi") != host_api_index:
-                        continue
-                    if device.get("max_input_channels", 0) > 0:
-                        inputs[index] = device.get("name", "")
-                    if device.get("max_output_channels", 0) > 0:
-                        outputs[index] = device.get("name", "")
-                return inputs, outputs
+            cat = self.refresh_device_catalog()
 
         if host_api_index is None:
             return dict(cat.inputs), dict(cat.outputs)
@@ -274,6 +256,32 @@ class AudioDeviceManager:
             except Exception as exc:
                 self._logger.warning("Error re-initializing PortAudio: %s", exc)
                 return False
+
+    @staticmethod
+    def _match_device_in_list(
+        devices: Any,
+        target: str,
+        ch_key: str,
+        host_api_idx: int | None,
+    ) -> int | None:
+        """Match a target device substring in a list of PortAudio device dicts."""
+        # Pass 1: match within configured host API
+        if host_api_idx is not None:
+            for idx, dev in enumerate(devices):
+                if dev.get("hostapi") == host_api_idx and int(dev.get(ch_key, 0)) > 0:
+                    dname = str(dev.get("name", "")).strip().lower()
+                    if target in dname or dname in target:
+                        raw_idx = dev.get("index")
+                        return int(idx if raw_idx is None else raw_idx)
+
+        # Pass 2: match across all host APIs
+        for idx, dev in enumerate(devices):
+            if int(dev.get(ch_key, 0)) > 0:
+                dname = str(dev.get("name", "")).strip().lower()
+                if target in dname or dname in target:
+                    raw_idx = dev.get("index")
+                    return int(idx if raw_idx is None else raw_idx)
+        return None
 
     def resolve_portaudio_index(
         self,
@@ -317,57 +325,38 @@ class AudioDeviceManager:
             return None
 
         def _find_in_catalog(catalog: DeviceCatalog) -> int | None:
-            host_api_idx = catalog.default_host_api_index
-            all_devs = catalog.devices
+            return self._match_device_in_list(
+                catalog.devices, target, ch_key, catalog.default_host_api_index
+            )
 
-            # Pass 1: match within configured host API
-            if host_api_idx is not None:
-                for dev in all_devs:
-                    if dev.get("hostapi") == host_api_idx and dev.get(ch_key, 0) > 0:
-                        dname = str(dev.get("name", "")).strip().lower()
-                        if target in dname or dname in target:
-                            return dev["index"]
-
-            # Pass 2: match across all host APIs
-            for dev in all_devs:
-                if dev.get(ch_key, 0) > 0:
-                    dname = str(dev.get("name", "")).strip().lower()
-                    if target in dname or dname in target:
-                        return dev["index"]
-            return None
-
-        found = _find_in_catalog(cat)
-        if found is not None:
-            return found
-
-        # If catalog is unpopulated or missed, try under shared gate
         def _find_live() -> int | None:
             try:
                 with self._lock:
                     all_devs = list(sd.query_devices())
-                    host_api_idx = self.default_host_api_index()
-                    if host_api_idx is not None:
-                        for idx, dev in enumerate(all_devs):
-                            if dev.get("hostapi") == host_api_idx and dev.get(ch_key, 0) > 0:
-                                dname = str(dev.get("name", "")).strip().lower()
-                                if target in dname or dname in target:
-                                    return idx
-                    for idx, dev in enumerate(all_devs):
-                        if dev.get(ch_key, 0) > 0:
-                            dname = str(dev.get("name", "")).strip().lower()
-                            if target in dname or dname in target:
-                                return idx
+                    return self._match_device_in_list(
+                        all_devs, target, ch_key, self.default_host_api_index()
+                    )
             except Exception as exc:
                 self._logger.debug("Failed querying live devices: %s", exc)
             return None
 
-        live_found = _find_live()
-        if live_found is not None:
-            return live_found
+        if cat.devices:
+            found = _find_in_catalog(cat)
+            if found is not None:
+                return found
+        else:
+            live_found = _find_live()
+            if live_found is not None:
+                return live_found
 
         # 3. Gated re-initialization (only if explicitly allowed on lifecycle thread)
         if allow_reinit and not self.has_active_streams and self.reinitialize_portaudio_if_idle():
-            return _find_in_catalog(self._cached_catalog) or _find_live()
+            reinit_cat = self._cached_catalog
+            found = _find_in_catalog(reinit_cat)
+            if found is not None:
+                return found
+            if not reinit_cat.devices:
+                return _find_live()
 
         return None
 
@@ -490,14 +479,12 @@ class AudioDeviceManager:
                 raise
             return input_stream, output_stream
 
-    def create_loopback_stream(self, device_index: int | str | None, callback, finished_callback=None):
+    def create_loopback_stream(self, device_index: int | str | None, callback):
         """Open a non-blocking loopback input stream capturing speaker playback via native Windows Core Audio."""
         try:
             loopback_s = open_wasapi_loopback(device_index=device_index, callback=callback)
             self.register_stream(loopback_s)
             return loopback_s
-        except (ImportError, RuntimeError) as exc:
-            self._logger.debug("WASAPI loopback unavailable: %s", exc)
         except Exception as exc:
             self._logger.debug("WASAPI loopback stream creation failed: %s", exc)
         return None

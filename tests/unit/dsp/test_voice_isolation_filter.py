@@ -302,7 +302,7 @@ class TestVoiceprintFilter(unittest.TestCase):
                 # Prepare synchronously and enable -> next frame executes 1-frame crossfade
                 flt.warm_up()
                 self.assertEqual(flt.state, FilterState.READY)
-                flt.apply_setting("enabled", True)
+                flt.apply_settings({"enabled": True})
 
                 const_frame = np.full(CANONICAL_FRAME_SAMPLES, 0.8, dtype=np.float32)
                 fade_in_out, _ = flt.process(const_frame)
@@ -311,7 +311,7 @@ class TestVoiceprintFilter(unittest.TestCase):
                 self.assertLess(float(fade_in_out[-1]), 0.05)
 
                 # Disable -> 1-frame crossfade back to dry, then bit-exact bypass
-                flt.apply_setting("enabled", False)
+                flt.apply_settings({"enabled": False})
                 fade_out, _ = flt.process(const_frame)
                 self.assertLess(float(fade_out[0]), 0.05)
                 self.assertAlmostEqual(float(fade_out[-1]), 0.8, delta=0.02)
@@ -397,6 +397,8 @@ class TestVoiceprintFilter(unittest.TestCase):
                     resolve_voice_isolation_model_path("chunk_int8", override),
                     Path(override),
                 )
+                with self.assertRaises(FileNotFoundError):
+                    resolve_voice_isolation_model_path("nonexistent_model")
 
             store = VoiceprintStore(root_dir=Path(tmp) / "voiceprints")
             self._enroll_test_profile(store, name="SpeakerA")
@@ -410,7 +412,7 @@ class TestVoiceprintFilter(unittest.TestCase):
                 self.assertEqual(tse_flt.state, FilterState.READY)
                 self.assertGreater(tse_flt.latency_samples, 0)
                 gen_before = tse_flt.prepare_generation
-                tse_flt.configure("buses.bus_1.dsp.voice_isolation_tse.model_name", "chunk_fp16")
+                tse_flt.apply_settings({"model_name": "chunk_fp16"})
                 self.assertEqual(tse_flt.model_name, "chunk_fp16")
                 self.assertGreater(tse_flt.prepare_generation, gen_before)
             finally:

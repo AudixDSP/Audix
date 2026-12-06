@@ -41,21 +41,12 @@ class PlaylistTable(QListWidget):
         on_play_toggle_callback: Callable[[int], None] | None = None,
         on_delete_track_callback: Callable[[int], None] | None = None,
         parent: QWidget | None = None,
-        *,
-        on_move_up_callback: Callable[[int], None] | None = None,
-        on_move_down_callback: Callable[[int], None] | None = None,
     ) -> None:
         super().__init__(parent)
         self._on_files_dropped = on_files_dropped_callback
         self._on_move_track = on_move_track_callback
         self._on_play_toggle = on_play_toggle_callback
         self._on_delete_track = on_delete_track_callback
-        self._on_move_up = on_move_up_callback
-        self._on_move_down = on_move_down_callback
-        if self._on_move_up is None and on_move_track_callback is not None:
-            self._on_move_up = lambda r: on_move_track_callback(r, r - 1)
-        if self._on_move_down is None and on_move_track_callback is not None:
-            self._on_move_down = lambda r: on_move_track_callback(r, r + 1)
 
         self.setAcceptDrops(True)
         self.setDragEnabled(True)
@@ -85,14 +76,14 @@ class PlaylistTable(QListWidget):
         if modifiers & Qt.KeyboardModifier.AltModifier:
             if key == Qt.Key.Key_Up:
                 row = self.currentRow()
-                if row > 0 and self._on_move_up:
-                    self._on_move_up(row)
+                if row > 0 and self._on_move_track:
+                    self._on_move_track(row, row - 1)
                     event.accept()
                     return
             elif key == Qt.Key.Key_Down:
                 row = self.currentRow()
-                if 0 <= row < self.count() - 1 and self._on_move_down:
-                    self._on_move_down(row)
+                if 0 <= row < self.count() - 1 and self._on_move_track:
+                    self._on_move_track(row, row + 1)
                     event.accept()
                     return
 
@@ -166,7 +157,6 @@ class PlaybackSeekSlider(QWidget):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setObjectName("ProgressSlider")
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setAccessibleName("Playback Position")
         self.setAccessibleDescription("")
@@ -276,7 +266,7 @@ class PlaybackSeekSlider(QWidget):
             self.update_position(target_sec, self._dur, force=True)
             announce(format_time(target_sec))
 
-    def paintEvent(self, a0: QPaintEvent | None) -> None:  # noqa: N802
+    def paintEvent(self, a0: QPaintEvent | None) -> None:  # noqa: N802, ARG002
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 
@@ -287,8 +277,8 @@ class PlaybackSeekSlider(QWidget):
         groove_h = 6
         groove_y = (h - groove_h) // 2
 
-        groove_color = QColor(get_theme_color("slider_groove") or "#30363d")
-        fill_color = QColor(get_theme_color("accent") or "#e94560")
+        groove_color = QColor(get_theme_color("slider_groove"))
+        fill_color = QColor(get_theme_color("accent"))
         thumb_color = QColor("#ffffff")
 
         # 1. Background Groove
@@ -317,11 +307,5 @@ class PlaybackSeekSlider(QWidget):
         # Inner core
         painter.setBrush(thumb_color)
         painter.drawEllipse(QPoint(thumb_x, thumb_y), thumb_radius - 2, thumb_radius - 2)
-
-        # 4. Keyboard focus indicator
-        if self.hasFocus():
-            painter.setPen(QColor(get_theme_color("accent") or "#e94560"))
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.drawRoundedRect(rect.adjusted(1, 1, -1, -1), 4, 4)
 
         painter.end()

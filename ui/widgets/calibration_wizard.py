@@ -49,7 +49,7 @@ from dsp.calibration import (
     build_calibration_plan,
 )
 from ui.accessibility import announce
-from ui.theme import get_icon, get_theme_color
+from ui.theme import get_icon
 from ui.widgets.base_dialog import BaseModalDialog
 from utils.constants import CANONICAL_FRAME_SAMPLES, CANONICAL_SAMPLE_RATE
 from utils.logger import get_logger
@@ -118,7 +118,7 @@ class CalibrationWizardDialog(BaseModalDialog):
         )
         self._config = config_manager
         self._bus_id = bus_id
-        self._calibration_cfg: dict[str, Any] = dict(self._config.get("calibration"))
+        calibration_cfg: dict[str, Any] = dict(self._config.get("calibration"))
         self._sample_rate = int(sample_rate)
 
         self._signals = _CalibrationSignals(self)
@@ -130,7 +130,7 @@ class CalibrationWizardDialog(BaseModalDialog):
         self._session = CalibrationSession(
             config_manager=self._config,
             bus_id=self._bus_id,
-            calibration_cfg=self._calibration_cfg,
+            calibration_cfg=calibration_cfg,
             tap=tap,
             device_manager=device_manager,
             input_device=input_device,
@@ -146,9 +146,6 @@ class CalibrationWizardDialog(BaseModalDialog):
         self._speech_metrics: SpeechMetrics | None = None
         self._plan: CalibrationPlan | None = None
 
-        self.setObjectName("CalibrationWizardDialog")
-        self.setAccessibleName("Auto-Calibrate")
-
         self._setup_ui()
         self._show_page(_PAGE_INTRO)
 
@@ -156,7 +153,6 @@ class CalibrationWizardDialog(BaseModalDialog):
 
     def _setup_ui(self) -> None:
         self._step_indicator = QLabel(self)
-        self._step_indicator.setObjectName("SubtitleLabel")
         self.body_layout.addWidget(self._step_indicator)
 
         self._stack = QStackedWidget(self)
@@ -179,8 +175,7 @@ class CalibrationWizardDialog(BaseModalDialog):
         self.add_action_button(self._undo_btn)
 
         self._apply_btn = QPushButton(" Apply Selected", self)
-        self._apply_btn.setObjectName("PrimaryButton")
-        self._apply_btn.setIcon(get_icon("fa5s.check", color=get_theme_color("text_primary")))
+        self._apply_btn.setIcon(get_icon("fa5s.check"))
         self._apply_btn.setIconSize(QSize(13, 13))
         self._apply_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self._apply_btn.setAccessibleName("Apply")
@@ -219,14 +214,13 @@ class CalibrationWizardDialog(BaseModalDialog):
 
         btn_row = QHBoxLayout()
         btn_row.addStretch(1)
-        self._start_btn = QPushButton(" Start", page)
-        self._start_btn.setObjectName("PrimaryButton")
-        self._start_btn.setIcon(get_icon("fa5s.play"))
-        self._start_btn.setIconSize(QSize(13, 13))
-        self._start_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        self._start_btn.setAccessibleName("Start")
-        self._start_btn.clicked.connect(self._on_start_clicked)
-        btn_row.addWidget(self._start_btn)
+        start_btn = QPushButton(" Start", page)
+        start_btn.setIcon(get_icon("fa5s.play"))
+        start_btn.setIconSize(QSize(13, 13))
+        start_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        start_btn.setAccessibleName("Start")
+        start_btn.clicked.connect(self._on_start_clicked)
+        btn_row.addWidget(start_btn)
         layout.addLayout(btn_row)
         return page
 
@@ -249,7 +243,6 @@ class CalibrationWizardDialog(BaseModalDialog):
         if phase == PHASE_SPEECH:
             sample_lbl = QLabel(f'<i>"{_SAMPLE_SENTENCE}"</i>', page)
             sample_lbl.setWordWrap(True)
-            sample_lbl.setObjectName("CardSubtitle")
             sample_lbl.setAccessibleName("Sample sentence")
             layout.addWidget(sample_lbl)
 
@@ -289,7 +282,6 @@ class CalibrationWizardDialog(BaseModalDialog):
         btn_row.addWidget(cancel_btn)
 
         record_btn = QPushButton(" Record", page)
-        record_btn.setObjectName("PrimaryButton")
         record_btn.setIcon(get_icon("fa5s.microphone"))
         record_btn.setIconSize(QSize(13, 13))
         record_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))

@@ -14,7 +14,6 @@ from dsp.numba_filter import NumbaFilter
 
 @dataclass(frozen=True)
 class HighPassParams:
-    enabled: bool
     cutoff_hz: float
     q: float
     b0: float
@@ -24,7 +23,7 @@ class HighPassParams:
     a2: float
 
 
-def _create_highpass_params(enabled: bool, cutoff_hz: float, q: float, sample_rate: int) -> HighPassParams:
+def _create_highpass_params(cutoff_hz: float, q: float, sample_rate: int) -> HighPassParams:
     cutoff_hz = max(10.0, min(float(cutoff_hz), sample_rate * 0.49))
     q = max(0.1, min(float(q), 10.0))
     omega = 2.0 * math.pi * cutoff_hz / sample_rate
@@ -34,7 +33,6 @@ def _create_highpass_params(enabled: bool, cutoff_hz: float, q: float, sample_ra
     b0, b1, b2 = ((1.0 + cosine) * 0.5 * scale, -(1.0 + cosine) * scale, (1.0 + cosine) * 0.5 * scale)
     a1, a2 = -2.0 * cosine * scale, (1.0 - alpha) * scale
     return HighPassParams(
-        enabled=enabled,
         cutoff_hz=cutoff_hz,
         q=q,
         b0=b0,
@@ -65,9 +63,8 @@ class HighPassFilter(NumbaFilter):
 
     def _create_params(self, settings: dict[str, Any]) -> HighPassParams:
         return _create_highpass_params(
-            self.enabled,
-            float(settings["cutoff_hz"]),
-            float(settings["q"]),
+            float(settings.get("cutoff_hz", 80.0)),
+            float(settings.get("q", 0.707)),
             self.sample_rate,
         )
 
@@ -80,10 +77,7 @@ class HighPassFilter(NumbaFilter):
         self._z2.fill(0.0)
 
     def _compile_kernel(self) -> None:
-        scratch_in = np.zeros((self.frame_samples, self.channels), dtype=np.float32)
-        scratch_out = np.zeros((self.frame_samples, self.channels), dtype=np.float32)
-        scratch_z1 = np.zeros(self.channels, dtype=np.float32)
-        scratch_z2 = np.zeros(self.channels, dtype=np.float32)
+        scratch_in, scratch_out, scratch_z1, scratch_z2 = self._alloc_compile_scratch(0.0, 0.0)
         _highpass_frame(
             scratch_in,
             scratch_out,
@@ -110,4 +104,4 @@ class HighPassFilter(NumbaFilter):
             np.float32(params.a1),
             np.float32(params.a2),
         )
-        return self._result(mono), 0.0
+        return self._result(mono), None

@@ -1,8 +1,8 @@
 """Audix main application window — assembles all UI components.
 
-The window owns the lifecycle of the ``AudioEngine``, ``InputDeviceMonitor``,
-the system tray integration, global hotkeys, hamburger sidebar navigation,
-the background media player, and the associated audio streams.
+The window coordinates the ``EngineController``, ``SystemWatchBridge``,
+system tray integration, global hotkeys, hamburger sidebar navigation,
+DSP rack, auxiliary inputs, routing matrix, and settings views.
 All parameter mutations flow exclusively through ``ConfigBridge`` → ``ConfigManager.set()``
 to respect the COW lock-free contract described in ARCHITECTURE.md §4.2.
 """
@@ -12,7 +12,6 @@ from __future__ import annotations
 import contextlib
 from typing import Any
 
-import qtawesome as qta
 from PyQt6.QtCore import QSize
 from PyQt6.QtGui import QCloseEvent, QGuiApplication, QHideEvent, QShowEvent
 from PyQt6.QtWidgets import (
@@ -38,7 +37,7 @@ from ui.engine_controller import EngineController
 from ui.hotkey_manager import HotkeyManager
 from ui.protocols import Themable
 from ui.system_watch_bridge import SystemWatchBridge
-from ui.theme import THEME_AUTO, apply_theme, get_icon
+from ui.theme import THEME_AUTO, apply_theme, get_icon, get_theme_color
 from ui.tray_manager import TrayManager
 from ui.vst3_bridge import VST3Bridge
 from ui.widgets.animated_stack import AnimatedStackedWidget
@@ -63,8 +62,8 @@ class AudixMainWindow(QMainWindow):
         self._context = app_context
         self._config = app_context.config
         self._dm = app_context.device_manager
-        self._bg_audio = app_context.background_audio
-        self._sidetone_monitor = app_context.sidetone_monitor
+        bg_audio = app_context.background_audio
+        sidetone_monitor = app_context.sidetone_monitor
         self._watch_bridge = SystemWatchBridge(app_context.system_watch, parent=self)
         self._bridge = ConfigBridge(self._config, parent=self, watch_bridge=self._watch_bridge)
 
@@ -81,8 +80,8 @@ class AudixMainWindow(QMainWindow):
         self._engine_controller = EngineController(
             config=self._config,
             device_manager=self._dm,
-            background_audio=self._bg_audio,
-            sidetone_monitor=self._sidetone_monitor,
+            background_audio=bg_audio,
+            sidetone_monitor=sidetone_monitor,
             watch_service=app_context.system_watch,
             parent=self,
         )
@@ -97,8 +96,7 @@ class AudixMainWindow(QMainWindow):
 
         # ── Setup Theme ───────────────────────────────────────────────
         self._theme_mode = str(self._bridge.get("ui", "theme"))
-        self._show_focus_indicator = bool(self._bridge.get("ui", "accessibility", "show_focus_indicator"))
-        apply_theme(self, self._theme_mode, self._show_focus_indicator)
+        apply_theme(self._theme_mode)
 
         # ── Central Layout ────────────────────────────────────────────
         central = QWidget()
@@ -110,14 +108,12 @@ class AudixMainWindow(QMainWindow):
         # ── Global Permanent Header Bar ───────────────────────────────
         header_bar = QFrame()
         header_bar.setObjectName("TopBar")
-        header_bar.setAccessibleName("")
         header_bar.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         header_lay = QHBoxLayout(header_bar)
         header_lay.setContentsMargins(20, 8, 20, 8)
         header_lay.setSpacing(14)
 
         # 1. Left: AUDIX Logo
-        app_name = str(self._config.get("application", "name"))
         app_title = QLabel(app_name.upper())
         app_title.setObjectName("AppTitle")
         header_lay.addWidget(app_title)
@@ -146,7 +142,7 @@ class AudixMainWindow(QMainWindow):
         # Page 0: Stopped State (Single Start Engine button: 150px)
         self._start_btn = QPushButton(" Start Engine")
         self._start_btn.setObjectName("StartButton")
-        self._start_btn.setIcon(qta.icon("fa5s.play", color="#ffffff"))
+        self._start_btn.setIcon(get_icon("fa5s.play", color="#ffffff"))
         self._start_btn.setIconSize(QSize(13, 13))
         self._start_btn.setFixedSize(150, 34)
         self._start_btn.clicked.connect(self._on_start_click)
@@ -160,7 +156,7 @@ class AudixMainWindow(QMainWindow):
 
         self._stop_btn = QPushButton(" Stop")
         self._stop_btn.setObjectName("StopButton")
-        self._stop_btn.setIcon(qta.icon("fa5s.stop", color="#ffffff"))
+        self._stop_btn.setIcon(get_icon("fa5s.stop", color="#ffffff"))
         self._stop_btn.setIconSize(QSize(12, 12))
         self._stop_btn.setFixedSize(110, 34)
         self._stop_btn.clicked.connect(self._on_stop_click)
@@ -168,7 +164,7 @@ class AudixMainWindow(QMainWindow):
 
         self._restart_btn = QPushButton()
         self._restart_btn.setObjectName("RestartButton")
-        self._restart_btn.setIcon(qta.icon("fa5s.redo-alt", color="#58a6ff"))
+        self._restart_btn.setIcon(get_icon("fa5s.redo-alt", color=get_theme_color("accent_secondary")))
         self._restart_btn.setIconSize(QSize(13, 13))
         self._restart_btn.setAccessibleName("Restart Audio Engine")
         self._restart_btn.setFixedSize(34, 34)
@@ -196,7 +192,6 @@ class AudixMainWindow(QMainWindow):
 
         # 2. Stacked Content Views (0: DSP Rack, 1: Auxiliary Inputs, 2: Routing Matrix, 3: Settings)
         self._stack = AnimatedStackedWidget()
-        self._stack.setObjectName("ContentStack")
         self._stack.setAccessibleName("Main Content")
 
         # Page 0: DSP Core (contains Input/Output settings cards & filter chain)
@@ -212,7 +207,7 @@ class AudixMainWindow(QMainWindow):
         self._stack.addWidget(self._rack)
 
         # Page 1: Auxiliary Inputs Panel
-        self._auxiliary_panel = AuxiliaryInputsPanel(self._bridge, self._bg_audio, watch_bridge=self._watch_bridge)
+        self._auxiliary_panel = AuxiliaryInputsPanel(self._bridge, bg_audio, watch_bridge=self._watch_bridge)
         self._stack.addWidget(self._auxiliary_panel)
 
         # Page 2: Routing Matrix Panel
@@ -220,6 +215,7 @@ class AudixMainWindow(QMainWindow):
             self._bridge,
             self._context.routing_matrix,
             watch_bridge=self._watch_bridge,
+            device_manager=self._dm,
         )
         self._stack.addWidget(self._routing_matrix_panel)
 
@@ -249,13 +245,13 @@ class AudixMainWindow(QMainWindow):
         initial_hotkey = str(self._bridge.get("ui", "mute_hotkey"))
         self._hotkey_manager.register_hotkey(initial_hotkey)
 
-        # Accessibility Manager (handles global tooltip filtering and screen reader optimizations)
-        self._accessibility_mgr = AccessibilityManager(self._bridge, self)
+        # Accessibility Manager (handles global keyboard button navigation filtering)
+        self._accessibility_mgr = AccessibilityManager(self)
 
         # ── Listener for Config and System Theme Changes ──────────────
         self._bridge.config_changed.connect(self._on_config_changed)
         app = QGuiApplication.instance()
-        if isinstance(app, QGuiApplication) and (hints := app.styleHints()) is not None and hasattr(hints, "colorSchemeChanged"):
+        if isinstance(app, QGuiApplication) and (hints := app.styleHints()) is not None:
             hints.colorSchemeChanged.connect(self._on_system_color_scheme_changed)
 
     # ── VST3 Manager Resolution ───────────────────────────────────────
@@ -410,12 +406,12 @@ class AudixMainWindow(QMainWindow):
 
     def _on_system_color_scheme_changed(self) -> None:
         if self._theme_mode == THEME_AUTO:
-            apply_theme(self, THEME_AUTO, self._show_focus_indicator)
+            apply_theme(THEME_AUTO)
             self.update_theme(THEME_AUTO)
 
     def update_theme(self, theme_mode: str | None = None) -> None:
         """Propagate theme update across all navigation, cards, and child widgets."""
-        self._restart_btn.setIcon(get_icon("fa5s.redo-alt", color="#58a6ff", theme_mode=theme_mode))
+        self._restart_btn.setIcon(get_icon("fa5s.redo-alt", color=get_theme_color("accent_secondary", theme_mode=theme_mode)))
         for component in (
             self._sidebar,
             self._rack,
@@ -442,23 +438,17 @@ class AudixMainWindow(QMainWindow):
             active = self._bridge.get_active_bus()
             if self._rack.active_bus_id != active:
                 self._rack.switch_bus(active)
-            elif self._rack.device_settings is not None:
-                self._rack.device_settings.set_bus_id(active)
             self._refresh_engine_status_ui(active)
             self._theme_mode = str(self._bridge.get("ui", "theme"))
-            self._show_focus_indicator = bool(self._bridge.get("ui", "accessibility", "show_focus_indicator"))
-            apply_theme(self, self._theme_mode, self._show_focus_indicator)
+            apply_theme(self._theme_mode)
             self.update_theme(self._theme_mode)
             self._hotkey_manager.register_hotkey(str(self._bridge.get("ui", "mute_hotkey")))
             muted = bool(self._bridge.get("engine", "mic_muted"))
             self._tray_manager.update_mute_state(muted)
         elif path == "ui.theme":
             self._theme_mode = str(value)
-            apply_theme(self, self._theme_mode, self._show_focus_indicator)
+            apply_theme(self._theme_mode)
             self.update_theme(self._theme_mode)
-        elif path == "ui.accessibility.show_focus_indicator":
-            self._show_focus_indicator = bool(value)
-            apply_theme(self, self._theme_mode, self._show_focus_indicator)
         elif path == "ui.mute_hotkey":
             self._hotkey_manager.register_hotkey(str(value))
         elif path == "engine.mic_muted":
@@ -514,7 +504,7 @@ class AudixMainWindow(QMainWindow):
 
     def _stop_engine(self, bus_id: str | None = None) -> None:
         """Enqueue an asynchronous engine stop request on the engine-lifecycle thread."""
-        if not bus_id or not isinstance(bus_id, str):
+        if not bus_id:
             bus_id = self._bridge.get_active_bus()
 
         self._engine_controller.stop(bus_id, wait=False)
@@ -612,10 +602,11 @@ class AudixMainWindow(QMainWindow):
             return
         self._cleaned_up = True
         self._bridge.close()
+        self._rack.cleanup()
         self._auxiliary_panel.cleanup()
         self._routing_matrix_panel.cleanup()
         app = QGuiApplication.instance()
-        if isinstance(app, QGuiApplication) and (hints := app.styleHints()) is not None and hasattr(hints, "colorSchemeChanged"):
+        if isinstance(app, QGuiApplication) and (hints := app.styleHints()) is not None:
             with contextlib.suppress(TypeError, RuntimeError):
                 hints.colorSchemeChanged.disconnect(self._on_system_color_scheme_changed)
         self._accessibility_mgr.close()
@@ -635,16 +626,3 @@ class AudixMainWindow(QMainWindow):
         from dsp.prepare_executor import shutdown_prepare_executor
 
         shutdown_prepare_executor(wait=True)
-
-    @property
-    def rack(self) -> DSPRack:
-        """Return the main DSP rack container."""
-        return self._rack
-
-    @property
-    def engine_controller(self) -> EngineController:
-        return self._engine_controller
-
-    @property
-    def config_bridge(self) -> ConfigBridge:
-        return self._bridge

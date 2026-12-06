@@ -39,6 +39,17 @@ def _get_tab_siblings(widget: QWidget) -> list[QWidget]:
     return siblings
 
 
+def _navigate_tab_siblings(widget: QWidget, key: int) -> None:
+    """Move keyboard focus to the previous or next visible tab sibling."""
+    siblings = _get_tab_siblings(widget)
+    if widget in siblings:
+        idx = siblings.index(widget)
+        if key == Qt.Key.Key_Right and idx < len(siblings) - 1:
+            siblings[idx + 1].setFocus(Qt.FocusReason.TabFocusReason)
+        elif key == Qt.Key.Key_Left and idx > 0:
+            siblings[idx - 1].setFocus(Qt.FocusReason.TabFocusReason)
+
+
 class BusTabItem(QFrame):
     """Single bus tab displaying the bus name and running status with a right-click context menu."""
 
@@ -105,9 +116,6 @@ class BusTabItem(QFrame):
             self._status_lbl.setVisible(is_running)
             self.update_style()
 
-    def set_can_delete(self, can_delete: bool) -> None:
-        self._can_delete = can_delete
-
     def set_bus_name(self, name: str) -> None:
         self._name = name
         self._title_lbl.setText(name)
@@ -118,10 +126,9 @@ class BusTabItem(QFrame):
             self.selected.emit(self.bus_id)
         super().mousePressEvent(a0)
 
-    def contextMenuEvent(self, a0: QContextMenuEvent | None) -> None:
+    def contextMenuEvent(self, a0: QContextMenuEvent | None) -> None:  # noqa: ARG002
         """Right-click opens contextual menu with Rename and Delete options."""
         menu = QMenu(self)
-        menu.setObjectName("BusTabContextMenu")
 
         rename_action = menu.addAction("Rename Bus")
         if rename_action is not None:
@@ -142,24 +149,19 @@ class BusTabItem(QFrame):
             self.selected.emit(self.bus_id)
             event.accept()
             return
-        elif event.key() == Qt.Key.Key_F2:
+        if event.key() == Qt.Key.Key_F2:
             self.rename_requested.emit(self.bus_id)
             event.accept()
             return
-        elif event.key() in (Qt.Key.Key_Right, Qt.Key.Key_Left):
-            siblings = _get_tab_siblings(self)
-            if self in siblings:
-                idx = siblings.index(self)
-                if event.key() == Qt.Key.Key_Right and idx < len(siblings) - 1:
-                    siblings[idx + 1].setFocus(Qt.FocusReason.TabFocusReason)
-                elif event.key() == Qt.Key.Key_Left and idx > 0:
-                    siblings[idx - 1].setFocus(Qt.FocusReason.TabFocusReason)
+        if event.key() in (Qt.Key.Key_Right, Qt.Key.Key_Left):
+            _navigate_tab_siblings(self, event.key())
             event.accept()
             return
         super().keyPressEvent(event)
 
     def update_style(self, theme_mode: str | None = None) -> None:
         accent = get_theme_color("accent", theme_mode=theme_mode)
+        running_col = get_theme_color("toggle_on", theme_mode=theme_mode)
         border = accent if self._is_active else get_theme_color("border", theme_mode=theme_mode)
         bg = get_theme_color("bg_card", theme_mode=theme_mode) if self._is_active else get_theme_color("bg_dark", theme_mode=theme_mode)
         text_col = get_theme_color("text_primary", theme_mode=theme_mode) if self._is_active else get_theme_color("text_secondary", theme_mode=theme_mode)
@@ -182,13 +184,13 @@ class BusTabItem(QFrame):
                 background: transparent;
             }}
             QLabel#BusTabRunningDot {{
-                color: #2ea043;
+                color: {running_col};
                 font-size: 10px;
                 background: transparent;
             }}
         """)
-        icon_color = "#2ea043" if self._is_running else (accent if self._is_active else get_theme_color("text_secondary", theme_mode=theme_mode))
-        self._icon_lbl.setPixmap(get_icon("fa5s.wave-square", color=icon_color, theme_mode=theme_mode).pixmap(QSize(12, 12)))
+        icon_color = running_col if self._is_running else (accent if self._is_active else get_theme_color("text_secondary", theme_mode=theme_mode))
+        self._icon_lbl.setPixmap(get_icon("fa5s.wave-square", color=icon_color).pixmap(QSize(12, 12)))
 
 
 class AddBusTabItem(QFrame):
@@ -233,14 +235,8 @@ class AddBusTabItem(QFrame):
             self.clicked.emit()
             event.accept()
             return
-        elif event.key() in (Qt.Key.Key_Right, Qt.Key.Key_Left):
-            siblings = _get_tab_siblings(self)
-            if self in siblings:
-                idx = siblings.index(self)
-                if event.key() == Qt.Key.Key_Right and idx < len(siblings) - 1:
-                    siblings[idx + 1].setFocus(Qt.FocusReason.TabFocusReason)
-                elif event.key() == Qt.Key.Key_Left and idx > 0:
-                    siblings[idx - 1].setFocus(Qt.FocusReason.TabFocusReason)
+        if event.key() in (Qt.Key.Key_Right, Qt.Key.Key_Left):
+            _navigate_tab_siblings(self, event.key())
             event.accept()
             return
         super().keyPressEvent(event)
@@ -268,7 +264,7 @@ class AddBusTabItem(QFrame):
                 background: transparent;
             }}
         """)
-        self._icon_lbl.setPixmap(get_icon("fa5s.plus", color=text_col, theme_mode=theme_mode).pixmap(QSize(12, 12)))
+        self._icon_lbl.setPixmap(get_icon("fa5s.plus", color=text_col).pixmap(QSize(12, 12)))
 
 
 class BusTabBar(QFrame):
@@ -276,7 +272,7 @@ class BusTabBar(QFrame):
 
     Supports:
     - Displaying active buses
-    - `+ Add Bus` tab styled identically to bus tabs (hides when max_buses reached)
+    - `+ Add Bus` tab styled identically to bus tabs (hides when MAX_BUSES reached)
     - Right-click context menu on tabs (Rename, Delete)
     - Tab selection switching active bus
     - Left/Right arrow navigation across all tab items including Add Bus
@@ -286,28 +282,25 @@ class BusTabBar(QFrame):
     bus_added = pyqtSignal(str)
     bus_deleted = pyqtSignal(str)
 
-    def __init__(self, bridge: ConfigBridge, parent: QWidget | None = None, max_buses: int = MAX_BUSES) -> None:
+    def __init__(self, bridge: ConfigBridge, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setObjectName("BusTabBar")
         self.setAccessibleName("")
         self._bridge = bridge
-        self._max_buses = max_buses
         self._theme_mode: str | None = None
         self._tab_items: dict[str, BusTabItem] = {}
         self._running_buses: set[str] = set()
 
-        self._layout = QHBoxLayout(self)
-        self._layout.setContentsMargins(0, 0, 0, 0)
-        self._layout.setSpacing(0)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
 
         # Single unified container for all tabs + Add Bus tab
         self._tabs_container = QWidget(self)
-        self._tabs_container.setObjectName("BusTabsContainer")
         self._tabs_container.setAccessibleName("")
         self._tabs_box = QHBoxLayout(self._tabs_container)
         self._tabs_box.setContentsMargins(0, 0, 0, 0)
         self._tabs_box.setSpacing(6)
-        self._layout.addWidget(self._tabs_container)
+        layout.addWidget(self._tabs_container)
 
         # Add Bus tab item (lives inside the same container as bus tabs)
         self._add_tab = AddBusTabItem(self._tabs_container)
@@ -315,15 +308,6 @@ class BusTabBar(QFrame):
 
         self._rebuild_tabs()
         self._bridge.config_changed.connect(self._on_config_changed)
-
-    @property
-    def max_buses(self) -> int:
-        return self._max_buses
-
-    @max_buses.setter
-    def max_buses(self, value: int) -> None:
-        self._max_buses = value
-        self._update_add_tab_visibility()
 
     def set_bus_running(self, bus_id: str, is_running: bool) -> None:
         """Update live running indicator for a specific bus."""
@@ -334,12 +318,9 @@ class BusTabBar(QFrame):
         if bus_id in self._tab_items:
             self._tab_items[bus_id].set_running(is_running)
 
-    def is_bus_running(self, bus_id: str) -> bool:
-        return bus_id in self._running_buses
-
     def _update_add_tab_visibility(self) -> None:
         buses = self._bridge.get_buses()
-        has_capacity = len(buses) < self._max_buses
+        has_capacity = len(buses) < MAX_BUSES
         self._add_tab.setVisible(has_capacity)
         self._add_tab.setEnabled(has_capacity)
 
@@ -398,9 +379,9 @@ class BusTabBar(QFrame):
 
     def _on_add_bus_clicked(self) -> None:
         buses = self._bridge.get_buses()
-        if len(buses) >= self._max_buses:
+        if len(buses) >= MAX_BUSES:
             return
-        new_bus_id = self._bridge.add_bus(max_buses=self._max_buses)
+        new_bus_id = self._bridge.add_bus(max_buses=MAX_BUSES)
         if new_bus_id:
             self._bridge.set_active_bus(new_bus_id)
             self.bus_added.emit(new_bus_id)
@@ -426,9 +407,6 @@ class BusTabBar(QFrame):
         if reply == QMessageBox.StandardButton.Yes:
             self._running_buses.discard(bus_id)
             self.bus_deleted.emit(bus_id)
-            active_id = self._bridge.get_active_bus()
-            if active_id in self._tab_items:
-                self._tab_items[active_id].setFocus()
 
     def _on_tab_rename_requested(self, bus_id: str) -> None:
         buses = self._bridge.get_buses()

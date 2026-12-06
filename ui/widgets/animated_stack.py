@@ -3,31 +3,21 @@
 from __future__ import annotations
 
 from PyQt6 import sip
-from PyQt6.QtCore import QEasingCurve, QParallelAnimationGroup, QPropertyAnimation, pyqtSignal
+from PyQt6.QtCore import QEasingCurve, QParallelAnimationGroup, QPropertyAnimation
 from PyQt6.QtWidgets import QGraphicsOpacityEffect, QStackedWidget, QWidget
 
 
 class AnimatedStackedWidget(QStackedWidget):
     """QStackedWidget subclass that performs smooth cross-fade transitions between pages."""
 
-    animation_finished = pyqtSignal()
-
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._duration: int = 70  # fast, snappy micro-fade
         self._anim_group: QParallelAnimationGroup | None = None
-        self._fade_enabled: bool = True
-
-    def set_fade_enabled(self, enabled: bool) -> None:
-        self._fade_enabled = enabled
 
     def slide_to_index(self, index: int) -> None:
         """Switch to page index with smooth, fast micro-transition."""
         if index == self.currentIndex() or not (0 <= index < self.count()):
-            return
-
-        if not self._fade_enabled:
-            self.setCurrentIndex(index)
             return
 
         current_w = self.currentWidget()
@@ -78,7 +68,6 @@ class AnimatedStackedWidget(QStackedWidget):
             if self._anim_group is anim_group:
                 self._anim_group = None
             self._cleanup_effects()
-            self.animation_finished.emit()
 
         self._anim_group.finished.connect(_on_finished)
         self._anim_group.start(QParallelAnimationGroup.DeletionPolicy.DeleteWhenStopped)

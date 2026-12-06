@@ -63,9 +63,6 @@ class TestDuckingProcessor(unittest.TestCase):
         self.assertEqual(ducker.state, "idle")
         self.assertAlmostEqual(ducker.current_gain, 1.0, places=2)
 
-    def test_alias_autoducker(self):
-        self.assertTrue(callable(DuckingProcessor))
-
 
 if __name__ == "__main__":
     unittest.main()

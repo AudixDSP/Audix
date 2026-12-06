@@ -27,6 +27,8 @@ class WebRTCAGCFilter(WebRTCAPMFilter):
         channels: int = 1,
         sample_rate: int = 48000,
         settings: dict[str, Any] | None = None,
+        *,
+        auto_prepare: bool = True,
     ) -> None:
         settings = settings or {}
         super().__init__(
@@ -35,33 +37,17 @@ class WebRTCAGCFilter(WebRTCAPMFilter):
             sample_rate=sample_rate,
             settings=settings,
         )
-        self._fixed_gain_db = float(settings["fixed_gain_db"])
-        self._adaptive_digital = bool(settings["adaptive_digital"])
-        self._headroom_db = float(settings["headroom_db"])
-        self._max_gain_db = float(settings["max_gain_db"])
-        self._initial_gain_db = float(settings["initial_gain_db"])
-        self._max_gain_change_db_per_sec = float(settings["max_gain_change_db_per_sec"])
-        self._max_output_noise_dbfs = float(settings["max_output_noise_dbfs"])
+        self._fixed_gain_db = float(settings.get("fixed_gain_db", 0.0))
+        self._adaptive_digital = bool(settings.get("adaptive_digital", True))
+        self._headroom_db = float(settings.get("headroom_db", 5.0))
+        self._max_gain_db = float(settings.get("max_gain_db", 30.0))
+        self._initial_gain_db = float(settings.get("initial_gain_db", 15.0))
+        self._max_gain_change_db_per_sec = float(settings.get("max_gain_change_db_per_sec", 6.0))
+        self._max_output_noise_dbfs = float(settings.get("max_output_noise_dbfs", -50.0))
         self._pending_fixed_gain_db: float | None = None
 
-        if self.enabled:
+        if auto_prepare and self.enabled:
             self.request_prepare()
-
-    @property
-    def fixed_gain_db(self) -> float:
-        return self._fixed_gain_db
-
-    @property
-    def adaptive_digital(self) -> bool:
-        return self._adaptive_digital
-
-    @property
-    def headroom_db(self) -> float:
-        return self._headroom_db
-
-    @property
-    def max_gain_db(self) -> float:
-        return self._max_gain_db
 
     def _apply_wap_config(self, cfg: WapConfig) -> None:
         cfg.gain_controller2_enabled = True
@@ -113,6 +99,9 @@ class WebRTCAGCFilter(WebRTCAPMFilter):
 
         if needs_reprepare:
             self._notify_config_changed()
+
+    def _rearm_dynamic_params(self) -> None:
+        self._pending_fixed_gain_db = self._fixed_gain_db
 
     def _pre_process_runtime(self, rt: WebRTCAPMRuntime) -> None:
         pending_gain = self._pending_fixed_gain_db

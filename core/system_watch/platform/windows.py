@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 
 from core.system_watch.models import WATCHER_AUDIO_DEVICES, WATCHER_AUDIO_SESSIONS
 from core.system_watch.platform.base import PlatformWakeHintProvider
+from core.system_watch.platform.com import _RPC_CHANGED_MODE_CODES
 from utils.logger import get_logger
 
 if TYPE_CHECKING:
@@ -59,22 +60,13 @@ class WindowsWakeHintProvider(PlatformWakeHintProvider):
             comtypes.CoInitializeEx(comtypes.COINIT_MULTITHREADED)
             com_initialized = True
         except OSError as exc:
-            # 0x80010106: RPC_E_CHANGED_MODE means COM is already initialized on this thread.
+            # RPC_E_CHANGED_MODE means COM is already initialized on this thread.
             # Proceed with the existing apartment model without calling CoUninitialize.
-            if getattr(exc, "winerror", None) not in (-2147417850, 0x80010106):
+            if getattr(exc, "winerror", None) not in _RPC_CHANGED_MODE_CODES:
                 _logger.debug("Failed CoInitializeEx in Windows wake hint listener: %s", exc)
                 return
         except Exception as exc:
             _logger.debug("Failed CoInitializeEx in Windows wake hint listener: %s", exc)
-            return
-
-        service = self._service
-        if service is None:
-            if com_initialized:
-                try:
-                    comtypes.CoUninitialize()
-                except (OSError, RuntimeError) as exc:
-                    _logger.debug("Error during CoUninitialize: %s", exc)
             return
 
         dev_enum = None
@@ -83,6 +75,10 @@ class WindowsWakeHintProvider(PlatformWakeHintProvider):
         session_client = None
 
         try:
+            service = self._service
+            if service is None:
+                return
+
             from pycaw.api.audiopolicy import IAudioSessionNotification
             from pycaw.api.mmdeviceapi import IMMNotificationClient
             from pycaw.pycaw import AudioUtilities
@@ -91,30 +87,24 @@ class WindowsWakeHintProvider(PlatformWakeHintProvider):
             class _DeviceNotificationClient(COMObject):
                 _com_interfaces_ = [IMMNotificationClient]
 
-                def OnDeviceStateChanged(self, dev_id: str, new_state: int) -> int:
-                    if service is not None:
-                        service.request_refresh(WATCHER_AUDIO_DEVICES)
+                def _notify(self) -> int:
+                    service.request_refresh(WATCHER_AUDIO_DEVICES)
                     return 0
+
+                def OnDeviceStateChanged(self, dev_id: str, new_state: int) -> int:
+                    return self._notify()
 
                 def OnDeviceAdded(self, dev_id: str) -> int:
-                    if service is not None:
-                        service.request_refresh(WATCHER_AUDIO_DEVICES)
-                    return 0
+                    return self._notify()
 
                 def OnDeviceRemoved(self, dev_id: str) -> int:
-                    if service is not None:
-                        service.request_refresh(WATCHER_AUDIO_DEVICES)
-                    return 0
+                    return self._notify()
 
                 def OnDefaultDeviceChanged(self, flow: int, role: int, dev_id: str) -> int:
-                    if service is not None:
-                        service.request_refresh(WATCHER_AUDIO_DEVICES)
-                    return 0
+                    return self._notify()
 
                 def OnPropertyValueChanged(self, dev_id: str, key: Any) -> int:
-                    if service is not None:
-                        service.request_refresh(WATCHER_AUDIO_DEVICES)
-                    return 0
+                    return self._notify()
 
             try:
                 dev_enum: Any = AudioUtilities.GetDeviceEnumerator()
@@ -130,8 +120,7 @@ class WindowsWakeHintProvider(PlatformWakeHintProvider):
                 _com_interfaces_ = [IAudioSessionNotification]
 
                 def OnSessionCreated(self, _new_session: Any) -> int:
-                    if service is not None:
-                        service.request_refresh(WATCHER_AUDIO_SESSIONS)
+                    service.request_refresh(WATCHER_AUDIO_SESSIONS)
                     return 0
 
             try:

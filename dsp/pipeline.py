@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import queue
+import threading
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
 
 from dsp.base_filter import BaseFilter
 from dsp.filters.webrtc import WebRTCAPMFilter, WebRTCAPMSession
+from dsp.prepare_executor import PrepareExecutor
 from dsp.registry import (
     CANONICAL_ORDER,
     FILTER_REGISTRY,
@@ -23,6 +26,17 @@ from utils.constants import CANONICAL_FRAME_SAMPLES, CANONICAL_SAMPLE_RATE
 from utils.logger import get_logger
 
 _logger = get_logger("dsp.pipeline")
+
+
+@dataclass(frozen=True)
+class _ChainTransition:
+    """Immutable snapshot of a control-thread chain transition for lock-free Tier-2 commit."""
+
+    seq: int
+    transitional: tuple[BaseFilter, ...]
+    target: tuple[BaseFilter, ...]
+    pending_unretire: tuple[BaseFilter, ...]
+    pending_graveyard: tuple[BaseFilter, ...]
 
 
 class DSPPipeline:
@@ -47,7 +61,6 @@ class DSPPipeline:
         channels: int = 1,
         channel_idx: int = 0,
         vst3_manager: Any | None = None,
-        filter_overrides: dict[str, BaseFilter] | None = None,
     ) -> None:
         self._dsp_prefix = dsp_prefix
         self.enabled = enabled
@@ -60,68 +73,64 @@ class DSPPipeline:
         self._channel_idx = channel_idx
         self._vst3_manager = vst3_manager
 
+        self._control_lock = threading.RLock()
         self._graveyard_filters: queue.SimpleQueue[BaseFilter] = queue.SimpleQueue()
         self._webrtc_session: WebRTCAPMSession | None = None
 
+        resolved_ids: list[str] | None = sanitize_chain(active_chain_ids) if active_chain_ids is not None else None
+        fallback_chain: tuple[BaseFilter, ...] = ()
+
         if filters is None:
             self._filters_by_id: dict[str, BaseFilter] = {}
-            overrides = filter_overrides or {}
             for fid in CANONICAL_ORDER:
-                if fid in overrides and overrides[fid] is not None:
-                    self._filters_by_id[fid] = overrides[fid]
-                else:
-                    spec = FILTER_REGISTRY.get(fid)
-                    if spec is not None:
-                        settings = config.get(dsp_prefix, fid) if config is not None else {}
-                        self._filters_by_id[fid] = spec.create(
-                            frame_samples=frame_samples,
-                            channels=channels,
-                            sample_rate=sample_rate,
-                            settings=settings,
-                            channel_idx=channel_idx,
-                            vst3_manager=vst3_manager,
-                        )
+                spec = FILTER_REGISTRY.get(fid)
+                if spec is not None:
+                    raw_settings = config.get(dsp_prefix, fid) if config is not None else None
+                    settings = dict(raw_settings) if isinstance(raw_settings, Mapping) else {}
+                    self._filters_by_id[fid] = spec.create(
+                        frame_samples=frame_samples,
+                        channels=channels,
+                        sample_rate=sample_rate,
+                        settings=settings,
+                        channel_idx=channel_idx,
+                        vst3_manager=vst3_manager,
+                        auto_prepare=False,
+                    )
 
-            if active_chain_ids is not None:
-                ids = sanitize_chain(active_chain_ids)
-            elif config is not None:
-                raw_chain = config.get(dsp_prefix, "chain")
-                ids = sanitize_chain(raw_chain) if isinstance(raw_chain, list) else list(CANONICAL_ORDER)
-            else:
-                ids = list(CANONICAL_ORDER)
+            if resolved_ids is None:
+                raw_chain = config.get(dsp_prefix, "chain") if config is not None else None
+                resolved_ids = sanitize_chain(raw_chain) if isinstance(raw_chain, list) else list(CANONICAL_ORDER)
 
-            instances = dict(config.get(dsp_prefix, "instances")) if config is not None else {}
-            for fid in ids:
+            raw_instances = config.get(dsp_prefix, "instances") if config is not None else None
+            instances = dict(raw_instances) if isinstance(raw_instances, Mapping) else {}
+            for fid in resolved_ids:
                 if is_instance_id(fid) and fid not in self._filters_by_id:
                     spec = get_filter_spec(fid)
                     if spec is not None and spec.is_multi_instance:
-                        inst_cfg = instances.get(fid, {}) if isinstance(instances, dict) else {}
+                        raw_inst_cfg = instances.get(fid)
+                        inst_cfg = dict(raw_inst_cfg) if isinstance(raw_inst_cfg, Mapping) else {}
                         self._filters_by_id[fid] = self._create_instance_filter(fid, spec, inst_cfg)
-
-            self._active_chain: tuple[BaseFilter, ...] = tuple(self._filters_by_id[fid] for fid in ids if fid in self._filters_by_id)
         elif isinstance(filters, Mapping):
             self._filters_by_id = dict(filters)
-            if active_chain_ids is not None:
-                ids = sanitize_chain(active_chain_ids)
-                self._active_chain = tuple(self._filters_by_id[fid] for fid in ids if fid in self._filters_by_id)
-            else:
-                self._active_chain = tuple(self._filters_by_id.values())
+            fallback_chain = tuple(self._filters_by_id.values())
         else:
-            self._filters_by_id = {}
-            for i, f in enumerate(filters):
-                fid = f.filter_key if f.filter_key else f"{f.__class__.__name__.lower()}_{i}"
-                self._filters_by_id[fid] = f
-            if active_chain_ids is not None:
-                ids = sanitize_chain(active_chain_ids)
-                self._active_chain = tuple(self._filters_by_id[fid] for fid in ids if fid in self._filters_by_id)
-            else:
-                self._active_chain = tuple(filters)
+            self._filters_by_id = {
+                (f.filter_key if f.filter_key else f"{f.__class__.__name__.lower()}_{i}"): f
+                for i, f in enumerate(filters)
+            }
+            fallback_chain = tuple(filters)
 
+        self._active_chain: tuple[BaseFilter, ...] = (
+            tuple(self._filters_by_id[fid] for fid in resolved_ids if fid in self._filters_by_id)
+            if resolved_ids is not None
+            else fallback_chain
+        )
         self._target_chain: tuple[BaseFilter, ...] = self._active_chain
         self._planned_chain: tuple[BaseFilter, ...] = self._active_chain
-        self._pending_unretire: tuple[BaseFilter, ...] = ()
-        self._pending_graveyard: tuple[BaseFilter, ...] = ()
-        self._pending_transition: tuple[tuple[BaseFilter, ...], tuple[BaseFilter, ...], tuple[BaseFilter, ...]] | None = None
+        self._transition_seq: int = 0
+        self._committed_seq: int = 0
+        self._seen_transitional_seq: int = 0
+        self._pending_transition: _ChainTransition | None = None
         self._zero_1d = np.zeros((frame_samples,), dtype=np.float32)
         self._zero_2d = np.zeros((frame_samples, channels), dtype=np.float32)
 
@@ -132,6 +141,9 @@ class DSPPipeline:
         webrtc_members = [f for f in self._filters_by_id.values() if isinstance(f, WebRTCAPMFilter)]
         if len(webrtc_members) < 2:
             self._webrtc_session = None
+            for member in webrtc_members:
+                if member.enabled and member.state == FilterState.UNPREPARED:
+                    member.request_prepare()
             return
         session = WebRTCAPMSession(
             frame_samples=self._frame_samples,
@@ -143,20 +155,6 @@ class DSPPipeline:
         self._webrtc_session = session
         if session.enabled:
             session.request_prepare()
-
-    @property
-    def webrtc_session(self) -> WebRTCAPMSession | None:
-        """Shared WebRTC APM session for this pipeline channel, if multiple WebRTC filters exist."""
-        return self._webrtc_session
-
-    @property
-    def dsp_prefix(self) -> str:
-        return self._dsp_prefix
-
-    @property
-    def filters(self) -> list[BaseFilter]:
-        """All pre-instantiated filters registered on this pipeline."""
-        return list(self._filters_by_id.values())
 
     @property
     def active_chain(self) -> tuple[BaseFilter, ...]:
@@ -187,37 +185,53 @@ class DSPPipeline:
                     return str(dev)
         return None
 
+    def _finalize_transition(self, transition: _ChainTransition) -> None:
+        """Unretire departing static filters, enqueue retired dynamic filters, and mark sequence committed."""
+        for flt in transition.pending_unretire:
+            if flt.retiring:
+                flt.unretire()
+        if transition.pending_graveyard:
+            for flt in transition.pending_graveyard:
+                self._graveyard_filters.put_nowait(flt)
+            inst = PrepareExecutor._instance
+            if inst is not None:
+                inst.submit_prune(self)
+        self._committed_seq = transition.seq
+
     def commit_chain(self, chain: tuple[BaseFilter, ...]) -> None:
         """Atomically swap the active execution chain tuple on Tier-2 (lock-free, zero-alloc)."""
         self._active_chain = chain
-        self._planned_chain = chain
         transition = self._pending_transition
-        if transition is not None and chain == transition[0]:
-            _, pending_unretire, pending_graveyard = transition
-            for flt in pending_unretire:
-                if flt.retiring:
-                    flt.unretire()
-            for flt in pending_graveyard:
-                self._graveyard_filters.put_nowait(flt)
-            self._pending_transition = None
-            self._pending_unretire = ()
-            self._pending_graveyard = ()
+        if transition is None or self._committed_seq >= transition.seq:
+            return
+        single_step = transition.transitional == transition.target
+        if chain is transition.transitional or (single_step and chain == transition.transitional):
+            if single_step:
+                self._finalize_transition(transition)
+            else:
+                self._seen_transitional_seq = transition.seq
+            return
+        if (chain is transition.target or chain == transition.target) and (
+            len(chain) > 0 or self._seen_transitional_seq == transition.seq
+        ):
+            self._finalize_transition(transition)
 
     def prune_retired_filters(self) -> None:
         """Release and remove unreferenced dynamic filter instances off the audio thread."""
-        while not self._graveyard_filters.empty():
-            try:
-                flt = self._graveyard_filters.get_nowait()
-            except queue.Empty:
-                break
-            try:
-                flt.release()
-            except Exception as exc:
-                _logger.warning("Failed to release retired filter %r: %s", flt, exc)
-            for fid, f in list(self._filters_by_id.items()):
-                if f is flt:
-                    self._filters_by_id.pop(fid, None)
+        with self._control_lock:
+            while not self._graveyard_filters.empty():
+                try:
+                    flt = self._graveyard_filters.get_nowait()
+                except queue.Empty:
                     break
+                try:
+                    flt.release()
+                except Exception as exc:
+                    _logger.warning("Failed to release retired filter %r: %s", flt, exc)
+                for fid, f in list(self._filters_by_id.items()):
+                    if f is flt:
+                        self._filters_by_id.pop(fid, None)
+                        break
 
     def _create_instance_filter(self, instance_id: str, spec: FilterSpec, inst_cfg: dict[str, Any]) -> BaseFilter:
         return spec.create(
@@ -232,71 +246,88 @@ class DSPPipeline:
 
     def plan_chain(self, chain_ids: list[str]) -> tuple[tuple[BaseFilter, ...], tuple[BaseFilter, ...]]:
         """Compute transitional and final execution chains for a requested chain update."""
-        self.prune_retired_filters()
-        ids = sanitize_chain(chain_ids)
+        with self._control_lock:
+            self.prune_retired_filters()
+            ids = sanitize_chain(chain_ids)
 
-        for fid in ids:
-            if fid not in self._filters_by_id:
-                spec = get_filter_spec(fid)
-                if spec is not None and spec.is_multi_instance:
-                    inst_cfg: dict[str, Any] = {}
-                    if self._config is not None:
-                        instances_dict = self._config.get(self._dsp_prefix, "instances")
-                        if isinstance(instances_dict, dict):
-                            inst_cfg = instances_dict.get(fid, {})
-                    flt = self._create_instance_filter(fid, spec, inst_cfg)
-                    self._filters_by_id[fid] = flt
+            for fid in ids:
+                if fid not in self._filters_by_id:
+                    spec = get_filter_spec(fid)
+                    if spec is not None and spec.is_multi_instance:
+                        inst_cfg: dict[str, Any] = {}
+                        if self._config is not None:
+                            instances_dict = self._config.get(self._dsp_prefix, "instances")
+                            if isinstance(instances_dict, dict):
+                                inst_cfg = instances_dict.get(fid, {})
+                        flt = self._create_instance_filter(fid, spec, inst_cfg)
+                        self._filters_by_id[fid] = flt
 
-        target = tuple(self._filters_by_id[f] for f in ids if f in self._filters_by_id)
-        baseline = self._planned_chain
-        baseline_set, target_set = set(baseline), set(target)
-        for flt in target:
-            if flt not in baseline_set:
-                flt.request_reset()
-                if flt.enabled:
-                    if flt.state in (FilterState.FAILED, FilterState.ERROR):
-                        flt.retry()
-                    elif flt.state == FilterState.UNPREPARED:
-                        flt.request_prepare()
-            flt.unretire()
-        departing = [f for f in baseline if f not in target_set]
-        for f in departing:
-            f.retire()
-        prev_transition = self._pending_transition
-        prev_unretire = prev_transition[1] if prev_transition is not None else ()
-        prev_graveyard = prev_transition[2] if prev_transition is not None else ()
-        acc_unretire: list[BaseFilter] = []
-        for flt in (*prev_unretire, *departing):
-            if flt not in target_set and flt not in acc_unretire:
-                acc_unretire.append(flt)
-        acc_graveyard: list[BaseFilter] = []
-        for flt in (
-            *prev_graveyard,
-            *(flt for fid, flt in self._filters_by_id.items() if is_instance_id(fid) and flt not in target_set),
-        ):
-            if flt not in target_set and flt not in acc_graveyard:
-                acc_graveyard.append(flt)
-        pending_unretire = tuple(acc_unretire)
-        pending_graveyard = tuple(acc_graveyard)
-        transitional = list(target)
-        for d in departing:
-            d_idx = baseline.index(d)
-            insert_idx = 0
-            found = False
-            for prev in reversed(baseline[:d_idx]):
-                if prev in transitional:
-                    insert_idx = transitional.index(prev) + 1
-                    found = True
-                    break
-            if not found:
+            target = tuple(self._filters_by_id[f] for f in ids if f in self._filters_by_id)
+            prev_t = self._pending_transition
+            prev_pending = prev_t is not None and self._committed_seq < prev_t.seq
+            if prev_pending:
+                assert prev_t is not None
+                baseline = self._planned_chain
+                prev_unretire = prev_t.pending_unretire
+                prev_graveyard = prev_t.pending_graveyard
+            else:
+                baseline = prev_t.target if prev_t is not None else self._active_chain
+                prev_unretire = ()
+                prev_graveyard = ()
+
+            baseline_set, target_set = set(baseline), set(target)
+            for flt in target:
+                if flt not in baseline_set:
+                    flt.reset()
+                    if flt.enabled:
+                        if flt.state in (FilterState.FAILED, FilterState.ERROR):
+                            flt.retry()
+                        elif flt.state == FilterState.UNPREPARED:
+                            flt.request_prepare()
+                flt.unretire()
+            departing = [f for f in baseline if f not in target_set]
+            for f in departing:
+                f.retire()
+
+            acc_unretire: list[BaseFilter] = []
+            for flt in (*prev_unretire, *departing):
+                if flt not in target_set and flt not in acc_unretire:
+                    acc_unretire.append(flt)
+            acc_graveyard: list[BaseFilter] = []
+            for flt in (
+                *prev_graveyard,
+                *(flt for fid, flt in self._filters_by_id.items() if is_instance_id(fid) and flt not in target_set),
+            ):
+                if flt not in target_set and flt not in acc_graveyard:
+                    acc_graveyard.append(flt)
+            pending_unretire = tuple(acc_unretire)
+            pending_graveyard = tuple(acc_graveyard)
+
+            transitional = list(target)
+            for d in departing:
+                d_idx = baseline.index(d)
                 insert_idx = 0
-            transitional.insert(insert_idx, d)
-        self._pending_unretire = pending_unretire
-        self._pending_graveyard = pending_graveyard
-        self._target_chain = target
-        self._planned_chain = tuple(transitional)
-        self._pending_transition = (target, pending_unretire, pending_graveyard)
-        return self._planned_chain, target
+                for prev in reversed(baseline[:d_idx]):
+                    if prev in transitional:
+                        insert_idx = transitional.index(prev) + 1
+                        break
+                transitional.insert(insert_idx, d)
+
+            transitional_tuple = tuple(transitional)
+            self._transition_seq += 1
+            transition = _ChainTransition(
+                seq=self._transition_seq,
+                transitional=transitional_tuple,
+                target=target,
+                pending_unretire=pending_unretire,
+                pending_graveyard=pending_graveyard,
+            )
+            if pending_graveyard:
+                PrepareExecutor.shared().register_pipeline(self)
+            self._target_chain = target
+            self._planned_chain = transitional_tuple
+            self._pending_transition = transition
+            return transitional_tuple, target
 
     @classmethod
     def create_standard(
@@ -350,7 +381,7 @@ class DSPPipeline:
             except Exception as exc:
                 _logger.warning("Failed to warm up shared WebRTC APM session: %s", exc)
         for audio_filter in self._filters_by_id.values():
-            if isinstance(audio_filter, WebRTCAPMFilter) and audio_filter.apm_session is self._webrtc_session and self._webrtc_session is not None:
+            if self._webrtc_session is not None and isinstance(audio_filter, WebRTCAPMFilter) and audio_filter.apm_session is self._webrtc_session:
                 continue
             try:
                 audio_filter.warm_up()
@@ -361,13 +392,14 @@ class DSPPipeline:
 
     def get_filter(self, filter_id: str) -> BaseFilter | None:
         """Retrieve a registered filter instance by ID or filter key."""
-        flt = self._filters_by_id.get(filter_id)
-        if flt is not None:
-            return flt
-        for f in self._filters_by_id.values():
-            if f.filter_key == filter_id:
-                return f
-        return None
+        with self._control_lock:
+            flt = self._filters_by_id.get(filter_id)
+            if flt is not None:
+                return flt
+            for f in self._filters_by_id.values():
+                if f.filter_key == filter_id:
+                    return f
+            return None
 
     def apply_vad_gate_config(self, settings: dict[str, Any]) -> None:
         """Apply VAD gate configuration dictionary without real-time allocations."""
@@ -375,64 +407,6 @@ class DSPPipeline:
             self.vad_gate_enabled = bool(settings["vad_gate_enabled"])
         if "vad_threshold" in settings:
             self.vad_threshold = float(settings["vad_threshold"])
-
-    def apply_dsp_snapshot(self, snapshot: dict[str, Any]) -> None:
-        """Apply a complete DSP configuration dictionary snapshot."""
-        rnnoise_cfg = snapshot.get("rnnoise")
-        if isinstance(rnnoise_cfg, dict):
-            self.apply_vad_gate_config(rnnoise_cfg)
-        for fid, flt in list(self._filters_by_id.items()):
-            key = flt.filter_key or fid
-            if key in snapshot and isinstance(snapshot[key], dict):
-                flt.apply_settings(snapshot[key])
-        if "instances" in snapshot and isinstance(snapshot["instances"], dict):
-            for inst_id, inst_cfg in snapshot["instances"].items():
-                inst_flt: BaseFilter | None = self._filters_by_id.get(inst_id)
-                if inst_flt is not None and isinstance(inst_cfg, dict):
-                    inst_flt.apply_settings(inst_cfg)
-
-    def apply_dsp_path(self, rel_path: str, value: Any) -> None:
-        """Apply a configuration change for a path relative to the DSP prefix."""
-        if rel_path == "rnnoise.vad_gate_enabled":
-            self.vad_gate_enabled = bool(value)
-            return
-        if rel_path == "rnnoise.vad_threshold":
-            self.vad_threshold = float(value)
-            return
-        if rel_path == "rnnoise" and isinstance(value, dict):
-            self.apply_vad_gate_config(value)
-
-        param_name: str | None
-        if rel_path.startswith("instances."):
-            sub = rel_path[len("instances.") :]
-            target_key, _, p_name = sub.partition(".")
-            param_name = p_name if p_name else None
-        elif "." in rel_path:
-            target_key, _, p_name = rel_path.partition(".")
-            param_name = p_name if p_name else None
-        else:
-            target_key, param_name = rel_path, None
-
-        flt = self._filters_by_id.get(target_key)
-        if flt is None:
-            for f in self._filters_by_id.values():
-                if f.filter_key == target_key:
-                    flt = f
-                    break
-
-        if flt is not None:
-            if param_name is None and isinstance(value, dict):
-                flt.apply_settings(value)
-            elif param_name is not None:
-                flt.apply_setting(param_name, value)
-
-    def configure(self, path: str, value: Any) -> None:
-        """Configure pipeline and child filters strictly matching this pipeline's dsp_prefix."""
-        if path == self._dsp_prefix and isinstance(value, dict):
-            self.apply_dsp_snapshot(value)
-        elif path.startswith(f"{self._dsp_prefix}."):
-            rel = path[len(self._dsp_prefix) + 1 :]
-            self.apply_dsp_path(rel, value)
 
     def process(
         self,
@@ -475,10 +449,12 @@ class DSPPipeline:
             audio_filter.reset()
 
     def release(self) -> None:
-        for audio_filter in list(self._filters_by_id.values()):
-            audio_filter.release()
-        if self._webrtc_session is not None:
-            self._webrtc_session.release()
-            self._webrtc_session = None
-        self._filters_by_id.clear()
-        self.prune_retired_filters()
+        with self._control_lock:
+            if self._webrtc_session is not None:
+                self._webrtc_session.release()
+                self._webrtc_session = None
+            for audio_filter in list(self._filters_by_id.values()):
+                audio_filter.release()
+            self._filters_by_id.clear()
+            self.prune_retired_filters()
+            PrepareExecutor.unregister_pipeline(self)

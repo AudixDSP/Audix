@@ -11,11 +11,6 @@ from utils.logger import get_logger
 _logger = get_logger("dsp.webrtc_bindings")
 
 
-class WapDownmixMethod:
-    AverageChannels = 0
-    UseFirstChannel = 1
-
-
 class WapNoiseSuppressionLevel:
     Low = 0
     Moderate = 1
@@ -24,12 +19,7 @@ class WapNoiseSuppressionLevel:
 
 
 class WapError:
-    None_ = 0
     NullPointer = -1
-    Internal = -2
-    BadSampleRate = -3
-    BadNumberChannels = -4
-    BadStreamParameter = -5
     BadDataLength = -6
 
 
@@ -73,27 +63,6 @@ class WapStreamConfig(ctypes.Structure):
     _fields_ = [
         ("sample_rate_hz", ctypes.c_int32),
         ("num_channels", ctypes.c_int32),
-    ]
-
-
-class WapStats(ctypes.Structure):
-    _fields_ = [
-        ("has_echo_return_loss", ctypes.c_bool),
-        ("echo_return_loss", ctypes.c_double),
-        ("has_echo_return_loss_enhancement", ctypes.c_bool),
-        ("echo_return_loss_enhancement", ctypes.c_double),
-        ("has_divergent_filter_fraction", ctypes.c_bool),
-        ("divergent_filter_fraction", ctypes.c_double),
-        ("has_delay_median_ms", ctypes.c_bool),
-        ("delay_median_ms", ctypes.c_int32),
-        ("has_delay_standard_deviation_ms", ctypes.c_bool),
-        ("delay_standard_deviation_ms", ctypes.c_int32),
-        ("has_residual_echo_likelihood", ctypes.c_bool),
-        ("residual_echo_likelihood", ctypes.c_double),
-        ("has_residual_echo_likelihood_recent_max", ctypes.c_bool),
-        ("residual_echo_likelihood_recent_max", ctypes.c_double),
-        ("has_delay_ms", ctypes.c_bool),
-        ("delay_ms", ctypes.c_int32),
     ]
 
 
@@ -149,38 +118,9 @@ class WebRTCAPMBinding:
         self.wap_set_stream_delay_ms.argtypes = [ctypes.c_void_p, ctypes.c_int32]
         self.wap_set_stream_delay_ms.restype = ctypes.c_int32
 
-        self.wap_stream_delay_ms = self._lib.wap_stream_delay_ms
-        self.wap_stream_delay_ms.argtypes = [ctypes.c_void_p]
-        self.wap_stream_delay_ms.restype = ctypes.c_int32
-
-        self.wap_get_statistics = self._lib.wap_get_statistics
-        self.wap_get_statistics.argtypes = [ctypes.c_void_p, ctypes.POINTER(WapStats)]
-        self.wap_get_statistics.restype = ctypes.c_int32
-
-        self.wap_set_stream_analog_level = getattr(self._lib, "wap_set_stream_analog_level", None)
-        if self.wap_set_stream_analog_level:
-            self.wap_set_stream_analog_level.argtypes = [ctypes.c_void_p, ctypes.c_int32]
-            self.wap_set_stream_analog_level.restype = ctypes.c_int32
-
-        self.wap_recommended_stream_analog_level = getattr(self._lib, "wap_recommended_stream_analog_level", None)
-        if self.wap_recommended_stream_analog_level:
-            self.wap_recommended_stream_analog_level.argtypes = [ctypes.c_void_p]
-            self.wap_recommended_stream_analog_level.restype = ctypes.c_int32
-
-        self.wap_set_capture_pre_gain = getattr(self._lib, "wap_set_capture_pre_gain", None)
-        if self.wap_set_capture_pre_gain:
-            self.wap_set_capture_pre_gain.argtypes = [ctypes.c_void_p, ctypes.c_float]
-            self.wap_set_capture_pre_gain.restype = ctypes.c_int32
-
-        self.wap_set_capture_post_gain = getattr(self._lib, "wap_set_capture_post_gain", None)
-        if self.wap_set_capture_post_gain:
-            self.wap_set_capture_post_gain.argtypes = [ctypes.c_void_p, ctypes.c_float]
-            self.wap_set_capture_post_gain.restype = ctypes.c_int32
-
-        self.wap_set_capture_fixed_post_gain = getattr(self._lib, "wap_set_capture_fixed_post_gain", None)
-        if self.wap_set_capture_fixed_post_gain:
-            self.wap_set_capture_fixed_post_gain.argtypes = [ctypes.c_void_p, ctypes.c_float]
-            self.wap_set_capture_fixed_post_gain.restype = ctypes.c_int32
+        self.wap_set_capture_fixed_post_gain = self._lib.wap_set_capture_fixed_post_gain
+        self.wap_set_capture_fixed_post_gain.argtypes = [ctypes.c_void_p, ctypes.c_float]
+        self.wap_set_capture_fixed_post_gain.restype = ctypes.c_int32
 
 
 _binding: WebRTCAPMBinding | None = None
@@ -202,10 +142,8 @@ def get_webrtc_binding() -> WebRTCAPMBinding | None:
 
 __all__ = [
     "WapConfig",
-    "WapDownmixMethod",
     "WapError",
     "WapNoiseSuppressionLevel",
-    "WapStats",
     "WapStreamConfig",
     "WebRTCAPMBinding",
     "WebRTCAPMError",

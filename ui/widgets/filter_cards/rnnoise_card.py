@@ -6,14 +6,10 @@ active status badges, and keyboard navigation.
 
 from __future__ import annotations
 
-from typing import Any
-
-from PyQt6.QtWidgets import QHBoxLayout, QLabel, QWidget
+from PyQt6.QtWidgets import QWidget
 
 from ui.config_bridge import ConfigBridge
 from ui.widgets.base_filter_card import BaseFilterCard
-from ui.widgets.param_slider import ParamSlider
-from ui.widgets.toggle_switch import ToggleSwitch
 
 
 class RNNoiseCard(BaseFilterCard):
@@ -24,7 +20,6 @@ class RNNoiseCard(BaseFilterCard):
         bridge: ConfigBridge,
         dsp_prefix: str,
         parent: QWidget | None = None,
-        initially_expanded: bool = False,
     ) -> None:
         super().__init__(
             bridge,
@@ -33,63 +28,19 @@ class RNNoiseCard(BaseFilterCard):
             dsp_prefix=dsp_prefix,
             description="AI noise suppression",
             parent=parent,
-            initially_expanded=initially_expanded,
         )
 
-        # ── VAD Voice Gate Sub-Controls inside body ──
-        vad_row = QHBoxLayout()
-        vad_label = QLabel("VAD Voice Gate")
-        vad_label.setObjectName("CardSubSectionTitle")
-        vad_row.addWidget(vad_label)
-        vad_row.addStretch()
-
-        self._vad_toggle = ToggleSwitch()
-        self._vad_toggle.setAccessibleName("VAD Voice Gate")
-        vad_row.addWidget(self._vad_toggle)
-        self._body_layout.addLayout(vad_row)
-
-        initial_thresh = float(self._get("rnnoise.vad_threshold"))
-        self._vad_threshold = ParamSlider(
+        self._add_toggle_row("VAD Voice Gate", "vad_gate_enabled")
+        self._add_slider(
             "VAD Threshold",
+            "vad_threshold",
             0.0,
             1.0,
-            initial_thresh,
             step=0.01,
             suffix="%",
             decimals=2,
-            parent=self._body,
             display_as_percent=True,
         )
-        self._body_layout.addWidget(self._vad_threshold)
-        self._vad_threshold.set_nav_container(self)
 
-        self.sync_tab_order()
-
-        # Wiring
-        self._vad_toggle.toggled_signal.connect(self._on_vad_toggle)
-        self._vad_threshold.value_changed.connect(self._on_vad_threshold)
-
-        self._load_rnnoise_initial()
-
-    def _on_vad_toggle(self, enabled: bool) -> None:
-        self._set("rnnoise.vad_gate_enabled", enabled)
-
-    def _on_vad_threshold(self, value: float) -> None:
-        self._set("rnnoise.vad_threshold", value)
-
-    def _on_config_changed(self, path: str, value: Any) -> None:
-        super()._on_config_changed(path, value)
-        if path == self._path("rnnoise.vad_gate_enabled"):
-            self._vad_toggle.set_checked_no_signal(bool(value))
-        elif path == self._path("rnnoise.vad_threshold"):
-            self._vad_threshold.set_value(float(value))
-
-    def _refresh_extra(self) -> None:
-        vad_enabled = bool(self._get("rnnoise.vad_gate_enabled"))
-        self._vad_toggle.set_checked_no_signal(vad_enabled)
-        vad_thresh = float(self._get("rnnoise.vad_threshold"))
-        self._vad_threshold.set_value(vad_thresh)
-
-    def _load_rnnoise_initial(self) -> None:
         self.load_initial_state()
-        self._refresh_extra()
+        self.sync_tab_order()

@@ -14,7 +14,6 @@ from dsp.numba_filter import NumbaFilter
 
 @dataclass(frozen=True)
 class TransientRemovalParams:
-    enabled: bool
     attack_ms: float
     release_ms: float
     threshold_ratio: float
@@ -26,12 +25,12 @@ class TransientRemovalParams:
     minimum_gain: float
 
 
-def _create_transient_removal_params(enabled: bool, settings: dict[str, Any], sample_rate: int) -> TransientRemovalParams:
-    attack_ms = float(settings["attack_ms"])
-    release_ms = float(settings["release_ms"])
-    threshold_ratio = float(settings["threshold_ratio"])
-    rms_window_ms = float(settings["rms_window_ms"])
-    max_attenuation_db = float(settings["max_attenuation_db"])
+def _create_transient_removal_params(settings: dict[str, Any], sample_rate: int) -> TransientRemovalParams:
+    attack_ms = float(settings.get("attack_ms", 1.0))
+    release_ms = float(settings.get("release_ms", 50.0))
+    threshold_ratio = float(settings.get("threshold_ratio", 3.0))
+    rms_window_ms = float(settings.get("rms_window_ms", 50.0))
+    max_attenuation_db = float(settings.get("max_attenuation_db", 18.0))
 
     attack = math.exp(-1.0 / max(1.0, attack_ms * sample_rate / 1000.0))
     release = math.exp(-1.0 / max(1.0, release_ms * sample_rate / 1000.0))
@@ -39,7 +38,6 @@ def _create_transient_removal_params(enabled: bool, settings: dict[str, Any], sa
     minimum_gain = 10.0 ** (-abs(max_attenuation_db) / 20.0)
 
     return TransientRemovalParams(
-        enabled=enabled,
         attack_ms=attack_ms,
         release_ms=release_ms,
         threshold_ratio=threshold_ratio,
@@ -68,8 +66,6 @@ def _transient_removal_frame(matrix, output, rms_squared, gain, attack, release,
                 desired = threshold_level / sample_abs
                 if desired < minimum_gain:
                     desired = minimum_gain
-                elif desired > 1.0:
-                    desired = 1.0
                 clamped_energy = threshold_level * threshold_level
                 rms_squared[channel] = rms_response * rms_squared[channel] + (1.0 - rms_response) * clamped_energy
             else:
@@ -84,7 +80,7 @@ class TransientRemoval(NumbaFilter):
     filter_key: str = "transient_removal"
 
     def _create_params(self, settings: dict[str, Any]) -> TransientRemovalParams:
-        return _create_transient_removal_params(self.enabled, settings, self.sample_rate)
+        return _create_transient_removal_params(settings, self.sample_rate)
 
     def _allocate_state(self) -> None:
         self._rms_squared = np.zeros(self.channels, dtype=np.float32)
@@ -95,10 +91,7 @@ class TransientRemoval(NumbaFilter):
         self._gain.fill(1.0)
 
     def _compile_kernel(self) -> None:
-        scratch_in = np.zeros((self.frame_samples, self.channels), dtype=np.float32)
-        scratch_out = np.zeros((self.frame_samples, self.channels), dtype=np.float32)
-        scratch_rms = np.zeros(self.channels, dtype=np.float32)
-        scratch_gain = np.ones(self.channels, dtype=np.float32)
+        scratch_in, scratch_out, scratch_rms, scratch_gain = self._alloc_compile_scratch(0.0, 1.0)
         _transient_removal_frame(
             scratch_in,
             scratch_out,
@@ -125,4 +118,4 @@ class TransientRemoval(NumbaFilter):
             np.float32(params.minimum_gain),
             np.float32(params.threshold_ratio),
         )
-        return self._result(mono), 0.0
+        return self._result(mono), None

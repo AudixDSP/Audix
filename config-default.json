@@ -127,8 +127,7 @@
     "raw_input_gain_max": 2.0,
     "output_gain_step": 0.01,
     "output_gain_min": 0.0,
-    "output_gain_max": 2.0,
-    "input_gain_step": 0.01
+    "output_gain_max": 2.0
   },
   "persistence": {"shutdown_timeout_ms": 2000},
   "calibration": {
@@ -153,9 +152,6 @@
     "notifications": {
       "tray_minimize": false,
       "mic_mute_toggle": false
-    },
-    "accessibility": {
-      "show_focus_indicator": false
     }
   }
 }

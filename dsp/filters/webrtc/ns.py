@@ -33,6 +33,8 @@ class WebRTCNoiseSuppressionFilter(WebRTCAPMFilter):
         channels: int = 1,
         sample_rate: int = 48000,
         settings: dict[str, Any] | None = None,
+        *,
+        auto_prepare: bool = True,
     ) -> None:
         settings = settings or {}
         super().__init__(
@@ -41,16 +43,12 @@ class WebRTCNoiseSuppressionFilter(WebRTCAPMFilter):
             sample_rate=sample_rate,
             settings=settings,
         )
-        lvl = settings["level"]
-        self._level = _LEVEL_MAP[str(lvl).lower()]
-        self._analyze_linear_aec = bool(settings["analyze_linear_aec"])
+        lvl = settings.get("level", "high")
+        self._level = _LEVEL_MAP.get(str(lvl).lower(), WapNoiseSuppressionLevel.High)
+        self._analyze_linear_aec = bool(settings.get("analyze_linear_aec", False))
 
-        if self.enabled:
+        if auto_prepare and self.enabled:
             self.request_prepare()
-
-    @property
-    def level(self) -> int:
-        return self._level
 
     def _apply_wap_config(self, cfg: WapConfig) -> None:
         cfg.noise_suppression_enabled = True

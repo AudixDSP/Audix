@@ -67,9 +67,9 @@ class BaseModalDialog(QDialog):
         else:
             self._header_icon = None
 
-        self._title_label = QLabel(title, self)
-        self._title_label.setObjectName("PageTitle")
-        self._header_layout.addWidget(self._title_label)
+        title_label = QLabel(title, self)
+        title_label.setObjectName("PageTitle")
+        self._header_layout.addWidget(title_label)
         self._header_layout.addStretch(1)
 
         self._root_layout.addLayout(self._header_layout)
@@ -105,21 +105,6 @@ class BaseModalDialog(QDialog):
         """Layout where subclass places its main interactive content."""
         return self._body_layout
 
-    @property
-    def header_layout(self) -> QHBoxLayout:
-        """Header layout containing icon, title, and stretch."""
-        return self._header_layout
-
-    @property
-    def bottom_layout(self) -> QHBoxLayout:
-        """Bottom action layout."""
-        return self._bottom_layout
-
-    @property
-    def close_button(self) -> QPushButton:
-        """Default Close button."""
-        return self._close_btn
-
     def add_action_button(self, button: QWidget) -> None:
         """Add a secondary or action button on the left of the bottom bar."""
         self._action_layout.addWidget(button)
@@ -138,4 +123,4 @@ class BaseModalDialog(QDialog):
         """Refresh header icon color if themed."""
         if self._header_icon is not None and self._icon_name:
             effective_color = self._icon_color or get_theme_color("accent", theme_mode=theme_mode)
-            self._header_icon.setPixmap(get_icon(self._icon_name, color=effective_color, theme_mode=theme_mode).pixmap(QSize(20, 20)))
+            self._header_icon.setPixmap(get_icon(self._icon_name, color=effective_color).pixmap(QSize(20, 20)))

@@ -52,15 +52,6 @@ class ConfigBridge(QObject):
     def watch_bridge(self) -> SystemWatchBridge | None:
         return self._watch_bridge
 
-    @watch_bridge.setter
-    def watch_bridge(self, val: SystemWatchBridge | None) -> None:
-        self._watch_bridge = val
-
-    @property
-    def config(self) -> ConfigManager:
-        """Return the underlying ConfigManager instance."""
-        return self._config
-
     @property
     def config_path(self) -> Path:
         """Return the configuration file path."""
@@ -104,10 +95,6 @@ class ConfigBridge(QObject):
         """Read a configuration value via ``ConfigManager.get()``."""
         return self._config.get(section, key, *extra)
 
-    def get_default(self, section: str, key: str | None = None, *extra: str) -> Any:
-        """Directly retrieve the default value defined in config-default.json."""
-        return self._config.get_default(section, key, *extra)
-
     # -- Dynamic Preset Profiles -------------------------------------------
 
     def list_presets(self) -> list[str]:
@@ -121,31 +108,22 @@ class ConfigBridge(QObject):
     def apply_preset(self, name: str, bus_id: str | None = None) -> None:
         """Load and apply a preset configuration."""
         self._config.apply_preset(name, bus_id=bus_id)
-        self.preset_list_changed.emit()
 
     def save_current_as_preset(self, name: str | None = None, description: str = "", bus_id: str | None = None) -> str:
         """Save current adjustments into active or target preset profile."""
-        saved = self._config.save_current_as_preset(name, description=description, bus_id=bus_id)
-        self.preset_list_changed.emit()
-        return saved
+        return self._config.save_current_as_preset(name, description=description, bus_id=bus_id)
 
     def create_preset(self, name: str, description: str = "", bus_id: str | None = None) -> str:
         """Create a new named preset profile from current settings."""
-        created = self._config.create_preset(name, description=description, bus_id=bus_id)
-        self.preset_list_changed.emit()
-        return created
+        return self._config.create_preset(name, description=description, bus_id=bus_id)
 
     def delete_preset(self, name: str) -> str:
         """Delete a preset profile."""
-        fallback = self._config.delete_preset(name)
-        self.preset_list_changed.emit()
-        return fallback
+        return self._config.delete_preset(name)
 
     def rename_preset(self, old_name: str, new_name: str) -> str:
         """Rename a preset profile."""
-        renamed = self._config.rename_preset(old_name, new_name)
-        self.preset_list_changed.emit()
-        return renamed
+        return self._config.rename_preset(old_name, new_name)
 
     # -- Multi-Bus Architecture --------------------------------------------
 
@@ -161,13 +139,9 @@ class ConfigBridge(QObject):
         """Return multi-bus dictionary."""
         return self._config.get_buses()
 
-    def get_bus(self, bus_id: str) -> dict[str, Any] | None:
-        """Return configuration dictionary for a specific bus ID."""
-        return self._config.get_bus(bus_id)
-
-    def add_bus(self, name: str | None = None, clone_from: str | None = None, max_buses: int | None = None) -> str:
+    def add_bus(self, name: str | None = None, max_buses: int | None = None) -> str:
         """Add a new independent audio bus."""
-        return self._config.add_bus(name=name, clone_from=clone_from, max_buses=max_buses)
+        return self._config.add_bus(name=name, max_buses=max_buses)
 
     def delete_bus(self, bus_id: str) -> str:
         """Delete an audio bus."""

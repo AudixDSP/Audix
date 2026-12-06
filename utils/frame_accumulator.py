@@ -38,10 +38,6 @@ class FrameAccumulator:
     def head(self) -> int:
         return self._head
 
-    @property
-    def buffer(self) -> np.ndarray:
-        return self._buffer
-
     def push(self, samples: np.ndarray) -> None:
         """Push incoming samples into the ring buffer with wraparound support."""
         length = samples.shape[0]

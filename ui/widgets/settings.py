@@ -8,7 +8,6 @@ from __future__ import annotations
 
 from typing import Any
 
-import qtawesome as qta
 from PyQt6.QtCore import QSize, Qt, QUrl
 from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtWidgets import (
@@ -52,14 +51,13 @@ class SettingsPanel(QWidget):
         self._is_loading = False
         self._pending_changes: dict[str, Any] = {}
 
-        self.setObjectName("SettingsPanel")
         self.setAccessibleName("Settings")
 
         self._setup_ui()
         self._load_from_config()
         self._bridge.config_changed.connect(self._on_config_changed)
         if self._watch_bridge is not None:
-            self._watch_bridge.devices_changed.connect(self._on_devices_changed)
+            self._watch_bridge.devices_changed.connect(self.refresh_devices)
 
     def _setup_ui(self) -> None:
         outer_layout = QVBoxLayout(self)
@@ -85,7 +83,9 @@ class SettingsPanel(QWidget):
         header_row.setSpacing(10)
 
         self._header_icon_lbl = QLabel()
-        self._header_icon_lbl.setPixmap(get_icon("fa5s.cog", color="#58a6ff").pixmap(QSize(22, 22)))
+        self._header_icon_lbl.setPixmap(
+            get_icon("fa5s.cog", color=get_theme_color("accent_secondary")).pixmap(QSize(22, 22))
+        )
         header_row.addWidget(self._header_icon_lbl)
 
         header_lbl = QLabel("Settings")
@@ -97,7 +97,6 @@ class SettingsPanel(QWidget):
 
         # ── Categorized Tab Widget ────────────────────────────────────
         self._tabs = QTabWidget()
-        self._tabs.setObjectName("SettingsTabs")
         self._tabs.setIconSize(QSize(16, 16))
         self._tabs.setAccessibleName("Settings Categories")
 
@@ -129,13 +128,6 @@ class SettingsPanel(QWidget):
             "Shortcuts",
         )
 
-        # 5. Accessibility Tab
-        self._tabs.addTab(
-            self._create_accessibility_tab(),
-            get_icon("fa5s.universal-access"),
-            "Accessibility",
-        )
-
         main_layout.addWidget(self._tabs)
 
         # ── Bottom Action Toolbar ─────────────────────────────────────
@@ -164,7 +156,7 @@ class SettingsPanel(QWidget):
 
         self._save_btn = QPushButton(" Save")
         self._save_btn.setObjectName("SettingsPrimaryButton")
-        self._save_btn.setIcon(qta.icon("fa5s.check", color="#ffffff"))
+        self._save_btn.setIcon(get_icon("fa5s.check", color="#ffffff"))
         self._save_btn.setIconSize(QSize(13, 13))
         self._save_btn.setAccessibleName("Save")
         self._save_btn.setEnabled(False)
@@ -261,7 +253,7 @@ class SettingsPanel(QWidget):
         info_layout.setSpacing(8)
 
         bolt_icon = QLabel()
-        bolt_icon.setPixmap(qta.icon("fa5s.bolt", color="#e94560").pixmap(QSize(14, 14)))
+        bolt_icon.setPixmap(get_icon("fa5s.bolt", color=get_theme_color("accent")).pixmap(QSize(14, 14)))
         info_layout.addWidget(bolt_icon)
 
         info_text = QLabel("<b>DSP Pipeline:</b> 48 kHz · 32-bit Float · 10 ms fixed frames.")
@@ -422,48 +414,33 @@ class SettingsPanel(QWidget):
         layout.addStretch()
         return tab
 
-    # ── Tab 5: Accessibility ──────────────────────────────────────────
-
-    def _create_accessibility_tab(self) -> QWidget:
-        tab = QWidget()
-        layout = QVBoxLayout(tab)
-        layout.setContentsMargins(16, 16, 16, 16)
-        layout.setSpacing(14)
-
-        group_kb = QGroupBox("Keyboard Navigation and Visual Aids")
-        lay_kb = QVBoxLayout(group_kb)
-        lay_kb.setContentsMargins(14, 14, 14, 14)
-        lay_kb.setSpacing(10)
-
-        self._show_focus_indicator_cb = QCheckBox("Show keyboard focus indicator")
-        self._show_focus_indicator_cb.setAccessibleName("Show Focus Indicator")
-        self._show_focus_indicator_cb.toggled.connect(self._on_show_focus_indicator_toggled)
-        lay_kb.addWidget(self._show_focus_indicator_cb)
-
-        fi_desc = QLabel("Shows a visible border around the currently focused control when navigating with the keyboard.")
-        fi_desc.setObjectName("SettingDesc")
-        lay_kb.addWidget(fi_desc)
-
-        layout.addWidget(group_kb)
-        layout.addStretch()
-        return tab
-
     # ── Population & Data Binding ─────────────────────────────────────
 
-    def _on_devices_changed(self, _changeset: Any = None) -> None:
-        self.refresh_devices()
-
-    def refresh_devices(self) -> None:
+    def refresh_devices(self, _changeset: Any = None) -> None:
         """Refresh driver host APIs on hotplug without discarding unsaved user edits."""
-        current_selection = self._pending_changes.get("device.host_api_name") or self._host_api_combo.currentData() or str(self._bridge.get("device", "host_api_name"))
+        current_selection = str(
+            self._pending_changes.get("device.host_api_name")
+            or self._host_api_combo.currentData()
+            or self._bridge.get("device", "host_api_name")
+        )
         self._populate_host_apis()
         self._host_api_combo.blockSignals(True)
         try:
-            idx = self._host_api_combo.findData(current_selection)
-            if idx >= 0:
-                self._host_api_combo.setCurrentIndex(idx)
+            self._select_host_api(current_selection)
         finally:
             self._host_api_combo.blockSignals(False)
+
+    def _select_host_api(self, api_name: str) -> None:
+        """Select host API by exact data match, then case-insensitive substring fallback."""
+        idx = self._host_api_combo.findData(api_name)
+        if idx >= 0:
+            self._host_api_combo.setCurrentIndex(idx)
+            return
+        needle = api_name.lower()
+        for i in range(self._host_api_combo.count()):
+            if needle in self._host_api_combo.itemText(i).lower():
+                self._host_api_combo.setCurrentIndex(i)
+                return
 
     def _populate_host_apis(self) -> None:
         self._host_api_combo.blockSignals(True)
@@ -473,8 +450,6 @@ class SettingsPanel(QWidget):
                 host_apis = self._dm.list_host_apis()
                 for api in host_apis:
                     self._host_api_combo.addItem(api["name"], api["name"])
-            else:
-                self._host_api_combo.addItems(["WASAPI", "MME", "Windows DirectSound"])
         finally:
             self._host_api_combo.blockSignals(False)
 
@@ -485,11 +460,7 @@ class SettingsPanel(QWidget):
         self._update_dirty_ui()
 
         # Host API
-        current_api = str(self._bridge.get("device", "host_api_name"))
-        for i in range(self._host_api_combo.count()):
-            if current_api.lower() in self._host_api_combo.itemText(i).lower():
-                self._host_api_combo.setCurrentIndex(i)
-                break
+        self._select_host_api(str(self._bridge.get("device", "host_api_name")))
 
         # Device failover poll
         self._failover_poll_spin.setValue(int(self._bridge.get("device", "failover_poll_ms")))
@@ -531,9 +502,6 @@ class SettingsPanel(QWidget):
         # Hotkeys
         self._hotkey_edit.setText(str(self._bridge.get("ui", "mute_hotkey")))
 
-        # Accessibility
-        self._show_focus_indicator_cb.setChecked(bool(self._bridge.get("ui", "accessibility", "show_focus_indicator")))
-
         self._is_loading = False
 
     # ── Change Tracking & Save / Discard ──────────────────────────────
@@ -564,10 +532,6 @@ class SettingsPanel(QWidget):
 
         for path, val in changes_to_apply.items():
             self._bridge.set(path, val)
-
-        # Main window subscribes to ui.theme via ConfigBridge and applies theme + focus indicator.
-        if "ui.theme" in changes_to_apply:
-            self.update_theme(str(changes_to_apply["ui.theme"]))
 
         announce("Settings saved successfully")
 
@@ -648,10 +612,6 @@ class SettingsPanel(QWidget):
         clean = text.strip().lower()
         self._mark_dirty("ui.mute_hotkey", clean, orig)
 
-    def _on_show_focus_indicator_toggled(self, checked: bool) -> None:
-        orig = bool(self._bridge.get("ui", "accessibility", "show_focus_indicator"))
-        self._mark_dirty("ui.accessibility.show_focus_indicator", bool(checked), orig)
-
     def _on_restore_defaults(self) -> None:
         reply = QMessageBox.question(
             self,
@@ -663,7 +623,6 @@ class SettingsPanel(QWidget):
         if reply == QMessageBox.StandardButton.Yes:
             self._pending_changes.clear()
             self._bridge.factory_reset()
-            self._load_from_config()
             announce("Settings restored to factory defaults")
 
     def _on_open_config_dir(self) -> None:
@@ -690,11 +649,6 @@ class SettingsPanel(QWidget):
                     self._is_loading = True
                     self._theme_combo.setCurrentIndex(idx)
                     self._is_loading = False
-                self.update_theme(mode)
-            elif path == "ui.accessibility.show_focus_indicator":
-                self._is_loading = True
-                self._show_focus_indicator_cb.setChecked(bool(value))
-                self._is_loading = False
             elif path == "ui.notifications.tray_minimize":
                 self._is_loading = True
                 self._notif_tray_cb.setChecked(bool(value))
@@ -710,13 +664,14 @@ class SettingsPanel(QWidget):
 
     def update_theme(self, theme_mode: str | None = None) -> None:
         """Update icons and child elements on theme switch."""
-        self._header_icon_lbl.setPixmap(get_icon("fa5s.cog", color="#58a6ff", theme_mode=theme_mode).pixmap(QSize(22, 22)))
+        self._header_icon_lbl.setPixmap(
+            get_icon("fa5s.cog", color=get_theme_color("accent_secondary", theme_mode=theme_mode)).pixmap(QSize(22, 22))
+        )
         tab_icons = [
             "fa5s.wave-square",
             "fa5s.palette",
             "fa5s.desktop",
             "fa5s.keyboard",
-            "fa5s.universal-access",
         ]
         for idx, icon_name in enumerate(tab_icons):
             if idx < self._tabs.count():
@@ -726,4 +681,4 @@ class SettingsPanel(QWidget):
         self._open_config_btn.setIcon(get_icon("fa5s.folder-open", theme_mode=theme_mode))
         self._open_presets_btn.setIcon(get_icon("fa5s.sliders-h", theme_mode=theme_mode))
         muted_col = get_theme_color("text_muted", theme_mode=theme_mode)
-        self._hint_info_ic.setPixmap(get_icon("fa5s.info-circle", color=muted_col, theme_mode=theme_mode).pixmap(QSize(14, 14)))
+        self._hint_info_ic.setPixmap(get_icon("fa5s.info-circle", color=muted_col).pixmap(QSize(14, 14)))

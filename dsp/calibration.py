@@ -17,12 +17,6 @@ import numpy as np
 from dsp.registry import sort_chain_canonical
 from utils.constants import CANONICAL_SAMPLE_RATE, DB_EPSILON
 
-
-def _sort_chain_canonical(chain: list[str]) -> list[str]:
-    """Delegate canonical sorting to dsp.registry."""
-    return sort_chain_canonical(chain)
-
-
 _MIN_DBFS: float = -120.0
 
 
@@ -260,8 +254,7 @@ def analyze_speech(
 
     if n_frames > 0:
         framed = centered[: n_frames * frame_len].reshape(n_frames, frame_len)
-        frame_rms = np.sqrt(np.mean(framed * framed, axis=1))
-        frame_db = np.maximum(_MIN_DBFS, 20.0 * np.log10(np.maximum(frame_rms, DB_EPSILON)))
+        frame_db = _frame_rms_db(centered, frame_len)
         noise_ref = silence.noise_floor_p90_dbfs if silence is not None else float(np.percentile(frame_db, 20))
         p95_db = float(np.percentile(frame_db, 95))
         activity_threshold = max(noise_ref + 6.0, p95_db - 20.0, -60.0)
@@ -517,7 +510,7 @@ def build_calibration_plan(
     # 8. Automatic Gain Control (AGC; post-gain speech RMS)
     if (post_speech_rms_db < -26.0 and speech.speech_rms_dbfs > _MIN_DBFS + 1.0) or speech.crest_factor_db >= 18.0:
         enabled_static.add("agc")
-        agc_target = _clamp(-16.0, -24.0, -6.0)
+        agc_target = -16.0
         _add_rec(
             "dsp.agc.enabled",
             "Auto Gain Control (AGC)",
@@ -543,7 +536,7 @@ def build_calibration_plan(
         fid for fid in existing_chain if ":" not in fid and fid not in disabled_static and fid not in enabled_static
     ]
     combined_chain = list(dict.fromkeys([*preserved_other_static, *preserved_multi, *enabled_static]))
-    sorted_chain = _sort_chain_canonical(combined_chain)
+    sorted_chain = sort_chain_canonical(combined_chain)
     _add_rec("dsp.chain", "DSP Filter Chain", sorted_chain, "Order active filters canonically per Audix signal flow.")
 
     # Human-readable summary

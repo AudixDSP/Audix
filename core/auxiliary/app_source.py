@@ -2,7 +2,7 @@
 
 Captures audio from multiple running applications simultaneously with independent volume
 and on/off controls per application.
-Uses proc-tap (C++ WASAPI backend on Windows 10 2004+ / Windows 11) for process tree loopback capture
+Uses proc-tap (C++ WASAPI backend on Windows 10 Build 20348+ / Windows 11) for process tree loopback capture
 and pycaw + psutil for enumerating active audio sessions.
 All proc-tap imports are strictly contained inside this module.
 """
@@ -14,15 +14,14 @@ import queue
 import threading
 import time
 from collections.abc import Callable
-from pathlib import Path
 from typing import Any
 
 import numpy as np
 
-from core.auxiliary.audio_source import AudioSource
-from core.auxiliary.process_discovery import AudioProcessInfo, is_app_audio_supported
+from core.auxiliary.process_discovery import AudioProcessInfo, fallback_display_name, is_app_audio_supported
 from core.buffer import BoundedFrameQueue
 from utils.config import app_id_from_process_name
+from utils.constants import CANONICAL_FRAME_SAMPLES
 from utils.frame_accumulator import FrameAccumulator
 from utils.gain_ramp import GainRamp
 from utils.logger import get_logger
@@ -54,19 +53,16 @@ class AppCaptureChannel:
         exe_path: str = "",
         enabled: bool = False,
         volume: float = 1.0,
-        target_rate: int = 48000,
         channels: int = 2,
-        frame_samples: int = 480,
+        frame_samples: int = CANONICAL_FRAME_SAMPLES,
     ) -> None:
         self.process_name = process_name.lower().strip()
         self.app_id = app_id or app_id_from_process_name(self.process_name)
-        stem = Path(self.process_name).stem
-        self.display_name = display_name or (stem.capitalize() if stem.islower() else stem)
+        self.display_name = display_name or fallback_display_name(self.process_name)
         self.root_pid = root_pid
         self.exe_path = exe_path
         self.enabled = bool(enabled)
         self._volume = max(0.0, min(2.0, float(volume)))
-        self._target_rate = target_rate
         self._channels = channels
         self._frame_samples = frame_samples
 
@@ -74,7 +70,7 @@ class AppCaptureChannel:
         self._status_message: str = f"'{self.process_name}' is not running" if root_pid is None else "Idle"
 
         # Pre-allocated audio buffers
-        self._chunk_frames = max(960, self._frame_samples * 2)
+        self._chunk_frames = max(CANONICAL_FRAME_SAMPLES * 2, self._frame_samples * 2)
         self._queue = BoundedFrameQueue(
             capacity=32,
             frame_shape=(self._chunk_frames, self._channels),
@@ -101,7 +97,6 @@ class AppCaptureChannel:
         # Desired state & rate limiting
         self._desired_capturing: bool = False
         self._desired_pid: int | None = None
-        self._last_stop_time: float = 0.0
         self._request_event = threading.Event()
         self._closed = False
 
@@ -115,7 +110,6 @@ class AppCaptureChannel:
 
         # Telemetry
         self.underruns: int = 0
-        self.overflow_drops: int = 0
 
     @property
     def volume(self) -> float:
@@ -237,7 +231,6 @@ class AppCaptureChannel:
             self._capture_pid = None
 
         self._generation += 1
-        self._last_stop_time = time.monotonic()
 
         if capture is not None:
             _safe_close_proctap_capture(capture)
@@ -254,7 +247,8 @@ class AppCaptureChannel:
     def _on_capture_data(self, data: bytes, _frame_count: int = 0) -> None:
         """Zero-allocation, lock-free capture callback from proctap."""
         # Generation check: drop data if capture is stale or channel disabled
-        if not self.enabled or self._active_capture_generation != self._generation:
+        gen = self._active_capture_generation
+        if not self.enabled or gen != self._generation:
             return
 
         frame_bytes = 4 * self._channels
@@ -265,16 +259,21 @@ class AppCaptureChannel:
         n_frames = n_bytes // frame_bytes
         samples = np.frombuffer(memoryview(data)[: n_frames * frame_bytes], dtype=np.float32).reshape(n_frames, self._channels)
 
-        write_idx = self._queue.write_index
-        reserved = self._queue.reserve_write()
-        if reserved.shape[0] == 0:
-            self.overflow_drops += 1
-            return
+        offset = 0
+        while offset < n_frames:
+            if not self.enabled or gen != self._generation:
+                return
+            write_idx = self._queue.write_index
+            reserved = self._queue.reserve_write()
+            cap = reserved.shape[0]
+            if cap == 0:
+                return
 
-        take = min(n_frames, reserved.shape[0])
-        reserved[:take, :] = samples[:take, :]
-        self._slot_generations[write_idx] = self._generation
-        self._queue.commit_write(take)
+            take = min(n_frames - offset, cap)
+            reserved[:take, :] = samples[offset : offset + take, :]
+            self._slot_generations[write_idx] = gen
+            self._queue.commit_write(take)
+            offset += take
 
     # ── Mixer Thread Consumer ─────────────────────────────────────────
 
@@ -297,7 +296,6 @@ class AppCaptureChannel:
             while self._queue.size > target_size:
                 try:
                     self._queue.get_nowait()
-                    self.overflow_drops += 1
                 except (queue.Empty, RuntimeError):
                     break
 
@@ -338,14 +336,6 @@ class AppCaptureChannel:
         self._gain_ramp.reset(self._volume)
         return 0
 
-    def pull_and_mix(self, mix_out: np.ndarray) -> bool:
-        """Pull one canonical frame and additively mix into mix_out on 'bg-audio-mixer' thread."""
-        n = self.read_into(self._scratch_frame, self._frame_samples)
-        if n > 0:
-            mix_out[:n] += self._scratch_frame[:n]
-            return True
-        return False
-
     def get_status(self) -> dict[str, Any]:
         return {
             "app_id": self.app_id,
@@ -358,20 +348,17 @@ class AppCaptureChannel:
             "status": self._status,
             "status_message": self._status_message,
             "underruns": self.underruns,
-            "overflow_drops": self.overflow_drops,
         }
 
 
-class AppAudioSource(AudioSource):
+class AppAudioSource:
     """Auxiliary audio source capturing and mixing sound from multiple applications."""
 
     def __init__(
         self,
-        target_rate: int = 48000,
         channels: int = 2,
-        frame_samples: int = 480,
+        frame_samples: int = CANONICAL_FRAME_SAMPLES,
     ) -> None:
-        self._target_rate = target_rate
         self._channels_count = max(1, channels)
         self._frame_samples = max(1, frame_samples)
 
@@ -386,11 +373,6 @@ class AppAudioSource(AudioSource):
         self._channels: dict[str, AppCaptureChannel] = {}
         self._channels_lock = threading.Lock()
         self._route_checker: Callable[[str], bool] | None = None
-        self._closing = False
-
-    @property
-    def name(self) -> str:
-        return "app_audio"
 
     @property
     def is_supported(self) -> bool:
@@ -415,14 +397,6 @@ class AppAudioSource(AudioSource):
     @property
     def enabled_count(self) -> int:
         return sum(1 for ch in self._channels.values() if ch.enabled)
-
-    @property
-    def underruns(self) -> int:
-        return sum(ch.underruns for ch in self._channels.values())
-
-    @property
-    def overflow_drops(self) -> int:
-        return sum(ch.overflow_drops for ch in self._channels.values())
 
     def set_enabled(self, enabled: bool) -> None:
         """Set group master enable flag and reconcile desired channel states."""
@@ -481,7 +455,6 @@ class AppAudioSource(AudioSource):
                     exe_path=exe_path,
                     enabled=enabled,
                     volume=volume,
-                    target_rate=self._target_rate,
                     channels=self._channels_count,
                     frame_samples=self._frame_samples,
                 )
@@ -492,6 +465,11 @@ class AppAudioSource(AudioSource):
         should_capture = self._should_capture_channel(channel, channel.root_pid)
         channel.request_state(should_capture, channel.root_pid)
 
+    @staticmethod
+    def _infer_process_name(app_id: str) -> str:
+        """Infer a placeholder executable name from an app_id until process reconciliation runs."""
+        return f"{app_id[:-4]}.exe" if app_id.endswith("_exe") else f"{app_id}.exe"
+
     def set_app_enabled(self, app_id: str, enabled: bool) -> None:
         channel = self._channels.get(app_id)
         if channel is not None:
@@ -499,10 +477,9 @@ class AppAudioSource(AudioSource):
             should_capture = self._should_capture_channel(channel, channel.root_pid)
             channel.request_state(should_capture, channel.root_pid)
         else:
-            inferred_proc = f"{app_id[:-4]}.exe" if app_id.endswith("_exe") else f"{app_id}.exe"
             self.configure_app(
                 app_id=app_id,
-                process_name=inferred_proc,
+                process_name=self._infer_process_name(app_id),
                 enabled=enabled,
                 volume=1.0,
             )
@@ -512,10 +489,9 @@ class AppAudioSource(AudioSource):
         if channel is not None:
             channel.volume = float(volume)
         else:
-            inferred_proc = f"{app_id[:-4]}.exe" if app_id.endswith("_exe") else f"{app_id}.exe"
             self.configure_app(
                 app_id=app_id,
-                process_name=inferred_proc,
+                process_name=self._infer_process_name(app_id),
                 enabled=False,
                 volume=volume,
             )
@@ -527,36 +503,33 @@ class AppAudioSource(AudioSource):
     def get_all_apps_status(self) -> dict[str, dict[str, Any]]:
         return {ch_id: ch.get_status() for ch_id, ch in self._channels.items()}
 
-    def get_status(self) -> dict[str, Any]:
-        return {
-            "is_supported": self._is_supported,
-            "unsupported_reason": self._unsupported_reason,
-            "is_enabled": self._enabled,
-            "volume": self._volume,
-            "capturing_count": self.capturing_count,
-            "enabled_count": self.enabled_count,
-            "underruns": self.underruns,
-            "overflow_drops": self.overflow_drops,
-            "apps": self.get_all_apps_status(),
-        }
-
     # ── Reconciliation Entry Point ────────────────────────────────────
 
     def reconcile(self, running_apps: list[AudioProcessInfo]) -> None:
         """Idempotent reconciliation entry point attaching/detaching channels as processes change."""
         running_by_name: dict[str, tuple[int | None, str, str]] = {}
+        running_by_id: dict[str, tuple[str, int | None, str, str]] = {}
         for app in running_apps:
             pname = app.process_name.lower().strip()
             if pname:
                 running_by_name[pname] = (app.root_pid, app.display_name, app.exe_path)
+                running_by_id[app_id_from_process_name(pname)] = (pname, app.root_pid, app.display_name, app.exe_path)
 
         with self._channels_lock:
             channels_to_update = dict(self._channels)
             modified = False
 
             for channel in channels_to_update.values():
+                matched: tuple[str, int | None, str, str] | None = None
                 if channel.process_name in running_by_name:
                     root_pid, display_name, exe_path = running_by_name[channel.process_name]
+                    matched = (channel.process_name, root_pid, display_name, exe_path)
+                elif channel.app_id in running_by_id:
+                    matched = running_by_id[channel.app_id]
+
+                if matched is not None:
+                    pname, root_pid, display_name, exe_path = matched
+                    channel.process_name = pname
                     channel.root_pid = root_pid
                     if display_name:
                         channel.display_name = display_name
@@ -581,7 +554,6 @@ class AppAudioSource(AudioSource):
                         exe_path=exe_path,
                         enabled=False,
                         volume=1.0,
-                        target_rate=self._target_rate,
                         channels=self._channels_count,
                         frame_samples=self._frame_samples,
                     )
@@ -623,30 +595,8 @@ class AppAudioSource(AudioSource):
 
         return pulled_any
 
-    def pull_frame(self, out: np.ndarray) -> bool:
-        if not self._enabled:
-            out.fill(0.0)
-            return False
-
-        channels_snapshot = self._channels
-        out.fill(0.0)
-        mixed_any = False
-
-        for channel in channels_snapshot.values():
-            if channel.enabled and channel.is_capturing and channel.pull_and_mix(out):
-                mixed_any = True
-
-        return mixed_any
-
-    def reset(self) -> None:
-        for channel in self._channels.values():
-            channel.reset()
-            channel.underruns = 0
-            channel.overflow_drops = 0
-
     def close(self) -> None:
         """Release native resources, stream handles, and background threads within bounded time (<2s)."""
-        self._closing = True
         self._enabled = False
         deadline = time.monotonic() + 1.8
 

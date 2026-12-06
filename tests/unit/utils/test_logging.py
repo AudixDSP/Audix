@@ -26,7 +26,7 @@ class TestLogging(unittest.TestCase):
         self._orig_level = root.level
         self._orig_sys_excepthook = sys.excepthook
         self._orig_threading_excepthook = threading.excepthook
-        self._orig_unraisablehook = getattr(sys, "unraisablehook", None)
+        self._orig_unraisablehook = sys.unraisablehook
 
     def tearDown(self) -> None:
         root = logging.getLogger()
@@ -42,8 +42,7 @@ class TestLogging(unittest.TestCase):
         logger_mod._close_crash_file()
         sys.excepthook = self._orig_sys_excepthook
         threading.excepthook = self._orig_threading_excepthook
-        if self._orig_unraisablehook is not None and hasattr(sys, "unraisablehook"):
-            sys.unraisablehook = self._orig_unraisablehook
+        sys.unraisablehook = self._orig_unraisablehook
         shutil.rmtree(self.temp_dir, ignore_errors=True)
 
     def test_setup_logging_creates_rotating_handler_with_thread_name(self) -> None:
@@ -106,7 +105,7 @@ class TestLogging(unittest.TestCase):
 
     def test_setup_logging_updates_existing_handlers_on_debug_config(self) -> None:
         """Second setup_logging(config) with logging.debug=True upgrades existing handlers to DEBUG."""
-        with patch.dict(os.environ, {"AUDIX_DEBUG": "", "DEBUG": ""}):
+        with patch.dict(os.environ, {"AUDIX_DEBUG": ""}):
             setup_logging(log_dir=self.temp_dir, default_level=logging.INFO)
             cfg = MagicMock()
             cfg.get.return_value = True

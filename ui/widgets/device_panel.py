@@ -7,6 +7,7 @@ Provides a clean, space-efficient 2-column layout for the top of DSP Core:
 
 from __future__ import annotations
 
+import contextlib
 from typing import Any
 
 from PyQt6.QtCore import QSize, pyqtSignal
@@ -25,6 +26,13 @@ from core.device_manager import AudioDeviceManager
 from ui.accessibility import FocusContainerMixin, install_combo_navigation_filter, sync_tab_order
 from ui.config_bridge import ConfigBridge
 from ui.theme import get_icon
+from ui.widgets._device_combo import (
+    DeviceKind,
+    collect_audio_devices,
+    default_device_index,
+    populate_device_combo,
+    resolve_combo_device_index,
+)
 from ui.widgets.param_slider import ParamSlider
 from ui.widgets.preset_dialog import PresetManagerDialog
 from ui.widgets.toggle_switch import ToggleSwitch
@@ -140,97 +148,37 @@ class AudioDevicesCard(QFrame, FocusContainerMixin):
         self._populate()
         self._bridge.config_changed.connect(self._on_config_changed)
         if self._watch_bridge is not None:
-            self._watch_bridge.devices_changed.connect(self._on_devices_changed)
+            self._watch_bridge.devices_changed.connect(self.refresh_devices)
         self.sync_tab_order()
 
-    def _on_devices_changed(self, changeset: Any = None) -> None:
-        self.refresh_devices()
+    def cleanup(self) -> None:
+        """Disconnect bridge signals before removal."""
+        with contextlib.suppress(TypeError, RuntimeError):
+            self._bridge.config_changed.disconnect(self._on_config_changed)
+        if self._watch_bridge is not None:
+            with contextlib.suppress(TypeError, RuntimeError):
+                self._watch_bridge.devices_changed.disconnect(self.refresh_devices)
 
-    def refresh_devices(self) -> None:
+    def refresh_devices(self, _changeset: Any = None) -> None:
         """Dynamically refresh available input and output devices on hotplug."""
         self._populate()
 
     def _populate(self) -> None:
         self._is_populating = True
-
-        if self._watch_bridge is not None and self._watch_bridge.devices:
-            input_items = [
-                (d.name, d.portaudio_index if d.portaudio_index is not None else (self._dm.get_cached_catalog().name_to_input_index.get(d.name.lower()) if self._dm else None))
-                for d in self._watch_bridge.input_devices
-            ]
-            output_items = [
-                (d.name, d.portaudio_index if d.portaudio_index is not None else (self._dm.get_cached_catalog().name_to_output_index.get(d.name.lower()) if self._dm else None))
-                for d in self._watch_bridge.output_devices
-            ]
-        else:
-            host_idx = self._dm.default_host_api_index()
-            clean_ins, clean_outs = self._dm.get_clean_device_list(host_idx)
-            input_items = [(name, idx) for idx, name in clean_ins.items()]
-            output_items = [(name, idx) for idx, name in clean_outs.items()]
-
-        # Populate Inputs
-        self._in_combo.blockSignals(True)
-        self._in_combo.clear()
-        for name, idx in input_items:
-            self._in_combo.addItem(name, idx)
-
-        saved_in_name = None
-        if self._bus_id:
-            saved_in_name = self._bridge.get(f"buses.{self._bus_id}.device", "saved_input_name")
-
-        in_selected_idx = -1
-        if saved_in_name:
-            for i in range(self._in_combo.count()):
-                if self._in_combo.itemText(i) == saved_in_name:
-                    in_selected_idx = i
-                    break
-
-        if in_selected_idx >= 0:
-            self._in_combo.setCurrentIndex(in_selected_idx)
-        else:
-            default_in_dev = self._dm.default_input_device_index() if self._dm else None
-            idx = self._in_combo.findData(default_in_dev) if default_in_dev is not None else -1
-            if idx >= 0:
-                self._in_combo.setCurrentIndex(idx)
-            elif self._in_combo.count() > 0:
-                self._in_combo.setCurrentIndex(0)
-            if self._bus_id and self._in_combo.currentText():
-                self._bridge.set(f"buses.{self._bus_id}.device.saved_input_name", self._in_combo.currentText())
-
-        self._in_combo.blockSignals(False)
-
-        # Populate Outputs
-        self._out_combo.blockSignals(True)
-        self._out_combo.clear()
-        for name, idx in output_items:
-            self._out_combo.addItem(name, idx)
-
-        saved_out_name = None
-        if self._bus_id:
-            saved_out_name = self._bridge.get(f"buses.{self._bus_id}.device", "saved_output_name")
-
-        out_selected_idx = -1
-        if saved_out_name:
-            for i in range(self._out_combo.count()):
-                if self._out_combo.itemText(i) == saved_out_name:
-                    out_selected_idx = i
-                    break
-
-        if out_selected_idx >= 0:
-            self._out_combo.setCurrentIndex(out_selected_idx)
-        else:
-            default_out_dev = self._dm.default_output_device_index() if self._dm else None
-            idx = self._out_combo.findData(default_out_dev) if default_out_dev is not None else -1
-            if idx >= 0:
-                self._out_combo.setCurrentIndex(idx)
-            elif self._out_combo.count() > 0:
-                self._out_combo.setCurrentIndex(0)
-            if self._bus_id and self._out_combo.currentText():
-                self._bridge.set(f"buses.{self._bus_id}.device.saved_output_name", self._out_combo.currentText())
-
-        self._out_combo.blockSignals(False)
-
-        self._is_populating = False
+        try:
+            targets: tuple[tuple[QComboBox, DeviceKind, str], ...] = (
+                (self._in_combo, "input", "saved_input_name"),
+                (self._out_combo, "output", "saved_output_name"),
+            )
+            for combo, kind, saved_key in targets:
+                items = collect_audio_devices(kind, self._dm, self._watch_bridge)
+                saved_name = self._bridge.get(f"buses.{self._bus_id}.device", saved_key) if self._bus_id else None
+                default_idx = default_device_index(kind, self._dm, self._watch_bridge)
+                selected, matched = populate_device_combo(combo, items, saved_name, default_idx)
+                if not matched and self._bus_id and selected:
+                    self._bridge.set(f"buses.{self._bus_id}.device.{saved_key}", selected)
+        finally:
+            self._is_populating = False
 
     def set_bus_id(self, bus_id: str) -> None:
         self._bus_id = bus_id
@@ -312,18 +260,10 @@ class AudioDevicesCard(QFrame, FocusContainerMixin):
             self._populate()
 
     def selected_input_device(self) -> int | None:
-        data = self._in_combo.currentData()
-        if isinstance(data, int):
-            return data
-        name = self._in_combo.currentText()
-        return self._dm.get_cached_catalog().name_to_input_index.get(name.lower()) if self._dm else None
+        return resolve_combo_device_index(self._in_combo, "input", self._dm)
 
     def selected_output_device(self) -> int | None:
-        data = self._out_combo.currentData()
-        if isinstance(data, int):
-            return data
-        name = self._out_combo.currentText()
-        return self._dm.get_cached_catalog().name_to_output_index.get(name.lower()) if self._dm else None
+        return resolve_combo_device_index(self._out_combo, "output", self._dm)
 
     def update_theme(self, theme_mode: str | None = None) -> None:
         """Refresh icons for the active theme."""
@@ -380,14 +320,13 @@ class ControlsAndPresetsCard(QFrame, FocusContainerMixin):
         preset_row.setSpacing(6)
 
         self._preset_combo = QComboBox()
-        self._preset_combo.setObjectName("PresetCombo")
         self._preset_combo.setAccessibleName("Active Preset")
         install_combo_navigation_filter(self._preset_combo)
         self._preset_combo.currentIndexChanged.connect(self._on_preset_changed)
         preset_row.addWidget(self._preset_combo, stretch=1)
 
         self._edit_btn = QPushButton(" Edit")
-        self._edit_btn.setObjectName("PresetEditButton")
+        self._edit_btn.setObjectName("SettingsButton")
         self._edit_btn.setIcon(get_icon("fa5s.edit"))
         self._edit_btn.setIconSize(QSize(13, 13))
         self._edit_btn.setAccessibleName("Manage Presets")
@@ -482,67 +421,41 @@ class ControlsAndPresetsCard(QFrame, FocusContainerMixin):
         if self._watch_bridge is not None:
             self._watch_bridge.devices_changed.connect(self.refresh_sidetone_devices)
 
-    def refresh_sidetone_devices(self, changeset: Any = None) -> None:
+    def cleanup(self) -> None:
+        """Disconnect bridge signals before removal."""
+        with contextlib.suppress(TypeError, RuntimeError):
+            self._bridge.preset_list_changed.disconnect(self._populate_presets)
+        with contextlib.suppress(TypeError, RuntimeError):
+            self._bridge.config_changed.disconnect(self._on_config_changed)
+        if self._watch_bridge is not None:
+            with contextlib.suppress(TypeError, RuntimeError):
+                self._watch_bridge.devices_changed.disconnect(self.refresh_sidetone_devices)
+
+    def refresh_sidetone_devices(self, _changeset: Any = None) -> None:
         """Populate available output devices for Sidetone and restore saved/default device."""
         if self._dm is None and self._watch_bridge is None:
             return
         self._is_populating_sidetone = True
+        try:
+            output_items = collect_audio_devices("output", self._dm, self._watch_bridge)
+            saved_name = self._bridge.get("sidetone", "saved_device_name")
+            default_out = default_device_index("output", self._dm, self._watch_bridge)
+            selected, matched = populate_device_combo(self._sidetone_combo, output_items, saved_name, default_out)
+            if not matched and selected:
+                self._bridge.set("sidetone.saved_device_name", selected)
 
-        if self._watch_bridge is not None and self._watch_bridge.devices:
-            output_items = [
-                (d.name, d.portaudio_index if d.portaudio_index is not None else (self._dm.get_cached_catalog().name_to_output_index.get(d.name.lower()) if self._dm else None))
-                for d in self._watch_bridge.output_devices
-            ]
-        else:
-            host_idx = self._dm.default_host_api_index() if self._dm else None
-            _, clean_outs = self._dm.get_clean_device_list(host_idx) if self._dm else ({}, {})
-            output_items = [(name, idx) for idx, name in clean_outs.items()]
-
-        self._sidetone_combo.blockSignals(True)
-        self._sidetone_combo.clear()
-        for name, idx in output_items:
-            self._sidetone_combo.addItem(name, idx)
-
-        saved_name = self._bridge.get("sidetone", "saved_device_name")
-        selected_idx = -1
-        if saved_name:
-            for i in range(self._sidetone_combo.count()):
-                if self._sidetone_combo.itemText(i) == saved_name:
-                    selected_idx = i
-                    break
-
-        if selected_idx >= 0:
-            self._sidetone_combo.setCurrentIndex(selected_idx)
-        else:
-            default_out = self._dm.default_output_device_index() if self._dm else None
-            idx = self._sidetone_combo.findData(default_out) if default_out is not None else -1
-            if idx >= 0:
-                self._sidetone_combo.setCurrentIndex(idx)
-            elif self._sidetone_combo.count() > 0:
-                self._sidetone_combo.setCurrentIndex(0)
-            if self._sidetone_combo.currentText():
-                self._bridge.set("sidetone.saved_device_name", self._sidetone_combo.currentText())
-
-        # Sync detected active sidetone device into configuration
-        current_dev_idx = self.selected_sidetone_device()
-        current_dev_name = self._sidetone_combo.currentText()
-        if current_dev_idx is not None:
-            self._bridge.set("sidetone.device_index", current_dev_idx)
-            if current_dev_name:
-                self._bridge.set("sidetone.saved_device_name", current_dev_name)
-
-        self._sidetone_combo.blockSignals(False)
-        self._is_populating_sidetone = False
+            # Sync detected active sidetone device into configuration
+            current_dev_idx = self.selected_sidetone_device()
+            current_dev_name = self._sidetone_combo.currentText()
+            if current_dev_idx is not None:
+                self._bridge.set("sidetone.device_index", current_dev_idx)
+                if current_dev_name:
+                    self._bridge.set("sidetone.saved_device_name", current_dev_name)
+        finally:
+            self._is_populating_sidetone = False
 
     def selected_sidetone_device(self) -> int | None:
-        idx = self._sidetone_combo.currentIndex()
-        if idx >= 0:
-            data = self._sidetone_combo.itemData(idx)
-            if isinstance(data, int):
-                return data
-            name = self._sidetone_combo.itemText(idx)
-            return self._dm.get_cached_catalog().name_to_output_index.get(name.lower()) if self._dm else None
-        return None
+        return resolve_combo_device_index(self._sidetone_combo, "output", self._dm)
 
     def _on_sidetone_device_changed(self) -> None:
         if self._is_populating_sidetone:
@@ -623,8 +536,6 @@ class ControlsAndPresetsCard(QFrame, FocusContainerMixin):
                     self._sidetone_combo.blockSignals(True)
                     self._sidetone_combo.setCurrentIndex(idx)
                     self._sidetone_combo.blockSignals(False)
-        elif path == "active_preset" or (self._bus_id and path == f"buses.{self._bus_id}.active_preset"):
-            self._populate_presets()
         elif path == "":
             active = self._bridge.get_active_bus()
             if active and self._bus_id != active:
@@ -640,7 +551,6 @@ class ControlsAndPresetsCard(QFrame, FocusContainerMixin):
                 if isinstance(st_conf, dict) and "volume" in st_conf:
                     self._sidetone_volume.set_value(float(st_conf["volume"]))
             self._update_sidetone_toggle()
-            self._populate_presets()
 
     def update_theme(self, theme_mode: str | None = None) -> None:
         """Refresh icons for the active theme."""
@@ -662,17 +572,16 @@ class DeviceSettingsPanel(QWidget):
         watch_bridge: Any | None = None,
     ) -> None:
         super().__init__(parent)
-        self.setObjectName("DeviceSettingsPanel")
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(12)
 
         self._watch_bridge = watch_bridge or bridge.watch_bridge
-        self._bus_id = bus_id or bridge.get_active_bus()
-        self.device_card = AudioDevicesCard(device_manager, bridge, self, bus_id=self._bus_id, watch_bridge=self._watch_bridge)
+        resolved_bus = bus_id or bridge.get_active_bus()
+        self.device_card = AudioDevicesCard(device_manager, bridge, self, bus_id=resolved_bus, watch_bridge=self._watch_bridge)
         self.device_card.device_changed.connect(self.device_changed)
-        self.controls_card = ControlsAndPresetsCard(bridge, device_manager, self, bus_id=self._bus_id, watch_bridge=self._watch_bridge)
+        self.controls_card = ControlsAndPresetsCard(bridge, device_manager, self, bus_id=resolved_bus, watch_bridge=self._watch_bridge)
 
         layout.addWidget(self.device_card, stretch=1)
         layout.addWidget(self.controls_card, stretch=1)
@@ -691,13 +600,13 @@ class DeviceSettingsPanel(QWidget):
         sync_tab_order(self)
 
     def set_bus_id(self, bus_id: str) -> None:
-        self._bus_id = bus_id
         self.device_card.set_bus_id(bus_id)
         self.controls_card.set_bus_id(bus_id)
 
-    def refresh_devices(self) -> None:
-        self.device_card.refresh_devices()
-        self.controls_card.refresh_sidetone_devices()
+    def cleanup(self) -> None:
+        """Clean up child card subscriptions."""
+        self.device_card.cleanup()
+        self.controls_card.cleanup()
 
     def selected_input(self) -> int | None:
         return self.device_card.selected_input_device()

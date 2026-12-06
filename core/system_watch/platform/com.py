@@ -12,6 +12,7 @@ _logger = get_logger(__name__)
 _thread_local = threading.local()
 
 RPC_E_CHANGED_MODE = -2147417850  # 0x80010106
+_RPC_CHANGED_MODE_CODES = (RPC_E_CHANGED_MODE, 0x80010106)
 
 
 def init_mta_com() -> bool:
@@ -39,7 +40,7 @@ def init_mta_com() -> bool:
             return True
         except OSError as exc:
             winerror = getattr(exc, "winerror", None)
-            if winerror in (RPC_E_CHANGED_MODE, 0x80010106):
+            if winerror in _RPC_CHANGED_MODE_CODES:
                 # COM already initialized in a different mode on this thread; tolerate
                 _thread_local.com_initialized = True
                 return True

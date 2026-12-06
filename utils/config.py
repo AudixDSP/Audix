@@ -9,17 +9,14 @@ import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from utils.config_schema import validate_setting_value, validate_settings
 from utils.dict_ops import diff_dicts as _diff
 from utils.dict_ops import merge_dicts as _merge
 from utils.logger import get_logger
-from utils.paths import atomic_replace, bundled_root, ensure_dir, user_config_path
-
-if TYPE_CHECKING:
-    from utils.preset_manager import PresetManager
-
+from utils.paths import atomic_replace, ensure_dir, load_default_config, user_config_path
+from utils.preset_manager import PresetManager, extract_bus_preset
 
 _PersistCommand = tuple[str, dict[str, Any] | None]
 MAX_BUSES: int = 5
@@ -47,21 +44,9 @@ class ConfigManager:
         self._logger = get_logger(__name__)
         self._defaults = copy.deepcopy(defaults)
         self._default_bus_template: dict[str, Any] = copy.deepcopy(self._defaults.get("buses", {}).get("bus_1", {}))
-        if initial_settings is not None:
-            base = copy.deepcopy(defaults)
-            if "buses" in initial_settings:
-                del base["buses"]
-                template = self._default_bus_template
-                base["buses"] = {bus_id: _merge(template, bus_data) if isinstance(bus_data, dict) else copy.deepcopy(template) for bus_id, bus_data in initial_settings["buses"].items()}
-            self._settings = _merge(base, initial_settings)
-            if "buses" in initial_settings:
-                self._settings["buses"] = base["buses"]
-        else:
-            self._settings = copy.deepcopy(defaults)
+        self._settings = copy.deepcopy(initial_settings if initial_settings is not None else defaults)
         self.path = path
         if preset_mgr is None:
-            from utils.preset_manager import PresetManager
-
             preset_mgr = PresetManager(path.parent / "presets")
         self._preset_mgr = preset_mgr
         self._listeners: list[Callable[[str, Any], None]] = []
@@ -78,11 +63,6 @@ class ConfigManager:
         self._worker = threading.Thread(target=self._persist_loop, name="config-persist", daemon=True)
         self._worker.start()
 
-    @property
-    def default_bus_template(self) -> dict[str, Any]:
-        """Return a copy of the canonical default bus configuration template."""
-        return copy.deepcopy(self._default_bus_template)
-
     @classmethod
     def load(
         cls,
@@ -90,16 +70,10 @@ class ConfigManager:
         preset_mgr: PresetManager | None = None,
     ) -> ConfigManager:
         target_path = config_path
-        default_path = bundled_root() / "config-default.json"
-        with default_path.open("r", encoding="utf-8") as source:
-            defaults = json.load(source)
+        defaults = load_default_config()
         if target_path is None:
             application_name = defaults["application"]["name"]
             target_path = user_config_path(application_name)
-        if preset_mgr is None:
-            from utils.preset_manager import PresetManager
-
-            preset_mgr = PresetManager(target_path.parent / "presets")
         overrides: dict[str, Any] = {}
         if target_path.exists():
             with target_path.open("r", encoding="utf-8") as source:
@@ -183,29 +157,6 @@ class ConfigManager:
                 full_path = ".".join(keys)
                 raise KeyError(f"Missing configuration key: {full_path}") from exc
 
-    def get_default(self, section: str, key: str | None = None, *extra: str) -> Any:
-        with self._lock:
-            keys: list[str] = []
-            for part in (section, key, *extra):
-                if part is None:
-                    continue
-                if isinstance(part, str) and "." in part:
-                    keys.extend(part.split("."))
-                else:
-                    keys.append(str(part))
-
-            if not keys:
-                raise KeyError("Missing default configuration key: empty path")
-
-            value: Any = self._defaults
-            try:
-                for k in keys:
-                    value = value[k]
-                return copy.deepcopy(value) if isinstance(value, (dict, list)) else value
-            except (KeyError, TypeError, IndexError) as exc:
-                full_path = ".".join(keys)
-                raise KeyError(f"Missing default configuration key: {full_path}") from exc
-
     def _notify(self, key: str, value: Any) -> None:
         with self._lock:
             listeners = tuple(self._listeners)
@@ -272,10 +223,6 @@ class ConfigManager:
 
     # ── Dynamic Preset Profiles ───────────────────────────────────────
 
-    @property
-    def preset_manager(self) -> PresetManager:
-        return self._preset_mgr
-
     def list_presets(self) -> list[str]:
         """Return list of all available preset profile names."""
         return self._preset_mgr.list_presets()
@@ -289,7 +236,8 @@ class ConfigManager:
                 return str(buses[target].get("active_preset", "Default"))
             return "Default"
 
-    def _apply_preset_internal(self, name: str, notify: bool = True, bus_id: str | None = None) -> None:
+    def apply_preset(self, name: str, bus_id: str | None = None) -> None:
+        """Load and apply a preset configuration, broadcasting changes to all listeners."""
         preset_data = self._preset_mgr.load_preset(name)
         target = bus_id or self.get_active_bus()
         with self._lock:
@@ -297,7 +245,7 @@ class ConfigManager:
             if target not in buses:
                 raise KeyError(f"Bus '{target}' does not exist.")
 
-            template_dsp = self._defaults.get("buses", {}).get("bus_1", {}).get("dsp", {})
+            template_dsp = self._default_bus_template.get("dsp", {})
             buses[target]["dsp"] = _merge(copy.deepcopy(template_dsp), preset_data.get("dsp", {}))
 
             if "engine" in preset_data and isinstance(preset_data["engine"], dict):
@@ -311,13 +259,8 @@ class ConfigManager:
             target_dsp = copy.deepcopy(buses[target]["dsp"])
             target_engine = copy.deepcopy(buses[target].get("engine", {}))
 
-        if notify:
-            self._notify_bus_change(target, target_dsp, target_engine, name)
+        self._notify_bus_change(target, target_dsp, target_engine, name)
         self._enqueue_persist(("write", None))
-
-    def apply_preset(self, name: str, bus_id: str | None = None) -> None:
-        """Load and apply a preset configuration, broadcasting changes to all listeners."""
-        self._apply_preset_internal(name, notify=True, bus_id=bus_id)
 
     def save_current_as_preset(self, name: str | None = None, description: str = "", bus_id: str | None = None) -> str:
         """Save current active DSP and engine settings into the target preset file."""
@@ -328,8 +271,6 @@ class ConfigManager:
             if target_bus not in buses:
                 raise KeyError(f"Bus '{target_bus}' does not exist.")
             bus_cfg = buses[target_bus]
-            from utils.preset_manager import extract_bus_preset
-
             payload = extract_bus_preset(bus_cfg, name=target_name, description=description)
 
         saved_name = self._preset_mgr.save_preset(target_name, payload, description=description)
@@ -349,8 +290,6 @@ class ConfigManager:
             if target_bus not in buses:
                 raise KeyError(f"Bus '{target_bus}' does not exist.")
             bus_cfg = buses[target_bus]
-            from utils.preset_manager import extract_bus_preset
-
             payload = extract_bus_preset(bus_cfg, name=name, description=description)
 
         created_name = self._preset_mgr.create_preset(name, payload, description=description)
@@ -373,7 +312,7 @@ class ConfigManager:
         fallback_name = all_presets[0] if all_presets else "Default"
 
         for bus_id in affected_buses:
-            self._apply_preset_internal(fallback_name, notify=True, bus_id=bus_id)
+            self.apply_preset(fallback_name, bus_id=bus_id)
 
         self._notify("preset.deleted", name)
         return fallback_name
@@ -418,15 +357,7 @@ class ConfigManager:
         with self._lock:
             return copy.deepcopy(self._settings.get("buses", {}))
 
-    def get_bus(self, bus_id: str) -> dict[str, Any] | None:
-        """Return configuration dictionary for a specific bus ID."""
-        with self._lock:
-            buses = self._settings.get("buses", {})
-            if bus_id in buses:
-                return copy.deepcopy(buses[bus_id])
-            return None
-
-    def add_bus(self, name: str | None = None, clone_from: str | None = None, max_buses: int | None = None) -> str:
+    def add_bus(self, name: str | None = None, max_buses: int | None = None) -> str:
         """Add a new independent audio bus. Returns the new bus ID."""
         limit = max_buses if max_buses is not None else MAX_BUSES
         with self._lock:
@@ -442,20 +373,8 @@ class ConfigManager:
 
             display_name = name or f"Bus {idx}"
 
-            template = self._default_bus_template
-            bus_cfg = copy.deepcopy(template)
+            bus_cfg = copy.deepcopy(self._default_bus_template)
             bus_cfg["name"] = display_name
-
-            if clone_from and clone_from in buses:
-                source = buses[clone_from]
-                if "dsp" in source:
-                    bus_cfg["dsp"] = _merge(copy.deepcopy(template["dsp"]), source["dsp"])
-                if "engine" in source:
-                    bus_cfg["engine"] = _merge(copy.deepcopy(template["engine"]), source["engine"])
-                if "active_preset" in source:
-                    bus_cfg["active_preset"] = copy.deepcopy(source["active_preset"])
-
-            bus_cfg["device"] = {"saved_input_name": None, "saved_output_name": None}
 
             self._settings.setdefault("buses", {})[new_id] = bus_cfg
 
@@ -513,7 +432,6 @@ class ConfigManager:
         """Restore bundled defaults in memory and remove the user override file."""
         with self._lock:
             self._settings = copy.deepcopy(self._defaults)
-            self._settings["active_bus"] = "bus_1"
             snapshot = copy.deepcopy(self._settings)
             timings = self._extract_persist_timings(self._settings)
         self._update_persist_timings(*timings)

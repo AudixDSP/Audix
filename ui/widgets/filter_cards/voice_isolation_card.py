@@ -11,13 +11,11 @@ import numpy as np
 from PyQt6.QtCore import QSize, Qt, QTimer
 from PyQt6.QtGui import QCloseEvent, QCursor
 from PyQt6.QtWidgets import (
-    QComboBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QProgressBar,
     QPushButton,
-    QSizePolicy,
     QWidget,
 )
 
@@ -27,7 +25,7 @@ from dsp.filters.voice_isolation import (
     discover_voice_isolation_models,
     enroll_voiceprint,
 )
-from ui.accessibility import announce, install_combo_navigation_filter, populate_optional_combo
+from ui.accessibility import announce, populate_optional_combo
 from ui.config_bridge import ConfigBridge
 from ui.widgets.base_dialog import BaseModalDialog
 from ui.widgets.base_filter_card import BaseFilterCard
@@ -86,7 +84,6 @@ class VoiceprintEnrollDialog(BaseModalDialog):
 
         sample_label = QLabel(_SAMPLE_SENTENCE, self)
         sample_label.setWordWrap(True)
-        sample_label.setObjectName("CardSubtitle")
         sample_label.setAccessibleName("Sample sentence")
         self.body_layout.addWidget(sample_label)
 
@@ -125,7 +122,6 @@ class VoiceprintEnrollDialog(BaseModalDialog):
 
         # ── Action Buttons ────────────────────────────────────────────────────
         self._record_btn = QPushButton("Record", self)
-        self._record_btn.setObjectName("PrimaryButton")
         self._record_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self._record_btn.setAccessibleName("Record")
         self._record_btn.clicked.connect(self._on_record_clicked)
@@ -328,8 +324,6 @@ class VoiceIsolationTSECard(BaseFilterCard):
         bridge: ConfigBridge,
         dsp_prefix: str,
         parent: QWidget | None = None,
-        initially_expanded: bool = False,
-        store: VoiceprintStore | None = None,
     ) -> None:
         super().__init__(
             bridge,
@@ -338,62 +332,37 @@ class VoiceIsolationTSECard(BaseFilterCard):
             dsp_prefix=dsp_prefix,
             description="Streaming target speaker extraction",
             parent=parent,
-            initially_expanded=initially_expanded,
         )
 
-        self._filter_key = "voice_isolation_tse"
-        self._store = store if store is not None else VoiceprintStore()
+        self._store = VoiceprintStore()
         self._updating_controls = False
 
         # ── Model Selection Row ───────────────────────────────────────────────
-        model_row = QHBoxLayout()
-        model_row.setContentsMargins(0, 2, 0, 4)
-        model_row.setSpacing(8)
-
-        model_label = QLabel("Model:", self._body)
-        model_label.setObjectName("CardFieldLabel")
-        model_label.setFixedWidth(56)
-        model_row.addWidget(model_label)
-
-        self._model_combo = QComboBox(self._body)
-        self._model_combo.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        self._model_combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self._model_combo.setAccessibleName("Model")
-        install_combo_navigation_filter(self._model_combo)
-        model_row.addWidget(self._model_combo)
-        self._body_layout.addLayout(model_row)
+        self._model_combo = self._add_combo_row(
+            "Model:",
+            accessible_name="Model",
+            label_width=56,
+        )
 
         # ── Profile Selection + Record / Delete Row ───────────────────────────
-        profile_row = QHBoxLayout()
-        profile_row.setContentsMargins(0, 2, 0, 4)
-        profile_row.setSpacing(8)
-
-        profile_label = QLabel("Profile:", self._body)
-        profile_label.setObjectName("CardFieldLabel")
-        profile_label.setFixedWidth(56)
-        profile_row.addWidget(profile_label)
-
-        self._profile_combo = QComboBox(self._body)
-        self._profile_combo.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        self._profile_combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self._profile_combo.setAccessibleName("Profile")
-        install_combo_navigation_filter(self._profile_combo)
-        profile_row.addWidget(self._profile_combo)
-
         self._record_btn = QPushButton("Record", self._body)
         self._record_btn.setObjectName("SettingsButton")
         self._record_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self._record_btn.setAccessibleName("Record")
         self.exclude_from_arrow_nav(self._record_btn)
-        profile_row.addWidget(self._record_btn)
 
         self._delete_btn = QPushButton("Delete", self._body)
         self._delete_btn.setObjectName("SettingsButton")
         self._delete_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self._delete_btn.setAccessibleName("Delete")
         self.exclude_from_arrow_nav(self._delete_btn)
-        profile_row.addWidget(self._delete_btn)
-        self._body_layout.addLayout(profile_row)
+
+        self._profile_combo = self._add_combo_row(
+            "Profile:",
+            accessible_name="Profile",
+            label_width=56,
+            extra_widgets=(self._record_btn, self._delete_btn),
+        )
 
         self.sync_tab_order()
 
@@ -404,10 +373,15 @@ class VoiceIsolationTSECard(BaseFilterCard):
         self._delete_btn.clicked.connect(self._on_delete_clicked)
         self._bridge.voiceprint_profiles_changed.connect(self._on_voiceprint_profiles_changed)
 
-        # ── Populate and load initial state ───────────────────────────────────
-        self._populate_models()
-        self._populate_profiles()
-        self._load_voiceprint_initial_state()
+        # ── Populate and load initial state (single discovery pass) ───────────
+        self.load_initial_state()
+        self._refresh_extra(force_repopulate=True)
+
+    def cleanup(self) -> None:
+        """Disconnect voiceprint profile updates before releasing the card."""
+        with contextlib.suppress(TypeError, RuntimeError):
+            self._bridge.voiceprint_profiles_changed.disconnect(self._on_voiceprint_profiles_changed)
+        super().cleanup()
 
     def _resolve_bus_input_device(self) -> str | None:
         """Resolve this bus's saved input device name if configured."""
@@ -420,17 +394,6 @@ class VoiceIsolationTSECard(BaseFilterCard):
                     return val.strip()
         return None
 
-    def _populate_models(self, current_name: str = "") -> None:
-        self._updating_controls = True
-        try:
-            populate_optional_combo(
-                self._model_combo,
-                discover_voice_isolation_models(),
-                current_name,
-            )
-        finally:
-            self._updating_controls = False
-
     def _populate_profiles(self, current_name: str = "") -> None:
         self._updating_controls = True
         try:
@@ -441,12 +404,12 @@ class VoiceIsolationTSECard(BaseFilterCard):
             self._updating_controls = False
 
     def _on_voiceprint_profiles_changed(self) -> None:
-        configured = str(self._get(f"{self._filter_key}.profile_name") or "").strip()
+        configured = str(self._get("voice_isolation_tse.profile_name") or "").strip()
         self._updating_controls = True
         try:
             selected = self._sync_optional_combo(
                 self._profile_combo,
-                f"{self._filter_key}.profile_name",
+                "voice_isolation_tse.profile_name",
                 lambda: [prof.name for prof in self._store.list_profiles()],
                 configured,
                 force_repopulate=True,
@@ -461,7 +424,7 @@ class VoiceIsolationTSECard(BaseFilterCard):
         name = str(self._model_combo.itemData(index) or "").strip()
         if not name:
             return
-        self._set(f"{self._filter_key}.model_name", name)
+        self._set("voice_isolation_tse.model_name", name)
 
     def _on_profile_changed(self, index: int) -> None:
         if self._updating_controls or index < 0:
@@ -470,10 +433,10 @@ class VoiceIsolationTSECard(BaseFilterCard):
         self._delete_btn.setEnabled(bool(name))
         if not name:
             return
-        self._set(f"{self._filter_key}.profile_name", name)
+        self._set("voice_isolation_tse.profile_name", name)
 
     def _on_record_clicked(self) -> None:
-        duration_s = float(self._get(f"{self._filter_key}.enrollment_duration_s"))
+        duration_s = float(self._get("voice_isolation_tse.enrollment_duration_s"))
         input_device = self._resolve_bus_input_device()
         dialog = VoiceprintEnrollDialog(
             self._store,
@@ -485,7 +448,7 @@ class VoiceIsolationTSECard(BaseFilterCard):
         enrolled = dialog.enrolled_profile
         if enrolled is not None:
             self._populate_profiles(current_name=enrolled.name)
-            self._set(f"{self._filter_key}.profile_name", enrolled.name)
+            self._set("voice_isolation_tse.profile_name", enrolled.name)
             self._bridge.notify_voiceprint_profiles_changed()
 
     def _on_delete_clicked(self) -> None:
@@ -495,52 +458,50 @@ class VoiceIsolationTSECard(BaseFilterCard):
         self._store.delete_profile(name)
         self._populate_profiles()
         next_name = str(self._profile_combo.currentData() or "").strip()
-        self._set(f"{self._filter_key}.profile_name", next_name)
+        self._set("voice_isolation_tse.profile_name", next_name)
         self._bridge.notify_voiceprint_profiles_changed()
         announce(f"Deleted '{name}'.")
 
     def _on_config_changed(self, path: str, value: Any) -> None:
         super()._on_config_changed(path, value)
-        if path == self._path(f"{self._filter_key}.model_name"):
+        if path == self._path("voice_isolation_tse.model_name"):
             self._sync_combo_to_model(str(value or ""))
-        elif path == self._path(f"{self._filter_key}.profile_name"):
+        elif path == self._path("voice_isolation_tse.profile_name"):
             self._sync_combo_to_profile(str(value or ""))
 
-    def _refresh_extra(self) -> None:
-        model_name = str(self._get(f"{self._filter_key}.model_name") or "")
-        profile_name = str(self._get(f"{self._filter_key}.profile_name") or "")
-        self._sync_combo_to_model(model_name)
-        self._sync_combo_to_profile(profile_name)
+    def _refresh_extra(self, *, force_repopulate: bool = False) -> None:
+        model_name = str(self._get("voice_isolation_tse.model_name") or "")
+        profile_name = str(self._get("voice_isolation_tse.profile_name") or "")
+        self._sync_combo_to_model(model_name, force_repopulate=force_repopulate)
+        self._sync_combo_to_profile(profile_name, force_repopulate=force_repopulate)
 
-    def _sync_combo_to_model(self, model_name: str) -> None:
+    def _sync_combo_to_model(self, model_name: str, *, force_repopulate: bool = False) -> None:
         if self._updating_controls:
             return
         self._updating_controls = True
         try:
             self._sync_optional_combo(
                 self._model_combo,
-                f"{self._filter_key}.model_name",
+                "voice_isolation_tse.model_name",
                 discover_voice_isolation_models,
                 model_name,
+                force_repopulate=force_repopulate,
             )
         finally:
             self._updating_controls = False
 
-    def _sync_combo_to_profile(self, profile_name: str) -> None:
+    def _sync_combo_to_profile(self, profile_name: str, *, force_repopulate: bool = False) -> None:
         if self._updating_controls:
             return
         self._updating_controls = True
         try:
             selected = self._sync_optional_combo(
                 self._profile_combo,
-                f"{self._filter_key}.profile_name",
+                "voice_isolation_tse.profile_name",
                 lambda: [prof.name for prof in self._store.list_profiles()],
                 profile_name,
+                force_repopulate=force_repopulate,
             )
             self._delete_btn.setEnabled(bool(selected))
         finally:
             self._updating_controls = False
-
-    def _load_voiceprint_initial_state(self) -> None:
-        self.load_initial_state()
-        self._refresh_extra()

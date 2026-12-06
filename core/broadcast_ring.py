@@ -13,7 +13,6 @@ class RingEpoch:
 
     generation: int
     base_pos: int
-    track_origin: int
 
 
 class BroadcastRing:
@@ -28,7 +27,7 @@ class BroadcastRing:
         self.channels: int = int(channels)
         self.data: np.ndarray = np.zeros((self.capacity, self.channels), dtype=np.float32)
         self.write_pos: int = 0
-        self.epoch: RingEpoch = RingEpoch(generation=0, base_pos=0, track_origin=0)
+        self.epoch: RingEpoch = RingEpoch(generation=0, base_pos=0)
 
     def write(self, block: np.ndarray) -> None:
         """Copy block (n, channels) into the ring with wrap-around, then advance write_pos."""
@@ -49,10 +48,10 @@ class BroadcastRing:
         # write_pos is assigned AFTER data copy so readers never see unwritten frames
         self.write_pos = pos + n
 
-    def start_new_epoch(self, track_origin: int) -> None:
+    def start_new_epoch(self) -> None:
         """Atomically start a new timeline epoch at the current write_pos."""
         old = self.epoch
-        self.epoch = RingEpoch(old.generation + 1, self.write_pos, int(track_origin))
+        self.epoch = RingEpoch(old.generation + 1, self.write_pos)
 
 
 class RingReader:

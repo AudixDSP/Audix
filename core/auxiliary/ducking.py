@@ -12,6 +12,8 @@ from typing import Any
 
 import numpy as np
 
+from utils.constants import CANONICAL_FRAME_SAMPLES, CANONICAL_SAMPLE_RATE, DB_EPSILON
+
 
 class DuckingProcessor:
     """Studio-grade Auto-Ducking envelope processor for background audio.
@@ -23,8 +25,8 @@ class DuckingProcessor:
 
     def __init__(
         self,
-        sample_rate: int = 48000,
-        frame_samples: int = 480,
+        sample_rate: int = CANONICAL_SAMPLE_RATE,
+        frame_samples: int = CANONICAL_FRAME_SAMPLES,
         enabled: bool = False,
         threshold_db: float = -35.0,
         attenuation_db: float = 12.0,
@@ -65,53 +67,9 @@ class DuckingProcessor:
     def enabled(self) -> bool:
         return self._duck_enabled
 
-    @enabled.setter
-    def enabled(self, value: bool) -> None:
-        self._duck_enabled = bool(value)
-
     @property
     def threshold_db(self) -> float:
         return self._duck_threshold_db
-
-    @threshold_db.setter
-    def threshold_db(self, value: float) -> None:
-        self._duck_threshold_db = float(value)
-
-    @property
-    def attenuation_db(self) -> float:
-        return self._duck_attenuation_db
-
-    @attenuation_db.setter
-    def attenuation_db(self, value: float) -> None:
-        self._duck_attenuation_db = max(0.0, float(value))
-        self._target_duck_gain = 10.0 ** (-self._duck_attenuation_db / 20.0)
-
-    @property
-    def attack_ms(self) -> float:
-        return self._duck_attack_ms
-
-    @attack_ms.setter
-    def attack_ms(self, value: float) -> None:
-        self._duck_attack_ms = max(0.1, float(value))
-        self._recompute_duck_coeffs()
-
-    @property
-    def hold_ms(self) -> float:
-        return self._duck_hold_ms
-
-    @hold_ms.setter
-    def hold_ms(self, value: float) -> None:
-        self._duck_hold_ms = max(0.0, float(value))
-        self._recompute_duck_coeffs()
-
-    @property
-    def release_ms(self) -> float:
-        return self._duck_release_ms
-
-    @release_ms.setter
-    def release_ms(self, value: float) -> None:
-        self._duck_release_ms = max(1.0, float(value))
-        self._recompute_duck_coeffs()
 
     @property
     def current_gain(self) -> float:
@@ -127,7 +85,8 @@ class DuckingProcessor:
         if "threshold_db" in settings:
             self._duck_threshold_db = float(settings["threshold_db"])
         if "attenuation_db" in settings:
-            self.attenuation_db = float(settings["attenuation_db"])
+            self._duck_attenuation_db = max(0.0, float(settings["attenuation_db"]))
+            self._target_duck_gain = 10.0 ** (-self._duck_attenuation_db / 20.0)
         if "attack_ms" in settings:
             self._duck_attack_ms = max(0.1, float(settings["attack_ms"]))
         if "hold_ms" in settings:
@@ -145,14 +104,14 @@ class DuckingProcessor:
     def compute_rms_db(mic_frame: np.ndarray | None) -> float:
         """Compute RMS level in dBFS for an audio frame."""
         if mic_frame is None or mic_frame.size == 0:
-            return -100.0
+            return -120.0
         flat = mic_frame.ravel()
         mean_sq = float(np.dot(flat, flat)) / flat.size
-        if mean_sq <= 1e-10:
-            return -100.0
+        if mean_sq <= DB_EPSILON:
+            return -120.0
         return 10.0 * math.log10(mean_sq)
 
-    def process_frame(self, mic_frame: np.ndarray | None, frame_samples: int = 480) -> tuple[float, float]:
+    def process_frame(self, mic_frame: np.ndarray | None) -> tuple[float, float]:
         """Update envelope state and return (start_gain, end_gain)."""
         start_gain = self._duck_envelope
 

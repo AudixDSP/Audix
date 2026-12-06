@@ -38,14 +38,18 @@ def get_logger(name: str) -> logging.Logger:
     return logging.getLogger(name)
 
 
+def _flush_handlers() -> None:
+    for h in logging.root.handlers:
+        with contextlib.suppress(OSError):
+            h.flush()
+
+
 def _sys_excepthook(exc_type: type[BaseException], exc_value: BaseException, exc_tb: Any) -> None:
     if issubclass(exc_type, KeyboardInterrupt):
         sys.__excepthook__(exc_type, exc_value, exc_tb)
         return
     _logger.critical("Unhandled system exception:", exc_info=(exc_type, exc_value, exc_tb))
-    for h in logging.root.handlers:
-        with contextlib.suppress(OSError):
-            h.flush()
+    _flush_handlers()
 
 
 def _thread_excepthook(args: Any) -> None:
@@ -55,9 +59,7 @@ def _thread_excepthook(args: Any) -> None:
         tname,
         exc_info=(args.exc_type, args.exc_value, args.exc_traceback),
     )
-    for h in logging.root.handlers:
-        with contextlib.suppress(OSError):
-            h.flush()
+    _flush_handlers()
 
 
 def _unraisable_hook(unraisable: Any) -> None:
@@ -68,9 +70,7 @@ def _unraisable_hook(unraisable: Any) -> None:
         unraisable.exc_value,
         exc_info=(unraisable.exc_type, unraisable.exc_value, unraisable.exc_traceback),
     )
-    for h in logging.root.handlers:
-        with contextlib.suppress(OSError):
-            h.flush()
+    _flush_handlers()
 
 
 def setup_logging(
@@ -82,7 +82,7 @@ def setup_logging(
     global _file_handler, _crash_file_handle, _crash_file_path
 
     level = default_level
-    if os.environ.get("AUDIX_DEBUG", "").strip() in ("1", "true", "True") or os.environ.get("DEBUG", "").strip() in ("1", "true", "True"):
+    if os.environ.get("AUDIX_DEBUG", "").strip().lower() in ("1", "true"):
         level = logging.DEBUG
     elif config is not None:
         try:
@@ -91,9 +91,9 @@ def setup_logging(
         except KeyError:
             pass
 
-    from utils.paths import ensure_user_logs_dir
+    from utils.paths import user_logs_dir
 
-    target_dir = Path(log_dir) if log_dir is not None else ensure_user_logs_dir()
+    target_dir = Path(log_dir) if log_dir is not None else user_logs_dir()
     target_dir.mkdir(parents=True, exist_ok=True)
 
     log_file = (target_dir / "audix.log").resolve()
@@ -111,12 +111,11 @@ def setup_logging(
         if isinstance(handler, (RotatingFileHandler, logging.StreamHandler)):
             handler.setLevel(level)
 
-    reuse_file_handler = (
+    if (
         _file_handler is not None
         and _file_handler in root.handlers
         and Path(_file_handler.baseFilename).resolve() == log_file
-    )
-    if reuse_file_handler and _file_handler is not None:
+    ):
         _file_handler.setLevel(level)
         _file_handler.setFormatter(formatter)
     else:
@@ -159,5 +158,4 @@ def setup_logging(
 
     sys.excepthook = _sys_excepthook
     threading.excepthook = _thread_excepthook
-    if hasattr(sys, "unraisablehook"):
-        sys.unraisablehook = _unraisable_hook
+    sys.unraisablehook = _unraisable_hook

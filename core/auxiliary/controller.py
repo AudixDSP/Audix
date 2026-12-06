@@ -23,10 +23,18 @@ import numpy as np
 from core.auxiliary.app_source import AppAudioSource
 from core.auxiliary.file_source import FileAudioSource, PlaylistItem, RepeatMode
 from core.routing import AudioRoutingMatrix, RoutingChangeEvent, SourceDescriptor, SourceKind
+from utils.constants import CANONICAL_FRAME_MS, CANONICAL_SAMPLE_RATE
 from utils.gain_ramp import GainRamp
 from utils.logger import get_logger
 
 _PRODUCER_POLL_S = 0.005
+
+
+def _normalize_bus_name(raw_name: Any, bus_id: str) -> str:
+    """Return stripped non-empty display name for a bus, falling back to ``bus_id``."""
+    if raw_name is None:
+        return bus_id
+    return str(raw_name).strip() or bus_id
 
 
 class BackgroundAudioController:
@@ -34,7 +42,7 @@ class BackgroundAudioController:
 
     def __init__(
         self,
-        target_rate: int = 48000,
+        target_rate: int = CANONICAL_SAMPLE_RATE,
         channels: int = 2,
         config=None,
         device_manager=None,
@@ -48,7 +56,7 @@ class BackgroundAudioController:
         self._channels = max(1, channels)
         if frame_ms is None:
             cfg_ms = config.get("audio", "frame_ms") if config is not None else None
-            resolved_frame_ms = int(cfg_ms) if isinstance(cfg_ms, (int, float)) else 10
+            resolved_frame_ms = int(cfg_ms) if isinstance(cfg_ms, (int, float)) else CANONICAL_FRAME_MS
         else:
             resolved_frame_ms = int(frame_ms)
         self._target_frame_samples = int(self._target_rate * (resolved_frame_ms / 1000.0))
@@ -76,62 +84,43 @@ class BackgroundAudioController:
             frame_samples=self._target_frame_samples,
         )
         self._app_source = AppAudioSource(
-            target_rate=self._target_rate,
             channels=self._channels,
             frame_samples=self._target_frame_samples,
         )
 
         if config is not None:
-            ducking_cfg = config.get("background_audio", "ducking")
-            ducker_enabled = bool(ducking_cfg["enabled"])
-            ducker_threshold_db = float(ducking_cfg["threshold_db"])
-            ducker_attenuation_db = float(ducking_cfg["attenuation_db"])
-            ducker_attack_ms = float(ducking_cfg["attack_ms"])
-            ducker_hold_ms = float(ducking_cfg["hold_ms"])
-            ducker_release_ms = float(ducking_cfg["release_ms"])
-
             mp_cfg = config.get("background_audio", "media_player")
             self._file_source.set_enabled(bool(mp_cfg["enabled"]))
             self._file_source.set_volume(float(mp_cfg["volume"]))
 
             app_cfg = config.get("background_audio", "app_audio")
-            app_enabled = bool(app_cfg["enabled"])
-            app_vol = float(app_cfg["volume"])
-            self._app_source.set_volume(app_vol)
-            if app_enabled:
+            self._app_source.set_volume(float(app_cfg["volume"]))
+            if bool(app_cfg["enabled"]):
                 self._app_source.set_enabled(True)
-        else:
-            ducker_enabled = False
-            ducker_threshold_db = -35.0
-            ducker_attenuation_db = 12.0
-            ducker_attack_ms = 25.0
-            ducker_hold_ms = 400.0
-            ducker_release_ms = 500.0
 
-        self._ducking_enabled = ducker_enabled
-        if not self._owns_routing_matrix:
-            self._routing_matrix.configure_ducking(
-                {
-                    "enabled": ducker_enabled,
-                    "threshold_db": ducker_threshold_db,
-                    "attenuation_db": ducker_attenuation_db,
-                    "attack_ms": ducker_attack_ms,
-                    "hold_ms": ducker_hold_ms,
-                    "release_ms": ducker_release_ms,
-                }
-            )
-            if config is not None:
+            if not self._owns_routing_matrix and not self._routing_matrix.is_config_synced:
+                ducking_cfg = config.get("background_audio", "ducking")
+                self._routing_matrix.configure_ducking(
+                    {
+                        "enabled": bool(ducking_cfg["enabled"]),
+                        "threshold_db": float(ducking_cfg["threshold_db"]),
+                        "attenuation_db": float(ducking_cfg["attenuation_db"]),
+                        "attack_ms": float(ducking_cfg["attack_ms"]),
+                        "hold_ms": float(ducking_cfg["hold_ms"]),
+                        "release_ms": float(ducking_cfg["release_ms"]),
+                    }
+                )
                 with contextlib.suppress(KeyError, AttributeError, TypeError):
                     self._routing_matrix.set_monitor_enabled(bool(config.get("background_audio", "monitor_enabled")))
 
-        # Register configured buses and media_player source on the routing matrix
-        if config is not None:
+            # Register configured buses on the routing matrix
             with contextlib.suppress(KeyError, AttributeError, TypeError):
                 buses_cfg = config.get("buses")
                 if isinstance(buses_cfg, dict):
                     for b_id, b_data in buses_cfg.items():
-                        b_name = b_data.get("name", b_id) if isinstance(b_data, dict) else b_id
-                        self._routing_matrix.register_bus(str(b_id), str(b_name))
+                        bus_key = str(b_id)
+                        raw_name = b_data.get("name", bus_key) if isinstance(b_data, dict) else bus_key
+                        self._routing_matrix.register_bus(bus_key, _normalize_bus_name(raw_name, bus_key))
 
         self._routing_matrix.register_source(
             SourceDescriptor(
@@ -162,9 +151,7 @@ class BackgroundAudioController:
             self._monitor = MediaMonitor(
                 device_manager=device_manager,
                 config=config,
-                controller=self,
                 target_rate=self._target_rate,
-                channels=self._channels,
             )
         except Exception as exc:
             self._logger.debug("MediaMonitor initialization deferred or failed: %s", exc)
@@ -246,35 +233,12 @@ class BackgroundAudioController:
         return self._app_source
 
     @property
-    def media_player_enabled(self) -> bool:
-        return self._file_source.is_enabled
-
-    def set_media_player_enabled(self, enabled: bool) -> None:
-        val = bool(enabled)
-        self._file_source.set_enabled(val)
-        self._routing_matrix.update_source_state("media_player", active=val)
-
-    @property
-    def media_player_volume(self) -> float:
-        return self._file_source.volume
-
-    def set_media_player_volume(self, volume: float) -> None:
-        self._file_source.set_volume(volume)
-
-    @property
     def app_audio_enabled(self) -> bool:
         return self._app_source.is_enabled
 
     def set_app_audio_enabled(self, enabled: bool) -> None:
         self._app_source.set_enabled(enabled)
         self._sync_app_sources_to_matrix()
-
-    @property
-    def app_audio_volume(self) -> float:
-        return self._app_source.volume
-
-    def set_app_audio_volume(self, volume: float) -> None:
-        self._app_source.set_volume(volume)
 
     def set_app_enabled(self, app_id: str, enabled: bool) -> None:
         self._app_source.set_app_enabled(app_id, enabled)
@@ -285,9 +249,6 @@ class BackgroundAudioController:
 
     def get_app_status(self, app_id: str) -> dict[str, Any] | None:
         return self._app_source.get_app_status(app_id)
-
-    def get_all_apps_status(self) -> dict[str, dict[str, Any]]:
-        return self._app_source.get_all_apps_status()
 
     # ------------------------------------------------------------------
     # Media Player Forwarding Properties & Methods
@@ -300,14 +261,6 @@ class BackgroundAudioController:
     @property
     def current_index(self) -> int:
         return self._file_source.current_index
-
-    @property
-    def current_track(self) -> PlaylistItem | None:
-        return self._file_source.current_track
-
-    @property
-    def current_path(self) -> str | None:
-        return self._file_source.current_path
 
     @property
     def is_playing(self) -> bool:
@@ -361,9 +314,6 @@ class BackgroundAudioController:
     def toggle_play_pause(self) -> None:
         self._file_source.toggle_play_pause()
 
-    def stop(self) -> None:
-        self._file_source.stop()
-
     def seek(self, position_seconds: float) -> None:
         self._file_source.seek(position_seconds)
 
@@ -391,26 +341,6 @@ class BackgroundAudioController:
     # Auto-Ducking API
     # ------------------------------------------------------------------
 
-    @property
-    def ducking_enabled(self) -> bool:
-        return self._ducking_enabled
-
-    def set_ducking_enabled(self, enabled: bool) -> None:
-        val = bool(enabled)
-        self._ducking_enabled = val
-        self._routing_matrix.configure_ducking({"enabled": val})
-
-    def set_ducking_threshold(self, threshold_db: float) -> None:
-        self._routing_matrix.configure_ducking({"threshold_db": float(threshold_db)})
-
-    def set_ducking_attenuation(self, attenuation_db: float) -> None:
-        self._routing_matrix.configure_ducking({"attenuation_db": float(attenuation_db)})
-
-    def configure_ducking(self, settings: dict[str, Any]) -> None:
-        if "enabled" in settings:
-            self._ducking_enabled = bool(settings["enabled"])
-        self._routing_matrix.configure_ducking(settings)
-
     def reset_ducking(self, bus_id: str | None = None) -> None:
         self._routing_matrix.reset_ducking(bus_id)
 
@@ -428,10 +358,6 @@ class BackgroundAudioController:
     # ------------------------------------------------------------------
     # Local Media Monitoring API
     # ------------------------------------------------------------------
-
-    @property
-    def monitor(self):
-        return self._monitor
 
     @property
     def monitor_enabled(self) -> bool:
@@ -457,26 +383,6 @@ class BackgroundAudioController:
     def set_monitor_device(self, device_index: int | None) -> None:
         if self._monitor is not None:
             self._monitor.set_device(device_index)
-
-    def attach_monitor(self, config=None, device_manager=None) -> None:
-        if self._monitor is None:
-            try:
-                from core.auxiliary.media_monitor import MediaMonitor
-
-                self._monitor = MediaMonitor(
-                    device_manager=device_manager,
-                    config=config,
-                    controller=self,
-                    target_rate=self._target_rate,
-                    channels=self._channels,
-                )
-            except Exception as exc:
-                self._logger.warning("Failed to initialize MediaMonitor: %s", exc)
-        else:
-            if config is not None:
-                self._monitor.set_config(config)
-            if device_manager is not None:
-                self._monitor.set_device_manager(device_manager)
 
     # ------------------------------------------------------------------
     # Producer Thread & Per-Source Frame Publishing
@@ -543,9 +449,8 @@ class BackgroundAudioController:
         # 1. Media Player source (with Source Trim & deferred epoch forwarding)
         if file_active:
             got_file = self._file_source.pull_frame(self._file_frame)
-            new_track_origin = self._file_source.check_epoch_request()
-            if new_track_origin is not None:
-                self._routing_matrix.start_source_epoch("media_player", new_track_origin)
+            if self._file_source.check_epoch_request() is not None:
+                self._routing_matrix.start_source_epoch("media_player")
             if got_file:
                 self._file_gain_ramp.apply(self._file_frame, self._file_source.volume)
                 np.nan_to_num(self._file_frame, copy=False, nan=0.0, posinf=1.0, neginf=-1.0)
@@ -553,10 +458,8 @@ class BackgroundAudioController:
                 published_any = True
             else:
                 self._file_gain_ramp.reset(self._file_source.volume)
-        elif self._file_source.is_seek_requested:
-            new_track_origin = self._file_source.check_epoch_request()
-            if new_track_origin is not None:
-                self._routing_matrix.start_source_epoch("media_player", new_track_origin)
+        elif self._file_source.is_seek_requested and self._file_source.check_epoch_request() is not None:
+            self._routing_matrix.start_source_epoch("media_player")
 
         # 2. App Audio sources (per-app channels with group Source Trim)
         if app_active and self._app_source.pull_channel_frames(self._publish_app_channel_frame, self._app_frame):
@@ -584,13 +487,11 @@ class BackgroundAudioController:
 
     def register_bus(self, bus_id: str) -> None:
         """Register an output bus on the routing matrix."""
-        name = bus_id
+        raw_name: Any = None
         if self._config is not None:
             with contextlib.suppress(KeyError, AttributeError, TypeError):
-                cfg_name = self._config.get("buses", bus_id, "name")
-                if isinstance(cfg_name, str) and cfg_name.strip():
-                    name = cfg_name.strip()
-        self._routing_matrix.register_bus(bus_id, name)
+                raw_name = self._config.get("buses", bus_id, "name")
+        self._routing_matrix.register_bus(bus_id, _normalize_bus_name(raw_name, bus_id))
 
     def unregister_bus(self, bus_id: str) -> None:
         """Unregister an output bus from the routing matrix."""
@@ -615,33 +516,43 @@ class BackgroundAudioController:
     # Config Subscription Handler
     # ------------------------------------------------------------------
 
-    def _apply_config_change(self, path: str, value: Any) -> None:
-        """Handle background_audio and bus lifecycle configuration updates."""
-        if path == "background_audio.media_player.enabled":
-            self.set_media_player_enabled(bool(value))
-        elif path == "background_audio.media_player.volume":
-            self.set_media_player_volume(float(value))
-        elif path == "background_audio.app_audio.enabled":
+    def _apply_background_audio_setting(
+        self,
+        key: str,
+        value: Any,
+        *,
+        monitor_device_index: Any = None,
+    ) -> None:
+        if key == "media_player.enabled":
+            val = bool(value)
+            self._file_source.set_enabled(val)
+            self._routing_matrix.update_source_state("media_player", active=val)
+        elif key == "media_player.volume":
+            self._file_source.set_volume(float(value))
+        elif key == "app_audio.enabled":
             self.set_app_audio_enabled(bool(value))
-        elif path == "background_audio.app_audio.volume":
-            self.set_app_audio_volume(float(value))
-        elif path == "background_audio.monitor_volume":
+        elif key == "app_audio.volume":
+            self._app_source.set_volume(float(value))
+        elif key == "monitor_volume":
             self.set_monitor_volume(float(value))
-        elif path == "background_audio.monitor_enabled":
+        elif key == "monitor_device_index":
+            self.set_monitor_device(value)
+        elif key == "monitor_enabled":
             if bool(value):
-                dev_idx = None
-                if self._config is not None:
-                    dev_idx = self._config.get("background_audio", "monitor_device_index")
-                self.set_monitor_enabled(True, dev_idx)
+                self.set_monitor_enabled(True, monitor_device_index)
             else:
                 self.set_monitor_enabled(False)
-        elif path == "background_audio.monitor_device_index":
-            self.set_monitor_device(value)
-        elif path == "background_audio.ducking":
-            if isinstance(value, dict) and "enabled" in value:
-                self._ducking_enabled = bool(value["enabled"])
-        elif path == "background_audio.ducking.enabled":
-            self._ducking_enabled = bool(value)
+
+    def _apply_config_change(self, path: str, value: Any) -> None:
+        """Handle background_audio and bus lifecycle configuration updates."""
+        if path.startswith("background_audio."):
+            sub = path[len("background_audio.") :]
+            dev_idx = (
+                self._config.get("background_audio", "monitor_device_index")
+                if sub == "monitor_enabled" and self._config is not None
+                else None
+            )
+            self._apply_background_audio_setting(sub, value, monitor_device_index=dev_idx)
         elif path == "bus.added" and isinstance(value, str):
             self.register_bus(value)
         elif path == "bus.deleted" and isinstance(value, str):
@@ -650,7 +561,7 @@ class BackgroundAudioController:
         elif path.startswith("buses.") and path.endswith(".name"):
             parts = path.split(".")
             if len(parts) == 3:
-                bus_name = str(value).strip() or parts[1]
+                bus_name = _normalize_bus_name(value, parts[1])
                 self._routing_matrix.register_bus(parts[1], bus_name)
                 self._routing_matrix.update_source_state(f"mic:{parts[1]}", display_name=f"{bus_name} Mic")
         elif path == "" and isinstance(value, dict):
@@ -662,35 +573,27 @@ class BackgroundAudioController:
                         self._routing_matrix.unregister_source(f"mic:{existing_id}")
                         self._routing_matrix.unregister_bus(existing_id)
                 for b_id, b_data in buses.items():
-                    raw_name = b_data.get("name", b_id) if isinstance(b_data, dict) else b_id
-                    b_name = str(raw_name).strip() or str(b_id)
-                    self._routing_matrix.register_bus(str(b_id), b_name)
-                    self._routing_matrix.update_source_state(f"mic:{b_id}", display_name=f"{b_name} Mic")
+                    bus_key = str(b_id)
+                    raw_name = b_data.get("name", bus_key) if isinstance(b_data, dict) else bus_key
+                    b_name = _normalize_bus_name(raw_name, bus_key)
+                    self._routing_matrix.register_bus(bus_key, b_name)
+                    self._routing_matrix.update_source_state(f"mic:{bus_key}", display_name=f"{b_name} Mic")
 
             bg = value.get("background_audio")
             if isinstance(bg, dict):
-                if "media_player" in bg and isinstance(bg["media_player"], dict):
-                    mp = bg["media_player"]
-                    if "enabled" in mp:
-                        self.set_media_player_enabled(bool(mp["enabled"]))
-                    if "volume" in mp:
-                        self.set_media_player_volume(float(mp["volume"]))
-                if "app_audio" in bg and isinstance(bg["app_audio"], dict):
-                    app = bg["app_audio"]
-                    if "enabled" in app:
-                        self.set_app_audio_enabled(bool(app["enabled"]))
-                    if "volume" in app:
-                        self.set_app_audio_volume(float(app["volume"]))
-                if "monitor_volume" in bg:
-                    self.set_monitor_volume(float(bg["monitor_volume"]))
-                if "monitor_device_index" in bg:
-                    self.set_monitor_device(bg["monitor_device_index"])
-                if "monitor_enabled" in bg:
-                    menabled = bool(bg["monitor_enabled"])
-                    dev_idx = bg.get("monitor_device_index")
-                    self.set_monitor_enabled(menabled, dev_idx)
-                if "ducking" in bg and isinstance(bg["ducking"], dict) and "enabled" in bg["ducking"]:
-                    self._ducking_enabled = bool(bg["ducking"]["enabled"])
+                for section in ("media_player", "app_audio"):
+                    sec_cfg = bg.get(section)
+                    if isinstance(sec_cfg, dict):
+                        for field in ("enabled", "volume"):
+                            if field in sec_cfg:
+                                self._apply_background_audio_setting(f"{section}.{field}", sec_cfg[field])
+                for key in ("monitor_volume", "monitor_device_index", "monitor_enabled"):
+                    if key in bg:
+                        self._apply_background_audio_setting(
+                            key,
+                            bg[key],
+                            monitor_device_index=bg.get("monitor_device_index"),
+                        )
 
     def close(self) -> None:
         """Shut down background worker threads, close monitor and app capture streams, and clear memory."""

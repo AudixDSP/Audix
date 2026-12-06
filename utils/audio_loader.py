@@ -15,6 +15,28 @@ from utils.logger import get_logger
 _logger = get_logger(__name__)
 
 
+def _adapt_channels(data: np.ndarray, target_channels: int) -> np.ndarray:
+    """Adapt 1D or 2D audio array to contiguous ``(num_samples, target_channels)`` float32."""
+    if data.ndim == 1:
+        data = data[:, np.newaxis]
+
+    source_channels = data.shape[1]
+    if source_channels == target_channels:
+        multi = data
+    elif source_channels == 1:
+        multi = np.repeat(data, target_channels, axis=1)
+    elif target_channels == 1:
+        multi = data.mean(axis=1, keepdims=True)
+    else:
+        # Arbitrary channel-count mismatch: downmix to mono first, then
+        # broadcast to the target channel count. Keeps behavior well-defined
+        # without guessing at a channel mapping.
+        mono_mix = data.mean(axis=1, keepdims=True)
+        multi = np.repeat(mono_mix, target_channels, axis=1)
+
+    return np.ascontiguousarray(multi, dtype=np.float32)
+
+
 def load_audio_file(path: Path, target_rate: int, channels: int, converter: str = "sinc_fastest") -> np.ndarray:
     """Decode `path` fully into memory and resample it to the canonical rate.
 
@@ -40,25 +62,7 @@ def load_audio_file(path: Path, target_rate: int, channels: int, converter: str 
         data = samplerate.resample(data, ratio, converter)
         data = np.ascontiguousarray(data, dtype=np.float32)
 
-    if data.ndim == 1:
-        data = data[:, np.newaxis]
-
-    source_channels = data.shape[1]
-    if source_channels == channels:
-        multi = data
-    elif source_channels == 1:
-        multi = np.repeat(data, channels, axis=1)
-    elif channels == 1:
-        multi = data.mean(axis=1, keepdims=True)
-    else:
-        # Arbitrary channel-count mismatch: downmix to mono first, then
-        # broadcast to the target channel count. Keeps behavior well-defined
-        # without guessing at a channel mapping.
-        mono_mix = data.mean(axis=1, keepdims=True)
-        multi = np.repeat(mono_mix, channels, axis=1)
-
-    multi = np.ascontiguousarray(multi, dtype=np.float32)
-    return multi
+    return _adapt_channels(data, channels)
 
 
 def probe_audio_duration(path: Path) -> float:
@@ -124,8 +128,6 @@ class AudioStreamReader:
         self._thread.start()
 
     def _worker_loop(self) -> None:
-        from pedalboard.io import AudioFile
-
         from utils.resampler import StreamingResampler
 
         try:
@@ -205,21 +207,7 @@ class AudioStreamReader:
                 else:
                     resampled = raw
 
-                if resampled.ndim == 1:
-                    resampled = resampled[:, np.newaxis]
-
-                curr_ch = resampled.shape[1]
-                if curr_ch == self.channels:
-                    multi = resampled
-                elif curr_ch == 1:
-                    multi = np.repeat(resampled, self.channels, axis=1)
-                elif self.channels == 1:
-                    multi = resampled.mean(axis=1, keepdims=True)
-                else:
-                    mono_mix = resampled.mean(axis=1, keepdims=True)
-                    multi = np.repeat(mono_mix, self.channels, axis=1)
-
-                multi = np.ascontiguousarray(multi, dtype=np.float32)
+                multi = _adapt_channels(resampled, self.channels)
 
                 to_write = multi.shape[0]
                 written = 0
@@ -257,7 +245,7 @@ class AudioStreamReader:
 
     def read_into(
         self,
-        out_multi: np.ndarray | None,
+        out_multi: np.ndarray,
         n_samples: int,
     ) -> int:
         """Read up to `n_samples` from the ring buffer into output array without allocating memory."""
@@ -270,10 +258,9 @@ class AudioStreamReader:
                 p1 = min(to_read, self.capacity - self._read_pos)
                 p2 = to_read - p1
 
-                if out_multi is not None:
-                    out_multi[:p1] = self._multi_buf[self._read_pos : self._read_pos + p1]
-                    if p2 > 0:
-                        out_multi[p1 : p1 + p2] = self._multi_buf[:p2]
+                out_multi[:p1] = self._multi_buf[self._read_pos : self._read_pos + p1]
+                if p2 > 0:
+                    out_multi[p1 : p1 + p2] = self._multi_buf[:p2]
 
                 self._read_pos = (self._read_pos + to_read) % self.capacity
                 self._size -= to_read

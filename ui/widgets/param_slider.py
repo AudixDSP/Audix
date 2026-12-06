@@ -26,7 +26,6 @@ class ValueBox(QStackedWidget):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setObjectName("ParamValueStack")
         self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self._focus_target: QWidget | None = None
         self._update_fixed_width()
@@ -90,12 +89,6 @@ class ValueBox(QStackedWidget):
         if self.currentIndex() == 0:
             self._edit.setText(text)
 
-    def setReadOnly(self, ro: bool) -> None:  # noqa: N802
-        self._edit.setReadOnly(ro)
-
-    def is_editing(self) -> bool:
-        return self.currentIndex() == 1
-
     def start_edit(self) -> None:
         """Switch to edit mode, focus line edit, and select all text."""
         self._edit.setText(self._label.text())
@@ -152,10 +145,9 @@ class AccessibleSlider(QSlider):
         self,
         orientation: Qt.Orientation = Qt.Orientation.Horizontal,
         parent: QWidget | None = None,
-        nav_container: KeyboardNavigable | None = None,
     ) -> None:
         super().__init__(orientation, parent)
-        self._nav_container = nav_container
+        self._nav_container: KeyboardNavigable | None = None
 
     def set_nav_container(self, container: KeyboardNavigable | None) -> None:
         """Explicitly set the keyboard navigation container to avoid parent hierarchy crawling."""
@@ -227,8 +219,6 @@ class ParamSlider(QWidget):
     display_as_percent : bool
         If True, displays value scaled 0 to 100 in the UI (for true percentage parameters like volume),
         while maintaining underlying normalized value range (e.g. 0.0 to 1.0).
-    nav_container : KeyboardNavigable | None
-        Explicit container for Up/Down arrow micro-navigation.
     """
 
     value_changed = pyqtSignal(float)
@@ -253,20 +243,17 @@ class ParamSlider(QWidget):
         parent: QWidget | None = None,
         single_step: float | None = None,
         display_as_percent: bool = False,
-        nav_container: KeyboardNavigable | None = None,
     ) -> None:
         super().__init__(parent)
         super().setAccessibleName("")
         super().setAccessibleDescription("")
         self._min = float(min_val)
         self._max = float(max_val)
-        self._step = float(step)
-        self._suffix = suffix
         self._decimals = decimals
         self._display_as_percent = display_as_percent
         self._display_decimals = max(0, decimals - 2) if display_as_percent else decimals
         self._updating = False  # guard against re-entrant emission
-        self._nav_container = nav_container
+        self._nav_container: KeyboardNavigable | None = None
 
         self._scale = 10**decimals  # float → int mapping factor
 
@@ -284,7 +271,7 @@ class ParamSlider(QWidget):
         self._label.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         layout.addWidget(self._label)
 
-        self._slider = AccessibleSlider(Qt.Orientation.Horizontal, nav_container=nav_container)
+        self._slider = AccessibleSlider(Qt.Orientation.Horizontal)
         self._slider.setMinimum(int(round(self._min * self._scale)))
         self._slider.setMaximum(int(round(self._max * self._scale)))
         self._slider.setAccessibleName(label)
@@ -306,7 +293,7 @@ class ParamSlider(QWidget):
         self._value_box.setAccessibleDescription("")
         val_row.addWidget(self._value_box)
 
-        trimmed_suffix = self._suffix.strip()
+        trimmed_suffix = suffix.strip()
         self._unit_label = QLabel(trimmed_suffix)
         self._unit_label.setObjectName("ParamUnit")
         self._unit_label.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
@@ -348,10 +335,6 @@ class ParamSlider(QWidget):
     def maximum(self) -> float:
         """Maximum allowable parameter value."""
         return self._max
-
-    @property
-    def label_widget(self) -> QLabel:
-        return self._label
 
     def set_label_visible(self, visible: bool) -> None:
         """Show or hide the leading parameter label."""
@@ -411,35 +394,11 @@ class ParamSlider(QWidget):
 
     # -- public API ---------------------------------------------------------
 
-    def step_up(self) -> None:
-        """Step the slider up by singleStep."""
-        step = self._slider.singleStep()
-        self._slider.setValue(min(self._slider.maximum(), self._slider.value() + step))
-
-    def step_down(self) -> None:
-        """Step the slider down by singleStep."""
-        step = self._slider.singleStep()
-        self._slider.setValue(max(self._slider.minimum(), self._slider.value() - step))
-
     def set_single_step(self, step: float) -> None:
         """Set the arrow-key increment in value units."""
-        self._single_step = float(step)
         ticks = max(1, int(round(step * self._scale)))
         self._slider.setSingleStep(ticks)
         self._slider.setPageStep(max(1, ticks * 10))
-
-    def single_step(self) -> float:
-        """Return the arrow-key increment in value units."""
-        if self._single_step is not None:
-            return self._single_step
-        return self._slider.singleStep() / self._scale
-
-    def set_suffix(self, suffix: str) -> None:
-        """Update suffix string and unit label visibility."""
-        self._suffix = suffix
-        trimmed = suffix.strip()
-        self._unit_label.setText(trimmed)
-        self._unit_label.setVisible(bool(trimmed))
 
     def set_value(self, value: float) -> None:
         """Set the slider position programmatically **without** emitting

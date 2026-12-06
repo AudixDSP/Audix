@@ -11,6 +11,7 @@ Provides:
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import math
 import queue
@@ -25,11 +26,11 @@ from core.buffer import BoundedFrameQueue
 from dsp.calibration import (
     AcousticMetrics,
     CalibrationPlan,
-    _sort_chain_canonical,
     analyze_silence,
     analyze_speech,
     build_calibration_plan,
 )
+from dsp.registry import sort_chain_canonical
 from utils.constants import CANONICAL_FRAME_SAMPLES, CANONICAL_SAMPLE_RATE, DB_EPSILON
 from utils.logger import get_logger
 
@@ -85,14 +86,6 @@ class CalibrationTap:
             signal_consumer=False,
         )
         self._dropped_frames: int = 0
-
-    @property
-    def frame_samples(self) -> int:
-        return self._frame_samples
-
-    @property
-    def channels(self) -> int:
-        return self._channels
 
     @property
     def dropped_frames(self) -> int:
@@ -225,10 +218,6 @@ class CalibrationSession:
         self._standalone_rate: int = self._sample_rate
 
     @property
-    def bus_id(self) -> str:
-        return self._bus_id
-
-    @property
     def last_plan(self) -> CalibrationPlan | None:
         return self._last_plan
 
@@ -274,57 +263,72 @@ class CalibrationSession:
                 self._close_standalone_stream(self._standalone_stream)
 
             resolved_device = self._input_device
-            if resolved_device is None and self._device_manager is not None:
-                saved_name = self._config.get("buses", self._bus_id, "device", "saved_input_name")
-                if saved_name:
-                    resolved_device = self._device_manager.resolve_portaudio_index(saved_name, kind="input", allow_reinit=False)
-                if resolved_device is None:
-                    resolved_device = self._device_manager.default_input_device_index()
-
-            native_rate = self._sample_rate
-            native_channels = 1
-            try:
-                dev_info = sd.query_devices(resolved_device, kind="input")
-                if isinstance(dev_info, dict):
-                    raw_rate = dev_info.get("default_samplerate")
-                    if raw_rate is not None and float(raw_rate) > 0.0:
-                        native_rate = int(round(float(raw_rate)))
-                    raw_ch = dev_info.get("max_input_channels")
-                    if raw_ch is not None and int(raw_ch) >= 1:
-                        native_channels = min(2, int(raw_ch))
-            except Exception as exc:
-                _logger.debug(
-                    "Could not query native input format for device %r; falling back to %d Hz, 1 ch: %s",
-                    resolved_device,
-                    self._sample_rate,
-                    exc,
-                )
-
-            native_blocksize = max(1, int(round(self._frame_samples * (float(native_rate) / float(self._sample_rate)))))
-            tap = CalibrationTap(capacity=256, frame_samples=native_blocksize, channels=native_channels)
-
-            def _input_callback(indata: np.ndarray, _frames: int, _time_info: Any, _status: Any) -> None:
-                tap.push_frame(indata)
-
-            dtype = str(self._config.get("audio", "stream_dtype"))
-            latency = self._config.get("audio", "stream_latency")
-
-            stream = sd.InputStream(
-                device=resolved_device,
-                samplerate=native_rate,
-                blocksize=native_blocksize,
-                dtype=dtype,
-                channels=native_channels,
-                callback=_input_callback,
-                latency=latency,
-            )
             if self._device_manager is not None:
-                self._device_manager.register_stream(stream)
-            try:
-                stream.start()
-            except Exception:
-                self._close_standalone_stream(stream)
-                raise
+                if isinstance(resolved_device, str):
+                    resolved_idx = self._device_manager.resolve_portaudio_index(
+                        resolved_device, kind="input", allow_reinit=False
+                    )
+                    if resolved_idx is not None:
+                        resolved_device = resolved_idx
+                elif resolved_device is None:
+                    saved_name = self._config.get("buses", self._bus_id, "device", "saved_input_name")
+                    if saved_name:
+                        resolved_device = self._device_manager.resolve_portaudio_index(
+                            saved_name, kind="input", allow_reinit=False
+                        )
+                    if resolved_device is None:
+                        resolved_device = self._device_manager.default_input_device_index()
+
+            gate_ctx = (
+                self._device_manager.device_gate()
+                if self._device_manager is not None
+                else contextlib.nullcontext()
+            )
+            with gate_ctx:
+                native_rate = self._sample_rate
+                native_channels = 1
+                try:
+                    dev_info = sd.query_devices(resolved_device, kind="input")
+                    if isinstance(dev_info, dict):
+                        raw_rate = dev_info.get("default_samplerate")
+                        if raw_rate is not None and float(raw_rate) > 0.0:
+                            native_rate = int(round(float(raw_rate)))
+                        raw_ch = dev_info.get("max_input_channels")
+                        if raw_ch is not None and int(raw_ch) >= 1:
+                            native_channels = min(2, int(raw_ch))
+                except Exception as exc:
+                    _logger.debug(
+                        "Could not query native input format for device %r; falling back to %d Hz, 1 ch: %s",
+                        resolved_device,
+                        self._sample_rate,
+                        exc,
+                    )
+
+                native_blocksize = max(1, int(round(self._frame_samples * (float(native_rate) / float(self._sample_rate)))))
+                tap = CalibrationTap(capacity=256, frame_samples=native_blocksize, channels=native_channels)
+
+                def _input_callback(indata: np.ndarray, _frames: int, _time_info: Any, _status: Any) -> None:
+                    tap.push_frame(indata)
+
+                dtype = str(self._config.get("audio", "stream_dtype"))
+                latency = self._config.get("audio", "stream_latency")
+
+                stream = sd.InputStream(
+                    device=resolved_device,
+                    samplerate=native_rate,
+                    blocksize=native_blocksize,
+                    dtype=dtype,
+                    channels=native_channels,
+                    callback=_input_callback,
+                    latency=latency,
+                )
+                if self._device_manager is not None:
+                    self._device_manager.register_stream(stream)
+                try:
+                    stream.start()
+                except Exception:
+                    self._close_standalone_stream(stream)
+                    raise
 
             self._standalone_stream = stream
             self._standalone_tap = tap
@@ -376,6 +380,9 @@ class CalibrationSession:
         target_duration = self.phase_duration_s(phase) if duration_s is None else float(duration_s)
 
         try:
+            if local_cancel.is_set() or self._cancel_event.is_set():
+                return np.empty(0, dtype=np.float32)
+
             tap, owns_stream, owned_stream = self._acquire_tap()
             capture_rate = self._standalone_rate if self._external_tap is None else self._sample_rate
             total_samples = max(1, int(round(target_duration * capture_rate)))
@@ -387,7 +394,7 @@ class CalibrationSession:
             deadline = time.monotonic() + max(target_duration * 2.5, target_duration + 2.0)
 
             try:
-                while written < total_samples and not local_cancel.is_set():
+                while written < total_samples and not local_cancel.is_set() and not self._cancel_event.is_set():
                     if time.monotonic() >= deadline:
                         _logger.warning("Calibration phase '%s' timed out at %d/%d samples.", phase, written, total_samples)
                         break
@@ -410,7 +417,7 @@ class CalibrationSession:
         finally:
             self._unregister_cancel_event(local_cancel)
 
-        if not local_cancel.is_set():
+        if not local_cancel.is_set() and not self._cancel_event.is_set():
             if written == 0:
                 raise RuntimeError(f"Calibration phase '{phase}' captured no audio samples; check your input device.")
             min_valid_samples = max(1, total_samples // 2)
@@ -518,7 +525,7 @@ class CalibrationSession:
                     reconciled_chain = [item for item in reconciled_chain if item != fid]
 
         if "dsp.chain" in selected or enabled_toggled:
-            sorted_chain = _sort_chain_canonical(list(dict.fromkeys(reconciled_chain)))
+            sorted_chain = sort_chain_canonical(list(dict.fromkeys(reconciled_chain)))
             chain_path = f"buses.{bus_id}.dsp.chain"
             self._config.set(chain_path, sorted_chain)
             applied_paths.append(chain_path)

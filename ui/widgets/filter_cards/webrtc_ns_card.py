@@ -4,21 +4,11 @@ from __future__ import annotations
 
 from typing import Any
 
-from PyQt6.QtCore import Qt
-from PyQt6.QtGui import QCursor
-from PyQt6.QtWidgets import (
-    QComboBox,
-    QHBoxLayout,
-    QLabel,
-    QSizePolicy,
-    QWidget,
-)
+from PyQt6.QtWidgets import QWidget
 
 from dsp.filters.webrtc import get_webrtc_binding
-from ui.accessibility import install_combo_navigation_filter
 from ui.config_bridge import ConfigBridge
 from ui.widgets.base_filter_card import BaseFilterCard
-from ui.widgets.toggle_switch import ToggleSwitch
 
 
 class WebRTCNSCard(BaseFilterCard):
@@ -36,7 +26,6 @@ class WebRTCNSCard(BaseFilterCard):
         bridge: ConfigBridge,
         dsp_prefix: str,
         parent: QWidget | None = None,
-        initially_expanded: bool = False,
     ) -> None:
         super().__init__(
             bridge,
@@ -45,78 +34,43 @@ class WebRTCNSCard(BaseFilterCard):
             dsp_prefix=dsp_prefix,
             description="Multi-band spectral suppression",
             parent=parent,
-            initially_expanded=initially_expanded,
             enable_config_key="webrtc_ns.enabled",
         )
 
         self._updating_controls = False
 
-        binding = get_webrtc_binding()
-        if binding is None:
-            self._warning_label = QLabel("WebRTC APM library not found. Filter is disabled.", self._body)
-            self._warning_label.setObjectName("CardStatusLabel")
-            self._warning_label.setStyleSheet("color: #f85149; font-size: 11px;")
-            self._body_layout.addWidget(self._warning_label)
-            self._toggle.setEnabled(False)
-            self._toggle.setToolTip("WebRTC APM library not available")
+        if get_webrtc_binding() is None:
+            self._disable_with_warning(
+                "WebRTC APM library not found. Filter is disabled.",
+                "WebRTC APM library not available",
+            )
 
-        # ── Level Dropdown Row ──
-        level_row = QHBoxLayout()
-        level_row.setContentsMargins(0, 2, 0, 4)
-        level_row.setSpacing(8)
-
-        level_label = QLabel("Level:")
-        level_label.setObjectName("CardFieldLabel")
-        level_label.setFixedWidth(52)
-        level_row.addWidget(level_label)
-
-        self._level_combo = QComboBox(self._body)
-        self._level_combo.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        self._level_combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self._level_combo.setAccessibleName("WebRTC Noise Suppression Level")
-        install_combo_navigation_filter(self._level_combo)
-
-        for label, val in self._LEVELS:
-            self._level_combo.addItem(label, val)
-
-        level_row.addWidget(self._level_combo)
-        self._body_layout.addLayout(level_row)
-
-        # ── Analyze Linear AEC Switch ──
-        aec_row = QHBoxLayout()
-        aec_label = QLabel("Analyze Linear AEC")
-        aec_label.setObjectName("CardSubSectionTitle")
-        aec_row.addWidget(aec_label)
-        aec_row.addStretch()
-
-        self._aec_toggle = ToggleSwitch()
-        self._aec_toggle.setAccessibleName("Analyze Linear AEC")
-        aec_row.addWidget(self._aec_toggle)
-        self._body_layout.addLayout(aec_row)
+        self._level_combo = self._add_combo_row(
+            "Level:",
+            accessible_name="WebRTC Noise Suppression Level",
+            label_width=52,
+            items=self._LEVELS,
+        )
+        self._add_toggle_row("Analyze Linear AEC", "analyze_linear_aec")
 
         self.sync_tab_order()
 
         self._level_combo.currentIndexChanged.connect(self._on_level_changed)
-        self._aec_toggle.toggled_signal.connect(self._on_aec_toggle)
 
         self.load_initial_state()
+        self._refresh_extra()
 
-    def _on_level_changed(self, index: int) -> None:
+    def _on_level_changed(self, _index: int) -> None:
         if self._updating_controls:
             return
         data = self._level_combo.currentData()
         if data is not None:
             self._set("webrtc_ns.level", str(data))
 
-    def _on_aec_toggle(self, enabled: bool) -> None:
-        self._set("webrtc_ns.analyze_linear_aec", enabled)
-
     def _on_config_changed(self, path: str, value: Any) -> None:
         super()._on_config_changed(path, value)
         if path == self._path("webrtc_ns.level"):
             self._set_combo_level(str(value))
-        elif path == self._path("webrtc_ns.analyze_linear_aec"):
-            self._aec_toggle.set_checked_no_signal(bool(value))
 
     def _set_combo_level(self, level: str) -> None:
         self._updating_controls = True
@@ -128,11 +82,4 @@ class WebRTCNSCard(BaseFilterCard):
             self._updating_controls = False
 
     def _refresh_extra(self) -> None:
-        lvl = self._get("webrtc_ns.level")
-        self._set_combo_level(str(lvl) if lvl else "high")
-        aec_linear = self._get("webrtc_ns.analyze_linear_aec")
-        self._aec_toggle.set_checked_no_signal(bool(aec_linear) if aec_linear is not None else False)
-
-    def load_initial_state(self) -> None:
-        super().load_initial_state()
-        self._refresh_extra()
+        self._set_combo_level(str(self._get("webrtc_ns.level")))

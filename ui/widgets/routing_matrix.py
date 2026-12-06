@@ -35,6 +35,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from core.device_manager import AudioDeviceManager
 from core.routing import (
     MONITOR_DEST_ID,
     AudioRoutingMatrix,
@@ -46,6 +47,7 @@ from core.routing import (
 from ui.accessibility import FocusContainerMixin, announce, install_combo_navigation_filter, safe_remove_widget, sync_tab_order
 from ui.config_bridge import ConfigBridge
 from ui.theme import get_colors, get_current_theme, get_theme_color
+from ui.widgets._device_combo import collect_audio_devices
 from ui.widgets.param_slider import ParamSlider
 from ui.widgets.toggle_switch import ToggleSwitch
 
@@ -69,8 +71,8 @@ class _MatrixScrollArea(QScrollArea):
 class _CrosspointButton(QPushButton):
     """Compact matrix crosspoint button with 2D arrow navigation, wheel volume, and NVDA state.
 
-    Implements ``KeyboardNavigable`` methods so ``StandardButtonNavigationFilter`` delegates
-    arrow-key navigation directly to the patchbay grid.
+    ``StandardButtonNavigationFilter`` skips ``RoutingCrosspointButton`` widgets so
+    ``keyPressEvent`` handles 2D grid navigation directly.
     """
 
     selected = pyqtSignal(str, str)
@@ -162,18 +164,18 @@ class _CrosspointButton(QPushButton):
         colors = get_colors(mode)
         if self._cell.enabled:
             bg = colors["bg_selected"] if self._is_selected else colors["bg_button"]
-            border = colors["border_focus"] if self._is_selected else colors["toggle_on"]
+            border = colors["accent"] if self._is_selected else colors["toggle_on"]
             fg = colors["text_primary"]
             weight = "600"
         else:
             bg = colors["bg_hover"] if self._is_selected else colors["bg_darkest"]
-            border = colors["border_focus"] if self._is_selected else colors["border"]
+            border = colors["accent"] if self._is_selected else colors["border"]
             fg = colors["text_muted"]
             weight = "400"
 
         border_w = 2 if self._is_selected else 1
         hover_bg = colors["bg_button_hover"]
-        focus_border = colors["border_focus"]
+        hover_border = colors["accent"]
         self.setStyleSheet(
             f"""
             QPushButton#RoutingCrosspointButton {{
@@ -187,10 +189,7 @@ class _CrosspointButton(QPushButton):
             }}
             QPushButton#RoutingCrosspointButton:hover {{
                 background-color: {hover_bg};
-                border-color: {focus_border};
-            }}
-            QPushButton#RoutingCrosspointButton:focus {{
-                border: 2px solid {focus_border};
+                border-color: {hover_border};
             }}
             """
         )
@@ -225,18 +224,6 @@ class _CrosspointButton(QPushButton):
         painter.setClipPath(clip)
         painter.fillRect(fill_rect, fill_color)
         painter.end()
-
-    # -- KeyboardNavigable protocol methods ---------------------------------
-
-    def navigate_option_down(self, current_widget: QWidget) -> bool:
-        _ = current_widget
-        self.navigate_requested.emit(self._row_idx, self._col_idx, 1, 0)
-        return True
-
-    def navigate_option_up(self, current_widget: QWidget) -> bool:
-        _ = current_widget
-        self.navigate_requested.emit(self._row_idx, self._col_idx, -1, 0)
-        return True
 
     # -- Events -------------------------------------------------------------
 
@@ -327,10 +314,12 @@ class RoutingMatrixPanel(QWidget, FocusContainerMixin):
         routing_matrix: AudioRoutingMatrix,
         watch_bridge: Any | None = None,
         parent: QWidget | None = None,
+        device_manager: AudioDeviceManager | None = None,
     ) -> None:
         super().__init__(parent)
         self._bridge = bridge
         self._matrix = routing_matrix
+        self._dm = device_manager
         self._watch_bridge = watch_bridge or bridge.watch_bridge
 
         self._cells_map: dict[tuple[str, str], _CrosspointButton] = {}
@@ -343,7 +332,6 @@ class RoutingMatrixPanel(QWidget, FocusContainerMixin):
         self._syncing_monitor = False
         self._subscribed = False
 
-        self.setObjectName("RoutingMatrixPanel")
         self.setAccessibleName("Routing Matrix")
         self.setAccessibleDescription("")
 
@@ -366,15 +354,6 @@ class RoutingMatrixPanel(QWidget, FocusContainerMixin):
     # ------------------------------------------------------------------
     # UI Construction
     # ------------------------------------------------------------------
-
-    def _read_monitor_bounds(self) -> tuple[float, float, float]:
-        try:
-            v_min = float(self._bridge.get("background_audio", "monitor_volume_min"))
-            v_max = float(self._bridge.get("background_audio", "monitor_volume_max"))
-            v_step = float(self._bridge.get("background_audio", "monitor_volume_step"))
-            return v_min, v_max, v_step
-        except (KeyError, TypeError, ValueError):
-            return self._matrix.volume_min, self._matrix.volume_max, self._matrix.volume_step
 
     def _setup_ui(self) -> None:
         main_layout = QVBoxLayout(self)
@@ -412,7 +391,6 @@ class RoutingMatrixPanel(QWidget, FocusContainerMixin):
         mon_layout.addWidget(self._monitor_toggle)
 
         self._monitor_device_combo = QComboBox()
-        self._monitor_device_combo.setObjectName("MonitorDeviceCombo")
         self._monitor_device_combo.setAccessibleName("Monitor Device")
         self._monitor_device_combo.setMinimumWidth(180)
         self._monitor_device_combo.setSizeAdjustPolicy(
@@ -423,13 +401,12 @@ class RoutingMatrixPanel(QWidget, FocusContainerMixin):
         self._monitor_device_combo.currentIndexChanged.connect(self._on_monitor_device_changed)
         mon_layout.addWidget(self._monitor_device_combo)
 
-        mon_min, mon_max, mon_step = self._read_monitor_bounds()
         self._monitor_vol_slider = ParamSlider(
             "Master",
-            mon_min,
-            mon_max,
-            mon_min,
-            step=mon_step,
+            self._matrix.volume_min,
+            self._matrix.volume_max,
+            self._matrix.volume_min,
+            step=self._matrix.volume_step,
             suffix="%",
             decimals=2,
             display_as_percent=True,
@@ -543,14 +520,12 @@ class RoutingMatrixPanel(QWidget, FocusContainerMixin):
         insp_layout.addWidget(self._inspector_ducking)
 
         self._inspector_reset_btn = QPushButton("Reset")
-        self._inspector_reset_btn.setObjectName("RouteInspectorResetButton")
         self._inspector_reset_btn.setAccessibleName("Reset")
         self._inspector_reset_btn.clicked.connect(self._on_inspector_reset_clicked)
         insp_layout.addWidget(self._inspector_reset_btn)
 
         main_layout.addWidget(self._inspector_bar)
         self._set_inspector_controls_enabled(False)
-        self.set_focus_root_layout(main_layout)
 
     # ------------------------------------------------------------------
     # Thread-Safe Matrix Subscription & Config Sync
@@ -596,14 +571,7 @@ class RoutingMatrixPanel(QWidget, FocusContainerMixin):
         try:
             self._monitor_device_combo.clear()
             self._monitor_device_combo.addItem("System Default", None)
-            devices = (
-                self._watch_bridge.output_devices
-                if self._watch_bridge is not None and self._watch_bridge.devices
-                else []
-            )
-            for dev in devices:
-                idx = dev.portaudio_index
-                name = dev.name
+            for name, idx in collect_audio_devices("output", self._dm, self._watch_bridge, require_index=True):
                 self._monitor_device_combo.addItem(name, idx)
         finally:
             self._syncing_monitor = False
@@ -1121,10 +1089,14 @@ class RoutingMatrixPanel(QWidget, FocusContainerMixin):
     # ------------------------------------------------------------------
 
     def cleanup(self) -> None:
-        """Release routing matrix and watch bridge subscriptions cleanly."""
+        """Release routing matrix, config bridge, and watch bridge subscriptions cleanly."""
         if self._subscribed:
             self._subscribed = False
             self._matrix.unsubscribe(self._on_matrix_event_threadsafe)
+        with contextlib.suppress(TypeError, RuntimeError):
+            self._bridge.config_changed.disconnect(self._on_config_changed)
+        with contextlib.suppress(TypeError, RuntimeError):
+            self._bridge.bus_list_changed.disconnect(self._rebuild_grid)
         if self._watch_bridge is not None:
             with contextlib.suppress(TypeError, RuntimeError):
                 self._watch_bridge.devices_changed.disconnect(self._on_devices_changed)
@@ -1138,12 +1110,12 @@ class RoutingMatrixPanel(QWidget, FocusContainerMixin):
         super().closeEvent(a0)
 
     def _apply_panel_styles(self, theme_mode: str | None = None) -> None:
-        bg_dark = get_theme_color("bg_dark", theme_mode=theme_mode) or "#161b22"
-        bg_card = get_theme_color("bg_card", theme_mode=theme_mode) or "#1c2333"
-        border = get_theme_color("border", theme_mode=theme_mode) or "#30363d"
-        text_primary = get_theme_color("text_primary", theme_mode=theme_mode) or "#e6edf3"
-        text_secondary = get_theme_color("text_secondary", theme_mode=theme_mode) or "#8b949e"
-        accent = get_theme_color("accent", theme_mode=theme_mode) or "#e94560"
+        bg_dark = get_theme_color("bg_dark", theme_mode=theme_mode)
+        bg_card = get_theme_color("bg_card", theme_mode=theme_mode)
+        border = get_theme_color("border", theme_mode=theme_mode)
+        text_primary = get_theme_color("text_primary", theme_mode=theme_mode)
+        text_secondary = get_theme_color("text_secondary", theme_mode=theme_mode)
+        accent = get_theme_color("accent", theme_mode=theme_mode)
 
         self._monitor_card.setStyleSheet(
             f"""

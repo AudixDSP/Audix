@@ -13,18 +13,9 @@ from __future__ import annotations
 
 from typing import Any
 
-from PyQt6.QtCore import Qt
-from PyQt6.QtGui import QCursor
-from PyQt6.QtWidgets import (
-    QComboBox,
-    QHBoxLayout,
-    QLabel,
-    QSizePolicy,
-    QWidget,
-)
+from PyQt6.QtWidgets import QWidget
 
 from dsp.filters.deepfilter import discover_models
-from ui.accessibility import install_combo_navigation_filter, populate_optional_combo
 from ui.config_bridge import ConfigBridge
 from ui.widgets.base_filter_card import BaseFilterCard
 
@@ -46,7 +37,6 @@ class DeepFilterCard(BaseFilterCard):
         bridge: ConfigBridge,
         dsp_prefix: str,
         parent: QWidget | None = None,
-        initially_expanded: bool = False,
     ) -> None:
         super().__init__(
             bridge,
@@ -55,31 +45,19 @@ class DeepFilterCard(BaseFilterCard):
             dsp_prefix=dsp_prefix,
             description="Neural noise suppression (DeepFilterNet3)",
             parent=parent,
-            initially_expanded=initially_expanded,
         )
 
         self._updating_controls = False
 
         # ── Model Selection Row ───────────────────────────────────────────────
-        model_row = QHBoxLayout()
-        model_row.setContentsMargins(0, 2, 0, 4)
-        model_row.setSpacing(8)
-
-        model_label = QLabel("Model:")
-        model_label.setObjectName("CardFieldLabel")
-        model_label.setFixedWidth(52)
-        model_row.addWidget(model_label)
-
-        self._model_combo = QComboBox(self._body)
-        self._model_combo.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        self._model_combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self._model_combo.setAccessibleName("DeepFilterNet Model")
-        install_combo_navigation_filter(self._model_combo)
-        model_row.addWidget(self._model_combo)
-        self._body_layout.addLayout(model_row)
+        self._model_combo = self._add_combo_row(
+            "Model:",
+            accessible_name="DeepFilterNet Model",
+            label_width=52,
+        )
 
         # ── Parameter Sliders ─────────────────────────────────────────────────
-        self._atten_slider = self._add_slider(
+        self._add_slider(
             "Attenuation Limit",
             "atten_lim_db",
             min_val=0.0,
@@ -89,7 +67,7 @@ class DeepFilterCard(BaseFilterCard):
             decimals=0,
             single_step=1.0,
         )
-        self._beta_slider = self._add_slider(
+        self._add_slider(
             "Post-Filter Beta",
             "post_filter_beta",
             min_val=0.0,
@@ -105,19 +83,9 @@ class DeepFilterCard(BaseFilterCard):
         # ── Wire signals ──────────────────────────────────────────────────────
         self._model_combo.currentIndexChanged.connect(self._on_model_changed)
 
-        # ── Populate and load initial state ───────────────────────────────────
-        self._populate_models()
-        self._load_deepfilter_initial_state()
-
-    # ── Model dropdown population ─────────────────────────────────────────────
-
-    def _populate_models(self, current_name: str = "") -> None:
-        """Refresh the dropdown from models physically present on disk."""
-        self._updating_controls = True
-        try:
-            populate_optional_combo(self._model_combo, discover_models(), current_name)
-        finally:
-            self._updating_controls = False
+        # ── Populate and load initial state (single discovery pass) ───────────
+        self.load_initial_state()
+        self._refresh_extra(force_repopulate=True)
 
     # ── Signal handlers ───────────────────────────────────────────────────────
 
@@ -137,11 +105,11 @@ class DeepFilterCard(BaseFilterCard):
         if path == self._path("deepfilter.model_name"):
             self._sync_combo_to_model(str(value or ""))
 
-    def _refresh_extra(self) -> None:
-        model_name = str(self._get("deepfilter.model_name") or "DeepFilterNet3-LL")
-        self._sync_combo_to_model(model_name)
+    def _refresh_extra(self, *, force_repopulate: bool = False) -> None:
+        model_name = str(self._get("deepfilter.model_name") or "")
+        self._sync_combo_to_model(model_name, force_repopulate=force_repopulate)
 
-    def _sync_combo_to_model(self, model_name: str) -> None:
+    def _sync_combo_to_model(self, model_name: str, *, force_repopulate: bool = False) -> None:
         """Update combo selection to match an externally-changed model name."""
         if self._updating_controls:
             return
@@ -152,12 +120,7 @@ class DeepFilterCard(BaseFilterCard):
                 "deepfilter.model_name",
                 discover_models,
                 model_name,
+                force_repopulate=force_repopulate,
             )
         finally:
             self._updating_controls = False
-
-    # ── Initial state loader ──────────────────────────────────────────────────
-
-    def _load_deepfilter_initial_state(self) -> None:
-        self.load_initial_state()
-        self._refresh_extra()

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import queue
 import threading
 import time
@@ -20,7 +21,6 @@ class BoundedFrameQueue:
         dtype: Any = np.float32,
         signal_consumer: bool = False,
     ) -> None:
-        self._capacity = capacity
         self._frame_shape = tuple(frame_shape)
         self._slot_count = capacity + 1
         self._buffer = np.empty((self._slot_count, *self._frame_shape), dtype=dtype, order="C")
@@ -72,7 +72,7 @@ class BoundedFrameQueue:
     def commit_write(self, valid_rows: int) -> bool:
         if valid_rows == 0:
             return False
-        if not 0 <= valid_rows <= self._frame_shape[0]:
+        if valid_rows < 0 or valid_rows > self._frame_shape[0]:
             raise ValueError(f"Valid row count must be between 0 and {self._frame_shape[0]}, got {valid_rows}")
         next_write = (self._write_index + 1) % self._slot_count
         if next_write == self._read_index:
@@ -117,10 +117,8 @@ class BoundedFrameQueue:
     def get(self, timeout: float) -> tuple[np.ndarray, int]:
         if not self._signal_consumer:
             if self._write_index == self._read_index:
-                if self._event is not None:
-                    if not self._event.wait(timeout=timeout):
-                        raise queue.Empty
-                else:
+                assert self._event is not None
+                if not self._event.wait(timeout=timeout):
                     raise queue.Empty
             return self.get_nowait()
 
@@ -157,14 +155,87 @@ class OutputQueueDrainer:
         self.pending_output: np.ndarray | None = None
         self.pending_length: int = 0
         self.pending_offset: int = 0
-        self._holding_slot: bool = False
 
     def reset(self) -> None:
         """Reset internal pending buffer references without allocations."""
         self.pending_output = None
         self.pending_length = 0
         self.pending_offset = 0
-        self._holding_slot = False
+
+    def trim_backlog(
+        self,
+        queue_obj: BoundedFrameQueue,
+        high_watermark: int | None = None,
+        trim_target: int | None = None,
+    ) -> int:
+        """Drop excess queued frames when backlog exceeds ``high_watermark``. Returns dropped count."""
+        high = self.backlog_high if high_watermark is None else high_watermark
+        target = self.backlog_target if trim_target is None else trim_target
+        if queue_obj.size <= high:
+            return 0
+
+        if self.pending_output is not None:
+            with contextlib.suppress(queue.Empty):
+                queue_obj.commit_read()
+            self.reset()
+
+        dropped = 0
+        while queue_obj.size > target:
+            try:
+                queue_obj.get_nowait()
+            except queue.Empty:
+                break
+            dropped += 1
+        return dropped
+
+    def drain_frames(
+        self,
+        queue_obj: BoundedFrameQueue | None,
+        outdata: np.ndarray,
+        frames: int,
+        volume: float = 1.0,
+    ) -> bool:
+        """Drain queued audio into ``outdata`` in-place without clipping. Returns True on underrun."""
+        if queue_obj is None:
+            outdata.fill(0.0)
+            return True
+
+        offset = 0
+        underrun_occurred = False
+        while offset < frames:
+            if self.pending_output is None or self.pending_offset >= self.pending_length:
+                if queue_obj.empty():
+                    underrun_occurred = True
+                    break
+                try:
+                    self.pending_output, self.pending_length = queue_obj.reserve_read()
+                except queue.Empty:
+                    underrun_occurred = True
+                    break
+                self.pending_offset = 0
+
+            available = self.pending_length - self.pending_offset
+            count = min(frames - offset, available)
+            if count > 0:
+                src = self.pending_output[self.pending_offset : self.pending_offset + count]
+                dst = outdata[offset : offset + count]
+                if volume != 1.0:
+                    np.multiply(src, volume, out=dst)
+                else:
+                    np.copyto(dst, src)
+                self.pending_offset += count
+                offset += count
+
+            if self.pending_offset >= self.pending_length:
+                with contextlib.suppress(queue.Empty):
+                    queue_obj.commit_read()
+                self.reset()
+                if count == 0:
+                    break
+
+        if offset < frames:
+            outdata[offset:frames].fill(0.0)
+        return underrun_occurred
 
     def drain(
         self,
@@ -174,53 +245,10 @@ class OutputQueueDrainer:
         volume: float = 1.0,
     ) -> None:
         """Drain queue audio into outdata in-place, applying volume and trimming excessive backlog."""
-        outdata.fill(0.0)
         if queue_obj is None:
+            outdata.fill(0.0)
             return
 
-        if queue_obj.size > self.backlog_high:
-            if self._holding_slot:
-                try:  # noqa: SIM105
-                    queue_obj.commit_read()
-                except queue.Empty:
-                    pass
-                self.pending_output = None
-                self.pending_length = 0
-                self.pending_offset = 0
-                self._holding_slot = False
-            while queue_obj.size > self.backlog_target:
-                try:
-                    queue_obj.get_nowait()
-                except queue.Empty:
-                    break
-
-        offset = 0
-        while offset < frames:
-            if self.pending_output is None or self.pending_offset >= self.pending_length:
-                if self._holding_slot:
-                    queue_obj.commit_read()
-                    self._holding_slot = False
-                if queue_obj.empty():
-                    break
-                try:
-                    self.pending_output, self.pending_length = queue_obj.reserve_read()
-                    self._holding_slot = True
-                    self.pending_offset = 0
-                except queue.Empty:
-                    break
-
-            available = self.pending_length - self.pending_offset
-            count = min(frames - offset, available)
-            src = self.pending_output[self.pending_offset : self.pending_offset + count]
-            dst = outdata[offset : offset + count]
-            if volume != 1.0:
-                np.multiply(src, volume, out=dst)
-            else:
-                np.copyto(dst, src)
-            self.pending_offset += count
-            offset += count
-            if self._holding_slot and self.pending_offset >= self.pending_length:
-                queue_obj.commit_read()
-                self._holding_slot = False
-
+        self.trim_backlog(queue_obj)
+        self.drain_frames(queue_obj, outdata, frames, volume=volume)
         np.clip(outdata, -1.0, 1.0, out=outdata)

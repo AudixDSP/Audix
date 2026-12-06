@@ -41,7 +41,7 @@ class TestAuxiliaryMixer(unittest.TestCase):
                 "monitor_volume": 0.8,
                 "monitor_device_index": None,
                 "media_player": {"enabled": True, "volume": 1.0},
-                "app_audio": {"enabled": False, "volume": 1.0, "apps": {}},
+                "app_audio": {"enabled": False, "volume": 1.0},
                 "ducking": {
                     "enabled": False,
                     "threshold_db": -30.0,

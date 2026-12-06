@@ -6,15 +6,11 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-try:
-    import sounddevice as sd
-except ImportError as exc:
-    raise RuntimeError("sounddevice module missing. Please install requirements/base.txt.") from exc
-
+from core import output_monitor
 from core.output_monitor import AudioOutputMonitor
+from utils.constants import CANONICAL_SAMPLE_RATE
 
 if TYPE_CHECKING:
-    from core.auxiliary.controller import BackgroundAudioController
     from core.device_manager import AudioDeviceManager
 
 
@@ -35,14 +31,10 @@ class MediaMonitor(AudioOutputMonitor):
         self,
         device_manager: AudioDeviceManager | None = None,
         config: Any = None,
-        controller: BackgroundAudioController | None = None,
-        target_rate: int = 48000,
-        channels: int = 2,
+        target_rate: int = CANONICAL_SAMPLE_RATE,
     ) -> None:
         if config is None:
             raise ValueError("MediaMonitor requires a valid ConfigManager instance.")
-        self._controller = controller
-        self._channels = max(1, channels)
 
         frame_ms = config.get("audio", "frame_ms")
         vol = float(config.get("background_audio", "monitor_volume"))
@@ -60,15 +52,6 @@ class MediaMonitor(AudioOutputMonitor):
             volume_max=2.0,
         )
 
-    def _get_sd(self) -> Any:
-        return sd
-
-    def set_config(self, config: Any) -> None:
-        self._config = config
-
-    def set_device_manager(self, dm: AudioDeviceManager) -> None:
-        self._device_manager = dm
-
     def _resolve_device_index(self, target_device_index: int | None) -> int | None:
         device_index = target_device_index
         if device_index is None and self._config is not None:
@@ -77,18 +60,14 @@ class MediaMonitor(AudioOutputMonitor):
             device_index = self._device_manager.default_output_device_index()
         if device_index is None:
             try:
-                if self._device_manager is not None:
-                    cat = self._device_manager.get_cached_catalog()
-                    device_index = cat.default_output_index
-                else:
-                    default_dev = sd.default.device
-                    if (
-                        isinstance(default_dev, (list, tuple))
-                        and len(default_dev) > 1
-                        and default_dev[1] is not None
-                        and default_dev[1] >= 0
-                    ):
-                        device_index = int(default_dev[1])
+                default_dev = output_monitor.sd.default.device
+                if (
+                    isinstance(default_dev, (list, tuple))
+                    and len(default_dev) > 1
+                    and default_dev[1] is not None
+                    and default_dev[1] >= 0
+                ):
+                    device_index = int(default_dev[1])
             except Exception as exc:
                 self._logger.debug("Failed querying default output device: %s", exc)
         return device_index

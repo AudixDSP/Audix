@@ -98,10 +98,6 @@ class AudioOutputMonitor:
             vol = min(self._volume_max, vol)
         return vol
 
-    def _get_sd(self) -> Any:
-        """Return the sounddevice module (subclasses may override to bind their module ref)."""
-        return sd
-
     # ------------------------------------------------------------------
     # UI-Thread Public API (Non-blocking)
     # ------------------------------------------------------------------
@@ -193,9 +189,8 @@ class AudioOutputMonitor:
             self._enabled = False
             return
 
-        sd_mod = self._get_sd()
         try:
-            device_info = self._device_manager.query_devices_safe(device_index) if self._device_manager is not None else sd_mod.query_devices(device_index)
+            device_info = self._device_manager.query_devices_safe(device_index) if self._device_manager is not None else sd.query_devices(device_index)
             out_channels = int(device_info["max_output_channels"])
             if out_channels <= 0:
                 raise ValueError(f"Device {device_index} ({device_info.get('name')}) has no output channels.")
@@ -244,14 +239,16 @@ class AudioOutputMonitor:
             )
 
             self._drainer.reset()
+            self._active_device_index = device_index
+            self._active_device_name = str(device_info.get("name", f"Device {device_index}"))
 
             gate_ctx = (
-                self._device_manager._lock
+                self._device_manager.device_gate()
                 if self._device_manager is not None
                 else contextlib.nullcontext()
             )
             with gate_ctx:
-                stream = sd_mod.OutputStream(
+                stream = sd.OutputStream(
                     device=device_index,
                     samplerate=rate,
                     blocksize=blocksize,
@@ -263,11 +260,8 @@ class AudioOutputMonitor:
                 self._stream = stream
                 if self._device_manager is not None:
                     self._device_manager.register_stream(stream)
+                self._enabled = True
                 stream.start()
-
-            self._active_device_index = device_index
-            self._active_device_name = str(device_info.get("name", f"Device {device_index}"))
-            self._enabled = True
         except Exception as exc:
             self._logger.warning("Failed to start %s on device ID %s: %s", self._stream_label, device_index, exc)
             self._close_stream()
@@ -301,6 +295,8 @@ class AudioOutputMonitor:
                 return
 
             if mono and state.mono_resampler is not None:
+                if in_rows > self._frame_samples:
+                    return
                 mono_frame = frame[:, 0] if frame.ndim > 1 else frame
                 if state.stream_rate != self._target_rate:
                     assert state.mono_resampler_input is not None and state.mono_resampler_output is not None
@@ -324,46 +320,36 @@ class AudioOutputMonitor:
                 return
 
             target_channels = state.stream_channels
-            if frame.ndim == 1:
-                mono_slice: np.ndarray | None = frame
-                ch_count = 1
-            else:
-                mono_slice = None
-                ch_count = frame.shape[1]
+            ch_count = 1 if frame.ndim == 1 else frame.shape[1]
+            needs_resample = state.stream_rate != self._target_rate
+            needs_adapt = frame.ndim == 1 or ch_count != target_channels
 
-            if state.stream_rate != self._target_rate:
-                if mono_slice is not None:
+            if needs_resample or needs_adapt:
+                if in_rows > self._frame_samples:
+                    return
+                if frame.ndim == 1:
                     for c in range(target_channels):
-                        state.resampler_input[:in_rows, c] = mono_slice
-                else:
-                    take_ch = min(ch_count, target_channels)
-                    state.resampler_input[:in_rows, :take_ch] = frame[:, :take_ch]
-                    for c in range(take_ch, target_channels):
-                        state.resampler_input[:in_rows, c] = frame[:, 0]
-
-                resampled = state.resampler.process(
-                    state.resampler_input[:in_rows, :target_channels],
-                    state.ratio_48k_to_output,
-                    out=state.resampler_output,
-                )
-                native = state.resampler_output[: resampled.shape[0], :target_channels]
-            else:
-                if mono_slice is not None:
-                    if state.resampler_input.shape[0] < in_rows:
-                        return
-                    for c in range(target_channels):
-                        state.resampler_input[:in_rows, c] = mono_slice
-                    native = state.resampler_input[:in_rows, :target_channels]
+                        state.resampler_input[:in_rows, c] = frame
                 elif ch_count == target_channels:
-                    native = frame
+                    state.resampler_input[:in_rows, :target_channels] = frame[:, :target_channels]
                 else:
-                    if state.resampler_input.shape[0] < in_rows:
-                        return
                     take_ch = min(ch_count, target_channels)
                     state.resampler_input[:in_rows, :take_ch] = frame[:, :take_ch]
                     for c in range(take_ch, target_channels):
                         state.resampler_input[:in_rows, c] = frame[:, 0]
-                    native = state.resampler_input[:in_rows, :target_channels]
+
+                adapted = state.resampler_input[:in_rows, :target_channels]
+                if needs_resample:
+                    resampled = state.resampler.process(
+                        adapted,
+                        state.ratio_48k_to_output,
+                        out=state.resampler_output,
+                    )
+                    native = state.resampler_output[: resampled.shape[0], :target_channels]
+                else:
+                    native = adapted
+            else:
+                native = frame
 
             rows = native.shape[0]
             reserved = state.queue.reserve_write()
@@ -378,5 +364,5 @@ class AudioOutputMonitor:
     # Tier-1 Audio Callback Context (Non-blocking)
     # ------------------------------------------------------------------
 
-    def _output_callback(self, outdata: np.ndarray, frames: int, time_info: Any, status: Any) -> None:
+    def _output_callback(self, outdata: np.ndarray, frames: int, _time_info: Any, _status: Any) -> None:
         self._drainer.drain(self._queue, outdata, frames, volume=self._volume)

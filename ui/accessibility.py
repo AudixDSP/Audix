@@ -1,11 +1,10 @@
 from __future__ import annotations
 
-import contextlib
 from collections.abc import Sequence
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from PyQt6 import sip
-from PyQt6.QtCore import QCoreApplication, QEvent, QObject, Qt, pyqtSignal
+from PyQt6.QtCore import QCoreApplication, QEvent, QObject, Qt
 from PyQt6.QtGui import QKeyEvent
 from PyQt6.QtWidgets import (
     QAbstractButton,
@@ -30,31 +29,26 @@ from ui.protocols import (
 )
 from utils.logger import get_logger
 
-if TYPE_CHECKING:
-    from ui.config_bridge import ConfigBridge
-
 _logger = get_logger(__name__)
 _speaker: Any = None
-_screen_reader_enabled = False
+
+
+def _get_active_output() -> Any | None:
+    """Return the first active non-SAPI5 screen-reader output, or None."""
+    spk = _get_speaker()
+    if spk is not None:
+        for out in getattr(spk, "outputs", []):
+            if getattr(out, "name", "").lower() != "sapi5" and getattr(out, "is_active", lambda: False)():
+                return out
+    return None
 
 
 def is_screen_reader_enabled() -> bool:
-    if _screen_reader_enabled:
-        return True
     try:
-        spk = _get_speaker()
-        if spk is not None:
-            for out in getattr(spk, "outputs", []):
-                if getattr(out, "name", "").lower() != "sapi5" and getattr(out, "is_active", lambda: False)():
-                    return True
+        return _get_active_output() is not None
     except Exception as exc:
         _logger.debug("Failed querying screen reader outputs: %s", exc)
     return False
-
-
-def set_screen_reader_enabled(enabled: bool) -> None:
-    global _screen_reader_enabled
-    _screen_reader_enabled = bool(enabled)
 
 
 def _get_speaker() -> Any:
@@ -83,17 +77,9 @@ def announce(text: str) -> None:
         except (ImportError, OSError, RuntimeError) as exc:
             # Boundary: pythoncom already initialized on thread or not installed
             _logger.debug("pythoncom CoInitialize bypassed: %s", exc)
-        spk = _get_speaker()
-        if spk is not None:
-            active_out = None
-            for out in getattr(spk, "outputs", []):
-                if getattr(out, "name", "").lower() != "sapi5" and getattr(out, "is_active", lambda: False)():
-                    active_out = out
-                    break
-            if active_out is not None:
-                active_out.speak(text, interrupt=True)
-            elif _screen_reader_enabled:
-                spk.speak(text, interrupt=True)
+        active_out = _get_active_output()
+        if active_out is not None:
+            active_out.speak(text, interrupt=True)
     except Exception as exc:
         _logger.debug("Screen reader announcement error: %s", exc)
 
@@ -136,7 +122,7 @@ class ComboBoxNavigationFilter(QObject):
                             return True
                         combo.focusNextPrevChild(True)
                         return True
-                    elif event.key() == Qt.Key.Key_Up:
+                    if event.key() == Qt.Key.Key_Up:
                         card = self._container or find_typed_ancestor(combo, KeyboardNavigable)
                         if isinstance(card, KeyboardNavigable) and card.navigate_option_up(combo):
                             return True
@@ -205,7 +191,6 @@ class ModalDimmerOverlay(QWidget):
 
     def __init__(self, parent: QWidget) -> None:
         super().__init__(parent)
-        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, False)
         self.setStyleSheet("background-color: rgba(0, 0, 0, 0.55);")
         self.setGeometry(parent.rect())
         parent.installEventFilter(self)
@@ -219,16 +204,14 @@ class ModalDimmerOverlay(QWidget):
         return super().eventFilter(a0, a1)
 
 
-def exec_modal_with_dimmer(dialog: QWidget, parent: QWidget | None = None) -> int:
+def exec_modal_with_dimmer(dialog: QDialog, parent: QWidget | None = None) -> int:
     """Execute a modal dialog while dimming the parent background window."""
     target = parent if parent is not None else dialog.parentWidget()
     top_parent = target.window() if target is not None else None
     overlay = ModalDimmerOverlay(top_parent) if top_parent is not None and top_parent != dialog else None
     try:
         dialog.setWindowModality(Qt.WindowModality.ApplicationModal)
-        if isinstance(dialog, QDialog):
-            return dialog.exec()
-        return 0
+        return dialog.exec()
     finally:
         if overlay is not None:
             if top_parent is not None:
@@ -291,8 +274,8 @@ class StandardButtonNavigationFilter(QObject):
                     scroll_area.ensureWidgetVisible(watched)
 
         if event.type() == QEvent.Type.KeyPress and isinstance(event, QKeyEvent):
-            # Accordion and card headers implement their own complete keyboard navigation.
-            if watched.objectName() == "CardHeader" or isinstance(watched, KeyboardNavigable):
+            # Accordion headers and routing crosspoints implement their own complete keyboard navigation.
+            if watched.objectName() in ("CardHeader", "RoutingCrosspointButton") or isinstance(watched, KeyboardNavigable):
                 return super().eventFilter(watched, event)
 
             if isinstance(watched, QAbstractButton):
@@ -530,12 +513,9 @@ class FocusContainerMixin:
         collect(layout)
         return focusables
 
-    def sync_tab_order(
-        self,
-        root_layout: QLayout | None = None,
-    ) -> None:
+    def sync_tab_order(self) -> None:
         """Sync Qt Tab order across this container's focusable controls in layout order."""
-        sync_tab_order(self.collect_focusables(root_layout))
+        sync_tab_order(self.collect_focusables())
 
     def get_focusable_options(self) -> list[QWidget]:
         """Return ordered list of form controls for arrow navigation, excluding tab-only actions."""
@@ -565,16 +545,10 @@ class FocusContainerMixin:
 
 
 class AccessibilityManager(QObject):
-    """Manages global accessibility preferences:
-    - show_focus_indicator: controls prominent keyboard focus styling.
-    """
+    """Manages global accessibility helpers (keyboard button navigation filter)."""
 
-    accessibility_changed = pyqtSignal()
-
-    def __init__(self, bridge: ConfigBridge, parent: QObject | None = None) -> None:
+    def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
-        self._bridge = bridge
-        self._show_focus_indicator = bool(bridge.get("ui", "accessibility", "show_focus_indicator"))
 
         # Install button navigation event filter on QApplication instance
         self._button_nav_filter: StandardButtonNavigationFilter | None = StandardButtonNavigationFilter(self)
@@ -582,32 +556,10 @@ class AccessibilityManager(QObject):
         if app is not None:
             app.installEventFilter(self._button_nav_filter)
 
-        bridge.config_changed.connect(self._on_config_changed)
-
-    @property
-    def show_focus_indicator(self) -> bool:
-        return self._show_focus_indicator
-
-    def set_show_focus_indicator(self, enabled: bool) -> None:
-        self._show_focus_indicator = bool(enabled)
-        self._bridge.set("ui.accessibility.show_focus_indicator", self._show_focus_indicator)
-        self.accessibility_changed.emit()
-
-    def _on_config_changed(self, path: str, value) -> None:
-        if path == "ui.accessibility.show_focus_indicator":
-            self._show_focus_indicator = bool(value)
-            self.accessibility_changed.emit()
-        elif path == "" and isinstance(value, dict):  # full snapshot reload
-            acc = value.get("ui", {}).get("accessibility", {})
-            self._show_focus_indicator = bool(acc.get("show_focus_indicator", False))
-            self.accessibility_changed.emit()
-
     def close(self) -> None:
-        """Remove application event filter and disconnect config listener."""
+        """Remove application event filter."""
         if self._button_nav_filter is not None:
             app = QCoreApplication.instance()
             if app is not None:
                 app.removeEventFilter(self._button_nav_filter)
             self._button_nav_filter = None
-        with contextlib.suppress(TypeError, RuntimeError):
-            self._bridge.config_changed.disconnect(self._on_config_changed)

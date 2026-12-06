@@ -14,7 +14,6 @@ from dsp.numba_filter import NumbaFilter
 
 @dataclass(frozen=True)
 class CompressorParams:
-    enabled: bool
     threshold_db: float
     ratio: float
     knee_width_db: float
@@ -30,14 +29,14 @@ class CompressorParams:
     rms_response: float
 
 
-def _create_compressor_params(enabled: bool, settings: dict[str, Any], sample_rate: int) -> CompressorParams:
-    threshold_db = float(settings["threshold_db"])
-    ratio = float(settings["ratio"])
-    knee_width_db = float(settings["knee_width_db"])
-    makeup_gain_db = float(settings["makeup_gain_db"])
-    attack_ms = float(settings["attack_ms"])
-    release_ms = float(settings["release_ms"])
-    rms_window_ms = float(settings["rms_window_ms"])
+def _create_compressor_params(settings: dict[str, Any], sample_rate: int) -> CompressorParams:
+    threshold_db = float(settings.get("threshold_db", -20.0))
+    ratio = float(settings.get("ratio", 3.0))
+    knee_width_db = float(settings.get("knee_width_db", 6.0))
+    makeup_gain_db = float(settings.get("makeup_gain_db", 0.0))
+    attack_ms = float(settings.get("attack_ms", 10.0))
+    release_ms = float(settings.get("release_ms", 100.0))
+    rms_window_ms = float(settings.get("rms_window_ms", 10.0))
 
     attack = math.exp(-1.0 / max(1.0, attack_ms * sample_rate / 1000.0))
     release = math.exp(-1.0 / max(1.0, release_ms * sample_rate / 1000.0))
@@ -48,7 +47,6 @@ def _create_compressor_params(enabled: bool, settings: dict[str, Any], sample_ra
     rms_response = math.exp(-1.0 / max(1.0, rms_window_ms * sample_rate / 1000.0))
 
     return CompressorParams(
-        enabled=enabled,
         threshold_db=threshold_db,
         ratio=ratio,
         knee_width_db=knee_width_db,
@@ -95,7 +93,7 @@ class Compressor(NumbaFilter):
     filter_key: str = "compressor"
 
     def _create_params(self, settings: dict[str, Any]) -> CompressorParams:
-        return _create_compressor_params(self.enabled, settings, self.sample_rate)
+        return _create_compressor_params(settings, self.sample_rate)
 
     def _allocate_state(self) -> None:
         self._rms_squared = np.zeros(self.channels, dtype=np.float32)
@@ -106,10 +104,7 @@ class Compressor(NumbaFilter):
         self._gain.fill(1.0)
 
     def _compile_kernel(self) -> None:
-        scratch_in = np.zeros((self.frame_samples, self.channels), dtype=np.float32)
-        scratch_out = np.zeros((self.frame_samples, self.channels), dtype=np.float32)
-        scratch_rms = np.zeros(self.channels, dtype=np.float32)
-        scratch_gain = np.ones(self.channels, dtype=np.float32)
+        scratch_in, scratch_out, scratch_rms, scratch_gain = self._alloc_compile_scratch(0.0, 1.0)
         _compressor_frame(
             scratch_in,
             scratch_out,
@@ -142,4 +137,4 @@ class Compressor(NumbaFilter):
             np.float32(params.rms_response),
             np.float32(params.knee_width_db),
         )
-        return self._result(mono), 0.0
+        return self._result(mono), None

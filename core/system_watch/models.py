@@ -23,7 +23,6 @@ class AudioDeviceItem:
     is_loopback: bool = False
     is_default_input: bool = False
     is_default_output: bool = False
-    channels: int = 2
     state: str = "active"  # "active", "disabled", "unplugged", "not_present"
     portaudio_index: int | None = None
 

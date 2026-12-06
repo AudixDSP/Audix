@@ -52,15 +52,6 @@ class EngineController(QObject):
     def get_engine(self, bus_id: str) -> Any | None:
         return self._lifecycle.get_engine(bus_id)
 
-    def get_monitor(self, bus_id: str) -> Any | None:
-        return self._lifecycle.get_monitor(bus_id)
-
-    def get_in_stream(self, bus_id: str) -> Any | None:
-        return self._lifecycle.get_in_stream(bus_id)
-
-    def get_out_stream(self, bus_id: str) -> Any | None:
-        return self._lifecycle.get_out_stream(bus_id)
-
     def running_bus_ids(self) -> list[str]:
         return self._lifecycle.running_bus_ids()
 

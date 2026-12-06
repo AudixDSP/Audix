@@ -14,7 +14,6 @@ from dsp.numba_filter import NumbaFilter
 
 @dataclass(frozen=True)
 class NoiseGateParams:
-    enabled: bool
     threshold_db: float
     floor_db: float
     attack_ms: float
@@ -28,12 +27,12 @@ class NoiseGateParams:
     rms_coeff: float
 
 
-def _create_noise_gate_params(enabled: bool, settings: dict[str, Any], sample_rate: int) -> NoiseGateParams:
-    threshold_db = float(settings["threshold_db"])
-    floor_db = float(settings["floor_db"])
-    attack_ms = float(settings["attack_ms"])
-    hold_ms = float(settings["hold_ms"])
-    release_ms = float(settings["release_ms"])
+def _create_noise_gate_params(settings: dict[str, Any], sample_rate: int) -> NoiseGateParams:
+    threshold_db = float(settings.get("threshold_db", -40.0))
+    floor_db = float(settings.get("floor_db", -80.0))
+    attack_ms = float(settings.get("attack_ms", 5.0))
+    hold_ms = float(settings.get("hold_ms", 100.0))
+    release_ms = float(settings.get("release_ms", 200.0))
 
     threshold = 10.0 ** (threshold_db / 20.0)
     floor_gain = 10.0 ** (floor_db / 20.0)
@@ -43,7 +42,6 @@ def _create_noise_gate_params(enabled: bool, settings: dict[str, Any], sample_ra
     rms_coeff = math.exp(-1.0 / max(1.0, 5.0 * sample_rate / 1000.0))
 
     return NoiseGateParams(
-        enabled=enabled,
         threshold_db=threshold_db,
         floor_db=floor_db,
         attack_ms=attack_ms,
@@ -88,7 +86,7 @@ class SmartNoiseGate(NumbaFilter):
     filter_key: str = "noise_gate"
 
     def _create_params(self, settings: dict[str, Any]) -> NoiseGateParams:
-        return _create_noise_gate_params(self.enabled, settings, self.sample_rate)
+        return _create_noise_gate_params(settings, self.sample_rate)
 
     def _allocate_state(self) -> None:
         self._gain = np.zeros(self.channels, dtype=np.float32)
@@ -101,12 +99,9 @@ class SmartNoiseGate(NumbaFilter):
         self._hold.fill(0)
 
     def _compile_kernel(self) -> None:
-        scratch_in = np.zeros((self.frame_samples, self.channels), dtype=np.float32)
-        scratch_out = np.zeros((self.frame_samples, self.channels), dtype=np.float32)
-        scratch_gain = np.zeros(self.channels, dtype=np.float32)
-        scratch_gain.fill(self._params.floor_gain)
-        scratch_hold = np.zeros(self.channels, dtype=np.int32)
-        scratch_rms = np.zeros(self.channels, dtype=np.float32)
+        scratch_in, scratch_out, scratch_gain, scratch_hold, scratch_rms = self._alloc_compile_scratch(
+            self._params.floor_gain, (0, np.int32), 0.0
+        )
         _noise_gate_frame(
             scratch_in,
             scratch_out,
@@ -137,4 +132,4 @@ class SmartNoiseGate(NumbaFilter):
             np.int32(params.hold_samples),
             np.float32(params.rms_coeff),
         )
-        return self._result(mono), 0.0
+        return self._result(mono), None

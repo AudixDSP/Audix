@@ -10,7 +10,7 @@ from typing import Any
 
 import numpy as np
 
-from dsp.prepare_executor import PrepareExecutor, shutdown_prepare_executor
+from dsp.prepare_executor import PrepareExecutor
 from dsp.spare_runtime import SpareRuntimeManager
 from dsp.types import FilterRuntime, FilterState, ReleasableRuntime
 from utils.constants import CANONICAL_FRAME_SAMPLES, CANONICAL_SAMPLE_RATE
@@ -81,7 +81,6 @@ class BaseFilter(ABC):
         self._reset_seen: int = 0  # Written only by Tier-2 audio thread
 
         self._lifecycle_state: FilterState = FilterState.UNPREPARED
-        self._error_code: int = 0
         self._last_error: str | None = None
 
         # Graveyard queue for non-realtime destruction off audio thread
@@ -92,7 +91,6 @@ class BaseFilter(ABC):
         self._prepare_in_flight: bool = False
         self._prepare_dirty: bool = False
         self._prepare_thread_id: int | None = None
-        self.last_prepare_ms: float = 0.0
 
     @property
     def filter_id(self) -> str:
@@ -104,14 +102,6 @@ class BaseFilter(ABC):
         if old_rt is not None and old_rt is not new_rt:
             self._graveyard.put_nowait(old_rt)
 
-    def destroy_runtime(self, rt: Any) -> None:
-        """Public hook for destroying a runtime off the audio thread."""
-        self._free_runtime(rt)
-
-    def _on_disable(self) -> None:
-        """Hook called when filter is disabled."""
-        pass
-
     def consume_spare_replenish_request(self) -> bool:
         """Return and clear any pending spare-runtime replenish request."""
         return False
@@ -121,21 +111,12 @@ class BaseFilter(ABC):
         """Return the current lifecycle state."""
         return self._lifecycle_state
 
-    @state.setter
-    def state(self, value: FilterState) -> None:
-        self._lifecycle_state = value
-
-    @property
-    def error_code(self) -> int:
-        return self._error_code
-
     @property
     def prepare_generation(self) -> int:
         return self._cfg_gen
 
-    def _enter_error_state(self, error_code: int) -> None:
+    def _enter_error_state(self) -> None:
         """Zero-allocation native error reporting method for Tier-2 audio thread."""
-        self._error_code = error_code
         self._lifecycle_state = FilterState.ERROR
 
     @property
@@ -191,7 +172,17 @@ class BaseFilter(ABC):
             self._lifecycle_state = FilterState.UNPREPARED
         self.request_prepare()
 
-    def request_reset(self) -> None:
+    def _invalidate_prepared_state(self) -> None:
+        """Re-prepare immediately when enabled, or reset state to UNPREPARED when disabled."""
+        if self.enabled:
+            self.request_prepare(force=True)
+            return
+        with self._state_lock:
+            if self._lifecycle_state != FilterState.RELEASED:
+                self._cfg_gen += 1
+                self._lifecycle_state = FilterState.UNPREPARED
+
+    def reset(self) -> None:
         """Request state/delay-line reset across threads using generation counter."""
         self._reset_gen += 1
 
@@ -223,9 +214,7 @@ class BaseFilter(ABC):
 
         resubmit_gen: int | None = None
         try:
-            t0 = time.perf_counter()
             rt = self._build_runtime(gen)
-            elapsed_ms = (time.perf_counter() - t0) * 1000.0
             with self._state_lock:
                 if gen == self._cfg_gen and self._lifecycle_state != FilterState.RELEASED:
                     old_pending = self._pending_rt
@@ -237,9 +226,7 @@ class BaseFilter(ABC):
                     if old_pending is not None and old_pending is not rt and old_pending is not self._rt:
                         self._graveyard.put_nowait(old_pending)
                     self._lifecycle_state = FilterState.READY
-                    self._error_code = 0
                     self._last_error = None
-                    self.last_prepare_ms = elapsed_ms
                 else:
                     if rt is not None:
                         self._graveyard.put_nowait(rt)
@@ -326,9 +313,7 @@ class BaseFilter(ABC):
                 self._lifecycle_state = FilterState.PREPARING
 
             try:
-                t0 = time.perf_counter()
                 rt = self._build_runtime(target_gen)
-                elapsed_ms = (time.perf_counter() - t0) * 1000.0
             except Exception as exc:
                 with self._state_lock:
                     if self._prepare_dirty and self._lifecycle_state != FilterState.RELEASED:
@@ -367,9 +352,7 @@ class BaseFilter(ABC):
                     self._prepare_thread_id = None
                     self._pending_rt = rt
                     self._lifecycle_state = FilterState.READY
-                    self._error_code = 0
                     self._last_error = None
-                    self.last_prepare_ms = elapsed_ms
                     should_continue = False
 
             if is_released:
@@ -394,9 +377,7 @@ class BaseFilter(ABC):
         """Handle enabled state transition, requesting reset and prepare when activating."""
         if new_enabled != self.enabled:
             if new_enabled:
-                self.request_reset()
-            else:
-                self._on_disable()
+                self.reset()
             self.enabled = new_enabled
             if new_enabled and not self.is_ready:
                 if self._lifecycle_state == FilterState.FAILED:
@@ -411,44 +392,6 @@ class BaseFilter(ABC):
         params = {k: v for k, v in section.items() if k != "enabled"}
         if params:
             self._apply_parameters(params)
-
-    def apply_setting(self, name: str, value: Any) -> None:
-        """Apply a single named parameter update."""
-        if name == "enabled":
-            self._set_enabled(bool(value))
-        else:
-            self._apply_parameters({name: value})
-
-    def configure(self, path: str, value: Any) -> None:
-        """Declarative parameter parsing and enabled-edge handling.
-
-        Delegates to apply_settings and apply_setting based on filter_key matching
-        under ``buses.<bus_id>.dsp``.
-        """
-        if not self.filter_key or not path.startswith("buses."):
-            return
-
-        parts = path.split(".", 3)
-        if len(parts) < 3 or parts[2] != "dsp":
-            return
-
-        key = self.filter_key
-        if len(parts) == 3:
-            if isinstance(value, dict):
-                if key in value and isinstance(value[key], dict):
-                    self.apply_settings(value[key])
-                elif "instances" in value and isinstance(value["instances"], dict) and key in value["instances"]:
-                    self.apply_settings(value["instances"][key])
-            return
-
-        sub = parts[3]
-        if sub in (key, f"instances.{key}"):
-            if isinstance(value, dict):
-                self.apply_settings(value)
-        elif sub.startswith(f"{key}."):
-            self.apply_setting(sub[len(key) + 1 :], value)
-        elif sub.startswith(f"instances.{key}."):
-            self.apply_setting(sub[len(f"instances.{key}.") :], value)
 
     def _apply_parameters(self, params: dict[str, Any]) -> None:
         """Subclasses override to apply parameter mutations."""
@@ -472,58 +415,37 @@ class BaseFilter(ABC):
             self._was_active = False
             return self._process_bypass(frame)
 
-        if self._lifecycle_state == FilterState.ERROR:
-            pending = self._pending_rt
-            if pending is not self._consumed_pending_rt and pending is not None:
-                old_rt = self._rt
-                self._rt = pending
-                self._consumed_pending_rt = pending
-                if old_rt is not None and old_rt is not pending:
-                    self._graveyard.put_nowait(old_rt)
-                self._error_code = 0
-                if self._lifecycle_state == FilterState.ERROR:
-                    self._lifecycle_state = FilterState.READY
-            else:
-                return self._process_bypass(frame)
-
         # 1. Non-blocking runtime swap (make-before-break)
         pending = self._pending_rt
-        if pending is not self._consumed_pending_rt:
+        swapped_new = pending is not self._consumed_pending_rt
+        if swapped_new:
             old_rt = self._rt
             self._rt = pending
             self._consumed_pending_rt = pending
             if old_rt is not None and old_rt is not pending:
                 self._graveyard.put_nowait(old_rt)
 
+        if self._lifecycle_state == FilterState.ERROR:
+            if swapped_new and pending is not None:
+                self._lifecycle_state = FilterState.READY
+            else:
+                return self._process_bypass(frame)
+
         # 2. Reset check using generation counter (no lost updates)
         if self._reset_gen != self._reset_seen:
             self._reset_seen = self._reset_gen
             if self._rt is not None:
                 self._handle_active_reset(self._rt)
-            if not (self.enabled and self._rt is not None and not self._retiring):
+            if not self._is_processing_active():
                 self._was_active = False
 
-        is_active = self.enabled and self._rt is not None and not self._retiring
+        is_active = self._is_processing_active()
 
         # Initial frame fast-path: if filter was pre-prepared and active on very first frame,
         # skip crossfade directly into steady-state active.
         if not self._has_processed:
             self._has_processed = True
-            if is_active:
-                self._was_active = True
-                try:
-                    res = self._process_active(self._rt, frame, far_end_ref)
-                except Exception:
-                    self._enter_error_state(-1)
-                    self._was_active = False
-                    return self._process_bypass(frame)
-                if self._lifecycle_state == FilterState.ERROR:
-                    self._was_active = False
-                    return self._process_bypass(frame)
-                return res if isinstance(res, tuple) else (res, None)
-            else:
-                self._was_active = False
-                return self._process_bypass(frame)
+            self._was_active = is_active
 
         # 3. Steady-state bypass verification (bit-exact pass-through)
         if not is_active and not self._was_active:
@@ -531,87 +453,84 @@ class BaseFilter(ABC):
 
         # 4. Steady-state active processing
         if is_active and self._was_active:
-            try:
-                res = self._process_active(self._rt, frame, far_end_ref)
-            except Exception:
-                self._enter_error_state(-1)
-                self._was_active = False
-                return self._process_bypass(frame)
-            if self._lifecycle_state == FilterState.ERROR:
-                self._was_active = False
-                return self._process_bypass(frame)
-            return res if isinstance(res, tuple) else (res, None)
+            res = self._invoke_active(frame, far_end_ref)
+            return self._process_bypass(frame) if res is None else res
 
         # 5. Transition: Bypass -> Active (1-frame crossfade dry -> wet)
         if is_active and not self._was_active:
-            try:
-                res = self._process_active(self._rt, frame, far_end_ref)
-            except Exception:
-                self._enter_error_state(-1)
-                self._was_active = False
+            res = self._invoke_active(frame, far_end_ref)
+            if res is None:
                 return self._process_bypass(frame)
-            if self._lifecycle_state == FilterState.ERROR:
-                self._was_active = False
-                return self._process_bypass(frame)
-            wet, prob = res if isinstance(res, tuple) else (res, None)
+            wet, prob = res
             self._was_active = True
-            out = self._crossfade_frames(dry=frame, wet=wet, fade_in=True)
-            return out, prob
+            return self._crossfade_frames(dry=frame, wet=wet, fade_in=True), prob
 
         # 6. Transition: Active -> Bypass (1-frame crossfade wet -> dry)
         # Reached when not is_active and self._was_active
         self._was_active = False
-        if self._rt is not None:
-            try:
-                res = self._process_active(self._rt, frame, far_end_ref)
-            except Exception:
-                self._enter_error_state(-1)
-                return self._process_bypass(frame)
-            if self._lifecycle_state == FilterState.ERROR:
-                return self._process_bypass(frame)
-            wet, _ = res if isinstance(res, tuple) else (res, None)
-            out = self._crossfade_frames(dry=frame, wet=wet, fade_in=False)
-            return out, None
-        return self._process_bypass(frame)
+        if self._rt is None:
+            return self._process_bypass(frame)
+        res = self._invoke_active(frame, far_end_ref)
+        if res is None:
+            return self._process_bypass(frame)
+        wet, _ = res
+        return self._crossfade_frames(dry=frame, wet=wet, fade_in=False), None
+
+    def _is_processing_active(self) -> bool:
+        """Return True when the filter should actively process frames on Tier-2."""
+        return self.enabled and self._rt is not None and not self._retiring
+
+    def _invoke_active(
+        self, frame: np.ndarray, far_end_ref: np.ndarray | None
+    ) -> tuple[np.ndarray, float | None] | None:
+        """Execute _process_active with Tier-2 exception/error isolation."""
+        try:
+            res = self._process_active(self._rt, frame, far_end_ref)
+        except Exception:
+            self._enter_error_state()
+            self._was_active = False
+            return None
+        if self._lifecycle_state == FilterState.ERROR:
+            self._was_active = False
+            return None
+        return res if isinstance(res, tuple) else (res, None)
+
+    @staticmethod
+    def _blend_crossfade(
+        first: np.ndarray,
+        second: np.ndarray,
+        out_ramp: np.ndarray,
+        in_ramp: np.ndarray,
+        scratch: np.ndarray,
+        temp: np.ndarray,
+    ) -> None:
+        np.multiply(first, out_ramp, out=scratch)
+        np.multiply(second, in_ramp, out=temp)
+        np.add(scratch, temp, out=scratch)
 
     def _crossfade_frames(self, dry: np.ndarray, wet: np.ndarray, fade_in: bool) -> np.ndarray:
         """Linearly crossfade between dry and wet over one canonical frame.
 
         Zero allocations when shapes match pre-allocated scratch buffers.
         """
+        first, second = (dry, wet) if fade_in else (wet, dry)
         if dry.shape == self._fade_scratch.shape and wet.shape == self._fade_scratch.shape:
-            if fade_in:
-                # dry * (1 - ramp) + wet * ramp
-                np.multiply(dry, self._fade_out_ramp, out=self._fade_scratch)
-                np.multiply(wet, self._fade_in_ramp, out=self._fade_temp)
-                np.add(self._fade_scratch, self._fade_temp, out=self._fade_scratch)
-            else:
-                # wet * (1 - ramp) + dry * ramp
-                np.multiply(wet, self._fade_out_ramp, out=self._fade_scratch)
-                np.multiply(dry, self._fade_in_ramp, out=self._fade_temp)
-                np.add(self._fade_scratch, self._fade_temp, out=self._fade_scratch)
+            self._blend_crossfade(
+                first, second, self._fade_out_ramp, self._fade_in_ramp, self._fade_scratch, self._fade_temp
+            )
             return self._fade_scratch
         elif self.channels == 1 and dry.shape == self._fade_scratch_2d.shape:
             if wet.shape == self._fade_scratch_2d.shape:
-                if fade_in:
-                    np.multiply(dry, self._fade_out_ramp_2d, out=self._fade_scratch_2d)
-                    np.multiply(wet, self._fade_in_ramp_2d, out=self._fade_temp_2d)
-                    np.add(self._fade_scratch_2d, self._fade_temp_2d, out=self._fade_scratch_2d)
-                else:
-                    np.multiply(wet, self._fade_out_ramp_2d, out=self._fade_scratch_2d)
-                    np.multiply(dry, self._fade_in_ramp_2d, out=self._fade_temp_2d)
-                    np.add(self._fade_scratch_2d, self._fade_temp_2d, out=self._fade_scratch_2d)
+                self._blend_crossfade(
+                    first, second, self._fade_out_ramp_2d, self._fade_in_ramp_2d, self._fade_scratch_2d, self._fade_temp_2d
+                )
                 return self._fade_scratch_2d
             if wet.shape == self._fade_scratch.shape:
                 dry_1d = dry[:, 0]
-                if fade_in:
-                    np.multiply(dry_1d, self._fade_out_ramp, out=self._fade_scratch)
-                    np.multiply(wet, self._fade_in_ramp, out=self._fade_temp)
-                    np.add(self._fade_scratch, self._fade_temp, out=self._fade_scratch)
-                else:
-                    np.multiply(wet, self._fade_out_ramp, out=self._fade_scratch)
-                    np.multiply(dry_1d, self._fade_in_ramp, out=self._fade_temp)
-                    np.add(self._fade_scratch, self._fade_temp, out=self._fade_scratch)
+                first_1d, second_1d = (dry_1d, wet) if fade_in else (wet, dry_1d)
+                self._blend_crossfade(
+                    first_1d, second_1d, self._fade_out_ramp, self._fade_in_ramp, self._fade_scratch, self._fade_temp
+                )
                 return self._fade_scratch_2d
         n = dry.shape[0]
         ramp = np.linspace(0.0, 1.0, n, endpoint=False, dtype=dry.dtype)
@@ -619,10 +538,8 @@ class BaseFilter(ABC):
             ramp = ramp[:, np.newaxis]
         if wet.shape != dry.shape:
             wet = wet.reshape(dry.shape)
-        if fade_in:
-            return dry * (1.0 - ramp) + wet * ramp
-        else:
-            return wet * (1.0 - ramp) + dry * ramp
+        first, second = (dry, wet) if fade_in else (wet, dry)
+        return first * (1.0 - ramp) + second * ramp
 
     def _handle_active_reset(self, rt: Any) -> None:
         """Reset the active runtime on Tier-2."""
@@ -666,10 +583,6 @@ class BaseFilter(ABC):
                 except Exception as exc:
                     self._logger.debug("Error calling release() on runtime %r: %s", rt, exc)
 
-    def reset(self) -> None:
-        """Reset state accumulated between frames across threads."""
-        self.request_reset()
-
 
 class PreallocatedFrameFilter(BaseFilter):
     """Common fixed-frame storage for filters that support mono or N channels."""
@@ -698,7 +611,7 @@ class PreallocatedFrameFilter(BaseFilter):
         return frame, None
 
 
-class SpareRuntimeFilter(PreallocatedFrameFilter):
+class SpareRuntimeFilter(BaseFilter):
     """Base class for native DSP filters managing a pre-allocated spare runtime."""
 
     def __init__(
@@ -737,10 +650,6 @@ class SpareRuntimeFilter(PreallocatedFrameFilter):
             self._logger,
         )
 
-    def _on_disable(self) -> None:
-        """Invalidate the spare manager when filter is disabled."""
-        self._spare_mgr.invalidate(self.destroy_runtime)
-
     def consume_spare_replenish_request(self) -> bool:
         """Return and clear any pending spare-runtime replenish request."""
         if self._spare_mgr._needs_replenish:
@@ -751,36 +660,24 @@ class SpareRuntimeFilter(PreallocatedFrameFilter):
     def reset(self) -> None:
         """Request a Tier-2 reset without mutating self._rt from the control thread."""
         super().reset()
-        if not self._spare_mgr.has_spare:
+        if self.state == FilterState.READY and not self._spare_mgr.has_spare:
             PrepareExecutor.shared().submit_spare_replenish(self)
 
     def _handle_active_reset(self, rt: Any) -> None:
         """Swap to pre-built spare runtime on Tier-2 without RT allocation."""
-        new_rt, swapped = self._spare_mgr.swap_on_reset(self, rt)
+        _, swapped = self._spare_mgr.swap_on_reset(self, rt)
         if not swapped:
-            self._reset_in_place(rt)
-
-    def _reset_in_place(self, rt: Any) -> None:
-        """Fallback in-place state zeroing when spare is not yet available."""
-        if rt is not None and hasattr(rt, "reset"):
-            try:  # noqa: SIM105
-                rt.reset()
-            except (RuntimeError, ValueError, OSError):
-                pass
+            super()._handle_active_reset(rt)
 
     def release(self) -> None:
         """Release filter and invalidate stale spares."""
         super().release()
-        self._spare_mgr.invalidate(self.destroy_runtime)
+        self._spare_mgr.invalidate(self._free_runtime)
 
 
 __all__ = [
     "BaseFilter",
-    "FilterRuntime",
     "FilterState",
     "PreallocatedFrameFilter",
-    "PrepareExecutor",
-    "ReleasableRuntime",
     "SpareRuntimeFilter",
-    "shutdown_prepare_executor",
 ]

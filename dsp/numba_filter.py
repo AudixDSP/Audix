@@ -7,6 +7,8 @@ import threading
 from abc import abstractmethod
 from typing import Any
 
+import numpy as np
+
 from dsp.base_filter import PreallocatedFrameFilter
 
 
@@ -20,7 +22,6 @@ class NumbaFilter(PreallocatedFrameFilter):
       while state array clearing occurs exclusively on the Tier-2 audio thread hook.
     """
 
-    is_prewarm: bool = False
     _COMPILED_KERNELS: set[tuple[str, int, int]] = set()
     _COMPILE_LOCK = threading.Lock()
 
@@ -29,16 +30,33 @@ class NumbaFilter(PreallocatedFrameFilter):
         frame_samples: int,
         channels: int,
         sample_rate: int,
-        settings: dict[str, Any],
+        settings: dict[str, Any] | None = None,
     ) -> None:
         super().__init__(frame_samples=frame_samples, channels=channels)
         self.sample_rate = sample_rate
-        self.enabled = bool(settings["enabled"])
-        self._params = self._create_params(settings)
+        cfg = settings or {}
+        self.enabled = bool(cfg.get("enabled", False))
+        self._params = self._create_params(cfg)
         self._allocate_state()
         self._reset_state()
         if self.enabled:
             self.request_prepare()
+
+    def _alloc_compile_scratch(self, *fills: float | tuple[float, Any]) -> tuple[np.ndarray, ...]:
+        """Allocate scratch input/output matrices and per-channel state arrays for JIT compilation."""
+        scratch_in = np.zeros((self.frame_samples, self.channels), dtype=np.float32)
+        scratch_out = np.zeros((self.frame_samples, self.channels), dtype=np.float32)
+        state_arrays = []
+        for spec in fills:
+            val, dtype = spec if isinstance(spec, tuple) else (spec, np.float32)
+            if val == 0.0:
+                arr = np.zeros(self.channels, dtype=dtype)
+            elif val == 1.0 and dtype is np.float32:
+                arr = np.ones(self.channels, dtype=dtype)
+            else:
+                arr = np.full(self.channels, val, dtype=dtype)
+            state_arrays.append(arr)
+        return (scratch_in, scratch_out, *state_arrays)
 
     @abstractmethod
     def _create_params(self, settings: dict[str, Any]) -> Any:
@@ -61,7 +79,6 @@ class NumbaFilter(PreallocatedFrameFilter):
         if dataclasses.is_dataclass(self._params) and not isinstance(self._params, type):
             current = dataclasses.asdict(self._params)
             current.update(params)
-            current["enabled"] = self.enabled
             self._params = self._create_params(current)
 
     def _build_runtime(self, gen: int) -> Any:
