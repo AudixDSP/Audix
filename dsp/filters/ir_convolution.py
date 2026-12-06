@@ -103,11 +103,6 @@ def get_bundled_ir_profiles_dir() -> Path:
     return bundled_root() / "assets" / "ir_profiles"
 
 
-def get_ir_profiles_dir() -> Path:
-    """Return the read-only bundled directory containing IR profiles (side-effect free)."""
-    return get_bundled_ir_profiles_dir()
-
-
 def get_user_ir_profiles_dir() -> Path:
     """Return the user-writable application IR profiles directory in app data (side-effect free)."""
     return user_ir_dir()
@@ -292,7 +287,6 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
         self.sample_rate = sample_rate
         self.filter_key = filter_key
         self._logger = get_logger(__name__)
-        self._last_log_time = 0.0
 
         settings = settings or {}
         self.ir_file: str = str(settings.get("ir_file", ""))
@@ -302,7 +296,6 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
         self.enabled: bool = bool(settings.get("enabled", False))
 
         self._dry_buffer = np.empty((frame_samples, channels), dtype=np.float32)
-        self._plugin_input = np.empty((channels, frame_samples), dtype=np.float32)
         self._blend_scratch = np.empty((frame_samples, channels), dtype=np.float32)
         self._conv_output = np.empty((frame_samples, channels), dtype=np.float32)
 
@@ -415,7 +408,6 @@ class IRConvolutionFilter(PreallocatedFrameFilter):
         if isinstance(rt, IRRuntime):
             rt.reset()
         self._dry_buffer.fill(0.0)
-        self._plugin_input.fill(0.0)
         self._blend_scratch.fill(0.0)
         self._conv_output.fill(0.0)
         self._output.fill(0.0)

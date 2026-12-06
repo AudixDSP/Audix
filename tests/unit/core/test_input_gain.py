@@ -59,9 +59,9 @@ class TestInputGain(unittest.TestCase):
 
         chunk = np.ones((480, 1), dtype=np.float32)
         # First frame ramps gain from 1.0 to 2.0; second frame is steady-state
-        self.engine._process_mono(chunk, 480)
+        self.engine._process_frame_stream(chunk, 480, mono=True)
         mix_into_called_with.clear()
-        self.engine._process_mono(chunk, 480)
+        self.engine._process_frame_stream(chunk, 480, mono=True)
 
         self.assertEqual(len(mix_into_called_with), 1)
         # Processed mic signal was 0.1, with input_gain 2.0 it should be 0.2 before background mix
@@ -93,9 +93,9 @@ class TestInputGain(unittest.TestCase):
 
             chunk = np.ones((480, 2), dtype=np.float32)
             # First frame ramps gain from 1.0 to 3.0; second frame is steady-state
-            engine_multi._process_multi(chunk, 480)
+            engine_multi._process_frame_stream(chunk, 480, mono=False)
             mix_into_called_with.clear()
-            engine_multi._process_multi(chunk, 480)
+            engine_multi._process_frame_stream(chunk, 480, mono=False)
 
             self.assertEqual(len(mix_into_called_with), 1)
             # 0.1 * 3.0 = 0.3 across all channels
@@ -119,7 +119,7 @@ class TestInputGain(unittest.TestCase):
             chunk[:, 0] = 0.4
             chunk[:, 1] = 0.8
             # Should average channels (0.4 + 0.8)/2 = 0.6 using _mono_convert without raising AttributeError
-            engine_multi._process_mono(chunk, 480)
+            engine_multi._process_frame_stream(chunk, 480, mono=True)
             self.assertEqual(engine_multi._mono_accum.length, 0)
         finally:
             engine_multi.stop()
@@ -128,7 +128,7 @@ class TestInputGain(unittest.TestCase):
         self.engine.input_gain = 3.0
 
         buffer = np.ones(480, dtype=np.float32)
-        self.engine._apply_input_gain(buffer, mono=True)
+        self.engine._apply_input_gain(buffer)
 
         # First sample should be close to old gain 1.0, last sample should be new gain 3.0
         self.assertAlmostEqual(buffer[0], 1.0, places=4)
@@ -137,7 +137,7 @@ class TestInputGain(unittest.TestCase):
 
         # Next call with unchanged gain should apply flat multiply
         buffer2 = np.ones(480, dtype=np.float32)
-        self.engine._apply_input_gain(buffer2, mono=True)
+        self.engine._apply_input_gain(buffer2)
         np.testing.assert_allclose(buffer2, 3.0, rtol=1e-5)
 
     def test_output_callback_only_clips(self):
@@ -168,9 +168,9 @@ class TestInputGain(unittest.TestCase):
 
         # Feed 0.2 amplitude raw mono chunk (first frame ramps from 1.0 to 2.5; second is steady-state)
         chunk = np.ones((480, 1), dtype=np.float32) * 0.2
-        self.engine._process_mono(chunk, 480)
+        self.engine._process_frame_stream(chunk, 480, mono=True)
         pipeline_input_frames.clear()
-        self.engine._process_mono(chunk, 480)
+        self.engine._process_frame_stream(chunk, 480, mono=True)
 
         self.assertEqual(len(pipeline_input_frames), 1)
         # Raw input 0.2 scaled by raw_input_gain 2.5 should arrive at pipeline as 0.5
@@ -180,7 +180,7 @@ class TestInputGain(unittest.TestCase):
         self.engine.raw_input_gain = 3.0
 
         buffer = np.ones(480, dtype=np.float32)
-        self.engine._apply_raw_input_gain(buffer, mono=True)
+        self.engine._apply_raw_input_gain(buffer)
 
         self.assertAlmostEqual(buffer[0], 1.0, places=4)
         self.assertAlmostEqual(buffer[-1], 3.0, places=4)
@@ -190,14 +190,14 @@ class TestInputGain(unittest.TestCase):
         self.engine.output_gain = 3.0
 
         buffer = np.ones(480, dtype=np.float32)
-        self.engine._apply_output_gain(buffer, mono=True)
+        self.engine._apply_output_gain(buffer)
 
         self.assertAlmostEqual(buffer[0], 1.0, places=4)
         self.assertAlmostEqual(buffer[-1], 3.0, places=4)
         self.assertEqual(self.engine.last_output_gain, 3.0)
 
         buffer2 = np.ones(480, dtype=np.float32)
-        self.engine._apply_output_gain(buffer2, mono=True)
+        self.engine._apply_output_gain(buffer2)
         np.testing.assert_allclose(buffer2, 3.0, rtol=1e-5)
 
     def test_output_gain_applied_after_background_audio_mono(self):
@@ -214,9 +214,9 @@ class TestInputGain(unittest.TestCase):
 
         chunk = np.ones((480, 1), dtype=np.float32)
         # First frame ramps output_gain from 1.0 to 2.0; drain it, then verify steady-state
-        self.engine._process_mono(chunk, 480)
+        self.engine._process_frame_stream(chunk, 480, mono=True)
         self.engine.output_queue.get_nowait()
-        self.engine._process_mono(chunk, 480)
+        self.engine._process_frame_stream(chunk, 480, mono=True)
 
         # In _process_mono, (0.1 mic + 0.4 bg) * 2.0 output_gain = 1.0
         out_frame, rows = self.engine.output_queue.get_nowait()
@@ -225,19 +225,19 @@ class TestInputGain(unittest.TestCase):
 
     def test_mic_muted_silences_input_without_modifying_gain_values(self):
         self.engine.input_gain = 1.5
-        self.engine._apply_input_gain(np.ones(480, dtype=np.float32), mono=True)
+        self.engine._apply_input_gain(np.ones(480, dtype=np.float32))
         self.assertEqual(self.engine.last_input_gain, 1.5)
         self.config.set("engine.mic_muted", True)
         self.assertTrue(self.engine.mic_muted)
         self.assertEqual(self.engine.input_gain, 1.5)
 
         buffer = np.ones(480, dtype=np.float32)
-        self.engine._apply_input_gain(buffer, mono=True)
+        self.engine._apply_input_gain(buffer)
         # Muted state should ramp to 0.0
         self.assertEqual(self.engine.last_input_gain, 0.0)
 
         buffer2 = np.ones(480, dtype=np.float32)
-        self.engine._apply_input_gain(buffer2, mono=True)
+        self.engine._apply_input_gain(buffer2)
         np.testing.assert_allclose(buffer2, 0.0, rtol=1e-5)
         # input_gain setting is preserved
         self.assertEqual(self.engine.input_gain, 1.5)

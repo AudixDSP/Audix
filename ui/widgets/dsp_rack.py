@@ -89,7 +89,6 @@ class DSPRack(QScrollArea):
         device_manager: AudioDeviceManager | None = None,
         parent: QWidget | None = None,
         vst3_manager: VST3Manager | None = None,
-        on_open_vst3: Callable[[], None] | None = None,
         get_vst3_manager: Callable[[str], VST3Manager] | None = None,
         on_open_calibration: Callable[[str], None] | None = None,
         watch_bridge: Any | None = None,
@@ -108,7 +107,6 @@ class DSPRack(QScrollArea):
         self._dsp_prefix = f"buses.{self._bus_id}.dsp"
         self._get_vst3_manager = get_vst3_manager
         self._vst3_manager = vst3_manager
-        self._on_open_vst3 = on_open_vst3
         self._on_open_calibration = on_open_calibration
         self._device_manager = device_manager
 
@@ -251,13 +249,6 @@ class DSPRack(QScrollArea):
                     vst3_manager=self._resolve_vst3_manager(),
                     parent=self._cards_container,
                 )
-            elif ftype == "ir_convolution":
-                card = cls(
-                    self._bridge,
-                    instance_id=filter_id,
-                    dsp_prefix=self._dsp_prefix,
-                    parent=self._cards_container,
-                )
             else:
                 card = cls(
                     self._bridge,
@@ -292,6 +283,8 @@ class DSPRack(QScrollArea):
 
     def switch_bus(self, bus_id: str) -> None:
         """Switch active DSP bus and rebind all panels to the new bus prefix."""
+        if bus_id == self._bus_id and self._dsp_prefix == f"buses.{bus_id}.dsp":
+            return
         self._bus_id = bus_id
         self._dsp_prefix = f"buses.{bus_id}.dsp"
         if self._bridge.get_active_bus() != bus_id:
@@ -589,7 +582,7 @@ class DSPRack(QScrollArea):
         card = self._cards_by_id.get(filter_id)
         if card is not None:
             card.header_widget.setFocus(Qt.FocusReason.ShortcutFocusReason)
-            announce(f"Added {card.short_title}", card.header_widget)
+            announce(f"Added {card.short_title}")
 
     def _add_all_filters(self) -> None:
         """Append all remaining registered standard filters to the chain."""
@@ -601,7 +594,7 @@ class DSPRack(QScrollArea):
         new_chain = current_chain + to_add
         self._bridge.set(f"{self._dsp_prefix}.chain", new_chain)
         self._sync_chain_layout()
-        announce("Added all filters", self._add_btn)
+        announce("Added all filters")
 
     def _open_calibration_wizard(self) -> None:
         """Launch the Auto-Calibrate wizard callback for the active bus."""
@@ -619,7 +612,7 @@ class DSPRack(QScrollArea):
         self._sync_chain_layout()
         if had_focus:
             self._add_btn.setFocus(Qt.FocusReason.TabFocusReason)
-        announce("Sorted filters to standard audio order", self._add_btn if had_focus else self._sort_btn)
+        announce("Sorted filters to standard audio order")
 
     def _move_card(self, card_id: str, delta: int) -> None:
         """Move filter card up or down in the chain."""
@@ -637,7 +630,7 @@ class DSPRack(QScrollArea):
         card = self._cards_by_id.get(card_id)
         if card is not None:
             card.header_widget.setFocus(Qt.FocusReason.ShortcutFocusReason)
-            announce(f"Moved {card.short_title} to position {new_idx + 1}", card.header_widget)
+            announce(f"Moved {card.short_title} to position {new_idx + 1}")
 
     def _remove_card(self, card_id: str) -> None:
         """Remove a filter card from the chain."""
@@ -677,20 +670,12 @@ class DSPRack(QScrollArea):
         adj_card = self._cards_by_id.get(adj_cid) if adj_cid else None
         if adj_card is not None and not adj_card.isHidden():
             adj_card.header_widget.setFocus(Qt.FocusReason.ShortcutFocusReason)
-            announce(f"Removed {title}", adj_card.header_widget)
+            announce(f"Removed {title}")
         else:
             self._add_btn.setFocus(Qt.FocusReason.ShortcutFocusReason)
-            announce(f"Removed {title}", self._add_btn)
+            announce(f"Removed {title}")
 
     # -- Device and VST3 Integrations --------------------------------------
-
-    def set_vst3_manager(self, vst3_manager: VST3Manager | None, on_open_vst3: Callable[[], None] | None = None) -> None:
-        """Inject or update VST3Manager reference on DSPRack."""
-        self._vst3_manager = vst3_manager
-        self._get_vst3_manager = None
-        if on_open_vst3 is not None:
-            self._on_open_vst3 = on_open_vst3
-        self._sync_chain_layout()
 
     def get_ordered_cards(self) -> list[BaseFilterCard]:
         """Return ordered list of visible filter cards in the current chain."""

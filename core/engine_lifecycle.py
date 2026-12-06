@@ -409,20 +409,18 @@ class EngineLifecycle:
                 vst3_manager=vst3_manager,
                 sidetone_monitor=self._sidetone_monitor,
             )
-            engine.prepare()
 
-            watch_service = self._watch_service
             monitor = InputDeviceMonitor(
                 self._dm,
                 input_dev,
                 sc,
                 engine,
                 poll_interval_ms=self._config.get("device", "failover_poll_ms"),
-                watch_service=watch_service,
+                watch_service=self._watch_service,
             )
 
-            # Hold shared gate from creation through start() completion
-            with self._dm.shared_gate():
+            # Hold PortAudio lock from creation through start() completion
+            with self._dm._lock:
                 in_stream, out_stream = self._dm.create_streams(
                     input_dev,
                     output_dev,

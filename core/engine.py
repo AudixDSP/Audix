@@ -34,6 +34,19 @@ class _ChainPlan:
     final: tuple[Any, ...]
 
 
+@dataclass(frozen=True)
+class _OutputSettings:
+    """Immutable snapshot of output buffering/clipping settings for Tier-1 callback."""
+
+    adaptive_buffering: bool
+    prefill_min_frames: int
+    prefill_max_frames: int
+    trim_headroom_frames: int
+    quiet_threshold: int
+    clip_min: float
+    clip_max: float
+
+
 class AudioEngine:
     """Owns audio transport; DSP remains isolated in :class:`DSPPipeline`."""
 
@@ -78,7 +91,7 @@ class AudioEngine:
         self._out_primed = False
         self._out_target = self._output_prefill_min_frames
         self._out_quiet_callbacks = 0
-        self._out_quiet_threshold = max(1, int(round(self._adapt_down_after_s * (self.output_rate / self.output_block))))
+        self._output_settings = self._build_output_settings()
 
         self._input_overflow_drops = 0
         self._output_trim_drops = 0
@@ -117,7 +130,7 @@ class AudioEngine:
         if self._background_audio is not None:
             self._background_audio.attach_monitor(config=config, device_manager=self._device_manager)
             self._background_audio.register_bus(self._bus_id)
-            rm = getattr(self._background_audio, "routing_matrix", None)
+            rm = self._background_audio.routing_matrix
             if rm is not None:
                 bus_name = self._bus_id
                 with contextlib.suppress(KeyError, AttributeError, TypeError):
@@ -132,6 +145,7 @@ class AudioEngine:
                         bus_id=self._bus_id,
                     )
                 )
+                rm.start_source_epoch(self._mic_source_id)
         converter = config.get("audio", "resampler_converter")
         self._input_resampler = StreamingResampler(self.channels or 1, converter)
         self._output_resampler = StreamingResampler(self.channels or 1, converter)
@@ -157,6 +171,13 @@ class AudioEngine:
         self._multi_resampler_output = np.empty((self._max_resampler_capacity, self.channels), dtype=np.float32)
         self._multi_accum_capacity = self._frame_samples + max_resampled_input + 16
         self._multi_accum = FrameAccumulator(self._multi_accum_capacity, channels=self.channels)
+        self._output_accum_capacity = self.output_block + self._max_resampler_capacity + 16
+        self._output_accum = FrameAccumulator(self._output_accum_capacity, channels=self.output_channels)
+        self._output_stage = np.empty((self._max_resampler_capacity, self.output_channels), dtype=np.float32)
+        self._output_drop_scratch = np.empty(
+            (self.output_block, self.output_channels) if self.output_channels > 1 else (self.output_block,),
+            dtype=np.float32,
+        )
         self._multi_frame = np.empty((self._frame_samples, self.channels), dtype=np.float32)
         self._multi_processed = np.empty((self._frame_samples, self.channels), dtype=np.float32)
         self._multi_channel_scratch = np.empty((self._frame_samples,), dtype=np.float32)
@@ -169,8 +190,6 @@ class AudioEngine:
         self._callback_errors = 0
         self._processing_errors = 0
         self._reset_errors = 0
-        # Speaker Loopback Reference Controller (WASAPI loopback for WebRTC AEC)
-        self._loopback_device_index: int | None = config.get("device", "loopback_device_index")
         self._stopped = False
 
         # Thread-safe reset coordination flags (per ARCHITECTURE.md "Strict Unidirectional
@@ -199,7 +218,7 @@ class AudioEngine:
         self.prepare()
         self.sync_loopback_reference_state()
 
-        config.subscribe(self._apply_config_change)
+        self._config_router.subscribe()
         self.worker.start()
 
     def _build_pipelines(self) -> list[DSPPipeline]:
@@ -263,19 +282,6 @@ class AudioEngine:
         target_device = self._resolve_target_loopback_device() if should_run else None
         self._loopback.sync(should_run, target_device=target_device, force_restart=force_restart)
 
-    def apply_filter_config(self, filter_id: str, settings: dict[str, Any]) -> None:
-        """Apply filter configuration across all pipelines and sync reference state if needed."""
-        self._config_router.apply_filter_node(filter_id, settings)
-
-    @property
-    def loopback_device_index(self) -> int | None:
-        return self._loopback_device_index
-
-    @loopback_device_index.setter
-    def loopback_device_index(self, value: int | None) -> None:
-        self._loopback_device_index = value
-        self.sync_loopback_reference_state(force_restart=True)
-
     @property
     def sidetone_source_bus(self) -> str | None:
         return self._sidetone_source_bus
@@ -284,31 +290,37 @@ class AudioEngine:
     def sidetone_source_bus(self, value: str | None) -> None:
         self._sidetone_source_bus = str(value) if value is not None else None
 
+    def _build_output_settings(self) -> _OutputSettings:
+        quiet_threshold = max(1, int(round(self._adapt_down_after_s * (self.output_rate / self.output_block))))
+        return _OutputSettings(
+            adaptive_buffering=self._adaptive_buffering,
+            prefill_min_frames=self._output_prefill_min_frames,
+            prefill_max_frames=self._output_prefill_max_frames,
+            trim_headroom_frames=self._output_trim_headroom_frames,
+            quiet_threshold=quiet_threshold,
+            clip_min=float(self._clip_min),
+            clip_max=float(self._clip_max),
+        )
+
     def update_audio_setting(self, path: str, value: Any) -> None:
-        """Update adaptive buffering / backlog settings without leaking internal fields."""
+        """Update adaptive buffering / backlog settings without mutating Tier-1 state."""
         if path == "audio.adaptive_buffering":
             self._adaptive_buffering = bool(value)
-            if not self._adaptive_buffering:
-                self._out_target = self._output_prefill_min_frames
         elif path == "audio.input_backlog_max_frames":
             self._input_backlog_max_frames = int(value)
+            return
         elif path == "audio.output_prefill_min_frames":
             self._output_prefill_min_frames = int(value)
-            if self._out_target < self._output_prefill_min_frames:
-                self._out_target = self._output_prefill_min_frames
         elif path == "audio.output_prefill_max_frames":
             self._output_prefill_max_frames = int(value)
-            if self._out_target > self._output_prefill_max_frames:
-                self._out_target = self._output_prefill_max_frames
         elif path == "audio.output_trim_headroom_frames":
             self._output_trim_headroom_frames = int(value)
         elif path == "audio.adapt_down_after_s":
             self._adapt_down_after_s = int(value)
-            self._out_quiet_threshold = max(1, int(round(self._adapt_down_after_s * (self.output_rate / self.output_block))))
-
-    def _apply_config_change(self, path: str, value: Any) -> None:
-        """Copy UI mutations into callback/DSP-owned scalar state without I/O."""
-        self._config_router.route_change(path, value)
+        else:
+            return
+        # Atomic single-reference swap consumed lock-free by output_callback
+        self._output_settings = self._build_output_settings()
 
     def get_status_snapshot(self) -> dict[str, Any]:
         """Return a thread-safe snapshot of engine state and metrics."""
@@ -349,6 +361,12 @@ class AudioEngine:
         try:
             if status:
                 self._xruns += 1
+            cfg = self._output_settings
+            if not cfg.adaptive_buffering:
+                self._out_target = cfg.prefill_min_frames
+            else:
+                self._out_target = max(cfg.prefill_min_frames, min(cfg.prefill_max_frames, self._out_target))
+
             if self._reset_output_requested.is_set():
                 # Drain all pending frames from the queue to maintain consistency.
                 self.output_queue.clear()
@@ -361,7 +379,7 @@ class AudioEngine:
                 # Preserves learned self._out_target per task specification
                 self._reset_output_requested.clear()
 
-            high_watermark = self._out_target + self._output_trim_headroom_frames
+            high_watermark = self._out_target + cfg.trim_headroom_frames
             if self.output_queue.size > high_watermark:
                 if self._holding_output_slot:
                     try:  # noqa: SIM105
@@ -424,16 +442,15 @@ class AudioEngine:
                 self._output_underruns += 1
                 self._out_primed = False
                 self._out_quiet_callbacks = 0
-                if self._adaptive_buffering:
-                    self._out_target = min(self._output_prefill_max_frames, self._out_target + 1)
-            else:
-                if self._adaptive_buffering:
-                    self._out_quiet_callbacks += 1
-                    if self._out_quiet_callbacks >= self._out_quiet_threshold:
-                        self._out_target = max(self._output_prefill_min_frames, self._out_target - 1)
-                        self._out_quiet_callbacks = 0
+                if cfg.adaptive_buffering:
+                    self._out_target = min(cfg.prefill_max_frames, self._out_target + 1)
+            elif cfg.adaptive_buffering:
+                self._out_quiet_callbacks += 1
+                if self._out_quiet_callbacks >= cfg.quiet_threshold:
+                    self._out_target = max(cfg.prefill_min_frames, self._out_target - 1)
+                    self._out_quiet_callbacks = 0
 
-            np.clip(outdata, self._clip_min, self._clip_max, out=outdata)
+            np.clip(outdata, cfg.clip_min, cfg.clip_max, out=outdata)
         except Exception:
             self._callback_errors += 1
             outdata.fill(0.0)
@@ -463,6 +480,7 @@ class AudioEngine:
                     try:
                         self._mono_accum.reset()
                         self._multi_accum.reset()
+                        self._output_accum.reset()
                         self._input_resampler.reset()
                         self._output_resampler.reset()
                         self._mono_input_resampler.reset()
@@ -517,7 +535,7 @@ class AudioEngine:
     def _fill_output_silence(self) -> None:
         reserved = self.output_queue.reserve_write()
         if reserved.shape[0] >= 1:
-            count = min(self._frame_samples, reserved.shape[0])
+            count = min(self.output_block, reserved.shape[0])
             reserved[:count, :] = 0.0
             self.output_queue.commit_write(count)
 
@@ -533,14 +551,14 @@ class AudioEngine:
     def last_output_gain(self) -> float:
         return self._output_gain_ramp.current_gain
 
-    def _apply_raw_input_gain(self, frame: np.ndarray, mono: bool = True) -> None:
+    def _apply_raw_input_gain(self, frame: np.ndarray) -> None:
         self._raw_input_gain_ramp.apply(frame, self.raw_input_gain)
 
-    def _apply_input_gain(self, processed: np.ndarray, mono: bool = True) -> None:
+    def _apply_input_gain(self, processed: np.ndarray) -> None:
         gain = 0.0 if self.mic_muted else self.input_gain
         self._input_gain_ramp.apply(processed, gain)
 
-    def _apply_output_gain(self, frame: np.ndarray, mono: bool = True) -> None:
+    def _apply_output_gain(self, frame: np.ndarray) -> None:
         self._output_gain_ramp.apply(frame, self.output_gain)
 
     @property
@@ -565,8 +583,6 @@ class AudioEngine:
             dev = p.loopback_reference_device
             if dev:
                 return dev
-        if self._loopback_device_index is not None:
-            return self._loopback_device_index
         if self.output_device is not None:
             return self.output_device
         return None
@@ -611,7 +627,7 @@ class AudioEngine:
             cal_tap = self._calibration_tap
             if cal_tap is not None:
                 cal_tap.push_frame(frame)
-            self._apply_raw_input_gain(frame, mono=mono)
+            self._apply_raw_input_gain(frame)
             ref_frame = self._loopback.fetch_frame()
 
             if mono:
@@ -631,24 +647,24 @@ class AudioEngine:
                         processed.fill(0.0)
 
             self._frames_since_commit += 1
-            self._apply_input_gain(processed, mono=mono)
+            self._apply_input_gain(processed)
             if self._background_audio is not None:
                 rm = self._background_audio.routing_matrix
                 if rm.has_external_routes(self._mic_source_id):
                     rm.publish_source_frame(self._mic_source_id, processed)
+                cell = rm.get_self_mic_cell(self._bus_id)
+                target_g = cell.volume if cell.enabled else 0.0
+                self._self_mic_ramp.apply(processed, target_g)
                 duck_sidechain = (
                     self._duck_sidechain_mono[: processed.shape[0]]
                     if mono
                     else self._duck_sidechain_multi[: processed.shape[0]]
                 )
                 np.copyto(duck_sidechain, processed)
-                cell = rm.get_self_mic_cell(self._bus_id)
-                target_g = cell.volume if cell.enabled else 0.0
-                self._self_mic_ramp.apply(processed, target_g)
                 self._background_audio.mix_into(processed, mono=mono, mic_frame=duck_sidechain, bus_id=self._bus_id)
-            if self._sidetone_monitor is not None and getattr(self._sidetone_monitor, "is_active_fast", self._sidetone_monitor.is_enabled) and self._bus_id == self._sidetone_source_bus:
+            if self._sidetone_monitor is not None and self._sidetone_monitor.is_active_fast and self._bus_id == self._sidetone_source_bus:
                 self._sidetone_monitor.push_frame(processed, mono=mono)
-            self._apply_output_gain(processed, mono=mono)
+            self._apply_output_gain(processed)
 
             if mono:
                 if self.output_rate != self._target_rate:
@@ -668,35 +684,33 @@ class AudioEngine:
                 else:
                     native = processed
 
-            reserved = self.output_queue.reserve_write()
-            if reserved.shape[0] >= native.shape[0]:
-                out_rows = native.shape[0]
-                if mono:
-                    reserved[:out_rows, 0] = native
-                    if self.output_channels > 1:
-                        reserved[:out_rows, 1:] = reserved[:out_rows, :1]
+            out_rows = native.shape[0]
+            if out_rows > 0:
+                if self.output_channels == 1:
+                    self._output_accum.push(native if mono else native[:, 0])
+                elif mono:
+                    stage = self._output_stage[:out_rows]
+                    stage[:, 0] = native
+                    stage[:, 1:] = stage[:, :1]
+                    self._output_accum.push(stage)
+                elif self.output_channels == self.channels:
+                    self._output_accum.push(native)
                 else:
-                    reserved[:out_rows, : self.channels] = native
-                    if self.output_channels > self.channels:
-                        reserved[:out_rows, self.channels :] = reserved[:out_rows, :1]
-                self.output_queue.commit_write(out_rows)
-            else:
-                # Output queue backpressure: drop the rendered output frame
-                self._dropped_frames += 1
+                    stage = self._output_stage[:out_rows]
+                    stage[:, : self.channels] = native
+                    stage[:, self.channels :] = stage[:, :1]
+                    self._output_accum.push(stage)
 
-    def _process_mono(self, chunk: np.ndarray, chunk_rows: int) -> None:
-        t0 = time.perf_counter()
-        self._process_frame_stream(chunk, chunk_rows, mono=True)
-        elapsed_ms = (time.perf_counter() - t0) * 1000.0
-        if elapsed_ms > self._max_process_ms:
-            self._max_process_ms = elapsed_ms
-
-    def _process_multi(self, chunk: np.ndarray, chunk_rows: int) -> None:
-        t0 = time.perf_counter()
-        self._process_frame_stream(chunk, chunk_rows, mono=False)
-        elapsed_ms = (time.perf_counter() - t0) * 1000.0
-        if elapsed_ms > self._max_process_ms:
-            self._max_process_ms = elapsed_ms
+            while self._output_accum.length >= self.output_block:
+                reserved = self.output_queue.reserve_write()
+                if reserved.shape[0] >= self.output_block:
+                    dest = reserved[: self.output_block, 0] if self.output_channels == 1 else reserved[: self.output_block]
+                    self._output_accum.pop_frame(dest, self.output_block)
+                    self.output_queue.commit_write(self.output_block)
+                else:
+                    # Output queue backpressure: drop the rendered output block
+                    self._output_accum.pop_frame(self._output_drop_scratch, self.output_block)
+                    self._dropped_frames += 1
 
     def reset_state(self) -> None:
         # Signal the processing and output-callback threads to reset their respective
@@ -739,7 +753,7 @@ class AudioEngine:
         self.running.clear()
         self.input_queue.wake()
         try:
-            self._config.unsubscribe(self._apply_config_change)
+            self._config_router.unsubscribe()
         except Exception as exc:
             self._logger.error("Error unsubscribing from config updates in stop(): %s", exc, exc_info=True)
         if self._input_stream is not None:
@@ -761,7 +775,7 @@ class AudioEngine:
             self._logger.error("Error stopping loopback stream in stop(): %s", exc, exc_info=True)
         if self._background_audio is not None:
             try:
-                rm = getattr(self._background_audio, "routing_matrix", None)
+                rm = self._background_audio.routing_matrix
                 if rm is not None:
                     rm.update_source_state(self._mic_source_id, active=False)
             except Exception as exc:

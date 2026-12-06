@@ -158,20 +158,6 @@ class DSPPipeline:
         """All pre-instantiated filters registered on this pipeline."""
         return list(self._filters_by_id.values())
 
-    @filters.setter
-    def filters(self, new_filters: list[BaseFilter]) -> None:
-        if self._webrtc_session is not None:
-            self._webrtc_session.release()
-            self._webrtc_session = None
-        self._filters_by_id = {}
-        for i, f in enumerate(new_filters):
-            fid = f.filter_key if f.filter_key else f"{f.__class__.__name__.lower()}_{i}"
-            self._filters_by_id[fid] = f
-        self._active_chain = tuple(new_filters)
-        self._target_chain = self._active_chain
-        self._planned_chain = self._active_chain
-        self._attach_webrtc_session()
-
     @property
     def active_chain(self) -> tuple[BaseFilter, ...]:
         """Active execution chain tuple traversed by the real-time audio thread."""
@@ -189,13 +175,13 @@ class DSPPipeline:
     @property
     def needs_far_end_reference(self) -> bool:
         """True if any enabled filter in the target chain consumes far-end reference frames."""
-        return any((getattr(f, "consumes_far_end_ref", False) or f.filter_key == "webrtc_aec") and f.enabled for f in self._target_chain)
+        return any(f.consumes_far_end_ref and f.enabled for f in self._target_chain)
 
     @property
     def loopback_reference_device(self) -> str | None:
         """Device name explicitly selected for far-end AEC loopback reference, or None for system default."""
         for f in self._target_chain:
-            if (getattr(f, "consumes_far_end_ref", False) or f.filter_key == "webrtc_aec") and f.enabled:
+            if f.consumes_far_end_ref and f.enabled:
                 dev = f.reference_device
                 if dev:
                     return str(dev)
@@ -232,8 +218,6 @@ class DSPPipeline:
                 if f is flt:
                     self._filters_by_id.pop(fid, None)
                     break
-
-    _retire_chain = prune_retired_filters
 
     def _create_instance_filter(self, instance_id: str, spec: FilterSpec, inst_cfg: dict[str, Any]) -> BaseFilter:
         return spec.create(
@@ -321,30 +305,15 @@ class DSPPipeline:
         sample_rate: int,
         frame_samples: int,
         config,
-        rnnoise: BaseFilter | None = None,
-        deepfilter: BaseFilter | None = None,
-        webrtc_aec_filter: BaseFilter | None = None,
-        webrtc_ns_filter: BaseFilter | None = None,
-        webrtc_agc_filter: BaseFilter | None = None,
         dsp_prefix: str = "buses.bus_1.dsp",
         channel_idx: int = 0,
         vst3_manager: Any | None = None,
     ) -> DSPPipeline:
         """Create the pre-instantiated static filter registry and initial active execution chain."""
-        overrides: dict[str, BaseFilter] = {}
-        if rnnoise is not None:
-            overrides["rnnoise"] = rnnoise
-        if deepfilter is not None:
-            overrides["deepfilter"] = deepfilter
-        if webrtc_aec_filter is not None:
-            overrides["webrtc_aec"] = webrtc_aec_filter
-        if webrtc_ns_filter is not None:
-            overrides["webrtc_ns"] = webrtc_ns_filter
-        if webrtc_agc_filter is not None:
-            overrides["webrtc_agc"] = webrtc_agc_filter
-
-        vad_gate_enabled = bool(config.get(dsp_prefix, "vad_gate_enabled")) if config is not None else False
-        vad_threshold = float(config.get(dsp_prefix, "vad_threshold")) if config is not None else 0.3
+        raw_vad_enabled = config.get(dsp_prefix, "rnnoise", "vad_gate_enabled") if config is not None else None
+        raw_vad_threshold = config.get(dsp_prefix, "rnnoise", "vad_threshold") if config is not None else None
+        vad_gate_enabled = bool(raw_vad_enabled) if raw_vad_enabled is not None else False
+        vad_threshold = float(raw_vad_threshold) if raw_vad_threshold is not None else 0.3
 
         pipeline = cls(
             filters=None,
@@ -359,7 +328,6 @@ class DSPPipeline:
             channels=channels,
             channel_idx=channel_idx,
             vst3_manager=vst3_manager,
-            filter_overrides=overrides,
         )
         pipeline.prepare()
         return pipeline
@@ -370,9 +338,6 @@ class DSPPipeline:
             self._webrtc_session.request_prepare()
         for audio_filter in self._active_chain:
             if (audio_filter.enabled or audio_filter.is_prewarm) and audio_filter.state == FilterState.UNPREPARED:
-                audio_filter.request_prepare()
-        for audio_filter in self._filters_by_id.values():
-            if audio_filter.is_prewarm and audio_filter.state == FilterState.UNPREPARED:
                 audio_filter.request_prepare()
 
     def warm_up(self, wait: bool = False) -> None:
@@ -408,16 +373,14 @@ class DSPPipeline:
         """Apply VAD gate configuration dictionary without real-time allocations."""
         if "vad_gate_enabled" in settings:
             self.vad_gate_enabled = bool(settings["vad_gate_enabled"])
-        elif "enabled" in settings:
-            self.vad_gate_enabled = bool(settings["enabled"])
         if "vad_threshold" in settings:
             self.vad_threshold = float(settings["vad_threshold"])
-        elif "threshold" in settings:
-            self.vad_threshold = float(settings["threshold"])
 
     def apply_dsp_snapshot(self, snapshot: dict[str, Any]) -> None:
         """Apply a complete DSP configuration dictionary snapshot."""
-        self.apply_vad_gate_config(snapshot)
+        rnnoise_cfg = snapshot.get("rnnoise")
+        if isinstance(rnnoise_cfg, dict):
+            self.apply_vad_gate_config(rnnoise_cfg)
         for fid, flt in list(self._filters_by_id.items()):
             key = flt.filter_key or fid
             if key in snapshot and isinstance(snapshot[key], dict):
@@ -430,12 +393,14 @@ class DSPPipeline:
 
     def apply_dsp_path(self, rel_path: str, value: Any) -> None:
         """Apply a configuration change for a path relative to the DSP prefix."""
-        if rel_path == "vad_gate_enabled":
+        if rel_path == "rnnoise.vad_gate_enabled":
             self.vad_gate_enabled = bool(value)
             return
-        if rel_path == "vad_threshold":
+        if rel_path == "rnnoise.vad_threshold":
             self.vad_threshold = float(value)
             return
+        if rel_path == "rnnoise" and isinstance(value, dict):
+            self.apply_vad_gate_config(value)
 
         param_name: str | None
         if rel_path.startswith("instances."):
@@ -468,8 +433,6 @@ class DSPPipeline:
         elif path.startswith(f"{self._dsp_prefix}."):
             rel = path[len(self._dsp_prefix) + 1 :]
             self.apply_dsp_path(rel, value)
-        elif path == "" and isinstance(value, dict) and "dsp" in value:
-            self.apply_dsp_snapshot(value["dsp"])
 
     def process(
         self,

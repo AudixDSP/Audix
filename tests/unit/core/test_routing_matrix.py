@@ -437,7 +437,8 @@ class TestAudioRoutingMatrix(unittest.TestCase):
         self.matrix.register_source(SourceDescriptor("mic:bus_1", SourceKind.MICROPHONE, "Mic 1", bus_id="bus_1"))
         self.matrix.register_source(SourceDescriptor("media_player", SourceKind.MEDIA_PLAYER, "Media"))
 
-        # Route foreign mic:bus_1 and duckable media_player to bus_2
+        # Route foreign mic:bus_1 at 0.0 volume and duckable media_player to bus_2:
+        # zero-volume foreign mic must NOT trigger ducking
         self.matrix.set_cell("mic:bus_1", "bus_2", enabled=True, volume=0.0, ducking=False)
         self.matrix.set_cell("media_player", "bus_2", enabled=True, volume=1.0, ducking=True)
 
@@ -453,9 +454,19 @@ class TestAudioRoutingMatrix(unittest.TestCase):
             out_bus2.fill(0.0)
             self.matrix.mix_into_bus("bus_2", out_bus2, mono=False, mic_frame=silent_self_mic)
 
+        self.assertAlmostEqual(float(np.mean(out_bus2)), 0.5, places=2)
+
+        # Now raise foreign mic send volume to 0.5: sidechain triggers ducking on media_player
+        # while foreign mic itself is NOT ducked (contributes 0.5 * 0.5 = 0.25)
+        self.matrix.set_cell("mic:bus_1", "bus_2", enabled=True, volume=0.5, ducking=False)
+        for _ in range(4):
+            self.matrix.publish_source_frame("mic:bus_1", np.full((self.frame_samples, 2), 0.5, dtype=np.float32))
+            self.matrix.publish_source_frame("media_player", np.full((self.frame_samples, 2), 0.5, dtype=np.float32))
+            out_bus2.fill(0.0)
+            self.matrix.mix_into_bus("bus_2", out_bus2, mono=False, mic_frame=silent_self_mic)
+
         expected_duck_gain = 10.0 ** (-12.0 / 20.0)
-        # Foreign mic send volume is 0.0, so output is purely ducked media_player (0.5 * duck_gain)
-        self.assertAlmostEqual(float(np.mean(out_bus2)), 0.5 * expected_duck_gain, places=2)
+        self.assertAlmostEqual(float(np.mean(out_bus2)), 0.25 + 0.5 * expected_duck_gain, places=2)
 
     def test_smooth_gain_ramp_starts_at_zero_on_route_enable(self) -> None:
         self.matrix.register_source(SourceDescriptor("media_player", SourceKind.MEDIA_PLAYER, "Media"))
@@ -487,14 +498,66 @@ class TestAudioRoutingMatrix(unittest.TestCase):
         self.matrix.update_source_state("mic:bus_1", active=False)
         self.assertFalse(self.matrix.has_external_routes("mic:bus_1"))
         self.assertFalse(self.matrix.is_source_routed_anywhere("mic:bus_1"))
-        self.assertEqual(self.matrix.get_cell("mic:bus_1", "bus_2"), RouteCell(enabled=True, volume=0.6, ducking=True))
+        self.assertEqual(self.matrix.get_cell("mic:bus_1", "bus_2"), RouteCell(enabled=True, volume=0.6, ducking=False))
         self.assertEqual(self.matrix.get_self_mic_cell("bus_1"), RouteCell(enabled=True, volume=0.8, ducking=False))
 
         # Reactivating mic restores active taps with preserved volumes
         self.matrix.update_source_state("mic:bus_1", active=True)
         self.assertTrue(self.matrix.has_external_routes("mic:bus_1"))
         self.assertTrue(self.matrix.is_bus_targeted("bus_2"))
-        self.assertEqual(self.matrix.get_cell("mic:bus_1", "bus_2"), RouteCell(enabled=True, volume=0.6, ducking=True))
+        self.assertEqual(self.matrix.get_cell("mic:bus_1", "bus_2"), RouteCell(enabled=True, volume=0.6, ducking=False))
+
+    def test_foreign_mic_never_self_ducks_and_zero_volume_does_not_duck(self):
+        self.matrix.register_bus("bus_2", "Bus 2")
+        self.matrix.register_source(SourceDescriptor("mic:bus_1", SourceKind.MICROPHONE, "Mic 1", bus_id="bus_1"))
+        self.matrix.register_source(SourceDescriptor("app:music", SourceKind.APPLICATION, "Music"))
+        self.matrix.configure_ducking({"enabled": True, "threshold_db": -35.0, "attenuation_db": 18.0, "attack_ms": 1.0, "hold_ms": 200.0, "release_ms": 200.0})
+
+        # Foreign mic cannot be set to ducking=True
+        cell = self.matrix.set_cell("mic:bus_1", "bus_2", enabled=True, volume=1.0, ducking=True)
+        self.assertFalse(cell.ducking)
+        self.matrix.set_cell("app:music", "bus_2", enabled=True, volume=1.0, ducking=True)
+
+        n = self.matrix.frame_samples
+        loud_mic = np.full((n, 2), 0.5, dtype=np.float32)
+        music = np.full((n, 2), 0.2, dtype=np.float32)
+        for _ in range(10):
+            self.matrix.publish_source_frame("mic:bus_1", loud_mic)
+            self.matrix.publish_source_frame("app:music", music)
+
+        # First, test zero-volume foreign mic does NOT trigger ducking on app:music
+        self.matrix.set_cell("mic:bus_1", "bus_2", enabled=True, volume=0.0)
+        out_zero = np.zeros((n, 2), dtype=np.float32)
+        for _ in range(3):
+            self.matrix.publish_source_frame("mic:bus_1", loud_mic)
+            self.matrix.publish_source_frame("app:music", music)
+            out_zero.fill(0.0)
+            self.matrix.mix_into_bus("bus_2", out_zero, mono=False, mic_frame=None)
+        # app:music should be un-ducked (~0.2)
+        self.assertGreater(float(np.mean(np.abs(out_zero))), 0.18)
+
+        # Now raise foreign mic volume to 1.0: app:music ducks, mic:bus_1 does NOT duck itself
+        self.matrix.set_cell("mic:bus_1", "bus_2", enabled=True, volume=1.0)
+        out_loud = np.zeros((n, 2), dtype=np.float32)
+        for _ in range(5):
+            self.matrix.publish_source_frame("mic:bus_1", loud_mic)
+            self.matrix.publish_source_frame("app:music", music)
+            out_loud.fill(0.0)
+            self.matrix.mix_into_bus("bus_2", out_loud, mono=False, mic_frame=None)
+        # Foreign mic contributes 0.5 un-ducked; total >= 0.5
+        self.assertGreaterEqual(float(np.mean(out_loud)), 0.48)
+
+    def test_ring_reader_partial_read_matches_requested_count(self):
+        from core.broadcast_ring import BroadcastRing, RingReader
+
+        ring = BroadcastRing(capacity_frames=1024, channels=2)
+        data = np.arange(1, 201, dtype=np.float32)[:, None] * np.ones((1, 2), dtype=np.float32)
+        ring.write(data)
+        reader = RingReader(frame_samples=64, channels=2)
+        out = np.full((64, 2), -99.0, dtype=np.float32)
+        reader.read(ring, start_pos=10.0, step=1.0, out=out, n=16)
+        self.assertTrue(np.allclose(out[:16], data[10:26], atol=1e-4))
+        self.assertTrue(np.all(out[16:] == -99.0))
 
 
 if __name__ == "__main__":

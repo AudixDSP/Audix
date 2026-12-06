@@ -85,6 +85,40 @@ class TestCalibrationTap(unittest.TestCase):
         self.assertFalse(tap.push_frame(frame))
         self.assertEqual(tap.dropped_frames, 1)
 
+    def test_push_frame_chunks_oversized_frames(self) -> None:
+        tap = CalibrationTap(capacity=8, frame_samples=_FRAME_SAMPLES, channels=1)
+        total = _FRAME_SAMPLES * 2 + 120
+        oversized = np.linspace(-0.8, 0.8, num=total, dtype=np.float32).reshape(total, 1)
+
+        self.assertTrue(tap.push_frame(oversized))
+        self.assertEqual(tap.queued_frames, 3)
+
+        target = np.zeros(total, dtype=np.float32)
+        written = tap.drain_into(target)
+        self.assertEqual(written, total)
+        self.assertTrue(np.allclose(target, oversized[:, 0], atol=1e-6))
+
+    def test_push_frame_normalizes_integer_pcm_dtypes(self) -> None:
+        tap = CalibrationTap(capacity=8, frame_samples=4, channels=1)
+
+        int16_frame = np.array([[-32768], [0], [16384], [32767]], dtype=np.int16)
+        self.assertTrue(tap.push_frame(int16_frame))
+        out16 = np.zeros(4, dtype=np.float32)
+        self.assertEqual(tap.drain_into(out16), 4)
+        self.assertTrue(np.allclose(out16, np.array([-1.0, 0.0, 0.5, 32767.0 / 32768.0], dtype=np.float32), atol=1e-5))
+
+        int32_frame = np.array([[-2147483648], [0], [1073741824], [2147483647]], dtype=np.int32)
+        self.assertTrue(tap.push_frame(int32_frame))
+        out32 = np.zeros(4, dtype=np.float32)
+        self.assertEqual(tap.drain_into(out32), 4)
+        self.assertTrue(np.allclose(out32, np.array([-1.0, 0.0, 0.5, 1.0], dtype=np.float32), atol=1e-5))
+
+        uint8_frame = np.array([[0], [128], [192], [255]], dtype=np.uint8)
+        self.assertTrue(tap.push_frame(uint8_frame))
+        out8 = np.zeros(4, dtype=np.float32)
+        self.assertEqual(tap.drain_into(out8), 4)
+        self.assertTrue(np.allclose(out8, np.array([-1.0, 0.0, 0.5, 127.0 / 128.0], dtype=np.float32), atol=1e-5))
+
 
 class TestCalibrationSession(unittest.TestCase):
     """Verify full CalibrationSession run, apply_plan, rollback, and standalone stream lifecycle."""
@@ -313,6 +347,95 @@ class TestCalibrationSession(unittest.TestCase):
         # 0.05s resampled from 44.1 kHz to 48 kHz => ~2400 samples
         self.assertAlmostEqual(captured.size, int(round(0.05 * _SAMPLE_RATE)), delta=2)
         self.assertEqual(events, ["register", "start", "stop", "close", "unregister"])
+
+    def test_empty_timed_out_capture_raises_runtime_error(self) -> None:
+        tap = CalibrationTap(capacity=8, frame_samples=_FRAME_SAMPLES, channels=1)
+        session = CalibrationSession(
+            config_manager=self.config,
+            bus_id="bus_1",
+            calibration_cfg=self.cal_cfg,
+            tap=tap,
+            sample_rate=_SAMPLE_RATE,
+            frame_samples=_FRAME_SAMPLES,
+        )
+
+        with patch("core.calibration_session.time.monotonic", side_effect=[0.0, 10.0]), self.assertRaises(RuntimeError):
+            session.record_phase(PHASE_SILENCE, duration_s=0.1)
+
+    def test_per_phase_cancel_token_isolates_restarted_capture(self) -> None:
+        tap = CalibrationTap(capacity=32, frame_samples=_FRAME_SAMPLES, channels=1)
+        session = CalibrationSession(
+            config_manager=self.config,
+            bus_id="bus_1",
+            calibration_cfg=self.cal_cfg,
+            tap=tap,
+            sample_rate=_SAMPLE_RATE,
+            frame_samples=_FRAME_SAMPLES,
+        )
+
+        old_cancel = threading.Event()
+        new_cancel = threading.Event()
+        old_cancel.set()
+
+        stop_producer = threading.Event()
+        frame = np.full((_FRAME_SAMPLES, 1), 0.05, dtype=np.float32)
+
+        def _producer() -> None:
+            while not stop_producer.is_set():
+                tap.push_frame(frame)
+                time.sleep(0.002)
+
+        t_prod = threading.Thread(target=_producer, daemon=True)
+        t_prod.start()
+        try:
+            # Starting a new capture with a fresh token must not clear old_cancel
+            captured = session.record_phase(PHASE_SILENCE, duration_s=0.05, cancel_event=new_cancel)
+        finally:
+            stop_producer.set()
+            t_prod.join(timeout=1.0)
+
+        self.assertTrue(old_cancel.is_set())
+        self.assertFalse(new_cancel.is_set())
+        self.assertEqual(captured.size, int(round(0.05 * _SAMPLE_RATE)))
+
+    def test_apply_plan_preserves_pre_enabled_filter_in_chain_and_rollback_removes_added_keys(self) -> None:
+        # Limiter is already enabled in config, but missing from dsp.chain
+        self.config.set("buses.bus_1.dsp.limiter.enabled", True)
+        self.config.set("buses.bus_1.dsp.chain", [])
+        original_bus = copy.deepcopy(self.config.get("buses", "bus_1"))
+
+        session = CalibrationSession(
+            config_manager=self.config,
+            bus_id="bus_1",
+            calibration_cfg=self.cal_cfg,
+            sample_rate=_SAMPLE_RATE,
+            frame_samples=_FRAME_SAMPLES,
+        )
+        dummy_metrics = AcousticMetrics(
+            silence=SilenceMetrics(-70.0, -66.0, False, None, 0.0, 0.05, 0.0),
+            speech=SpeechMetrics(0.6, -18.0, -6.0, 0.0, 48.0, 0.05, 10.0),
+        )
+        # Note: dsp.limiter.enabled is NOT in recommendations because it is already True
+        plan = CalibrationPlan(
+            metrics=dummy_metrics,
+            recommendations=(
+                CalibrationRecommendation("dsp.highpass.enabled", "High-Pass Filter", False, True, "Hum"),
+                CalibrationRecommendation("dsp.chain", "DSP Filter Chain", [], ["highpass", "limiter"], "Order"),
+            ),
+            recommended_chain=("highpass", "limiter"),
+            summary="Test plan",
+        )
+
+        # User deselects highpass.enabled but keeps dsp.chain selected -> pre-enabled limiter must remain!
+        session.apply_plan("bus_1", plan, selected_paths=["dsp.chain"])
+        self.assertEqual(self.config.get("buses", "bus_1", "dsp", "chain"), ["limiter"])
+
+        # Simulate a key added during calibration that was not in original_bus
+        self.config.set("buses.bus_1.dsp.custom_extra_key", 123)
+        self.assertTrue(session.rollback())
+        restored_bus = self.config.get("buses", "bus_1")
+        self.assertEqual(restored_bus["dsp"], original_bus["dsp"])
+        self.assertNotIn("custom_extra_key", restored_bus["dsp"])
 
 
 if __name__ == "__main__":

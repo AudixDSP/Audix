@@ -67,6 +67,7 @@ class _CrosspointButton(QPushButton):
         source_name: str,
         dest_name: str,
         is_self_mic: bool,
+        is_microphone: bool = False,
         volume_step: float,
         parent: QWidget | None = None,
     ) -> None:
@@ -77,7 +78,7 @@ class _CrosspointButton(QPushButton):
         self._col_idx = col_idx
         self._source_name = source_name
         self._dest_name = dest_name
-        self._is_self_mic = is_self_mic
+        self._is_microphone = is_microphone or is_self_mic
         self._volume_step = volume_step
         self._cell = RouteCell(enabled=False, volume=1.0, ducking=False)
         self._is_selected = False
@@ -101,7 +102,7 @@ class _CrosspointButton(QPushButton):
 
     @property
     def supports_ducking(self) -> bool:
-        return not self._is_self_mic and self._dest_id != MONITOR_DEST_ID
+        return not self._is_microphone and self._dest_id != MONITOR_DEST_ID
 
     def set_selected_visual(self, selected: bool, theme_mode: str | None = None) -> None:
         self._is_selected = selected
@@ -271,14 +272,12 @@ class RoutingMatrixPanel(QWidget, FocusContainerMixin):
         self,
         bridge: ConfigBridge,
         routing_matrix: AudioRoutingMatrix,
-        device_manager: Any | None = None,
         watch_bridge: Any | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self._bridge = bridge
         self._matrix = routing_matrix
-        self._device_manager = device_manager
         self._watch_bridge = watch_bridge or bridge.watch_bridge
 
         self._cells_map: dict[tuple[str, str], _CrosspointButton] = {}
@@ -500,7 +499,7 @@ class RoutingMatrixPanel(QWidget, FocusContainerMixin):
             "background_audio.monitor_device_index",
         ):
             self._sync_monitor_controls_from_config()
-            if path in ("", "background_audio.monitor_enabled"):
+            if path in ("", "background_audio.monitor_enabled") and not self._matrix.is_config_synced:
                 self._rebuild_grid()
         elif path.startswith("buses.") and path.endswith(".name"):
             self._rebuild_grid()
@@ -514,15 +513,14 @@ class RoutingMatrixPanel(QWidget, FocusContainerMixin):
         try:
             self._monitor_device_combo.clear()
             self._monitor_device_combo.addItem("System Default", None)
-            if self._watch_bridge is not None and self._watch_bridge.devices:
-                devices = self._watch_bridge.output_devices
-            elif self._device_manager is not None and hasattr(self._device_manager, "list_output_devices"):
-                devices = self._device_manager.list_output_devices()
-            else:
-                devices = []
+            devices = (
+                self._watch_bridge.output_devices
+                if self._watch_bridge is not None and self._watch_bridge.devices
+                else []
+            )
             for dev in devices:
-                idx = getattr(dev, "index", None)
-                name = getattr(dev, "name", str(dev))
+                idx = dev.portaudio_index
+                name = dev.name
                 self._monitor_device_combo.addItem(name, idx)
         finally:
             self._syncing_monitor = False
@@ -713,7 +711,8 @@ class RoutingMatrixPanel(QWidget, FocusContainerMixin):
 
                 row_buttons: list[_CrosspointButton] = []
                 for col_idx, (dest_id, dest_name) in enumerate(zip(dest_ids, dest_names)):
-                    is_self_mic = src.kind == SourceKind.MICROPHONE and src.bus_id == dest_id
+                    is_microphone = src.kind == SourceKind.MICROPHONE
+                    is_self_mic = is_microphone and src.bus_id == dest_id
                     btn = _CrosspointButton(
                         src.source_id,
                         dest_id,
@@ -722,6 +721,7 @@ class RoutingMatrixPanel(QWidget, FocusContainerMixin):
                         source_name=src.display_name,
                         dest_name=dest_name,
                         is_self_mic=is_self_mic,
+                        is_microphone=is_microphone,
                         volume_step=self._matrix.volume_step,
                         parent=self._grid_host,
                     )
@@ -787,7 +787,7 @@ class RoutingMatrixPanel(QWidget, FocusContainerMixin):
         btn = self._cells_map.get((source_id, dest_id))
         if btn is not None:
             btn.update_cell(updated)
-            announce(btn.accessibleName(), btn)
+            announce(btn.accessibleName())
 
     def _on_crosspoint_volume_delta(self, source_id: str, dest_id: str, delta: float) -> None:
         current = self._matrix.get_cell(source_id, dest_id)
@@ -795,7 +795,7 @@ class RoutingMatrixPanel(QWidget, FocusContainerMixin):
         btn = self._cells_map.get((source_id, dest_id))
         if btn is not None:
             btn.update_cell(updated)
-            announce(f"{int(round(updated.volume * 100.0))}%", btn)
+            announce(f"{int(round(updated.volume * 100.0))}%")
 
     def _on_crosspoint_ducking_toggle(self, source_id: str, dest_id: str) -> None:
         current = self._matrix.get_cell(source_id, dest_id)
@@ -803,14 +803,14 @@ class RoutingMatrixPanel(QWidget, FocusContainerMixin):
         btn = self._cells_map.get((source_id, dest_id))
         if btn is not None:
             btn.update_cell(updated)
-            announce("Ducking on" if updated.ducking else "Ducking off", btn)
+            announce("Ducking on" if updated.ducking else "Ducking off")
 
     def _on_crosspoint_reset(self, source_id: str, dest_id: str) -> None:
         updated = self._matrix.reset_cell(source_id, dest_id)
         btn = self._cells_map.get((source_id, dest_id))
         if btn is not None:
             btn.update_cell(updated)
-            announce(f"Reset, {btn.accessibleName()}", btn)
+            announce(f"Reset, {btn.accessibleName()}")
 
     def _on_crosspoint_navigate(self, row_idx: int, col_idx: int, d_row: int, d_col: int) -> None:
         if not self._grid_buttons:

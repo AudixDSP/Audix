@@ -64,7 +64,6 @@ class LoadedTrackAudio:
         num_samples: int,
         sample_rate: int = 48000,
         reader: AudioStreamReader | None = None,
-        mono: np.ndarray | None = None,
     ) -> None:
         object.__setattr__(self, "index", index)
         object.__setattr__(self, "path", Path(path))
@@ -192,11 +191,6 @@ class FileAudioSource(AudioSource):
     @property
     def seek_event(self) -> threading.Event:
         return self._seek_requested
-
-    def set_playlist(self, items: list[PlaylistItem]) -> int:
-        with self._lock:
-            self._playlist = list(items)
-            return self._current_index
 
     @property
     def current_track(self) -> PlaylistItem | None:
@@ -377,10 +371,6 @@ class FileAudioSource(AudioSource):
     @property
     def is_seek_requested(self) -> bool:
         return self._seek_requested.is_set()
-
-    def clear_active_audio_memory(self) -> None:
-        """Immediately release loaded audio arrays and close background stream readers to free RAM."""
-        self._clear_active_audio_memory()
 
     def _clear_active_audio_memory(self) -> None:
         """Immediately release loaded audio arrays and close background stream readers to free RAM."""
@@ -768,14 +758,6 @@ class FileAudioSource(AudioSource):
         self._playing = False
         self._position = 0
         return False, None
-
-    def _advance_track(self) -> bool:
-        """Advance cursor to next track upon track completion."""
-        with self._lock:
-            advanced, notify_idx = self._advance_track_locked()
-        if notify_idx is not None:
-            self._notify_track_changed(notify_idx)
-        return advanced
 
     def reset(self) -> None:
         self.stop()

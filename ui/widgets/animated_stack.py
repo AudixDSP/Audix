@@ -14,7 +14,6 @@ class AnimatedStackedWidget(QStackedWidget):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self._is_animating: bool = False
         self._duration: int = 70  # fast, snappy micro-fade
         self._anim_group: QParallelAnimationGroup | None = None
         self._fade_enabled: bool = True

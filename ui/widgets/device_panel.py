@@ -30,11 +30,7 @@ from ui.widgets.preset_dialog import PresetManagerDialog
 from ui.widgets.toggle_switch import ToggleSwitch
 
 
-class BaseSettingsCard(QFrame, FocusContainerMixin):
-    """Base panel card providing self-contained linear arrow navigation and automatic tab order."""
-
-
-class AudioDevicesCard(BaseSettingsCard):
+class AudioDevicesCard(QFrame, FocusContainerMixin):
     """Left column card containing Input Device, Output Device, and Input Gain slider."""
 
     device_changed = pyqtSignal(int)
@@ -334,7 +330,7 @@ class AudioDevicesCard(BaseSettingsCard):
         self._icon_lbl.setPixmap(get_icon("fa5s.microphone", theme_mode=theme_mode).pixmap(QSize(14, 14)))
 
 
-class ControlsAndPresetsCard(BaseSettingsCard):
+class ControlsAndPresetsCard(QFrame, FocusContainerMixin):
     """Right column card containing Preset Combobox, Edit Modal button, Force Mono, and Sidetone controls."""
 
     def __init__(
@@ -686,10 +682,8 @@ class DeviceSettingsPanel(QWidget):
     def get_all_tab_widgets(self) -> list[QWidget]:
         """Return all focusable widgets across both child cards in visual reading order."""
         widgets: list[QWidget] = []
-        if self.device_card is not None:
-            widgets.extend(self.device_card.collect_focusables())
-        if self.controls_card is not None:
-            widgets.extend(self.controls_card.collect_focusables())
+        widgets.extend(self.device_card.collect_focusables())
+        widgets.extend(self.controls_card.collect_focusables())
         return widgets
 
     def sync_tab_order(self) -> None:

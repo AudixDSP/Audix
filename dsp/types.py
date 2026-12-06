@@ -16,15 +16,6 @@ class FilterRuntime(Protocol):
 
 
 @runtime_checkable
-class ResettableRuntime(Protocol):
-    """Runtime protocol for DSP filters with state reset."""
-
-    def reset(self) -> None:
-        """Reset internal filter history and delay lines."""
-        ...
-
-
-@runtime_checkable
 class ReleasableRuntime(Protocol):
     """Runtime protocol for DSP filters with release teardown."""
 
@@ -48,5 +39,4 @@ __all__ = [
     "FilterRuntime",
     "FilterState",
     "ReleasableRuntime",
-    "ResettableRuntime",
 ]

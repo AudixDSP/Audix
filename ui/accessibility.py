@@ -70,7 +70,7 @@ def _get_speaker() -> Any:
     return _speaker if _speaker is not False else None
 
 
-def announce(text: str, widget: QWidget | None = None) -> None:
+def announce(text: str) -> None:
     """Announce text immediately to the screen reader in English."""
     if not text or not is_screen_reader_enabled():
         return

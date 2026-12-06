@@ -49,6 +49,24 @@ def _resample_mono(samples: np.ndarray, src_rate: int, dst_rate: int) -> np.ndar
     return np.interp(dst_x, src_x, samples.astype(np.float64)).astype(np.float32)
 
 
+def _copy_normalized_to_float32(dst: np.ndarray, src: np.ndarray) -> None:
+    """Copy audio samples into a float32 buffer, normalizing integer PCM into [-1.0, 1.0]."""
+    if src.dtype == np.float32:
+        np.copyto(dst, src, casting="no")
+        return
+    if np.issubdtype(src.dtype, np.integer):
+        np.copyto(dst, src, casting="unsafe")
+        info = np.iinfo(src.dtype)
+        if info.min == 0:
+            half = np.float32(1 << (info.bits - 1))
+            dst -= half
+            dst /= half
+        else:
+            dst *= np.float32(1.0 / float(-info.min))
+        return
+    np.copyto(dst, src, casting="unsafe")
+
+
 class CalibrationTap:
     """Lock-free SPSC audio tap for Tier-2 capture without heap allocation."""
 
@@ -92,31 +110,44 @@ class CalibrationTap:
         """Push an audio frame into the SPSC queue without blocking or allocating.
 
         Safe to call from Tier-1 audio callbacks or the Tier-2 processing loop.
-        Returns False when the queue is full (frame dropped).
+        Frames larger than ``frame_samples`` are chunked into consecutive slots.
+        Returns False when the queue is full (frame or trailing chunks dropped).
         """
-        slot = self._queue.reserve_write()
-        if slot.shape[0] == 0:
-            self._dropped_frames += 1
+        total_rows = int(frame.shape[0])
+        if total_rows <= 0:
             return False
 
-        n_rows = min(int(frame.shape[0]), self._frame_samples)
-        if n_rows <= 0:
-            return False
+        offset = 0
+        all_committed = True
+        while offset < total_rows:
+            chunk_rows = min(total_rows - offset, self._frame_samples)
+            slot = self._queue.reserve_write()
+            if slot.shape[0] == 0:
+                self._dropped_frames += 1
+                all_committed = False
+                break
 
-        if frame.ndim == 1:
-            np.copyto(slot[:n_rows, 0], frame[:n_rows], casting="unsafe")
-            if self._channels > 1:
-                slot[:n_rows, 1:].fill(0.0)
-        else:
-            n_ch = min(int(frame.shape[1]), self._channels)
-            np.copyto(slot[:n_rows, :n_ch], frame[:n_rows, :n_ch], casting="unsafe")
-            if n_ch < self._channels:
-                slot[:n_rows, n_ch:].fill(0.0)
+            if frame.ndim == 1:
+                _copy_normalized_to_float32(slot[:chunk_rows, 0], frame[offset : offset + chunk_rows])
+                if self._channels > 1:
+                    slot[:chunk_rows, 1:].fill(0.0)
+            else:
+                n_ch = min(int(frame.shape[1]), self._channels)
+                _copy_normalized_to_float32(
+                    slot[:chunk_rows, :n_ch],
+                    frame[offset : offset + chunk_rows, :n_ch],
+                )
+                if n_ch < self._channels:
+                    slot[:chunk_rows, n_ch:].fill(0.0)
 
-        committed = self._queue.commit_write(n_rows)
-        if not committed:
-            self._dropped_frames += 1
-        return committed
+            committed = self._queue.commit_write(chunk_rows)
+            if not committed:
+                self._dropped_frames += 1
+                all_committed = False
+                break
+            offset += chunk_rows
+
+        return all_committed
 
     def drain_into(self, target_buffer: np.ndarray, write_offset: int = 0) -> int:
         """Drain queued frames into a pre-allocated 1D mono target buffer.
@@ -182,6 +213,9 @@ class CalibrationSession:
         self._on_progress = on_progress
 
         self._cancel_event = threading.Event()
+        self._cancel_lock = threading.Lock()
+        self._active_cancel_events: set[threading.Event] = set()
+        self._stream_lock = threading.RLock()
         self._last_plan: CalibrationPlan | None = None
         self._rollback_bus_id: str | None = None
         self._rollback_snapshot: dict[str, Any] | None = None
@@ -219,130 +253,171 @@ class CalibrationSession:
     def cancel(self) -> None:
         """Signal any active recording phase to stop promptly."""
         self._cancel_event.set()
+        with self._cancel_lock:
+            for ev in self._active_cancel_events:
+                ev.set()
+
+    def _register_cancel_event(self, event: threading.Event) -> None:
+        with self._cancel_lock:
+            self._active_cancel_events.add(event)
+
+    def _unregister_cancel_event(self, event: threading.Event) -> None:
+        with self._cancel_lock:
+            self._active_cancel_events.discard(event)
 
     def _open_standalone_stream(self) -> CalibrationTap:
         """Open and register a temporary sounddevice.InputStream when engine is stopped."""
         import sounddevice as sd
 
-        resolved_device = self._input_device
-        if resolved_device is None and self._device_manager is not None:
-            saved_name = self._config.get("buses", self._bus_id, "device", "saved_input_name")
-            if saved_name:
-                resolved_device = self._device_manager.resolve_portaudio_index(saved_name, kind="input", allow_reinit=False)
-            if resolved_device is None:
-                resolved_device = self._device_manager.default_input_device_index()
+        with self._stream_lock:
+            if self._standalone_stream is not None:
+                self._close_standalone_stream(self._standalone_stream)
 
-        native_rate = self._sample_rate
-        native_channels = 1
-        try:
-            dev_info = sd.query_devices(resolved_device, kind="input")
-            if isinstance(dev_info, dict):
-                raw_rate = dev_info.get("default_samplerate")
-                if raw_rate is not None and float(raw_rate) > 0.0:
-                    native_rate = int(round(float(raw_rate)))
-                raw_ch = dev_info.get("max_input_channels")
-                if raw_ch is not None and int(raw_ch) >= 1:
-                    native_channels = min(2, int(raw_ch))
-        except Exception as exc:
-            _logger.debug(
-                "Could not query native input format for device %r; falling back to %d Hz, 1 ch: %s",
-                resolved_device,
-                self._sample_rate,
-                exc,
+            resolved_device = self._input_device
+            if resolved_device is None and self._device_manager is not None:
+                saved_name = self._config.get("buses", self._bus_id, "device", "saved_input_name")
+                if saved_name:
+                    resolved_device = self._device_manager.resolve_portaudio_index(saved_name, kind="input", allow_reinit=False)
+                if resolved_device is None:
+                    resolved_device = self._device_manager.default_input_device_index()
+
+            native_rate = self._sample_rate
+            native_channels = 1
+            try:
+                dev_info = sd.query_devices(resolved_device, kind="input")
+                if isinstance(dev_info, dict):
+                    raw_rate = dev_info.get("default_samplerate")
+                    if raw_rate is not None and float(raw_rate) > 0.0:
+                        native_rate = int(round(float(raw_rate)))
+                    raw_ch = dev_info.get("max_input_channels")
+                    if raw_ch is not None and int(raw_ch) >= 1:
+                        native_channels = min(2, int(raw_ch))
+            except Exception as exc:
+                _logger.debug(
+                    "Could not query native input format for device %r; falling back to %d Hz, 1 ch: %s",
+                    resolved_device,
+                    self._sample_rate,
+                    exc,
+                )
+
+            native_blocksize = max(1, int(round(self._frame_samples * (float(native_rate) / float(self._sample_rate)))))
+            tap = CalibrationTap(capacity=256, frame_samples=native_blocksize, channels=native_channels)
+
+            def _input_callback(indata: np.ndarray, _frames: int, _time_info: Any, _status: Any) -> None:
+                tap.push_frame(indata)
+
+            dtype = str(self._config.get("audio", "stream_dtype"))
+            latency = self._config.get("audio", "stream_latency")
+
+            stream = sd.InputStream(
+                device=resolved_device,
+                samplerate=native_rate,
+                blocksize=native_blocksize,
+                dtype=dtype,
+                channels=native_channels,
+                callback=_input_callback,
+                latency=latency,
             )
+            if self._device_manager is not None:
+                self._device_manager.register_stream(stream)
+            try:
+                stream.start()
+            except Exception:
+                self._close_standalone_stream(stream)
+                raise
 
-        native_blocksize = max(1, int(round(self._frame_samples * (float(native_rate) / float(self._sample_rate)))))
-        tap = CalibrationTap(capacity=256, frame_samples=native_blocksize, channels=native_channels)
-
-        def _input_callback(indata: np.ndarray, _frames: int, _time_info: Any, _status: Any) -> None:
-            tap.push_frame(indata)
-
-        dtype = str(self._config.get("audio", "stream_dtype"))
-        latency = self._config.get("audio", "stream_latency")
-
-        stream = sd.InputStream(
-            device=resolved_device,
-            samplerate=native_rate,
-            blocksize=native_blocksize,
-            dtype=dtype,
-            channels=native_channels,
-            callback=_input_callback,
-            latency=latency,
-        )
-        if self._device_manager is not None:
-            self._device_manager.register_stream(stream)
-        try:
-            stream.start()
-        except Exception:
-            self._close_standalone_stream(stream)
-            raise
-
-        self._standalone_stream = stream
-        self._standalone_tap = tap
-        self._standalone_rate = native_rate
-        return tap
+            self._standalone_stream = stream
+            self._standalone_tap = tap
+            self._standalone_rate = native_rate
+            return tap
 
     def _close_standalone_stream(self, stream: Any | None = None) -> None:
         """Stop, close, and unregister the temporary standalone input stream."""
-        target = stream if stream is not None else self._standalone_stream
-        if target is None:
-            return
-        try:
-            from utils.audio_streams import stop_and_close
+        with self._stream_lock:
+            target = stream if stream is not None else self._standalone_stream
+            if target is None:
+                return
+            try:
+                from utils.audio_streams import stop_and_close
 
-            stop_and_close(target, name="calibration input stream")
-        finally:
-            if self._device_manager is not None:
-                self._device_manager.unregister_stream(target)
-            if target is self._standalone_stream:
-                self._standalone_stream = None
-                self._standalone_tap = None
-                self._standalone_rate = self._sample_rate
+                stop_and_close(target, name="calibration input stream")
+            finally:
+                if self._device_manager is not None:
+                    self._device_manager.unregister_stream(target)
+                if target is self._standalone_stream:
+                    self._standalone_stream = None
+                    self._standalone_tap = None
+                    self._standalone_rate = self._sample_rate
 
-    def _acquire_tap(self) -> tuple[CalibrationTap, bool]:
-        """Return (active_tap, owns_stream)."""
+    def _acquire_tap(self) -> tuple[CalibrationTap, bool, Any | None]:
+        """Return (active_tap, owns_stream, owned_stream)."""
         if self._external_tap is not None:
-            return self._external_tap, False
-        if self._standalone_tap is not None:
-            return self._standalone_tap, False
-        return self._open_standalone_stream(), True
+            return self._external_tap, False, None
+        with self._stream_lock:
+            if self._standalone_tap is not None:
+                return self._standalone_tap, False, None
+            tap = self._open_standalone_stream()
+            return tap, True, self._standalone_stream
 
-    def record_phase(self, phase: str, duration_s: float | None = None) -> np.ndarray:
+    def record_phase(
+        self,
+        phase: str,
+        duration_s: float | None = None,
+        *,
+        cancel_event: threading.Event | None = None,
+        on_level: Callable[[float], None] | None = None,
+        on_progress: Callable[[str, float], None] | None = None,
+    ) -> np.ndarray:
         """Capture mono float32 audio for a single calibration phase."""
-        self._cancel_event.clear()
+        local_cancel = cancel_event if cancel_event is not None else threading.Event()
+        self._register_cancel_event(local_cancel)
+        level_cb = on_level if on_level is not None else self._on_level
+        progress_cb = on_progress if on_progress is not None else self._on_progress
         target_duration = self.phase_duration_s(phase) if duration_s is None else float(duration_s)
 
-        tap, owns_stream = self._acquire_tap()
-        capture_rate = self._standalone_rate if self._external_tap is None else self._sample_rate
-        total_samples = max(1, int(round(target_duration * capture_rate)))
-        buffer = np.zeros(total_samples, dtype=np.float32)
-        tap.clear()
-
-        written = 0
-        # Allow a generous wall-clock guard so stalled mock/hardware streams never hang forever
-        deadline = time.monotonic() + max(target_duration * 2.5, target_duration + 2.0)
-
         try:
-            while written < total_samples and not self._cancel_event.is_set():
-                if time.monotonic() >= deadline:
-                    _logger.warning("Calibration phase '%s' timed out at %d/%d samples.", phase, written, total_samples)
-                    break
+            tap, owns_stream, owned_stream = self._acquire_tap()
+            capture_rate = self._standalone_rate if self._external_tap is None else self._sample_rate
+            total_samples = max(1, int(round(target_duration * capture_rate)))
+            buffer = np.zeros(total_samples, dtype=np.float32)
+            tap.clear()
 
-                got = tap.drain_into(buffer, write_offset=written)
-                if got > 0:
-                    chunk = buffer[written : written + got]
-                    written += got
-                    if self._on_level is not None:
-                        rms = float(np.sqrt(np.mean(chunk.astype(np.float64) ** 2)))
-                        rms_db = max(-120.0, 20.0 * math.log10(max(rms, DB_EPSILON)))
-                        self._on_level(rms_db)
-                    if self._on_progress is not None:
-                        self._on_progress(phase, min(1.0, written / float(total_samples)))
-                else:
-                    tap.wait_for_data(timeout=0.02)
+            written = 0
+            # Allow a generous wall-clock guard so stalled mock/hardware streams never hang forever
+            deadline = time.monotonic() + max(target_duration * 2.5, target_duration + 2.0)
+
+            try:
+                while written < total_samples and not local_cancel.is_set():
+                    if time.monotonic() >= deadline:
+                        _logger.warning("Calibration phase '%s' timed out at %d/%d samples.", phase, written, total_samples)
+                        break
+
+                    got = tap.drain_into(buffer, write_offset=written)
+                    if got > 0:
+                        chunk = buffer[written : written + got]
+                        written += got
+                        if level_cb is not None:
+                            rms = float(np.sqrt(np.mean(chunk.astype(np.float64) ** 2)))
+                            rms_db = max(-120.0, 20.0 * math.log10(max(rms, DB_EPSILON)))
+                            level_cb(rms_db)
+                        if progress_cb is not None:
+                            progress_cb(phase, min(1.0, written / float(total_samples)))
+                    else:
+                        tap.wait_for_data(timeout=0.02)
+            finally:
+                if owns_stream:
+                    self._close_standalone_stream(owned_stream)
         finally:
-            if owns_stream:
-                self._close_standalone_stream()
+            self._unregister_cancel_event(local_cancel)
+
+        if not local_cancel.is_set():
+            if written == 0:
+                raise RuntimeError(f"Calibration phase '{phase}' captured no audio samples; check your input device.")
+            min_valid_samples = max(1, total_samples // 2)
+            if written < min_valid_samples:
+                raise RuntimeError(
+                    f"Calibration phase '{phase}' timed out with insufficient audio ({written}/{total_samples} samples)."
+                )
 
         captured = buffer[:written]
         if capture_rate != self._sample_rate and captured.size > 1:
@@ -356,25 +431,28 @@ class CalibrationSession:
     ) -> CalibrationPlan:
         """Execute all calibration phases and return a complete CalibrationPlan."""
         self._cancel_event.clear()
-        _, owns_stream = self._acquire_tap()
+        run_cancel = threading.Event()
+        self._register_cancel_event(run_cancel)
+        _, owns_stream, owned_stream = self._acquire_tap()
 
         try:
             if phase_gate is not None and not phase_gate(PHASE_SILENCE):
                 raise RuntimeError("Calibration cancelled before silence phase.")
-            silence_audio = self.record_phase(PHASE_SILENCE)
-            if self._cancel_event.is_set():
+            silence_audio = self.record_phase(PHASE_SILENCE, cancel_event=run_cancel)
+            if run_cancel.is_set() or self._cancel_event.is_set():
                 raise RuntimeError("Calibration cancelled during silence phase.")
             silence_metrics = analyze_silence(silence_audio, sample_rate=self._sample_rate)
 
             if phase_gate is not None and not phase_gate(PHASE_SPEECH):
                 raise RuntimeError("Calibration cancelled before speech phase.")
-            speech_audio = self.record_phase(PHASE_SPEECH)
-            if self._cancel_event.is_set():
+            speech_audio = self.record_phase(PHASE_SPEECH, cancel_event=run_cancel)
+            if run_cancel.is_set() or self._cancel_event.is_set():
                 raise RuntimeError("Calibration cancelled during speech phase.")
             speech_metrics = analyze_speech(speech_audio, sample_rate=self._sample_rate, silence=silence_metrics)
         finally:
+            self._unregister_cancel_event(run_cancel)
             if owns_stream:
-                self._close_standalone_stream()
+                self._close_standalone_stream(owned_stream)
 
         metrics = AcousticMetrics(silence=silence_metrics, speech=speech_metrics)
         bus_cfg = self._config.get("buses", self._bus_id)
@@ -400,6 +478,22 @@ class CalibrationSession:
             self._rollback_snapshot = copy.deepcopy(current_bus_cfg)
 
         reconciled_chain = list((current_bus_cfg.get("dsp") or {}).get("chain") or [])
+        if "dsp.chain" in selected:
+            chain_rec = next((r for r in plan.recommendations if r.config_rel_path == "dsp.chain"), None)
+            if chain_rec is not None and isinstance(chain_rec.recommended_value, (list, tuple)):
+                deselected_enables = {
+                    rec.config_rel_path.split(".")[1]
+                    for rec in plan.recommendations
+                    if rec.config_rel_path not in selected
+                    and len(rec.config_rel_path.split(".")) == 3
+                    and rec.config_rel_path.startswith("dsp.")
+                    and rec.config_rel_path.endswith(".enabled")
+                    and rec.recommended_value is True
+                }
+                for fid in chain_rec.recommended_value:
+                    if fid not in reconciled_chain and fid not in deselected_enables:
+                        reconciled_chain.append(fid)
+
         enabled_toggled = False
         applied_paths: list[str] = []
 
@@ -431,10 +525,7 @@ class CalibrationSession:
 
         if preset_name is not None and preset_name.strip():
             clean_name = preset_name.strip()
-            if hasattr(self._config, "save_preset"):
-                self._config.save_preset(clean_name, bus_id=bus_id)
-            else:
-                self._config.save_current_as_preset(name=clean_name, bus_id=bus_id)
+            self._config.save_current_as_preset(name=clean_name, bus_id=bus_id)
 
         return applied_paths
 
@@ -451,17 +542,11 @@ class CalibrationSession:
 
         engine_cfg = snapshot.get("engine")
         if isinstance(engine_cfg, dict):
-            for key, value in engine_cfg.items():
-                self._config.set(f"buses.{bus_id}.engine.{key}", copy.deepcopy(value))
+            self._config.set(f"buses.{bus_id}.engine", copy.deepcopy(engine_cfg))
 
         dsp_cfg = snapshot.get("dsp")
         if isinstance(dsp_cfg, dict):
-            for key, value in dsp_cfg.items():
-                if isinstance(value, dict) and key != "instances":
-                    for sub_key, sub_val in value.items():
-                        self._config.set(f"buses.{bus_id}.dsp.{key}.{sub_key}", copy.deepcopy(sub_val))
-                else:
-                    self._config.set(f"buses.{bus_id}.dsp.{key}", copy.deepcopy(value))
+            self._config.set(f"buses.{bus_id}.dsp", copy.deepcopy(dsp_cfg))
 
         self._rollback_snapshot = None
         self._rollback_bus_id = None

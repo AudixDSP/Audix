@@ -104,14 +104,8 @@ class WebRTCAPMBinding:
         self._lib = load_native_library("webrtc_audio_processing")
 
         # Function signatures
-        self.wap_version = self._lib.wap_version
-        self.wap_version.restype = ctypes.c_char_p
-
         self.wap_config_default = self._lib.wap_config_default
         self.wap_config_default.restype = WapConfig
-
-        self.wap_create = self._lib.wap_create
-        self.wap_create.restype = ctypes.c_void_p
 
         self.wap_create_with_config = self._lib.wap_create_with_config
         self.wap_create_with_config.argtypes = [WapConfig]
@@ -120,14 +114,6 @@ class WebRTCAPMBinding:
         self.wap_destroy = self._lib.wap_destroy
         self.wap_destroy.argtypes = [ctypes.c_void_p]
         self.wap_destroy.restype = None
-
-        self.wap_apply_config = self._lib.wap_apply_config
-        self.wap_apply_config.argtypes = [ctypes.c_void_p, WapConfig]
-        self.wap_apply_config.restype = ctypes.c_int32
-
-        self.wap_get_config = self._lib.wap_get_config
-        self.wap_get_config.argtypes = [ctypes.c_void_p, ctypes.POINTER(WapConfig)]
-        self.wap_get_config.restype = ctypes.c_int32
 
         self.wap_initialize = self._lib.wap_initialize
         self.wap_initialize.argtypes = [
@@ -195,54 +181,6 @@ class WebRTCAPMBinding:
         if self.wap_set_capture_fixed_post_gain:
             self.wap_set_capture_fixed_post_gain.argtypes = [ctypes.c_void_p, ctypes.c_float]
             self.wap_set_capture_fixed_post_gain.restype = ctypes.c_int32
-
-        self.wap_set_playout_volume = getattr(self._lib, "wap_set_playout_volume", None)
-        if self.wap_set_playout_volume:
-            self.wap_set_playout_volume.argtypes = [ctypes.c_void_p, ctypes.c_int32]
-            self.wap_set_playout_volume.restype = ctypes.c_int32
-
-        self.wap_set_playout_audio_device = getattr(self._lib, "wap_set_playout_audio_device", None)
-        if self.wap_set_playout_audio_device:
-            self.wap_set_playout_audio_device.argtypes = [ctypes.c_void_p, ctypes.c_int32, ctypes.c_int32]
-            self.wap_set_playout_audio_device.restype = ctypes.c_int32
-
-        self.wap_set_capture_output_used = getattr(self._lib, "wap_set_capture_output_used", None)
-        if self.wap_set_capture_output_used:
-            self.wap_set_capture_output_used.argtypes = [ctypes.c_void_p, ctypes.c_bool]
-            self.wap_set_capture_output_used.restype = ctypes.c_int32
-
-        self.wap_process_stream_i16 = getattr(self._lib, "wap_process_stream_i16", None)
-        if self.wap_process_stream_i16:
-            self.wap_process_stream_i16.argtypes = [
-                ctypes.c_void_p,
-                ctypes.POINTER(ctypes.c_int16),
-                ctypes.c_int32,
-                WapStreamConfig,
-                WapStreamConfig,
-                ctypes.POINTER(ctypes.c_int16),
-                ctypes.c_int32,
-            ]
-            self.wap_process_stream_i16.restype = ctypes.c_int32
-
-        self.wap_process_reverse_stream_i16 = getattr(self._lib, "wap_process_reverse_stream_i16", None)
-        if self.wap_process_reverse_stream_i16:
-            self.wap_process_reverse_stream_i16.argtypes = [
-                ctypes.c_void_p,
-                ctypes.POINTER(ctypes.c_int16),
-                ctypes.c_int32,
-                WapStreamConfig,
-                WapStreamConfig,
-                ctypes.POINTER(ctypes.c_int16),
-                ctypes.c_int32,
-            ]
-            self.wap_process_reverse_stream_i16.restype = ctypes.c_int32
-
-    def get_version(self) -> str:
-        try:
-            ver = self.wap_version()
-            return ver.decode("utf-8") if ver else "unknown"
-        except Exception:
-            return "unknown"
 
 
 _binding: WebRTCAPMBinding | None = None

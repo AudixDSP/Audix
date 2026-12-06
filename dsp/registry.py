@@ -42,7 +42,7 @@ class FilterSpec:
     filter_cls: type
     canonical_rank: int = 0
     is_multi_instance: bool = False
-    factory: Callable[..., BaseFilter] | None = None
+    factory: Callable[..., BaseFilter] = ...  # type: ignore[assignment]
 
     def create(
         self,
@@ -55,44 +55,15 @@ class FilterSpec:
         vst3_manager: Any | None = None,
     ) -> BaseFilter:
         """Instantiate the filter dynamically using the uniform factory specification."""
-        if self.factory is not None:
-            return self.factory(
-                frame_samples=frame_samples,
-                channels=channels,
-                sample_rate=sample_rate,
-                settings=settings,
-                filter_key=filter_key,
-                channel_idx=channel_idx,
-                vst3_manager=vst3_manager,
-            )
-        fid = filter_key or self.filter_id
-        if self.filter_id == "vst3":
-            return self.filter_cls(
-                frame_samples=frame_samples,
-                channels=channels,
-                sample_rate=sample_rate,
-                settings=settings,
-                filter_key=fid,
-                channel=channel_idx,
-                vst3_manager=vst3_manager,
-            )
-        elif self.filter_id == "ir_convolution":
-            return self.filter_cls(
-                frame_samples=frame_samples,
-                channels=channels,
-                sample_rate=sample_rate,
-                settings=settings,
-                filter_key=fid,
-            )
-        else:
-            return self.filter_cls(
-                frame_samples=frame_samples,
-                channels=channels,
-                sample_rate=sample_rate,
-                settings=settings,
-            )
-
-    create_filter = create
+        return self.factory(
+            frame_samples=frame_samples,
+            channels=channels,
+            sample_rate=sample_rate,
+            settings=settings,
+            filter_key=filter_key,
+            channel_idx=channel_idx,
+            vst3_manager=vst3_manager,
+        )
 
 
 def _build_filter_factory(filter_id: str, filter_cls: type) -> Callable[..., BaseFilter]:

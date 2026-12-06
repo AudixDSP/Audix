@@ -45,9 +45,6 @@ class PresetManagerDialog(BaseModalDialog):
         )
         self._bridge = bridge
         self._bus_id = bus_id
-        self._save_btn: QPushButton | None = None
-        self._new_btn: QPushButton | None = None
-        self._rename_btn: QPushButton | None = None
         app_name = str(bridge.get("application", "name"))
         self.setWindowTitle(f"Manage Presets — {app_name}")
         self.setObjectName("PresetManagerDialog")
@@ -162,10 +159,8 @@ class PresetManagerDialog(BaseModalDialog):
         preset_count = self._preset_list.count()
 
         self._apply_btn.setEnabled(has_sel)
-        if self._save_btn is not None:
-            self._save_btn.setEnabled(has_sel)
-        if self._rename_btn is not None:
-            self._rename_btn.setEnabled(has_sel)
+        self._save_btn.setEnabled(has_sel)
+        self._rename_btn.setEnabled(has_sel)
         self._delete_btn.setEnabled(has_sel and preset_count > 1)
 
     def _on_apply_clicked(self, *args) -> None:
@@ -267,10 +262,7 @@ class PresetManagerDialog(BaseModalDialog):
     def update_theme(self, theme_mode: str | None = None) -> None:
         """Update icons and items on theme switch."""
         super().update_theme(theme_mode)
-        if self._save_btn is not None:
-            self._save_btn.setIcon(get_icon("fa5s.save", theme_mode=theme_mode))
-        if self._new_btn is not None:
-            self._new_btn.setIcon(get_icon("fa5s.plus", theme_mode=theme_mode))
-        if self._rename_btn is not None:
-            self._rename_btn.setIcon(get_icon("fa5s.edit", theme_mode=theme_mode))
+        self._save_btn.setIcon(get_icon("fa5s.save", theme_mode=theme_mode))
+        self._new_btn.setIcon(get_icon("fa5s.plus", theme_mode=theme_mode))
+        self._rename_btn.setIcon(get_icon("fa5s.edit", theme_mode=theme_mode))
         self._populate_list()

@@ -12,7 +12,7 @@ import numpy as np
 
 from dsp.prepare_executor import PrepareExecutor, shutdown_prepare_executor
 from dsp.spare_runtime import SpareRuntimeManager
-from dsp.types import FilterRuntime, FilterState, ReleasableRuntime, ResettableRuntime
+from dsp.types import FilterRuntime, FilterState, ReleasableRuntime
 from utils.constants import CANONICAL_FRAME_SAMPLES, CANONICAL_SAMPLE_RATE
 from utils.logger import get_logger
 
@@ -32,6 +32,7 @@ class BaseFilter(ABC):
     """
 
     reports_vad: bool = False
+    consumes_far_end_ref: bool = False
     enabled: bool = False
     filter_key: str = ""
     is_prewarm: bool = False
@@ -97,10 +98,6 @@ class BaseFilter(ABC):
     def filter_id(self) -> str:
         return self.filter_key or self.__class__.__name__
 
-    @filter_id.setter
-    def filter_id(self, value: str) -> None:
-        self.filter_key = value
-
     def swap_active_runtime(self, new_rt: Any, old_rt: Any | None = None) -> None:
         """Atomically update active runtime and enqueue retired runtime to graveyard."""
         self._rt = new_rt
@@ -114,6 +111,10 @@ class BaseFilter(ABC):
     def _on_disable(self) -> None:
         """Hook called when filter is disabled."""
         pass
+
+    def consume_spare_replenish_request(self) -> bool:
+        """Return and clear any pending spare-runtime replenish request."""
+        return False
 
     @property
     def state(self) -> FilterState:
@@ -421,31 +422,33 @@ class BaseFilter(ABC):
     def configure(self, path: str, value: Any) -> None:
         """Declarative parameter parsing and enabled-edge handling.
 
-        Delegates to apply_settings and apply_setting based on filter_key matching.
+        Delegates to apply_settings and apply_setting based on filter_key matching
+        under ``buses.<bus_id>.dsp``.
         """
-        if not self.filter_key:
+        if not self.filter_key or not path.startswith("buses."):
+            return
+
+        parts = path.split(".", 3)
+        if len(parts) < 3 or parts[2] != "dsp":
             return
 
         key = self.filter_key
-        if path == "":
-            if isinstance(value, dict) and "dsp" in value:
-                dsp = value["dsp"]
-                if isinstance(dsp, dict):
-                    if key in dsp and isinstance(dsp[key], dict):
-                        self.apply_settings(dsp[key])
-                    elif "instances" in dsp and isinstance(dsp["instances"], dict) and key in dsp["instances"]:
-                        self.apply_settings(dsp["instances"][key])
-        elif path in (f"dsp.{key}", f"dsp.instances.{key}"):
+        if len(parts) == 3:
+            if isinstance(value, dict):
+                if key in value and isinstance(value[key], dict):
+                    self.apply_settings(value[key])
+                elif "instances" in value and isinstance(value["instances"], dict) and key in value["instances"]:
+                    self.apply_settings(value["instances"][key])
+            return
+
+        sub = parts[3]
+        if sub in (key, f"instances.{key}"):
             if isinstance(value, dict):
                 self.apply_settings(value)
-        elif path in (f"dsp.{key}.enabled", f"dsp.instances.{key}.enabled"):
-            self.apply_setting("enabled", value)
-        elif path.startswith(f"dsp.{key}."):
-            param_name = path[len(f"dsp.{key}.") :]
-            self.apply_setting(param_name, value)
-        elif path.startswith(f"dsp.instances.{key}."):
-            param_name = path[len(f"dsp.instances.{key}.") :]
-            self.apply_setting(param_name, value)
+        elif sub.startswith(f"{key}."):
+            self.apply_setting(sub[len(key) + 1 :], value)
+        elif sub.startswith(f"instances.{key}."):
+            self.apply_setting(sub[len(f"instances.{key}.") :], value)
 
     def _apply_parameters(self, params: dict[str, Any]) -> None:
         """Subclasses override to apply parameter mutations."""
@@ -711,11 +714,6 @@ class SpareRuntimeFilter(PreallocatedFrameFilter):
         if settings is not None and "enabled" in settings:
             self.enabled = bool(settings["enabled"])
 
-    def _retire_runtime(self, rt: Any) -> None:
-        """Delegate retirement of runtime to graveyard."""
-        if rt is not None:
-            self._graveyard.put_nowait(rt)
-
     def _after_ready(self, gen: int | None = None) -> None:
         """Trigger asynchronous spare replenishment once filter is READY."""
         self._spare_mgr._needs_replenish = False
@@ -742,6 +740,13 @@ class SpareRuntimeFilter(PreallocatedFrameFilter):
     def _on_disable(self) -> None:
         """Invalidate the spare manager when filter is disabled."""
         self._spare_mgr.invalidate(self.destroy_runtime)
+
+    def consume_spare_replenish_request(self) -> bool:
+        """Return and clear any pending spare-runtime replenish request."""
+        if self._spare_mgr._needs_replenish:
+            self._spare_mgr._needs_replenish = False
+            return True
+        return False
 
     def reset(self) -> None:
         """Request a Tier-2 reset without mutating self._rt from the control thread."""
@@ -776,7 +781,6 @@ __all__ = [
     "PreallocatedFrameFilter",
     "PrepareExecutor",
     "ReleasableRuntime",
-    "ResettableRuntime",
     "SpareRuntimeFilter",
     "shutdown_prepare_executor",
 ]

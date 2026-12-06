@@ -15,8 +15,6 @@ from dsp.native_lib import load_native_library
 from utils.logger import get_logger
 from utils.paths import bundled_models_dir
 
-_DLL_REL_PATH = Path("bin") / "win_x64" / "df.dll"
-
 
 def discover_models() -> list[str]:
     """Return display names of DeepFilterNet models present in assets/models/deepfilter/."""
@@ -83,33 +81,20 @@ class DeepFilterRuntime:
         if self._closed or not self.handle or not self.lib:
             return
         if hasattr(self.lib, "df_set_atten_lim"):
-            try:
+            try:  # noqa: SIM105
                 self.lib.df_set_atten_lim(self.handle, ctypes.c_float(params.atten_lim_db))
             except Exception:
-                self._sync_errors = getattr(self, "_sync_errors", 0) + 1
+                pass
         if hasattr(self.lib, "df_set_post_filter_beta"):
-            try:
+            try:  # noqa: SIM105
                 self.lib.df_set_post_filter_beta(self.handle, ctypes.c_float(params.post_filter_beta))
             except Exception:
-                self._sync_errors = getattr(self, "_sync_errors", 0) + 1
+                pass
         self._current_params = params
 
     def sync_params_if_needed(self, params: DeepFilterParams) -> None:
         if params != self._current_params:
             self._sync_parameters(params)
-
-    def drain_log(self) -> list[str]:
-        """Drain and return any available log messages from the native state."""
-        logs: list[str] = []
-        if not self._closed and self.handle and hasattr(self.lib, "df_next_log_msg"):
-            while True:
-                msg_ptr = self.lib.df_next_log_msg(self.handle)
-                if not msg_ptr:
-                    break
-                logs.append(ctypes.string_at(msg_ptr).decode("utf-8", errors="replace"))
-                if hasattr(self.lib, "df_free_log_msg"):
-                    self.lib.df_free_log_msg(msg_ptr)
-        return logs
 
     def process(self, frame: np.ndarray) -> tuple[np.ndarray, float]:
         if self._closed or not self.handle or not self.lib:
@@ -165,26 +150,17 @@ class DeepFilterNet(SpareRuntimeFilter):
     def __init__(
         self,
         frame_samples: int = 480,
-        channels: int | dict[str, Any] = 1,
+        channels: int = 1,
         sample_rate: int = 48000,
         settings: dict[str, Any] | None = None,
-        **kwargs: Any,
     ) -> None:
-        if isinstance(channels, dict):
-            settings = channels
-            channels = int(kwargs.get("channels", 1))
-            sample_rate = int(kwargs.get("sample_rate", 48000))
-        elif settings is None and "settings" in kwargs:
-            settings = kwargs["settings"]
         settings = settings or {}
-        num_channels = int(channels) if isinstance(channels, int) else 1
         super().__init__(
             frame_samples=frame_samples,
-            channels=num_channels,
+            channels=channels,
             sample_rate=sample_rate,
             settings=settings,
         )
-        self._frame_samples = frame_samples
         self._model_name = str(settings.get("model_name", "DeepFilterNet3-LL"))
 
         self._pending_params = DeepFilterParams(
@@ -228,23 +204,6 @@ class DeepFilterNet(SpareRuntimeFilter):
         lib.df_free.argtypes = [ctypes.c_void_p]
         lib.df_free.restype = None
 
-        if hasattr(lib, "df_next_log_msg"):
-            lib.df_next_log_msg.argtypes = [ctypes.c_void_p]
-            lib.df_next_log_msg.restype = ctypes.c_void_p
-
-        if hasattr(lib, "df_free_log_msg"):
-            lib.df_free_log_msg.argtypes = [ctypes.c_void_p]
-            lib.df_free_log_msg.restype = None
-
-        if hasattr(lib, "df_process_frame_raw"):
-            lib.df_process_frame_raw.argtypes = [
-                ctypes.c_void_p,
-                ctypes.POINTER(ctypes.c_float),
-                ctypes.POINTER(ctypes.POINTER(ctypes.c_float)),
-                ctypes.POINTER(ctypes.POINTER(ctypes.c_float)),
-            ]
-            lib.df_process_frame_raw.restype = ctypes.c_float
-
         self._lib = lib
 
     def _create_native_handle(self, model_name: str) -> Any:
@@ -265,9 +224,9 @@ class DeepFilterNet(SpareRuntimeFilter):
             raise RuntimeError(f"DeepFilterNet: df_create returned NULL for model '{model_name}'.")
 
         expected_samples = self._lib.df_get_frame_length(handle)
-        if expected_samples > 0 and expected_samples != self._frame_samples:
+        if expected_samples > 0 and expected_samples != self.frame_samples:
             self._lib.df_free(handle)
-            raise ValueError(f"DeepFilterNet model '{model_name}' expects {expected_samples} samples/frame, got {self._frame_samples}")
+            raise ValueError(f"DeepFilterNet model '{model_name}' expects {expected_samples} samples/frame, got {self.frame_samples}")
 
         return handle
 
@@ -276,7 +235,7 @@ class DeepFilterNet(SpareRuntimeFilter):
         return DeepFilterRuntime(
             handle=handle,
             model_name=model_name,
-            frame_samples=self._frame_samples,
+            frame_samples=self.frame_samples,
             lib=self._lib,
             params=self._pending_params,
             channels=self.channels,
@@ -310,7 +269,7 @@ class DeepFilterNet(SpareRuntimeFilter):
             rt.reset()
 
     def _process_active(self, rt: Any, frame: np.ndarray, far_end_ref: np.ndarray | None = None) -> tuple[np.ndarray, float | None]:
-        if frame.shape[0] != self._frame_samples:
+        if frame.shape[0] != self.frame_samples:
             self._enter_error_state(-1)
             return frame, None
         # Consume non-realtime parameter snapshots lock-free at frame boundary

@@ -71,19 +71,19 @@ class TestDSPFilterStateLifecycle:
 
         for flt in filters:
             flt.wait_until_ready()
-            flt.configure(f"dsp.{flt.filter_key}.enabled", False)
+            flt.configure(f"buses.bus_1.dsp.{flt.filter_key}.enabled", False)
             assert flt._reset_gen == flt._reset_seen
 
-            flt.configure(f"dsp.{flt.filter_key}.enabled", True)
+            flt.configure(f"buses.bus_1.dsp.{flt.filter_key}.enabled", True)
             assert flt._reset_gen != flt._reset_seen
 
             flt.process(silent)
             assert flt._reset_gen == flt._reset_seen
 
         # Standalone check for RNNoise (1D and 2D)
-        rnnoise = RNNoiseFilter(480, {"enabled": False})
+        rnnoise = RNNoiseFilter(480, 1, 48000, {"enabled": False})
         rnnoise.state = FilterState.READY
-        rnnoise.configure("dsp.rnnoise.enabled", True)
+        rnnoise.configure("buses.bus_1.dsp.rnnoise.enabled", True)
         assert rnnoise._reset_gen != rnnoise._reset_seen
         rnnoise.process(np.zeros((480,), dtype=np.float32))
         assert rnnoise._reset_gen == rnnoise._reset_seen
@@ -227,7 +227,7 @@ class TestNativeLibResolution(unittest.TestCase):
     def test_native_library_path_resolution(self) -> None:
         from dsp.native_lib import get_native_library_path
 
-        for name in ("rnnoise", "df", "deepfilter", "webrtc_audio_processing"):
+        for name in ("rnnoise", "df", "webrtc_audio_processing"):
             path = get_native_library_path(name)
             self.assertTrue(path.name.endswith((".dll", ".dylib", ".so")))
 
@@ -251,7 +251,7 @@ class TestVST3ManagerCore(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp_dir = tempfile.TemporaryDirectory()
         cfg_path = Path(self.tmp_dir.name) / "config.json"
-        self.config = ConfigManager.load(path=cfg_path)
+        self.config = ConfigManager.load(config_path=cfg_path)
         self.manager = VST3Manager(self.config, bus_id="default")
 
     def tearDown(self) -> None:
@@ -302,7 +302,7 @@ class TestMultiBusVST3Isolation(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp_dir = tempfile.TemporaryDirectory()
         cfg_path = Path(self.tmp_dir.name) / "config.json"
-        self.config = ConfigManager.load(path=cfg_path)
+        self.config = ConfigManager.load(config_path=cfg_path)
         self.mgr_a = VST3Manager(self.config, bus_id="default")
         self.mgr_b = VST3Manager(self.config, bus_id="chat")
 
@@ -394,12 +394,11 @@ class TestNativeFilterBindings(unittest.TestCase):
         non_existent = resolve_model_path("non_existent_model_xyz")
         self.assertIsNone(non_existent)
 
-    def test_deepfilter_runtime_1d_and_2d_and_logging(self) -> None:
+    def test_deepfilter_runtime_1d_and_2d(self) -> None:
         from dsp.filters.deepfilter import DeepFilterParams, DeepFilterRuntime, discover_models, resolve_model_path
 
         mock_lib = MagicMock()
         mock_lib.df_process_frame.return_value = 12.5
-        mock_lib.df_next_log_msg.side_effect = [b"log entry 1", b"log entry 2", None]
 
         h = ctypes.c_void_p(0x9999)
         rt = DeepFilterRuntime(
@@ -422,10 +421,6 @@ class TestNativeFilterBindings(unittest.TestCase):
         out_2d, snr2 = rt.process(frame_2d)
         self.assertEqual(out_2d.ndim, 2)
         self.assertEqual(out_2d.shape, (480, 1))
-
-        # Drain logs
-        logs = rt.drain_log()
-        self.assertEqual(logs, ["log entry 1", "log entry 2"])
 
         # Reset
         rt.reset()

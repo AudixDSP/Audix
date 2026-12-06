@@ -369,9 +369,6 @@ class LoopbackReference:
 
     def on_audio(self, indata: Any, frames: int, time: Any, status: Any) -> None:
         """Lock-free, zero-allocation Tier-1 callback for speaker loopback frames."""
-        if isinstance(indata, (bytes, bytearray, memoryview)):
-            self.push_raw_bytes(indata, frames)
-            return
         reserved = self.queue.reserve_write()
         valid_frames = min(frames, reserved.shape[0])
         if valid_frames > 0 and indata.shape[1] == reserved.shape[1]:
@@ -380,20 +377,6 @@ class LoopbackReference:
         elif valid_frames > 0 and reserved.shape[1] == 1 and indata.shape[1] >= 1:
             reserved[:valid_frames, 0] = indata[:valid_frames, 0]
             self.queue.commit_write(valid_frames)
-
-    def push_raw_bytes(self, raw_bytes: bytes | bytearray | memoryview, frames: int = 0) -> None:
-        """Tier-1 zero-allocation raw byte ingestion from loopback callback."""
-        if not raw_bytes:
-            return
-        reserved = self.queue.reserve_write()
-        expected_bytes = reserved.nbytes
-        nbytes = min(len(raw_bytes), expected_bytes)
-        if nbytes <= 0:
-            return
-        memoryview(reserved).cast("B")[:nbytes] = memoryview(raw_bytes)[:nbytes]
-        frame_count = nbytes // (reserved.shape[1] * reserved.dtype.itemsize)
-        if frame_count > 0:
-            self.queue.commit_write(frame_count)
 
     def reset(self) -> None:
         """Clear queue, accumulator head/length, and reset resampler.
@@ -670,7 +653,7 @@ class LoopbackController:
             ref.close()
 
         try:
-            PrepareExecutor.shared().submit_retire(_teardown)
+            PrepareExecutor.shared().submit_retire(_teardown)  # type: ignore[arg-type]
         except Exception as exc:
             _logger.error("Error submitting loopback reference retirement: %s", exc, exc_info=True)
             try:

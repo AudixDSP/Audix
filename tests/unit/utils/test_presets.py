@@ -125,26 +125,19 @@ class TestPresetManager(unittest.TestCase):
         self.assertEqual(loaded["dsp"]["highpass"]["cutoff_hz"], 115.0)
 
     def test_save_preset_extracts_bus_engine_not_global_engine(self) -> None:
-        multi_bus_settings = {
-            "active_bus": "bus_2",
-            "engine": {"input_gain": 9.9, "force_mono": False},
-            "buses": {
-                "bus_1": {
-                    "dsp": {"highpass": {"cutoff_hz": 80.0}},
-                    "engine": {"input_gain": 1.0, "force_mono": False},
-                },
-                "bus_2": {
-                    "dsp": {"highpass": {"cutoff_hz": 140.0}},
-                    "engine": {
-                        "raw_input_gain": 1.2,
-                        "input_gain": 1.75,
-                        "output_gain": 0.85,
-                        "force_mono": True,
-                    },
-                },
+        from utils.preset_manager import extract_bus_preset
+
+        bus_2_cfg = {
+            "dsp": {"highpass": {"cutoff_hz": 140.0}},
+            "engine": {
+                "raw_input_gain": 1.2,
+                "input_gain": 1.75,
+                "output_gain": 0.85,
+                "force_mono": True,
             },
         }
-        self.mgr.save_preset("BusEnginePreset", multi_bus_settings)
+        payload = extract_bus_preset(bus_2_cfg, name="BusEnginePreset")
+        self.mgr.save_preset("BusEnginePreset", payload)
         loaded = self.mgr.load_preset("BusEnginePreset")
 
         self.assertEqual(loaded["dsp"]["highpass"]["cutoff_hz"], 140.0)
@@ -301,7 +294,7 @@ class TestConfigManagerPresetIntegration(unittest.TestCase):
         self.config.close()
 
         # 3. Reload config from disk via ConfigManager.load()
-        reloaded = ConfigManager.load(path=self.config_path, preset_mgr=self.preset_mgr)
+        reloaded = ConfigManager.load(config_path=self.config_path, preset_mgr=self.preset_mgr)
         try:
             self.assertEqual(reloaded.get_active_preset(), "Gaming")
             # Must retain user override (175.0), not the stock Gaming preset template

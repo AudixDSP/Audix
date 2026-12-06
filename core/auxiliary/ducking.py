@@ -83,7 +83,8 @@ class DuckingProcessor:
 
     @attenuation_db.setter
     def attenuation_db(self, value: float) -> None:
-        self.set_attenuation_db(value)
+        self._duck_attenuation_db = max(0.0, float(value))
+        self._target_duck_gain = 10.0 ** (-self._duck_attenuation_db / 20.0)
 
     @property
     def attack_ms(self) -> float:
@@ -91,7 +92,8 @@ class DuckingProcessor:
 
     @attack_ms.setter
     def attack_ms(self, value: float) -> None:
-        self.set_attack_ms(value)
+        self._duck_attack_ms = max(0.1, float(value))
+        self._recompute_duck_coeffs()
 
     @property
     def hold_ms(self) -> float:
@@ -99,7 +101,8 @@ class DuckingProcessor:
 
     @hold_ms.setter
     def hold_ms(self, value: float) -> None:
-        self.set_hold_ms(value)
+        self._duck_hold_ms = max(0.0, float(value))
+        self._recompute_duck_coeffs()
 
     @property
     def release_ms(self) -> float:
@@ -107,7 +110,8 @@ class DuckingProcessor:
 
     @release_ms.setter
     def release_ms(self, value: float) -> None:
-        self.set_release_ms(value)
+        self._duck_release_ms = max(1.0, float(value))
+        self._recompute_duck_coeffs()
 
     @property
     def current_gain(self) -> float:
@@ -117,32 +121,13 @@ class DuckingProcessor:
     def state(self) -> str:
         return self._state
 
-    def set_threshold_db(self, value: float) -> None:
-        self._duck_threshold_db = float(value)
-
-    def set_attenuation_db(self, value: float) -> None:
-        self._duck_attenuation_db = max(0.0, float(value))
-        self._target_duck_gain = 10.0 ** (-self._duck_attenuation_db / 20.0)
-
-    def set_attack_ms(self, value: float) -> None:
-        self._duck_attack_ms = max(0.1, float(value))
-        self._recompute_duck_coeffs()
-
-    def set_hold_ms(self, value: float) -> None:
-        self._duck_hold_ms = max(0.0, float(value))
-        self._recompute_duck_coeffs()
-
-    def set_release_ms(self, value: float) -> None:
-        self._duck_release_ms = max(1.0, float(value))
-        self._recompute_duck_coeffs()
-
     def configure(self, settings: dict[str, Any]) -> None:
         if "enabled" in settings:
             self._duck_enabled = bool(settings["enabled"])
         if "threshold_db" in settings:
             self._duck_threshold_db = float(settings["threshold_db"])
         if "attenuation_db" in settings:
-            self.set_attenuation_db(float(settings["attenuation_db"]))
+            self.attenuation_db = float(settings["attenuation_db"])
         if "attack_ms" in settings:
             self._duck_attack_ms = max(0.1, float(settings["attack_ms"]))
         if "hold_ms" in settings:
@@ -167,10 +152,6 @@ class DuckingProcessor:
             return -100.0
         return 10.0 * math.log10(mean_sq)
 
-    def report_mic_activity(self, mic_frame: np.ndarray | None) -> float:
-        """Compute and return microphone activity RMS level in dBFS."""
-        return self.compute_rms_db(mic_frame)
-
     def process_frame(self, mic_frame: np.ndarray | None, frame_samples: int = 480) -> tuple[float, float]:
         """Update envelope state and return (start_gain, end_gain)."""
         start_gain = self._duck_envelope
@@ -181,7 +162,7 @@ class DuckingProcessor:
             self._state = "idle"
             return 1.0, 1.0
 
-        level_db = self.report_mic_activity(mic_frame)
+        level_db = self.compute_rms_db(mic_frame)
 
         if level_db >= self._duck_threshold_db:
             self._state = "attack"

@@ -92,74 +92,97 @@ class RingReader:
         start_pos: float,
         step: float,
         out: np.ndarray,
+        n: int | None = None,
     ) -> None:
         """Fill out[:n] with samples interpolated at positions start_pos + step * arange(n)."""
-        n = self.frame_samples
+        count = self.frame_samples if n is None else int(n)
+        if count <= 0:
+            return
+        if count > self.frame_samples:
+            raise ValueError(f"Requested read count {count} exceeds frame_samples {self.frame_samples}")
 
-        # pos = start_pos + step * arange(n)
-        np.multiply(self.arange_n, step, out=self.pos)
-        np.add(self.pos, start_pos, out=self.pos)
+        arange_n = self.arange_n[:count]
+        pos = self.pos[:count]
+        floor_buf = self.floor_buf[:count]
+        idx0 = self.idx0[:count]
+        idx = self.idx[:count]
+        t = self.t[:count]
+        t2 = self.t2[:count]
+        t3 = self.t3[:count]
+        w0 = self.w0[:count]
+        w1 = self.w1[:count]
+        w2 = self.w2[:count]
+        w3 = self.w3[:count]
+        p0 = self.p0[:count]
+        p1 = self.p1[:count]
+        p2 = self.p2[:count]
+        p3 = self.p3[:count]
+        acc = self.acc[:count]
+
+        # pos = start_pos + step * arange(count)
+        np.multiply(arange_n, step, out=pos)
+        np.add(pos, start_pos, out=pos)
 
         # idx0 = floor(pos), t = pos - idx0
-        np.floor(self.pos, out=self.floor_buf)
-        self.idx0[:] = self.floor_buf
-        np.subtract(self.pos, self.floor_buf, out=self.floor_buf)
-        self.t[:, 0] = self.floor_buf
+        np.floor(pos, out=floor_buf)
+        idx0[:] = floor_buf
+        np.subtract(pos, floor_buf, out=floor_buf)
+        t[:, 0] = floor_buf
 
         # Powers of t
-        np.multiply(self.t, self.t, out=self.t2)
-        np.multiply(self.t2, self.t, out=self.t3)
+        np.multiply(t, t, out=t2)
+        np.multiply(t2, t, out=t3)
 
         # Catmull-Rom weights:
         # w0 = 0.5 * (-t^3 + 2t^2 - t)
-        np.multiply(self.t2, 2.0, out=self.w0)
-        np.subtract(self.w0, self.t3, out=self.w0)
-        np.subtract(self.w0, self.t, out=self.w0)
-        np.multiply(self.w0, 0.5, out=self.w0)
+        np.multiply(t2, 2.0, out=w0)
+        np.subtract(w0, t3, out=w0)
+        np.subtract(w0, t, out=w0)
+        np.multiply(w0, 0.5, out=w0)
 
         # w1 = 0.5 * (3t^3 - 5t^2 + 2)
-        np.multiply(self.t3, 3.0, out=self.w1)
-        np.multiply(self.t2, 5.0, out=self.w2)
-        np.subtract(self.w1, self.w2, out=self.w1)
-        np.add(self.w1, 2.0, out=self.w1)
-        np.multiply(self.w1, 0.5, out=self.w1)
+        np.multiply(t3, 3.0, out=w1)
+        np.multiply(t2, 5.0, out=w2)
+        np.subtract(w1, w2, out=w1)
+        np.add(w1, 2.0, out=w1)
+        np.multiply(w1, 0.5, out=w1)
 
         # w2 = 0.5 * (-3t^3 + 4t^2 + t)
-        np.multiply(self.t2, 4.0, out=self.w2)
-        np.multiply(self.t3, 3.0, out=self.w3)
-        np.subtract(self.w2, self.w3, out=self.w2)
-        np.add(self.w2, self.t, out=self.w2)
-        np.multiply(self.w2, 0.5, out=self.w2)
+        np.multiply(t2, 4.0, out=w2)
+        np.multiply(t3, 3.0, out=w3)
+        np.subtract(w2, w3, out=w2)
+        np.add(w2, t, out=w2)
+        np.multiply(w2, 0.5, out=w2)
 
         # w3 = 0.5 * (t^3 - t^2)
-        np.subtract(self.t3, self.t2, out=self.w3)
-        np.multiply(self.w3, 0.5, out=self.w3)
+        np.subtract(t3, t2, out=w3)
+        np.multiply(w3, 0.5, out=w3)
 
         # Gather four neighbours with wrap-around
         # p0: idx0 - 1
-        np.subtract(self.idx0, 1, out=self.idx)
-        np.take(ring.data, self.idx, axis=0, out=self.p0, mode="wrap")
+        np.subtract(idx0, 1, out=idx)
+        np.take(ring.data, idx, axis=0, out=p0, mode="wrap")
 
         # p1: idx0
-        self.idx[:] = self.idx0
-        np.take(ring.data, self.idx, axis=0, out=self.p1, mode="wrap")
+        idx[:] = idx0
+        np.take(ring.data, idx, axis=0, out=p1, mode="wrap")
 
         # p2: idx0 + 1
-        np.add(self.idx0, 1, out=self.idx)
-        np.take(ring.data, self.idx, axis=0, out=self.p2, mode="wrap")
+        np.add(idx0, 1, out=idx)
+        np.take(ring.data, idx, axis=0, out=p2, mode="wrap")
 
         # p3: idx0 + 2
-        np.add(self.idx0, 2, out=self.idx)
-        np.take(ring.data, self.idx, axis=0, out=self.p3, mode="wrap")
+        np.add(idx0, 2, out=idx)
+        np.take(ring.data, idx, axis=0, out=p3, mode="wrap")
 
         # out = w0*p0 + w1*p1 + w2*p2 + w3*p3 using acc as temporary
         if out.ndim == 1 and self.channels > 1:
             raise ValueError(f"1D output buffer incompatible with {self.channels}-channel ring")
-        dest = out[:n] if out.ndim > 1 else out[:n, None]
-        np.multiply(self.w0, self.p0, out=dest)
-        np.multiply(self.w1, self.p1, out=self.acc)
-        np.add(dest, self.acc, out=dest)
-        np.multiply(self.w2, self.p2, out=self.acc)
-        np.add(dest, self.acc, out=dest)
-        np.multiply(self.w3, self.p3, out=self.acc)
-        np.add(dest, self.acc, out=dest)
+        dest = out[:count] if out.ndim > 1 else out[:count, None]
+        np.multiply(w0, p0, out=dest)
+        np.multiply(w1, p1, out=acc)
+        np.add(dest, acc, out=dest)
+        np.multiply(w2, p2, out=acc)
+        np.add(dest, acc, out=dest)
+        np.multiply(w3, p3, out=acc)
+        np.add(dest, acc, out=dest)

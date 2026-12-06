@@ -62,11 +62,6 @@ def numba_cache_dir() -> Path:
     return app_data_dir() / "numba_cache"
 
 
-def user_presets_dir() -> Path:
-    """Return the user-writable preset profiles directory (side-effect free)."""
-    return app_data_dir() / "presets"
-
-
 def user_logs_dir() -> Path:
     """Return the user-writable application logs directory (side-effect free)."""
     return app_data_dir() / "logs"
@@ -93,16 +88,6 @@ def ensure_dir(path: Path) -> Path:
     return path
 
 
-def ensure_app_data_dir() -> Path:
-    """Explicitly create user application data directory."""
-    return ensure_dir(app_data_dir())
-
-
-def ensure_user_ir_dir() -> Path:
-    """Explicitly create user IR profiles directory."""
-    return ensure_dir(user_ir_dir())
-
-
 def ensure_user_vst3_dir() -> Path:
     """Explicitly create user VST3 directory."""
     return ensure_dir(user_vst3_dir())
@@ -116,16 +101,6 @@ def ensure_user_logs_dir() -> Path:
 def ensure_numba_cache_dir() -> Path:
     """Explicitly create user Numba cache directory."""
     return ensure_dir(numba_cache_dir())
-
-
-def ensure_user_presets_dir() -> Path:
-    """Explicitly create user presets directory."""
-    return ensure_dir(user_presets_dir())
-
-
-def ensure_user_voiceprints_dir() -> Path:
-    """Explicitly create user voiceprints directory."""
-    return ensure_dir(user_voiceprints_dir())
 
 
 def atomic_replace(source: Path, destination: Path, max_attempts: int = 4, retry_delay_s: float = 0.02) -> None:

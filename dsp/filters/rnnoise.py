@@ -137,37 +137,24 @@ class RNNoiseFilter(SpareRuntimeFilter):
     def __init__(
         self,
         frame_samples: int = 480,
-        channels: int | dict[str, Any] = 1,
+        channels: int = 1,
         sample_rate: int = 48000,
         settings: dict[str, Any] | None = None,
-        **kwargs: Any,
     ) -> None:
-        if isinstance(channels, dict):
-            settings = channels
-            channels = int(kwargs.get("channels", 1))
-            sample_rate = int(kwargs.get("sample_rate", 48000))
-        elif settings is None and "settings" in kwargs:
-            settings = kwargs["settings"]
         settings = settings or {}
-        num_channels = int(channels) if isinstance(channels, int) else 1
         super().__init__(
             frame_samples=frame_samples,
-            channels=num_channels,
+            channels=channels,
             sample_rate=sample_rate,
             settings=settings,
         )
-        self._frame_samples = frame_samples
-        self._settings = dict(settings)
         self._model_name = str(settings.get("model_name") or "")
 
         self._fn_create: Any = None
         self._fn_process: Any = None
         self._fn_destroy: Any = None
         self._fn_get_frame_size: Any = None
-        self._fn_get_size: Any = None
-        self._fn_init: Any = None
         self._fn_model_from_filename: Any = None
-        self._fn_model_from_buffer: Any = None
         self._fn_model_free: Any = None
 
         if self.enabled:
@@ -211,25 +198,10 @@ class RNNoiseFilter(SpareRuntimeFilter):
             self._fn_get_frame_size.argtypes = []
             self._fn_get_frame_size.restype = ctypes.c_int
 
-        self._fn_get_size = getattr(library, "rnnoise_get_size", None)
-        if self._fn_get_size:
-            self._fn_get_size.argtypes = []
-            self._fn_get_size.restype = ctypes.c_int
-
-        self._fn_init = getattr(library, "rnnoise_init", None)
-        if self._fn_init:
-            self._fn_init.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
-            self._fn_init.restype = ctypes.c_int
-
         self._fn_model_from_filename = getattr(library, "rnnoise_model_from_filename", None)
         if self._fn_model_from_filename:
             self._fn_model_from_filename.argtypes = [ctypes.c_char_p]
             self._fn_model_from_filename.restype = ctypes.c_void_p
-
-        self._fn_model_from_buffer = getattr(library, "rnnoise_model_from_buffer", None)
-        if self._fn_model_from_buffer:
-            self._fn_model_from_buffer.argtypes = [ctypes.c_void_p, ctypes.c_int]
-            self._fn_model_from_buffer.restype = ctypes.c_void_p
 
         self._fn_model_free = getattr(library, "rnnoise_model_free", None)
         if self._fn_model_free:
@@ -258,7 +230,7 @@ class RNNoiseFilter(SpareRuntimeFilter):
 
         return RNNoiseRuntime(
             state=state,
-            frame_samples=self._frame_samples,
+            frame_samples=self.frame_samples,
             fn_process=self._fn_process,
             fn_destroy=self._fn_destroy,
             model=model_handle,
@@ -270,9 +242,9 @@ class RNNoiseFilter(SpareRuntimeFilter):
         self._load_library()
         if self._fn_get_frame_size:
             expected = self._fn_get_frame_size()
-            if expected > 0 and expected != self._frame_samples:
+            if expected > 0 and expected != self.frame_samples:
                 raise ValueError(
-                    f"RNNoise C library frame size is {expected}, but filter frame_samples is {self._frame_samples}"
+                    f"RNNoise C library frame size is {expected}, but filter frame_samples is {self.frame_samples}"
                 )
         return self._create_runtime_instance()
 
@@ -289,7 +261,7 @@ class RNNoiseFilter(SpareRuntimeFilter):
             rt.reset()
 
     def _process_active(self, rt: Any, frame: np.ndarray, far_end_ref: np.ndarray | None = None) -> tuple[np.ndarray, float | None]:
-        if frame.shape[0] != self._frame_samples:
+        if frame.shape[0] != self.frame_samples:
             self._enter_error_state(-1)
             return frame, None
         out, prob = rt.process(frame)

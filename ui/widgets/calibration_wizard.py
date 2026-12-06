@@ -69,10 +69,10 @@ _SAMPLE_SENTENCE: str = (
 class _CalibrationSignals(QObject):
     """Thread-safe Qt signal relay from the calibration capture worker to the UI thread."""
 
-    level_updated = pyqtSignal(float)
-    progress_updated = pyqtSignal(str, float)
-    phase_completed = pyqtSignal(str, object)
-    phase_failed = pyqtSignal(str, str)
+    level_updated = pyqtSignal(int, float)
+    progress_updated = pyqtSignal(int, str, float)
+    phase_completed = pyqtSignal(int, str, object)
+    phase_failed = pyqtSignal(int, str, str)
 
 
 def _format_value(value: Any) -> str:
@@ -136,11 +136,11 @@ class CalibrationWizardDialog(BaseModalDialog):
             input_device=input_device,
             sample_rate=self._sample_rate,
             frame_samples=frame_samples,
-            on_level=self._signals.level_updated.emit,
-            on_progress=self._signals.progress_updated.emit,
         )
 
         self._worker_thread: threading.Thread | None = None
+        self._capture_generation: int = 0
+        self._active_cancel_event: threading.Event | None = None
         self._active_phase: str | None = None
         self._silence_metrics: SilenceMetrics | None = None
         self._speech_metrics: SpeechMetrics | None = None
@@ -369,7 +369,7 @@ class CalibrationWizardDialog(BaseModalDialog):
         self._apply_btn.setVisible(is_review)
         self._undo_btn.setVisible(is_review)
         self._undo_btn.setEnabled(self._session.can_rollback)
-        announce(title, self)
+        announce(title)
 
         if page_index == _PAGE_SILENCE:
             self._silence_record_btn.setEnabled(True)
@@ -382,21 +382,43 @@ class CalibrationWizardDialog(BaseModalDialog):
         self._silence_metrics = None
         self._speech_metrics = None
         self._plan = None
+        silence_s = self._session.phase_duration_s(PHASE_SILENCE)
+        speech_s = self._session.phase_duration_s(PHASE_SPEECH)
+        self._silence_countdown_lbl.setText(f"Ready ({silence_s:.1f}s)")
+        self._speech_countdown_lbl.setText(f"Ready ({speech_s:.1f}s)")
         self._silence_progress.setValue(0)
         self._speech_progress.setValue(0)
+        self._silence_level_bar.setValue(0)
+        self._speech_level_bar.setValue(0)
+        self._silence_level_lbl.setText("-90.0 dBFS")
+        self._speech_level_lbl.setText("-90.0 dBFS")
         self._show_page(_PAGE_SILENCE)
 
     def _start_phase_worker(self, phase: str) -> None:
+        self._capture_generation += 1
+        gen = self._capture_generation
+        cancel_token = threading.Event()
+        self._active_cancel_event = cancel_token
         self._active_phase = phase
         duration_s = self._session.phase_duration_s(phase)
 
         def _worker() -> None:
             try:
-                audio = self._session.record_phase(phase, duration_s=duration_s)
-                self._signals.phase_completed.emit(phase, audio)
+                audio = self._session.record_phase(
+                    phase,
+                    duration_s=duration_s,
+                    cancel_event=cancel_token,
+                    on_level=lambda dbfs: self._signals.level_updated.emit(gen, dbfs),
+                    on_progress=lambda p, frac: self._signals.progress_updated.emit(gen, p, frac),
+                )
+                if cancel_token.is_set():
+                    return
+                self._signals.phase_completed.emit(gen, phase, audio)
             except Exception as exc:
+                if cancel_token.is_set():
+                    return
                 _logger.warning("Calibration phase '%s' failed: %s", phase, exc)
-                self._signals.phase_failed.emit(phase, str(exc))
+                self._signals.phase_failed.emit(gen, phase, str(exc))
 
         self._worker_thread = threading.Thread(target=_worker, name=f"calibration-{phase}", daemon=True)
         self._worker_thread.start()
@@ -411,15 +433,27 @@ class CalibrationWizardDialog(BaseModalDialog):
         self._speech_progress.setValue(0)
         self._start_phase_worker(PHASE_SPEECH)
 
-    def _cancel_active_capture(self) -> None:
+    def _shutdown_capture(self) -> None:
+        self._capture_generation += 1
         self._active_phase = None
+        if self._active_cancel_event is not None:
+            self._active_cancel_event.set()
+            self._active_cancel_event = None
         self._session.cancel()
-        if self._worker_thread is not None and self._worker_thread.is_alive():
-            self._worker_thread.join(timeout=1.0)
-        self._show_page(_PAGE_INTRO)
-        announce("Calibration capture cancelled.", self)
+        thread = self._worker_thread
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=1.0)
+        if thread is not None and not thread.is_alive():
+            self._worker_thread = None
 
-    def _on_level_updated(self, dbfs: float) -> None:
+    def _cancel_active_capture(self) -> None:
+        self._shutdown_capture()
+        self._show_page(_PAGE_INTRO)
+        announce("Calibration capture cancelled.")
+
+    def _on_level_updated(self, gen: int, dbfs: float) -> None:
+        if gen != self._capture_generation:
+            return
         meter_val = _dbfs_to_meter_value(dbfs)
         label_text = f"{dbfs:.1f} dBFS"
         if self._active_phase == PHASE_SILENCE:
@@ -429,7 +463,9 @@ class CalibrationWizardDialog(BaseModalDialog):
             self._speech_level_bar.setValue(meter_val)
             self._speech_level_lbl.setText(label_text)
 
-    def _on_progress_updated(self, phase: str, progress: float) -> None:
+    def _on_progress_updated(self, gen: int, phase: str, progress: float) -> None:
+        if gen != self._capture_generation or self._active_phase != phase:
+            return
         pct = int(round(max(0.0, min(1.0, progress)) * 100.0))
         duration_s = self._session.phase_duration_s(phase)
         remaining_s = max(0.0, duration_s * (1.0 - progress))
@@ -440,8 +476,8 @@ class CalibrationWizardDialog(BaseModalDialog):
             self._speech_progress.setValue(pct)
             self._speech_countdown_lbl.setText(f"Remaining: {remaining_s:.1f}s")
 
-    def _on_phase_completed(self, phase: str, audio_obj: object) -> None:
-        if self._active_phase != phase:
+    def _on_phase_completed(self, gen: int, phase: str, audio_obj: object) -> None:
+        if gen != self._capture_generation or self._active_phase != phase:
             return
         self._active_phase = None
         audio = audio_obj if isinstance(audio_obj, np.ndarray) else np.empty(0, dtype=np.float32)
@@ -455,7 +491,9 @@ class CalibrationWizardDialog(BaseModalDialog):
             self._speech_record_btn.setEnabled(True)
             self._finalize_and_show_review()
 
-    def _on_phase_failed(self, phase: str, error_text: str) -> None:
+    def _on_phase_failed(self, gen: int, phase: str, error_text: str) -> None:
+        if gen != self._capture_generation or self._active_phase != phase:
+            return
         self._active_phase = None
         self._silence_record_btn.setEnabled(True)
         self._speech_record_btn.setEnabled(True)
@@ -522,14 +560,25 @@ class CalibrationWizardDialog(BaseModalDialog):
                 return
             preset_name = candidate
 
-        applied = self._session.apply_plan(
-            self._bus_id,
-            self._plan,
-            selected_paths,
-            preset_name=preset_name,
-        )
-        self._undo_btn.setEnabled(self._session.can_rollback)
-        announce(f"Applied {len(applied)} calibration adjustments.", self)
+        try:
+            applied = self._session.apply_plan(
+                self._bus_id,
+                self._plan,
+                selected_paths,
+                preset_name=preset_name,
+            )
+        except Exception as exc:
+            _logger.warning("Failed to apply calibration plan: %s", exc)
+            QMessageBox.warning(
+                self,
+                "Calibration Apply Error",
+                f"Failed to apply calibration changes:\n{exc}",
+            )
+            return
+        finally:
+            self._undo_btn.setEnabled(self._session.can_rollback)
+
+        announce(f"Applied {len(applied)} calibration adjustments.")
         QMessageBox.information(
             self,
             "Calibration Applied",
@@ -539,11 +588,13 @@ class CalibrationWizardDialog(BaseModalDialog):
     def _on_undo_clicked(self) -> None:
         if self._session.rollback():
             self._undo_btn.setEnabled(False)
-            announce("Reverted calibration changes.", self)
+            announce("Reverted calibration changes.")
             QMessageBox.information(self, "Calibration Reverted", "Previous bus configuration has been restored.")
 
+    def done(self, a0: int) -> None:
+        self._shutdown_capture()
+        super().done(a0)
+
     def closeEvent(self, a0: QCloseEvent | None) -> None:
-        self._session.cancel()
-        if self._worker_thread is not None and self._worker_thread.is_alive():
-            self._worker_thread.join(timeout=1.0)
+        self._shutdown_capture()
         super().closeEvent(a0)

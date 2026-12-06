@@ -33,8 +33,8 @@ class TestSidetoneMonitor(unittest.TestCase):
         self.assertIsNone(self.monitor.active_device_index)
         self.assertIsNone(self.monitor.active_device_name)
 
-    @patch("core.sidetone.sd.OutputStream")
-    @patch("core.sidetone.sd.query_devices")
+    @patch("core.output_monitor.sd.OutputStream")
+    @patch("core.output_monitor.sd.query_devices")
     def test_enable_and_disable_lifecycle(self, mock_query, mock_stream_cls):
         mock_query.return_value = {
             "name": "Headphones Monitor",
@@ -59,8 +59,8 @@ class TestSidetoneMonitor(unittest.TestCase):
         mock_stream.stop.assert_called()
         mock_stream.close.assert_called()
 
-    @patch("core.sidetone.sd.OutputStream")
-    @patch("core.sidetone.sd.query_devices")
+    @patch("core.output_monitor.sd.OutputStream")
+    @patch("core.output_monitor.sd.query_devices")
     def test_hot_swap_device(self, mock_query, mock_stream_cls):
         def query_side_effect(idx, *args, **kwargs):
             return {
@@ -82,8 +82,8 @@ class TestSidetoneMonitor(unittest.TestCase):
         self.assertEqual(self.monitor.active_device_index, 3)
         self.assertEqual(self.monitor.active_device_name, "Device 3")
 
-    @patch("core.sidetone.sd.OutputStream")
-    @patch("core.sidetone.sd.query_devices")
+    @patch("core.output_monitor.sd.OutputStream")
+    @patch("core.output_monitor.sd.query_devices")
     def test_error_isolation_on_open_failure(self, mock_query, mock_stream_cls):
         mock_query.side_effect = RuntimeError("Device inaccessible")
 
@@ -93,8 +93,8 @@ class TestSidetoneMonitor(unittest.TestCase):
         self.assertFalse(self.monitor.is_enabled)
         self.assertIsNone(self.monitor._stream)
 
-    @patch("core.sidetone.sd.OutputStream")
-    @patch("core.sidetone.sd.query_devices")
+    @patch("core.output_monitor.sd.OutputStream")
+    @patch("core.output_monitor.sd.query_devices")
     def test_push_frame_and_output_callback(self, mock_query, mock_stream_cls):
         mock_query.return_value = {
             "name": "Headphones Monitor",
@@ -115,8 +115,8 @@ class TestSidetoneMonitor(unittest.TestCase):
 
         np.testing.assert_allclose(outdata, 0.4, rtol=1e-5)
 
-    @patch("core.sidetone.sd.OutputStream")
-    @patch("core.sidetone.sd.query_devices")
+    @patch("core.output_monitor.sd.OutputStream")
+    @patch("core.output_monitor.sd.query_devices")
     def test_config_subscription_enable_disable(self, mock_query, mock_stream_cls):
         mock_query.return_value = {
             "name": "Default Output",
@@ -138,8 +138,8 @@ class TestSidetoneMonitor(unittest.TestCase):
         self.config.set("sidetone.volume", 0.75)
         self.assertAlmostEqual(self.monitor.volume, 0.75)
 
-    @patch("core.sidetone.sd.OutputStream")
-    @patch("core.sidetone.sd.query_devices")
+    @patch("core.output_monitor.sd.OutputStream")
+    @patch("core.output_monitor.sd.query_devices")
     def test_auto_enable_at_construction_if_config_enabled(self, mock_query, mock_stream_cls):
         mock_query.return_value = {
             "name": "Startup Output",
@@ -190,7 +190,7 @@ class TestSidetoneEngineIntegration(unittest.TestCase):
 
     def test_only_source_bus_engine_pushes_frames(self):
         fake_monitor = MagicMock()
-        fake_monitor.is_enabled = True
+        fake_monitor.is_active_fast = True
         fake_monitor.push_frame = MagicMock()
 
         self.config.add_bus("Bus 2")
@@ -201,11 +201,11 @@ class TestSidetoneEngineIntegration(unittest.TestCase):
             self.config.set("sidetone.source_bus", "bus_1")
 
             chunk = np.ones((480, 1), dtype=np.float32)
-            engine_1._process_mono(chunk, 480)
+            engine_1._process_frame_stream(chunk, 480, mono=True)
             fake_monitor.push_frame.assert_called_once()
 
             fake_monitor.push_frame.reset_mock()
-            engine_2._process_mono(chunk, 480)
+            engine_2._process_frame_stream(chunk, 480, mono=True)
             fake_monitor.push_frame.assert_not_called()
         finally:
             engine_1.stop()
@@ -213,7 +213,7 @@ class TestSidetoneEngineIntegration(unittest.TestCase):
 
     def test_changing_source_bus_switches_pusher_without_restarting_engines(self):
         fake_monitor = MagicMock()
-        fake_monitor.is_enabled = True
+        fake_monitor.is_active_fast = True
         fake_monitor.push_frame = MagicMock()
 
         self.config.add_bus("Bus 2")
@@ -224,7 +224,7 @@ class TestSidetoneEngineIntegration(unittest.TestCase):
             self.config.set("sidetone.source_bus", "bus_1")
 
             chunk = np.ones((480, 1), dtype=np.float32)
-            engine_1._process_mono(chunk, 480)
+            engine_1._process_frame_stream(chunk, 480, mono=True)
             self.assertEqual(fake_monitor.push_frame.call_count, 1)
 
             # Switch source_bus to bus_2 without restarting engines
@@ -232,11 +232,11 @@ class TestSidetoneEngineIntegration(unittest.TestCase):
             fake_monitor.push_frame.reset_mock()
 
             # Now engine_1 should NOT push frames
-            engine_1._process_mono(chunk, 480)
+            engine_1._process_frame_stream(chunk, 480, mono=True)
             fake_monitor.push_frame.assert_not_called()
 
             # engine_2 SHOULD push frames
-            engine_2._process_mono(chunk, 480)
+            engine_2._process_frame_stream(chunk, 480, mono=True)
             fake_monitor.push_frame.assert_called_once()
         finally:
             engine_1.stop()
@@ -244,7 +244,7 @@ class TestSidetoneEngineIntegration(unittest.TestCase):
 
     def test_deleting_source_bus_moves_source_bus_to_fallback(self):
         fake_monitor = MagicMock()
-        fake_monitor.is_enabled = True
+        fake_monitor.is_active_fast = True
         fake_monitor.push_frame = MagicMock()
 
         self.config.add_bus("Bus 2")
@@ -266,7 +266,7 @@ class TestSidetoneEngineIntegration(unittest.TestCase):
             # engine_1 receives notification and is now the pusher
             fake_monitor.push_frame.reset_mock()
             chunk = np.ones((480, 1), dtype=np.float32)
-            engine_1._process_mono(chunk, 480)
+            engine_1._process_frame_stream(chunk, 480, mono=True)
             fake_monitor.push_frame.assert_called_once()
         finally:
             engine_1.stop()
@@ -274,7 +274,7 @@ class TestSidetoneEngineIntegration(unittest.TestCase):
 
     def test_sidetone_push_frame_taps_post_gain_and_background(self):
         fake_monitor = MagicMock()
-        fake_monitor.is_enabled = True
+        fake_monitor.is_active_fast = True
         fake_monitor.push_frame = MagicMock()
 
         fake_bg = MagicMock()
@@ -294,9 +294,9 @@ class TestSidetoneEngineIntegration(unittest.TestCase):
 
             chunk = np.ones((480, 1), dtype=np.float32)
             # First frame ramps input_gain from 1.0 to 2.0; second frame is steady-state
-            engine._process_mono(chunk, 480)
+            engine._process_frame_stream(chunk, 480, mono=True)
             fake_monitor.push_frame.reset_mock()
-            engine._process_mono(chunk, 480)
+            engine._process_frame_stream(chunk, 480, mono=True)
 
             fake_monitor.push_frame.assert_called_once()
             passed_frame = fake_monitor.push_frame.call_args[0][0]

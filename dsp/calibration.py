@@ -14,40 +14,13 @@ from typing import Any
 
 import numpy as np
 
+from dsp.registry import sort_chain_canonical
 from utils.constants import CANONICAL_SAMPLE_RATE, DB_EPSILON
-
-_CANONICAL_FALLBACK_RANKS: dict[str, int] = {
-    fid: idx
-    for idx, fid in enumerate(
-        (
-            "highpass",
-            "webrtc_aec",
-            "transient_removal",
-            "noise_gate",
-            "webrtc_ns",
-            "deepfilter",
-            "rnnoise",
-            "voice_isolation_tse",
-            "ir_convolution",
-            "vst3",
-            "deesser",
-            "agc",
-            "webrtc_agc",
-            "compressor",
-            "limiter",
-        )
-    )
-}
 
 
 def _sort_chain_canonical(chain: list[str]) -> list[str]:
-    """Delegate canonical sorting to dsp.registry when JIT filter deps are available."""
-    try:
-        from dsp.registry import sort_chain_canonical
-
-        return sort_chain_canonical(chain)
-    except ImportError:
-        return sorted(chain, key=lambda fid: _CANONICAL_FALLBACK_RANKS.get(fid.partition(":")[0], 9999))
+    """Delegate canonical sorting to dsp.registry."""
+    return sort_chain_canonical(chain)
 
 
 _MIN_DBFS: float = -120.0

@@ -187,7 +187,7 @@ class VoiceIsolationTSEFilter(PreallocatedFrameFilter):
         for ch in range(self.channels):
             np.copyto(self._output[:, ch], self._mono_out)
 
-        return self._result(mono), float(rt.similarity_score)
+        return self._result(mono), None
 
     def _free_runtime(self, rt: Any) -> None:
         if isinstance(rt, TSEIsolationBackend):

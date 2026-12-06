@@ -120,7 +120,7 @@ class BoundedFrameQueue:
                 if self._event is not None:
                     if not self._event.wait(timeout=timeout):
                         raise queue.Empty
-                elif self._write_index == self._read_index:
+                else:
                     raise queue.Empty
             return self.get_nowait()
 
@@ -178,8 +178,7 @@ class OutputQueueDrainer:
         if queue_obj is None:
             return
 
-        q_size = queue_obj.size if isinstance(queue_obj.size, int) else 0
-        if q_size > self.backlog_high:
+        if queue_obj.size > self.backlog_high:
             if self._holding_slot:
                 try:  # noqa: SIM105
                     queue_obj.commit_read()
@@ -189,7 +188,7 @@ class OutputQueueDrainer:
                 self.pending_length = 0
                 self.pending_offset = 0
                 self._holding_slot = False
-            while (queue_obj.size if isinstance(queue_obj.size, int) else 0) > self.backlog_target:
+            while queue_obj.size > self.backlog_target:
                 try:
                     queue_obj.get_nowait()
                 except queue.Empty:

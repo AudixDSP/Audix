@@ -36,7 +36,7 @@ from ui.accessibility import AccessibilityManager, announce
 from ui.config_bridge import ConfigBridge
 from ui.engine_controller import EngineController
 from ui.hotkey_manager import HotkeyManager
-from ui.protocols import SlideNavigable, Themable
+from ui.protocols import Themable
 from ui.system_watch_bridge import SystemWatchBridge
 from ui.theme import THEME_AUTO, apply_theme, get_icon
 from ui.tray_manager import TrayManager
@@ -219,7 +219,6 @@ class AudixMainWindow(QMainWindow):
         self._routing_matrix_panel = RoutingMatrixPanel(
             self._bridge,
             self._context.routing_matrix,
-            device_manager=self._dm,
             watch_bridge=self._watch_bridge,
         )
         self._stack.addWidget(self._routing_matrix_panel)
@@ -308,10 +307,7 @@ class AudixMainWindow(QMainWindow):
     def _on_navigation_page_changed(self, page_index: int) -> None:
         """Switch stacked central content view with smooth cross-fade animation."""
         self._auxiliary_panel.set_active(page_index == 1)
-        if isinstance(self._stack, SlideNavigable):
-            self._stack.slide_to_index(page_index)
-        else:
-            self._stack.setCurrentIndex(page_index)
+        self._stack.slide_to_index(page_index)
 
     def _on_bus_selected(self, bus_id: str) -> None:
         """Handle routing bus tab selection."""
@@ -319,10 +315,7 @@ class AudixMainWindow(QMainWindow):
         self._refresh_engine_status_ui(bus_id)
         self._sidebar.select_page(0)
         self._auxiliary_panel.set_active(False)
-        if isinstance(self._stack, SlideNavigable):
-            self._stack.slide_to_index(0)
-        else:
-            self._stack.setCurrentIndex(0)
+        self._stack.slide_to_index(0)
 
     def _on_bus_added(self, bus_id: str) -> None:
         """Handle newly added bus."""
@@ -330,10 +323,7 @@ class AudixMainWindow(QMainWindow):
         self._set_engine_running_ui(False)
         self._sidebar.select_page(0)
         self._auxiliary_panel.set_active(False)
-        if isinstance(self._stack, SlideNavigable):
-            self._stack.slide_to_index(0)
-        else:
-            self._stack.setCurrentIndex(0)
+        self._stack.slide_to_index(0)
 
     def _on_bus_deleted(self, bus_id: str) -> None:
         """Handle deleted bus by stopping its engine synchronously before config deletion."""
@@ -396,11 +386,11 @@ class AudixMainWindow(QMainWindow):
         self._bridge.set("engine.mic_muted", new_muted)
         app_name = str(self._config.get("application", "name"))
         if new_muted:
-            announce("Microphone Turned Off", self)
+            announce("Microphone Turned Off")
             if self._bridge.get("ui", "notifications", "mic_mute_toggle"):
                 self._tray_manager.show_message(app_name, "Microphone Muted")
         else:
-            announce("Microphone Turned On", self)
+            announce("Microphone Turned On")
             if self._bridge.get("ui", "notifications", "mic_mute_toggle"):
                 self._tray_manager.show_message(app_name, "Microphone Unmuted")
 
@@ -414,10 +404,7 @@ class AudixMainWindow(QMainWindow):
             self.raise_()
         self._sidebar.select_page(3)
         self._auxiliary_panel.set_active(False)
-        if isinstance(self._stack, SlideNavigable):
-            self._stack.slide_to_index(3)
-        else:
-            self._stack.setCurrentIndex(3)
+        self._stack.slide_to_index(3)
 
     # ── Theming & Config Changes ──────────────────────────────────────
 
@@ -428,8 +415,7 @@ class AudixMainWindow(QMainWindow):
 
     def update_theme(self, theme_mode: str | None = None) -> None:
         """Propagate theme update across all navigation, cards, and child widgets."""
-        if self._restart_btn is not None:
-            self._restart_btn.setIcon(get_icon("fa5s.redo-alt", color="#58a6ff", theme_mode=theme_mode))
+        self._restart_btn.setIcon(get_icon("fa5s.redo-alt", color="#58a6ff", theme_mode=theme_mode))
         for component in (
             self._sidebar,
             self._rack,
@@ -497,8 +483,7 @@ class AudixMainWindow(QMainWindow):
     def start_in_tray(self) -> None:
         """Initialize the application in background/tray mode without opening the main window."""
         self.hide()
-        if self._tray_manager is not None:
-            self._tray_manager.update_window_state(False)
+        self._tray_manager.update_window_state(False)
 
     def showEvent(self, a0: QShowEvent | None) -> None:  # noqa: N802
         super().showEvent(a0)
@@ -562,7 +547,7 @@ class AudixMainWindow(QMainWindow):
         active_bus = self._bridge.get_active_bus()
         if bus_id == active_bus:
             self._set_engine_running_ui(False)
-            announce("Engine Error", self)
+            announce("Engine Error")
 
         QMessageBox.critical(
             self,
@@ -599,7 +584,7 @@ class AudixMainWindow(QMainWindow):
             return
 
         close_to_tray = bool(self._bridge.get("ui", "close_to_tray"))
-        tray_available = self._tray_manager.is_available() if self._tray_manager is not None else False
+        tray_available = self._tray_manager.is_available()
 
         if close_to_tray and tray_available:
             event.ignore()
@@ -633,8 +618,7 @@ class AudixMainWindow(QMainWindow):
         if isinstance(app, QGuiApplication) and (hints := app.styleHints()) is not None and hasattr(hints, "colorSchemeChanged"):
             with contextlib.suppress(TypeError, RuntimeError):
                 hints.colorSchemeChanged.disconnect(self._on_system_color_scheme_changed)
-        if self._accessibility_mgr is not None:
-            self._accessibility_mgr.close()
+        self._accessibility_mgr.close()
         self._watch_bridge.close()
         if self._hotkey_manager:
             self._hotkey_manager.close()

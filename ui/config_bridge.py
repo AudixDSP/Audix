@@ -68,7 +68,7 @@ class ConfigBridge(QObject):
 
     def close(self) -> None:
         """Unsubscribe from ConfigManager to prevent emits on destroyed QObject."""
-        if getattr(self, "_subscribed", False):
+        if self._subscribed:
             self._subscribed = False
             self._config.unsubscribe(self._on_config_change)
 

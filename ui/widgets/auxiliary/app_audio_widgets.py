@@ -168,7 +168,7 @@ class AppAudioRowWidget(QWidget):
         self._toggle.toggled_signal.connect(self._handle_toggle_changed)
         layout.addWidget(self._toggle)
 
-        self.setAccessibleName(self.get_accessible_name())
+        self.setAccessibleName(self.display_name)
         self._apply_dimming()
 
     def _update_logo(self, theme_mode: str | None = None) -> None:
@@ -207,7 +207,7 @@ class AppAudioRowWidget(QWidget):
 
     def _handle_toggle_changed(self, checked: bool) -> None:
         self.enabled = checked
-        self.setAccessibleName(self.get_accessible_name())
+        self.setAccessibleName(self.display_name)
         self._on_toggle(self.app_id, checked)
 
     def set_state(
@@ -236,7 +236,7 @@ class AppAudioRowWidget(QWidget):
 
         self._subtitle_label.setText(self._build_subtitle())
         self._apply_dimming()
-        self.setAccessibleName(self.get_accessible_name())
+        self.setAccessibleName(self.display_name)
 
         # Update slider without firing redundant signals
         if abs(self._slider.value() - volume) > 0.005:
@@ -254,18 +254,6 @@ class AppAudioRowWidget(QWidget):
         """Open direct numeric value edit on this row's volume slider."""
         self._slider.value_box_widget.start_edit()
 
-    def set_volume_no_signal(self, volume: float) -> None:
-        """Set volume slider value without firing redundant signals."""
-        self.volume = volume
-        if abs(self._slider.value() - volume) > 0.005:
-            self._slider.set_value(volume)
-
-    def set_enabled_no_signal(self, enabled: bool) -> None:
-        """Set toggle switch state without firing redundant signals."""
-        self.enabled = enabled
-        if self._toggle.isChecked() != enabled:
-            self._toggle.set_checked_no_signal(enabled)
-
     def step_volume(self, delta: float) -> float:
         """Step volume by delta, updating slider and firing callback."""
         new_vol = max(0.0, min(2.0, round(self.volume + delta, 2)))
@@ -274,7 +262,7 @@ class AppAudioRowWidget(QWidget):
             self._slider.set_value(new_vol)
             self._on_volume(self.app_id, new_vol)
             pct = int(round(new_vol * 100))
-            announce(str(pct), self)
+            announce(str(pct))
         return self.volume
 
     def toggle_enabled(self) -> bool:
@@ -282,12 +270,9 @@ class AppAudioRowWidget(QWidget):
         new_en = not self.enabled
         self.enabled = new_en
         self._toggle.set_checked_no_signal(new_en)
-        self.setAccessibleName(self.get_accessible_name())
+        self.setAccessibleName(self.display_name)
         self._on_toggle(self.app_id, new_en)
         return self.enabled
-
-    def get_accessible_name(self) -> str:
-        return self.display_name
 
     def update_theme(self, theme_mode: str | None = None) -> None:
         self._update_logo(theme_mode=theme_mode)
@@ -334,7 +319,6 @@ class AppAudioTable(QListWidget):
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setAccessibleName("App Audio")
         self.setItemDelegate(AppAudioRowDelegate(self))
-        self.currentItemChanged.connect(self._on_current_item_changed)
 
     def _handle_row_toggle(self, app_id: str, enabled: bool) -> None:
         for r in range(self.count()):
@@ -356,12 +340,6 @@ class AppAudioTable(QListWidget):
         super().focusInEvent(e)
         if self.currentRow() < 0 and self.count() > 0:
             self.setCurrentRow(0)
-
-    def focusOutEvent(self, e: QFocusEvent | None) -> None:  # noqa: N802
-        super().focusOutEvent(e)
-
-    def _on_current_item_changed(self, current: QListWidgetItem | None, _previous: QListWidgetItem | None) -> None:
-        pass
 
     def keyPressEvent(self, e: QKeyEvent | None) -> None:  # noqa: N802
         event = e
@@ -561,27 +539,6 @@ class AppAudioTable(QListWidget):
                     break
         elif self.count() > 0 and self.currentRow() < 0:
             self.setCurrentRow(0)
-
-    def update_row_volume(self, app_id: str, volume: float) -> None:
-        """Update volume for a specific application row without signal feedback."""
-        for r in range(self.count()):
-            it = self.item(r)
-            if it is not None and it.data(Qt.ItemDataRole.UserRole) == app_id:
-                w = self.itemWidget(it)
-                if isinstance(w, AppAudioRowWidget):
-                    w.set_volume_no_signal(volume)
-                break
-
-    def update_row_enabled(self, app_id: str, enabled: bool) -> None:
-        """Update enabled toggle for a specific application row without signal feedback."""
-        for r in range(self.count()):
-            it = self.item(r)
-            if it is not None and it.data(Qt.ItemDataRole.UserRole) == app_id:
-                it.setCheckState(Qt.CheckState.Checked if enabled else Qt.CheckState.Unchecked)
-                w = self.itemWidget(it)
-                if isinstance(w, AppAudioRowWidget):
-                    w.set_enabled_no_signal(enabled)
-                break
 
     def update_theme(self, theme_mode: str | None = None) -> None:
         """Propagate theme updates across all row widgets."""

@@ -145,13 +145,13 @@ class VoiceprintEnrollDialog(BaseModalDialog):
         if self._is_recording:
             self._stop_recording(save=False)
             self._status_label.setText("Cancelled.")
-            announce("Cancelled.", self)
+            announce("Cancelled.")
             return
 
         name = self._name_edit.text().strip()
         if not name:
             self._status_label.setText("Enter a profile name first.")
-            announce("Enter a profile name first.", self)
+            announce("Enter a profile name first.")
             self._name_edit.setFocus(Qt.FocusReason.OtherFocusReason)
             return
 
@@ -211,7 +211,7 @@ class VoiceprintEnrollDialog(BaseModalDialog):
         except ImportError:
             msg = "Audio capture library (sounddevice) is unavailable."
             self._status_label.setText(msg)
-            announce(msg, self)
+            announce(msg)
             return
 
         with self._rec_lock:
@@ -229,7 +229,7 @@ class VoiceprintEnrollDialog(BaseModalDialog):
                 self._latest_rms = rms
 
         # Announce BEFORE starting audio capture so screen-reader speech does not pollute the recording
-        announce(f"Recording {self._duration_s:.0f}s.", self)
+        announce(f"Recording {self._duration_s:.0f}s.")
 
         try:
             stream, capture_rate = self._open_input_stream(sd, _audio_cb)
@@ -245,7 +245,7 @@ class VoiceprintEnrollDialog(BaseModalDialog):
                 self._stream = None
             msg = f"Could not start microphone capture: {exc}"
             self._status_label.setText(msg)
-            announce(msg, self)
+            announce(msg)
             return
 
         self._is_recording = True
@@ -306,12 +306,12 @@ class VoiceprintEnrollDialog(BaseModalDialog):
             _logger.warning("Voiceprint enrollment failed: %s", exc)
             msg = f"Enrollment failed: {exc}"
             self._status_label.setText(msg)
-            announce(msg, self)
+            announce(msg)
             return
 
         self._enrolled_profile = profile
         self._status_label.setText(f"Saved voiceprint '{profile.name}'.")
-        announce(f"Voiceprint {profile.name} saved.", self)
+        announce(f"Voiceprint {profile.name} saved.")
         self.accept()
 
     def closeEvent(self, a0: QCloseEvent | None) -> None:  # noqa: N802
@@ -497,7 +497,7 @@ class VoiceIsolationTSECard(BaseFilterCard):
         next_name = str(self._profile_combo.currentData() or "").strip()
         self._set(f"{self._filter_key}.profile_name", next_name)
         self._bridge.notify_voiceprint_profiles_changed()
-        announce(f"Deleted '{name}'.", self)
+        announce(f"Deleted '{name}'.")
 
     def _on_config_changed(self, path: str, value: Any) -> None:
         super()._on_config_changed(path, value)

@@ -160,40 +160,10 @@ class WebRTCAPMRuntime:
             return WapError.NullPointer
         return int(self.binding.wap_set_stream_delay_ms(self.handle, int(delay_ms)))
 
-    def stream_delay_ms(self) -> int:
-        if self._closed or not self.handle:
-            return 0
-        return int(self.binding.wap_stream_delay_ms(self.handle))
-
-    def set_stream_analog_level(self, level: int) -> int:
-        if self._closed or not self.handle or not self.binding.wap_set_stream_analog_level:
-            return WapError.NullPointer
-        return int(self.binding.wap_set_stream_analog_level(self.handle, int(level)))
-
-    def recommended_stream_analog_level(self) -> int:
-        if self._closed or not self.handle or not self.binding.wap_recommended_stream_analog_level:
-            return 0
-        return int(self.binding.wap_recommended_stream_analog_level(self.handle))
-
-    def set_capture_pre_gain(self, gain: float) -> int:
-        if self._closed or not self.handle or not self.binding.wap_set_capture_pre_gain:
-            return WapError.NullPointer
-        return int(self.binding.wap_set_capture_pre_gain(self.handle, float(gain)))
-
-    def set_capture_post_gain(self, gain: float) -> int:
-        if self._closed or not self.handle or not self.binding.wap_set_capture_post_gain:
-            return WapError.NullPointer
-        return int(self.binding.wap_set_capture_post_gain(self.handle, float(gain)))
-
     def set_capture_fixed_post_gain(self, gain_db: float) -> int:
         if self._closed or not self.handle or not self.binding.wap_set_capture_fixed_post_gain:
             return WapError.NullPointer
         return int(self.binding.wap_set_capture_fixed_post_gain(self.handle, float(gain_db)))
-
-    def set_capture_output_used(self, used: bool) -> int:
-        if self._closed or not self.handle or not self.binding.wap_set_capture_output_used:
-            return WapError.NullPointer
-        return int(self.binding.wap_set_capture_output_used(self.handle, bool(used)))
 
     def close(self) -> None:
         if not self._closed and self.handle:

@@ -76,20 +76,10 @@ class AudioOutputMonitor:
 
         # Stream & processing components
         self._stream: Any = None
-        self._stream_rate: float = float(self._target_rate)
-        self._stream_channels: int = 2
-        self._stream_block: int = self._frame_samples
-        self._48k_to_output: float = 1.0
 
         # Resamplers and queue (atomically published as _state snapshot for Tier-2 push)
         self._state: _OutputMonitorState | None = None
         self._queue: BoundedFrameQueue | None = None
-        self._resampler: StreamingResampler | None = None
-        self._mono_resampler: StreamingResampler | None = None
-        self._resampler_input: np.ndarray | None = None
-        self._resampler_output: np.ndarray | None = None
-        self._mono_resampler_input: np.ndarray | None = None
-        self._mono_resampler_output: np.ndarray | None = None
 
         # Output callback drainer
         self._drainer = OutputQueueDrainer()
@@ -205,7 +195,7 @@ class AudioOutputMonitor:
 
         sd_mod = self._get_sd()
         try:
-            device_info = self._device_manager.query_devices_safe(device_index) if isinstance(self._device_manager, AudioDeviceManager) else sd_mod.query_devices(device_index)
+            device_info = self._device_manager.query_devices_safe(device_index) if self._device_manager is not None else sd_mod.query_devices(device_index)
             out_channels = int(device_info["max_output_channels"])
             if out_channels <= 0:
                 raise ValueError(f"Device {device_index} ({device_info.get('name')}) has no output channels.")
@@ -239,17 +229,7 @@ class AudioOutputMonitor:
                 mono_resampler_input = None
                 mono_resampler_output = None
 
-            self._stream_rate = rate
-            self._stream_channels = channels
-            self._stream_block = blocksize
-            self._48k_to_output = ratio_48k_to_output
             self._queue = queue_obj
-            self._resampler = resampler
-            self._mono_resampler = mono_resampler
-            self._resampler_input = resampler_input
-            self._resampler_output = resampler_output
-            self._mono_resampler_input = mono_resampler_input
-            self._mono_resampler_output = mono_resampler_output
             self._state = _OutputMonitorState(
                 queue=queue_obj,
                 resampler=resampler,
@@ -266,8 +246,8 @@ class AudioOutputMonitor:
             self._drainer.reset()
 
             gate_ctx = (
-                self._device_manager.shared_gate()
-                if isinstance(self._device_manager, AudioDeviceManager)
+                self._device_manager._lock
+                if self._device_manager is not None
                 else contextlib.nullcontext()
             )
             with gate_ctx:
@@ -303,8 +283,6 @@ class AudioOutputMonitor:
             if self._device_manager is not None:
                 self._device_manager.unregister_stream(stream)
         self._queue = None
-        self._resampler = None
-        self._mono_resampler = None
         self._drainer.reset()
 
     # ------------------------------------------------------------------

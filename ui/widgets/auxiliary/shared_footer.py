@@ -150,7 +150,3 @@ class AuxiliaryFooter(QWidget, FocusContainerMixin):
                         self._duck_attenuation_slider.set_value(float(duck["attenuation_db"]))
             except (KeyError, TypeError) as exc:
                 _logger.debug("Config error restoring auxiliary footer config: %s", exc)
-
-    def update_theme(self, theme_mode: str | None = None) -> None:
-        """Theme update notification hook."""
-        pass

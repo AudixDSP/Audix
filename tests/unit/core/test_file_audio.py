@@ -106,7 +106,6 @@ class TestFileAudioSource(unittest.TestCase):
             index=1,
             path=items[1].path,
             multi=np.zeros((0, 2), dtype=np.float32),
-            mono=np.zeros(0, dtype=np.float32),
             duration_seconds=10.0,
             num_samples=480000,
             reader=fake_reader,

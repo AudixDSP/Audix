@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import contextlib
-import sys
 import threading
 from dataclasses import dataclass, field
 from typing import Any
@@ -18,23 +16,6 @@ from utils.audio_streams import stop_and_close
 from utils.logger import get_logger
 
 _logger = get_logger(__name__)
-
-
-class PortAudioGate:
-    """Lightweight compatibility gate for PortAudio operations."""
-
-    def __init__(self, lock: threading.RLock | None = None) -> None:
-        self._lock = lock or threading.RLock()
-
-    @contextlib.contextmanager
-    def shared_access(self):
-        with self._lock:
-            yield
-
-    @contextlib.contextmanager
-    def exclusive_access(self):
-        with self._lock:
-            yield
 
 
 @dataclass(frozen=True)
@@ -59,7 +40,6 @@ class AudioDeviceManager:
         self._config = config
         self._logger = get_logger(__name__)
         self._lock = threading.RLock()
-        self._pa_gate = PortAudioGate(self._lock)
         self._open_streams: set[Any] = set()
         self._streams_lock = threading.Lock()
         self._cached_catalog: DeviceCatalog = DeviceCatalog()
@@ -70,24 +50,14 @@ class AudioDeviceManager:
         except Exception as exc:
             self._logger.debug("Initial device catalog refresh deferred: %s", exc)
 
-    # ── Reader / Writer PortAudio Gates ───────────────────────────────
-
-    def shared_gate(self):
-        """Acquire shared PortAudio access for queries, stream creation, and operations."""
-        return self._pa_gate.shared_access()
-
-    def exclusive_gate(self):
-        """Acquire exclusive PortAudio access for library re-initialization."""
-        return self._pa_gate.exclusive_access()
-
     def query_devices_safe(self, *args, **kwargs) -> Any:
-        """Query sounddevice devices under the shared PortAudio gate."""
-        with self._pa_gate.shared_access():
+        """Query sounddevice devices under the PortAudio lock."""
+        with self._lock:
             return sd.query_devices(*args, **kwargs)
 
     def query_hostapis_safe(self, *args, **kwargs) -> Any:
-        """Query sounddevice host APIs under the shared PortAudio gate."""
-        with self._pa_gate.shared_access():
+        """Query sounddevice host APIs under the PortAudio lock."""
+        with self._lock:
             return sd.query_hostapis(*args, **kwargs)
 
     # ── Stream Ownership Invariants ───────────────────────────────────
@@ -124,7 +94,7 @@ class AudioDeviceManager:
 
     def refresh_device_catalog(self) -> DeviceCatalog:
         """Query sounddevice under the shared gate and atomically publish an immutable DeviceCatalog."""
-        with self._pa_gate.shared_access():
+        with self._lock:
             return self._build_catalog_under_gate()
 
     def _build_catalog_under_gate(self) -> DeviceCatalog:
@@ -233,7 +203,7 @@ class AudioDeviceManager:
         if self._cached_catalog.host_apis:
             return [dict(a) for a in self._cached_catalog.host_apis]
         # Fallback if catalog not yet populated
-        with self._pa_gate.shared_access():
+        with self._lock:
             return [
                 {
                     "index": index,
@@ -261,7 +231,7 @@ class AudioDeviceManager:
         cat = self._cached_catalog
         if not cat.devices:
             # Fallback if unpopulated
-            with self._pa_gate.shared_access():
+            with self._lock:
                 inputs, outputs = {}, {}
                 for index, device in enumerate(sd.query_devices()):
                     if host_api_index is not None and device.get("hostapi") != host_api_index:
@@ -333,7 +303,7 @@ class AudioDeviceManager:
                         return idx
                 else:
                     try:
-                        with self._pa_gate.shared_access():
+                        with self._lock:
                             info = sd.query_devices(idx)
                             if info and int(info.get(ch_key, 0)) > 0:
                                 return idx
@@ -373,7 +343,7 @@ class AudioDeviceManager:
         # If catalog is unpopulated or missed, try under shared gate
         def _find_live() -> int | None:
             try:
-                with self._pa_gate.shared_access():
+                with self._lock:
                     all_devs = list(sd.query_devices())
                     host_api_idx = self.default_host_api_index()
                     if host_api_idx is not None:
@@ -443,7 +413,7 @@ class AudioDeviceManager:
     # ── Stream Configuration & Factory ────────────────────────────────
 
     def get_stream_config(self, input_device: int, output_device: int, frame_ms: int) -> dict[str, Any]:
-        with self._pa_gate.shared_access():
+        with self._lock:
             try:
                 input_info = sd.query_devices(input_device)
                 output_info = sd.query_devices(output_device)
@@ -467,7 +437,7 @@ class AudioDeviceManager:
             }
 
     def create_input_stream(self, device, config, callback, finished_callback=None):
-        with self._pa_gate.shared_access():
+        with self._lock:
             dtype = self._config.get("audio", "stream_dtype")
             latency = self._config.get("audio", "stream_latency")
             stream = sd.InputStream(
@@ -484,7 +454,7 @@ class AudioDeviceManager:
             return stream
 
     def create_output_stream(self, device, config, callback, finished_callback=None):
-        with self._pa_gate.shared_access():
+        with self._lock:
             dtype = self._config.get("audio", "stream_dtype")
             latency = self._config.get("audio", "stream_latency")
             stream = sd.OutputStream(
@@ -510,7 +480,7 @@ class AudioDeviceManager:
         input_finished_callback=None,
         output_finished_callback=None,
     ):
-        with self._pa_gate.shared_access():
+        with self._lock:
             input_stream = self.create_input_stream(input_device, config, input_callback, finished_callback=input_finished_callback)
             try:
                 output_stream = self.create_output_stream(output_device, config, output_callback, finished_callback=output_finished_callback)
@@ -519,60 +489,6 @@ class AudioDeviceManager:
                 self.unregister_stream(input_stream)
                 raise
             return input_stream, output_stream
-
-    def get_loopback_devices(self) -> dict[int, str]:
-        """Discover candidate WASAPI loopback audio output devices via native Core Audio."""
-        loopback_devices: dict[int, str] = {}
-        if sys.platform == "win32":
-            try:
-                import pycaw.pycaw as pc
-
-                idx = 0
-                for d in pc.AudioUtilities.GetAllDevices():
-                    if getattr(d, "state", None) == pc.AudioDeviceState.Active:
-                        try:
-                            ep = d._dev.QueryInterface(pc.IMMEndpoint)
-                            if ep.GetDataFlow() == pc.EDataFlow.eRender.value:
-                                loopback_devices[idx] = getattr(d, "FriendlyName", f"Speaker {idx}")
-                                idx += 1
-                        except Exception as exc:
-                            self._logger.debug("Skipping non-endpoint Core Audio device in loopback discovery: %s", exc)
-                if loopback_devices:
-                    return loopback_devices
-            except Exception as exc:
-                self._logger.debug("Native WASAPI loopback discovery failed: %s", exc)
-
-        return loopback_devices
-
-    def default_loopback_device_index(self) -> int | None:
-        """Find the default speaker loopback device index for AEC reference."""
-        cfg_idx = self._config.get("device", "loopback_device_index")
-        if cfg_idx is not None and int(cfg_idx) >= 0:
-            return int(cfg_idx)
-
-        # Match default WASAPI output via native Core Audio
-        if sys.platform == "win32":
-            try:
-                import pycaw.pycaw as pc
-
-                spk = pc.AudioUtilities.GetSpeakers()
-                spk_id = getattr(spk, "id", None)
-                idx = 0
-                for d in pc.AudioUtilities.GetAllDevices():
-                    if getattr(d, "state", None) == pc.AudioDeviceState.Active:
-                        try:
-                            ep = d._dev.QueryInterface(pc.IMMEndpoint)
-                            if ep.GetDataFlow() == pc.EDataFlow.eRender.value:
-                                if spk_id and getattr(d, "id", None) == spk_id:
-                                    return idx
-                                idx += 1
-                        except Exception as exc:
-                            self._logger.debug("Skipping non-endpoint Core Audio device in default loopback discovery: %s", exc)
-                if idx > 0:
-                    return 0
-            except Exception as exc:
-                self._logger.debug("Native WASAPI default loopback discovery failed: %s", exc)
-        return None
 
     def create_loopback_stream(self, device_index: int | str | None, callback, finished_callback=None):
         """Open a non-blocking loopback input stream capturing speaker playback via native Windows Core Audio."""

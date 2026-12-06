@@ -88,10 +88,8 @@ class ConfigManager:
         cls,
         config_path: Path | None = None,
         preset_mgr: PresetManager | None = None,
-        *,
-        path: Path | None = None,
     ) -> ConfigManager:
-        target_path = config_path if config_path is not None else path
+        target_path = config_path
         default_path = bundled_root() / "config-default.json"
         with default_path.open("r", encoding="utf-8") as source:
             defaults = json.load(source)
@@ -224,26 +222,14 @@ class ConfigManager:
 
     def _notify_bus_change(
         self,
-        bus_id_or_key: str,
-        dsp_or_value: Any = None,
-        engine: dict[str, Any] | None = None,
-        active_preset: str | None = None,
-        **kwargs: Any,
+        bus_id: str,
+        dsp: dict[str, Any],
+        engine: dict[str, Any],
+        active_preset: str,
     ) -> None:
-        if engine is not None or active_preset is not None or kwargs:
-            bus_id = bus_id_or_key
-            if dsp_or_value is not None:
-                self._notify(f"buses.{bus_id}.dsp", dsp_or_value)
-            if engine is not None:
-                self._notify(f"buses.{bus_id}.engine", engine)
-            if active_preset is not None:
-                self._notify(f"buses.{bus_id}.active_preset", active_preset)
-            for subkey, val in kwargs.items():
-                self._notify(f"buses.{bus_id}.{subkey}", val)
-        elif bus_id_or_key.startswith("buses.") or "." in bus_id_or_key:
-            self._notify(bus_id_or_key, dsp_or_value)
-        else:
-            self._notify(f"buses.{bus_id_or_key}.dsp", dsp_or_value)
+        self._notify(f"buses.{bus_id}.dsp", dsp)
+        self._notify(f"buses.{bus_id}.engine", engine)
+        self._notify(f"buses.{bus_id}.active_preset", active_preset)
 
     def subscribe(self, listener: Callable[[str, Any], None]) -> None:
         with self._lock:

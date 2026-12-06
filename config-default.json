@@ -43,9 +43,6 @@
   "background_audio": {
     "monitor_enabled": false,
     "monitor_volume": 1.0,
-    "monitor_volume_step": 0.01,
-    "monitor_volume_min": 0.0,
-    "monitor_volume_max": 2.0,
     "monitor_device_index": null,
     "media_player": {
       "enabled": true,
@@ -53,8 +50,7 @@
     },
     "app_audio": {
       "enabled": false,
-      "volume": 1.0,
-      "apps": {}
+      "volume": 1.0
     },
     "ducking": {
       "enabled": false,
@@ -88,7 +84,9 @@
           "post_filter_beta": 0.0
         },
         "rnnoise": {
-          "enabled": false
+          "enabled": false,
+          "vad_gate_enabled": false,
+          "vad_threshold": 0.3
         },
         "voice_isolation_tse": {
           "enabled": false,
@@ -97,8 +95,6 @@
           "model_path": "",
           "enrollment_duration_s": 3.0
         },
-        "vad_gate_enabled": false,
-        "vad_threshold": 0.3,
         "highpass": {"enabled": false, "cutoff_hz": 80.0, "q": 0.707},
         "webrtc_aec": {"enabled": false, "enforce_high_pass": true, "stream_delay_ms": 0, "reference_device": ""},
         "transient_removal": {"enabled": false, "attack_ms": 1.0, "release_ms": 50.0, "threshold_ratio": 3.0, "rms_window_ms": 50.0, "max_attenuation_db": 18.0},
@@ -122,8 +118,7 @@
   },
   "device": {
     "host_api_name": "WASAPI",
-    "failover_poll_ms": 1000,
-    "loopback_device_index": null
+    "failover_poll_ms": 1000
   },
   "engine": {
     "mic_muted": false,

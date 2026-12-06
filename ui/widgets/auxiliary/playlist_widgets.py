@@ -188,9 +188,6 @@ class PlaybackSeekSlider(QWidget):
         self._seek_callback = seek_cb
         self._get_time_callback = get_time_cb
 
-    def is_scrubbing(self) -> bool:
-        return self._is_scrubbing
-
     def update_position(self, pos: float, dur: float, force: bool = False) -> None:
         """Update slider visual position on timer tick without triggering screen reader speech."""
         if self._is_scrubbing and not force:
@@ -204,9 +201,9 @@ class PlaybackSeekSlider(QWidget):
         if self._get_time_callback:
             pos, dur = self._get_time_callback()
             if dur > 0.0:
-                announce(f"{format_time(pos)} of {format_time(dur)}", self)
+                announce(f"{format_time(pos)} of {format_time(dur)}")
             else:
-                announce(format_time(pos), self)
+                announce(format_time(pos))
 
     def keyPressEvent(self, a0: QKeyEvent | None) -> None:  # noqa: N802
         event = a0
@@ -242,7 +239,7 @@ class PlaybackSeekSlider(QWidget):
                 self._seek_callback(new_pos)
                 self.update_position(new_pos, dur, force=True)
                 # ONLY speak the current time, no extra labels or duration
-                announce(format_time(new_pos), self)
+                announce(format_time(new_pos))
                 event.accept()
                 return
 
@@ -277,7 +274,7 @@ class PlaybackSeekSlider(QWidget):
             target_sec = ratio * self._dur
             self._seek_callback(target_sec)
             self.update_position(target_sec, self._dur, force=True)
-            announce(format_time(target_sec), self)
+            announce(format_time(target_sec))
 
     def paintEvent(self, a0: QPaintEvent | None) -> None:  # noqa: N802
         painter = QPainter(self)

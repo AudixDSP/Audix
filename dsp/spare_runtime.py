@@ -7,7 +7,7 @@ import threading
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
-from dsp.types import FilterState, ResettableRuntime
+from dsp.types import FilterState
 
 if TYPE_CHECKING:
     from dsp.base_filter import BaseFilter
@@ -19,7 +19,7 @@ class SpareRuntimeManager:
     Adheres strictly to the Audix real-time architecture:
     - Tier-2 swap (swap_on_reset): Lock-free, zero-allocation, and log-free on the audio thread.
     - Tier-1 replenish (replenish): Runs on background PrepareExecutor; logs WARNING on failure.
-    - Teardown (clear / release / invalidate): Safely releases spare assets off the audio thread.
+    - Teardown (invalidate): Safely releases spare assets off the audio thread.
     """
 
     def __init__(self, filter_id: str = "") -> None:
@@ -31,28 +31,9 @@ class SpareRuntimeManager:
         self._needs_replenish: bool = False
 
     @property
-    def spare_runtime(self) -> Any:
-        """Read-only access to current spare runtime object."""
-        return self._spare_rt
-
-    @property
     def has_spare(self) -> bool:
         """True if a pre-allocated spare runtime is ready for swapping."""
         return self._spare_rt is not None and self._spare_gen != self._spare_consumed_gen
-
-    def take_spare(self, generation: int = 0) -> Any:
-        """Attempt to take a valid pre-allocated spare runtime for generation.
-
-        Returns:
-            Any | None: The spare runtime if available and valid for generation, else None.
-        """
-        with self._lock:
-            if self._spare_rt is not None and self._spare_gen != self._spare_consumed_gen and (generation == 0 or self._spare_gen == generation):
-                spare = self._spare_rt
-                self._spare_rt = None
-                self._spare_consumed_gen = self._spare_gen
-                return spare
-        return None
 
     def invalidate(self, destroy_fn: Callable[[Any], None] | None = None) -> None:
         """Invalidate and release any existing spare runtime safely off Tier-2."""
@@ -66,14 +47,6 @@ class SpareRuntimeManager:
             except Exception:
                 logger = logging.getLogger("dsp.spare_runtime")
                 logger.error("Failed to destroy retired DSP runtime for %s", self.filter_id or "SpareRuntimeManager", exc_info=True)
-
-    def clear(self) -> Any:
-        """Clear and return the spare runtime for off-thread teardown."""
-        with self._lock:
-            spare = self._spare_rt
-            self._spare_rt = None
-            self._spare_consumed_gen = self._spare_gen
-        return spare
 
     def swap_on_reset(self, filter_instance: BaseFilter, active_rt: Any) -> tuple[Any, bool]:
         """Atomically swap the active runtime with the spare runtime on Tier-2.
@@ -101,43 +74,20 @@ class SpareRuntimeManager:
             self._needs_replenish = True
             return spare, True
 
-        # Fallback in-place reset if spare runtime is unavailable or contended
-        reset_fn = getattr(active_rt, "reset", None)
-        if callable(reset_fn):
-            reset_fn()
         return active_rt, False
 
     def replenish(
         self,
-        generation_or_filter: Any,
-        factory_fn: Callable[[], Any] | None = None,
-        destroy_or_logger: Any = None,
+        filter_instance: BaseFilter,
+        factory_fn: Callable[[], Any],
+        logger: logging.Logger,
     ) -> None:
-        """Build the next spare runtime on the PrepareExecutor worker thread.
-
-        Supports both:
-        - replenish(generation: int, factory_fn: Callable[[], Any], destroy_fn: Optional[Callable[[Any], None]])
-        - replenish(filter_instance: BaseFilter, factory_fn: Callable[[], Any], logger: logging.Logger)
-        """
-        logger = logging.getLogger("dsp.spare_runtime")
-        filter_instance: BaseFilter | None = None
-        if isinstance(generation_or_filter, int):
-            generation = generation_or_filter
-            destroy_fn = destroy_or_logger if callable(destroy_or_logger) else None
-        else:
-            assert generation_or_filter is not None
-            active_filter: BaseFilter = generation_or_filter
-            filter_instance = active_filter
-            with active_filter._state_lock:
-                if active_filter._lifecycle_state == FilterState.RELEASED:
-                    return
-                generation = active_filter._cfg_gen
-            destroy_fn = active_filter.destroy_runtime
-            if hasattr(destroy_or_logger, "warning"):
-                logger = destroy_or_logger
-
-        if factory_fn is None:
-            return
+        """Build the next spare runtime on the PrepareExecutor worker thread."""
+        with filter_instance._state_lock:
+            if filter_instance._lifecycle_state == FilterState.RELEASED:
+                return
+            generation = filter_instance._cfg_gen
+        destroy_fn = filter_instance.destroy_runtime
 
         with self._lock:
             if self._spare_rt is not None and self._spare_gen != self._spare_consumed_gen and self._spare_gen == generation:
@@ -155,19 +105,18 @@ class SpareRuntimeManager:
             )
             return
 
-        if filter_instance is not None:
-            with filter_instance._state_lock:
-                is_stale = (
-                    filter_instance._lifecycle_state == FilterState.RELEASED
-                    or filter_instance._cfg_gen != generation
-                )
-            if is_stale:
-                if spare is not None and destroy_fn is not None:
-                    try:
-                        destroy_fn(spare)
-                    except Exception:
-                        logger.error("Failed to destroy stale spare DSP runtime for %s", self.filter_id or "SpareRuntimeManager", exc_info=True)
-                return
+        with filter_instance._state_lock:
+            is_stale = (
+                filter_instance._lifecycle_state == FilterState.RELEASED
+                or filter_instance._cfg_gen != generation
+            )
+        if is_stale:
+            if spare is not None:
+                try:
+                    destroy_fn(spare)
+                except Exception:
+                    logger.error("Failed to destroy stale spare DSP runtime for %s", self.filter_id or "SpareRuntimeManager", exc_info=True)
+            return
 
         old_spare = None
         with self._lock:
@@ -175,11 +124,11 @@ class SpareRuntimeManager:
             self._spare_rt = spare
             self._spare_gen = generation if generation > 0 else (self._spare_consumed_gen + 1)
 
-        if old_spare is not None and old_spare is not spare and destroy_fn is not None:
+        if old_spare is not None and old_spare is not spare:
             try:
                 destroy_fn(old_spare)
             except Exception:
                 logger.error("Failed to destroy retired DSP runtime for %s", self.filter_id or "SpareRuntimeManager", exc_info=True)
 
 
-__all__ = ["ResettableRuntime", "SpareRuntimeManager"]
+__all__ = ["SpareRuntimeManager"]

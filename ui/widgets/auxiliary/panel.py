@@ -106,8 +106,7 @@ class AuxiliaryInputsPanel(QWidget, FocusContainerMixin):
     Hosts two independent audio source tabs:
       1. Media Player (playlist, playback, seek, transport)
       2. App Audio (live WASAPI process loopback capture)
-    with a persistent shared footer for per-source levels, mix volume, local monitoring,
-    bus routing matrix, and auto-ducking.
+    with a persistent shared Auto-Ducking footer.
     """
 
     def __init__(
@@ -290,4 +289,3 @@ class AuxiliaryInputsPanel(QWidget, FocusContainerMixin):
             vp.update()
         self._media_tab.update_theme(theme_mode)
         self._app_tab.update_theme(theme_mode)
-        self._footer.update_theme(theme_mode)

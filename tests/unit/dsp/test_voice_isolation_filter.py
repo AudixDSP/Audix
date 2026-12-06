@@ -410,7 +410,7 @@ class TestVoiceprintFilter(unittest.TestCase):
                 self.assertEqual(tse_flt.state, FilterState.READY)
                 self.assertGreater(tse_flt.latency_samples, 0)
                 gen_before = tse_flt.prepare_generation
-                tse_flt.configure("dsp.voice_isolation_tse.model_name", "chunk_fp16")
+                tse_flt.configure("buses.bus_1.dsp.voice_isolation_tse.model_name", "chunk_fp16")
                 self.assertEqual(tse_flt.model_name, "chunk_fp16")
                 self.assertGreater(tse_flt.prepare_generation, gen_before)
             finally:

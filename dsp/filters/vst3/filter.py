@@ -10,17 +10,8 @@ from dsp.base_filter import PreallocatedFrameFilter
 from dsp.filters.vst3.manager import (
     VST3Manager,
     _get_pedalboard,
-    get_bundled_vst3_dir,
-    get_user_vst3_dir,
-    get_vst3_search_paths,
-    import_vst3,
-    is_bundled_vst3,
-    is_user_vst3,
     release_plugin,
     resolve_vst3_path,
-    sanitize_vst3_name,
-    scan_standard_paths,
-    validate_vst3_path,
 )
 from utils.logger import get_logger
 
@@ -165,7 +156,6 @@ class VST3Filter(PreallocatedFrameFilter):
         self.channel = channel
         self._vst3_manager = vst3_manager
         self._logger = get_logger(__name__)
-        self._last_log_time = 0.0
 
         settings = settings or {}
         self.path: str = str(settings.get("path", ""))
@@ -175,8 +165,6 @@ class VST3Filter(PreallocatedFrameFilter):
         self.enabled: bool = bool(settings.get("enabled", False))
 
         # Pre-allocated arrays for zero-allocation Tier-2 execution
-        self._dry_buffer = np.empty((frame_samples, channels), dtype=np.float32)
-        self._plugin_input = np.empty((channels, frame_samples), dtype=np.float32)
         self._blend_scratch = np.empty((frame_samples, channels), dtype=np.float32)
 
         if self._vst3_manager is not None and hasattr(self._vst3_manager, "register_filter"):
@@ -192,10 +180,6 @@ class VST3Filter(PreallocatedFrameFilter):
         if isinstance(rt, VST3Runtime):
             return rt.latency_samples
         return 0
-
-    @latency_samples.setter
-    def latency_samples(self, value: int) -> None:
-        pass
 
     def _apply_parameters(self, params: dict[str, Any]) -> None:
         needs_prep = False
@@ -261,8 +245,6 @@ class VST3Filter(PreallocatedFrameFilter):
     def _handle_active_reset(self, rt: Any) -> None:
         if isinstance(rt, VST3Runtime):
             rt.reset()
-        self._dry_buffer.fill(0.0)
-        self._plugin_input.fill(0.0)
         self._blend_scratch.fill(0.0)
 
     def _process_active(
@@ -306,15 +288,6 @@ __all__ = [
     "VST3Manager",
     "VST3Runtime",
     "blend_dry_wet",
-    "get_bundled_vst3_dir",
-    "get_user_vst3_dir",
-    "get_vst3_search_paths",
-    "import_vst3",
-    "is_bundled_vst3",
-    "is_user_vst3",
     "release_plugin",
     "resolve_vst3_path",
-    "sanitize_vst3_name",
-    "scan_standard_paths",
-    "validate_vst3_path",
 ]

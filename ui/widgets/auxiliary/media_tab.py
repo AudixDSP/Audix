@@ -417,15 +417,15 @@ class MediaPlayerTab(QWidget, FocusContainerMixin):
         if mode == RepeatMode.OFF:
             new_mode = RepeatMode.ALL
             self._repeat_btn.setText(" All")
-            announce("Repeat All", self)
+            announce("Repeat All")
         elif mode == RepeatMode.ALL:
             new_mode = RepeatMode.ONE
             self._repeat_btn.setText(" One")
-            announce("Repeat One", self)
+            announce("Repeat One")
         else:
             new_mode = RepeatMode.OFF
             self._repeat_btn.setText(" Off")
-            announce("Repeat Off", self)
+            announce("Repeat Off")
         self._controller.set_repeat_mode(new_mode)
 
     def _on_toggle_shuffle(self) -> None:
@@ -433,10 +433,10 @@ class MediaPlayerTab(QWidget, FocusContainerMixin):
         self._controller.set_shuffle(new_shuffle)
         if new_shuffle:
             self._shuffle_btn.setText(" Shuffle: On")
-            announce("Shuffle On", self)
+            announce("Shuffle On")
         else:
             self._shuffle_btn.setText(" Shuffle: Off")
-            announce("Shuffle Off", self)
+            announce("Shuffle Off")
 
     # -- Playlist Actions ---------------------------------------------------
 
@@ -450,13 +450,13 @@ class MediaPlayerTab(QWidget, FocusContainerMixin):
         for f in files:
             self._controller.enqueue_file(Path(f))
         if files:
-            announce(f"Added {len(files)} file{'s' if len(files) != 1 else ''} to playlist", self)
+            announce(f"Added {len(files)} file{'s' if len(files) != 1 else ''} to playlist")
 
     def _on_files_dropped(self, paths: list[str]) -> None:
         for p in paths:
             self._controller.enqueue_file(p, play_when_ready=False)
         if paths:
-            announce(f"Added {len(paths)} file{'s' if len(paths) != 1 else ''} to playlist", self)
+            announce(f"Added {len(paths)} file{'s' if len(paths) != 1 else ''} to playlist")
 
     def _on_remove_selected(self, row: int | None = None) -> None:
         target_row = row if isinstance(row, int) and not isinstance(row, bool) else self._table.currentRow()
@@ -466,7 +466,7 @@ class MediaPlayerTab(QWidget, FocusContainerMixin):
     def _on_remove_idx(self, row: int) -> None:
         if 0 <= row < self._table.count():
             self._controller.remove_track(row)
-            announce("Removed track from playlist", self)
+            announce("Removed track from playlist")
             next_idx = min(row, self._table.count() - 1)
             if next_idx >= 0:
                 self._table.focus_track(next_idx)
@@ -478,7 +478,7 @@ class MediaPlayerTab(QWidget, FocusContainerMixin):
             self._refresh_playlist_table(target_row=new_row)
             playlist = self._controller.playlist
             title = playlist[new_row].title if 0 <= new_row < len(playlist) else "track"
-            announce(f"Moved {title} to position {new_row + 1}", self)
+            announce(f"Moved {title} to position {new_row + 1}")
 
     def _on_move_down_idx(self, row: int) -> None:
         if 0 <= row < self._table.count() - 1:
@@ -487,12 +487,12 @@ class MediaPlayerTab(QWidget, FocusContainerMixin):
             self._refresh_playlist_table(target_row=new_row)
             playlist = self._controller.playlist
             title = playlist[new_row].title if 0 <= new_row < len(playlist) else "track"
-            announce(f"Moved {title} to position {new_row + 1}", self)
+            announce(f"Moved {title} to position {new_row + 1}")
 
     def _on_clear_playlist(self) -> None:
         self._controller.clear_playlist()
         self._refresh_playlist_table()
-        announce("Playlist cleared", self)
+        announce("Playlist cleared")
 
     def _on_move_up(self) -> None:
         row = self._table.currentRow()
@@ -510,7 +510,7 @@ class MediaPlayerTab(QWidget, FocusContainerMixin):
             self._refresh_playlist_table(target_row=to_row)
             playlist = self._controller.playlist
             title = playlist[to_row].title if 0 <= to_row < len(playlist) else "track"
-            announce(f"Moved {title} to position {to_row + 1}", self)
+            announce(f"Moved {title} to position {to_row + 1}")
 
     # -- UI Refresh & Timer Tick --------------------------------------------
 
@@ -593,10 +593,10 @@ class MediaPlayerTab(QWidget, FocusContainerMixin):
         if curr_idx == index:
             if is_playing and not is_paused:
                 self._controller.pause()
-                announce("Paused", self)
+                announce("Paused")
             elif is_paused:
                 self._controller.resume()
-                announce("Playing", self)
+                announce("Playing")
             else:
                 self._controller.play(index)
         else:

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import enum
 import threading
-from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 try:
@@ -52,7 +51,6 @@ class InputDeviceMonitor:
         engine: AudioEngine,
         poll_interval_ms: int = 1000,
         max_retries: int | None = None,
-        in_use_provider: Callable[[], set[int]] | None = None,
         watch_service: SystemWatchService | None = None,
     ) -> None:
         self._logger = get_logger(__name__)
@@ -62,7 +60,6 @@ class InputDeviceMonitor:
         self._engine = engine
         self._poll_interval_s = max(0.01, poll_interval_ms / 1000.0)
         self._max_retries = max_retries
-        self._in_use_provider = in_use_provider
         self._watch_service = watch_service
         self._watch_subscription: Any = None
 

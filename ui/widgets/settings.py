@@ -51,14 +51,6 @@ class SettingsPanel(QWidget):
         self._watch_bridge = watch_bridge or bridge.watch_bridge
         self._is_loading = False
         self._pending_changes: dict[str, Any] = {}
-        self._save_btn: QPushButton | None = None
-        self._discard_btn: QPushButton | None = None
-        self._reset_btn: QPushButton | None = None
-        self._open_config_btn: QPushButton | None = None
-        self._open_presets_btn: QPushButton | None = None
-        self._hint_info_ic: QLabel | None = None
-        self._header_icon_lbl: QLabel | None = None
-        self._tabs: QTabWidget | None = None
 
         self.setObjectName("SettingsPanel")
         self.setAccessibleName("Settings")
@@ -559,10 +551,8 @@ class SettingsPanel(QWidget):
     def _update_dirty_ui(self) -> None:
         """Enable or disable Save and Discard buttons based on staged changes."""
         has_changes = bool(self._pending_changes)
-        if self._save_btn is not None:
-            self._save_btn.setEnabled(has_changes)
-        if self._discard_btn is not None:
-            self._discard_btn.setEnabled(has_changes)
+        self._save_btn.setEnabled(has_changes)
+        self._discard_btn.setEnabled(has_changes)
 
     def _on_save_clicked(self) -> None:
         """Apply all pending changes to the live config bridge and persist."""
@@ -579,7 +569,7 @@ class SettingsPanel(QWidget):
         if "ui.theme" in changes_to_apply:
             self.update_theme(str(changes_to_apply["ui.theme"]))
 
-        announce("Settings saved successfully", self)
+        announce("Settings saved successfully")
 
     def _on_discard_clicked(self) -> None:
         """Revert all uncommitted controls back to persisted config values."""
@@ -587,7 +577,7 @@ class SettingsPanel(QWidget):
             return
         self._pending_changes.clear()
         self._load_from_config()
-        announce("Settings changes discarded", self)
+        announce("Settings changes discarded")
 
     # ── Signal Handlers ───────────────────────────────────────────────
 
@@ -674,7 +664,7 @@ class SettingsPanel(QWidget):
             self._pending_changes.clear()
             self._bridge.factory_reset()
             self._load_from_config()
-            announce("Settings restored to factory defaults", self)
+            announce("Settings restored to factory defaults")
 
     def _on_open_config_dir(self) -> None:
         cfg_path = self._bridge.config_path.parent
@@ -720,27 +710,20 @@ class SettingsPanel(QWidget):
 
     def update_theme(self, theme_mode: str | None = None) -> None:
         """Update icons and child elements on theme switch."""
-        if self._header_icon_lbl is not None:
-            self._header_icon_lbl.setPixmap(get_icon("fa5s.cog", color="#58a6ff", theme_mode=theme_mode).pixmap(QSize(22, 22)))
-        if self._tabs is not None:
-            tab_icons = [
-                "fa5s.wave-square",
-                "fa5s.palette",
-                "fa5s.desktop",
-                "fa5s.keyboard",
-                "fa5s.universal-access",
-            ]
-            for idx, icon_name in enumerate(tab_icons):
-                if idx < self._tabs.count():
-                    self._tabs.setTabIcon(idx, get_icon(icon_name, theme_mode=theme_mode))
-        if self._reset_btn is not None:
-            self._reset_btn.setIcon(get_icon("fa5s.undo-alt", theme_mode=theme_mode))
-        if self._discard_btn is not None:
-            self._discard_btn.setIcon(get_icon("fa5s.times", theme_mode=theme_mode))
-        if self._open_config_btn is not None:
-            self._open_config_btn.setIcon(get_icon("fa5s.folder-open", theme_mode=theme_mode))
-        if self._open_presets_btn is not None:
-            self._open_presets_btn.setIcon(get_icon("fa5s.sliders-h", theme_mode=theme_mode))
-        if self._hint_info_ic is not None:
-            muted_col = get_theme_color("text_muted", theme_mode=theme_mode)
-            self._hint_info_ic.setPixmap(get_icon("fa5s.info-circle", color=muted_col, theme_mode=theme_mode).pixmap(QSize(14, 14)))
+        self._header_icon_lbl.setPixmap(get_icon("fa5s.cog", color="#58a6ff", theme_mode=theme_mode).pixmap(QSize(22, 22)))
+        tab_icons = [
+            "fa5s.wave-square",
+            "fa5s.palette",
+            "fa5s.desktop",
+            "fa5s.keyboard",
+            "fa5s.universal-access",
+        ]
+        for idx, icon_name in enumerate(tab_icons):
+            if idx < self._tabs.count():
+                self._tabs.setTabIcon(idx, get_icon(icon_name, theme_mode=theme_mode))
+        self._reset_btn.setIcon(get_icon("fa5s.undo-alt", theme_mode=theme_mode))
+        self._discard_btn.setIcon(get_icon("fa5s.times", theme_mode=theme_mode))
+        self._open_config_btn.setIcon(get_icon("fa5s.folder-open", theme_mode=theme_mode))
+        self._open_presets_btn.setIcon(get_icon("fa5s.sliders-h", theme_mode=theme_mode))
+        muted_col = get_theme_color("text_muted", theme_mode=theme_mode)
+        self._hint_info_ic.setPixmap(get_icon("fa5s.info-circle", color=muted_col, theme_mode=theme_mode).pixmap(QSize(14, 14)))

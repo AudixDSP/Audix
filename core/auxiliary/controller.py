@@ -21,7 +21,6 @@ from typing import Any
 import numpy as np
 
 from core.auxiliary.app_source import AppAudioSource
-from core.auxiliary.ducking import DuckingProcessor
 from core.auxiliary.file_source import FileAudioSource, PlaylistItem, RepeatMode
 from core.routing import AudioRoutingMatrix, RoutingChangeEvent, SourceDescriptor, SourceKind
 from utils.gain_ramp import GainRamp
@@ -109,16 +108,7 @@ class BackgroundAudioController:
             ducker_hold_ms = 400.0
             ducker_release_ms = 500.0
 
-        self._ducker = DuckingProcessor(
-            sample_rate=self._target_rate,
-            frame_samples=self._target_frame_samples,
-            enabled=ducker_enabled,
-            threshold_db=ducker_threshold_db,
-            attenuation_db=ducker_attenuation_db,
-            attack_ms=ducker_attack_ms,
-            hold_ms=ducker_hold_ms,
-            release_ms=ducker_release_ms,
-        )
+        self._ducking_enabled = ducker_enabled
         if not self._owns_routing_matrix:
             self._routing_matrix.configure_ducking(
                 {
@@ -299,13 +289,6 @@ class BackgroundAudioController:
     def get_all_apps_status(self) -> dict[str, dict[str, Any]]:
         return self._app_source.get_all_apps_status()
 
-    def reconcile_app_audio(self, running_apps: list[Any]) -> None:
-        self._app_source.reconcile(running_apps)
-        self._sync_app_sources_to_matrix()
-
-    def get_app_audio_status(self) -> dict[str, Any]:
-        return self._app_source.get_status()
-
     # ------------------------------------------------------------------
     # Media Player Forwarding Properties & Methods
     # ------------------------------------------------------------------
@@ -366,9 +349,6 @@ class BackgroundAudioController:
     def clear_playlist(self) -> None:
         self._file_source.clear_playlist()
 
-    def _clear_active_audio_memory(self) -> None:
-        self._file_source.clear_active_audio_memory()
-
     def play(self, index: int | None = None) -> None:
         self._file_source.play(index)
 
@@ -412,35 +392,26 @@ class BackgroundAudioController:
     # ------------------------------------------------------------------
 
     @property
-    def ducker(self) -> DuckingProcessor:
-        return self._ducker
-
-    @property
     def ducking_enabled(self) -> bool:
-        return self._ducker.enabled
+        return self._ducking_enabled
 
     def set_ducking_enabled(self, enabled: bool) -> None:
         val = bool(enabled)
-        self._ducker.enabled = val
+        self._ducking_enabled = val
         self._routing_matrix.configure_ducking({"enabled": val})
 
     def set_ducking_threshold(self, threshold_db: float) -> None:
-        val = float(threshold_db)
-        self._ducker.set_threshold_db(val)
-        self._routing_matrix.configure_ducking({"threshold_db": val})
+        self._routing_matrix.configure_ducking({"threshold_db": float(threshold_db)})
 
     def set_ducking_attenuation(self, attenuation_db: float) -> None:
-        val = float(attenuation_db)
-        self._ducker.set_attenuation_db(val)
-        self._routing_matrix.configure_ducking({"attenuation_db": val})
+        self._routing_matrix.configure_ducking({"attenuation_db": float(attenuation_db)})
 
     def configure_ducking(self, settings: dict[str, Any]) -> None:
-        self._ducker.configure(settings)
+        if "enabled" in settings:
+            self._ducking_enabled = bool(settings["enabled"])
         self._routing_matrix.configure_ducking(settings)
 
     def reset_ducking(self, bus_id: str | None = None) -> None:
-        if bus_id is None:
-            self._ducker.reset()
         self._routing_matrix.reset_ducking(bus_id)
 
     # ------------------------------------------------------------------
@@ -644,12 +615,6 @@ class BackgroundAudioController:
     # Config Subscription Handler
     # ------------------------------------------------------------------
 
-    def _matrix_handles_config(self) -> bool:
-        return bool(
-            getattr(self._routing_matrix, "_config_subscribed", False)
-            and getattr(self._routing_matrix, "_config", None) is self._config
-        )
-
     def _apply_config_change(self, path: str, value: Any) -> None:
         """Handle background_audio and bus lifecycle configuration updates."""
         if path == "background_audio.media_player.enabled":
@@ -673,40 +638,10 @@ class BackgroundAudioController:
         elif path == "background_audio.monitor_device_index":
             self.set_monitor_device(value)
         elif path == "background_audio.ducking":
-            if isinstance(value, dict):
-                self._ducker.configure(value)
-                if not self._matrix_handles_config():
-                    self._routing_matrix.configure_ducking(value)
+            if isinstance(value, dict) and "enabled" in value:
+                self._ducking_enabled = bool(value["enabled"])
         elif path == "background_audio.ducking.enabled":
-            val_b = bool(value)
-            self._ducker.enabled = val_b
-            if not self._matrix_handles_config():
-                self._routing_matrix.configure_ducking({"enabled": val_b})
-        elif path == "background_audio.ducking.threshold_db":
-            val = float(value)
-            self._ducker.set_threshold_db(val)
-            if not self._matrix_handles_config():
-                self._routing_matrix.configure_ducking({"threshold_db": val})
-        elif path == "background_audio.ducking.attenuation_db":
-            val = float(value)
-            self._ducker.set_attenuation_db(val)
-            if not self._matrix_handles_config():
-                self._routing_matrix.configure_ducking({"attenuation_db": val})
-        elif path == "background_audio.ducking.attack_ms":
-            val = float(value)
-            self._ducker.set_attack_ms(val)
-            if not self._matrix_handles_config():
-                self._routing_matrix.configure_ducking({"attack_ms": val})
-        elif path == "background_audio.ducking.hold_ms":
-            val = float(value)
-            self._ducker.set_hold_ms(val)
-            if not self._matrix_handles_config():
-                self._routing_matrix.configure_ducking({"hold_ms": val})
-        elif path == "background_audio.ducking.release_ms":
-            val = float(value)
-            self._ducker.set_release_ms(val)
-            if not self._matrix_handles_config():
-                self._routing_matrix.configure_ducking({"release_ms": val})
+            self._ducking_enabled = bool(value)
         elif path == "bus.added" and isinstance(value, str):
             self.register_bus(value)
         elif path == "bus.deleted" and isinstance(value, str):
@@ -727,8 +662,10 @@ class BackgroundAudioController:
                         self._routing_matrix.unregister_source(f"mic:{existing_id}")
                         self._routing_matrix.unregister_bus(existing_id)
                 for b_id, b_data in buses.items():
-                    b_name = b_data.get("name", b_id) if isinstance(b_data, dict) else b_id
-                    self._routing_matrix.register_bus(str(b_id), str(b_name))
+                    raw_name = b_data.get("name", b_id) if isinstance(b_data, dict) else b_id
+                    b_name = str(raw_name).strip() or str(b_id)
+                    self._routing_matrix.register_bus(str(b_id), b_name)
+                    self._routing_matrix.update_source_state(f"mic:{b_id}", display_name=f"{b_name} Mic")
 
             bg = value.get("background_audio")
             if isinstance(bg, dict):
@@ -744,10 +681,6 @@ class BackgroundAudioController:
                         self.set_app_audio_enabled(bool(app["enabled"]))
                     if "volume" in app:
                         self.set_app_audio_volume(float(app["volume"]))
-                    apps_dict = app.get("apps", {})
-                    if isinstance(apps_dict, dict):
-                        self._app_source.reset_apps(apps_dict)
-                        self._sync_app_sources_to_matrix()
                 if "monitor_volume" in bg:
                     self.set_monitor_volume(float(bg["monitor_volume"]))
                 if "monitor_device_index" in bg:
@@ -756,10 +689,8 @@ class BackgroundAudioController:
                     menabled = bool(bg["monitor_enabled"])
                     dev_idx = bg.get("monitor_device_index")
                     self.set_monitor_enabled(menabled, dev_idx)
-                if "ducking" in bg and isinstance(bg["ducking"], dict):
-                    self._ducker.configure(bg["ducking"])
-                    if not self._matrix_handles_config():
-                        self._routing_matrix.configure_ducking(bg["ducking"])
+                if "ducking" in bg and isinstance(bg["ducking"], dict) and "enabled" in bg["ducking"]:
+                    self._ducking_enabled = bool(bg["ducking"]["enabled"])
 
     def close(self) -> None:
         """Shut down background worker threads, close monitor and app capture streams, and clear memory."""

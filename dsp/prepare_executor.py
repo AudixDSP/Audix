@@ -8,17 +8,13 @@ import threading
 import weakref
 from typing import TYPE_CHECKING, Any
 
+from dsp.types import FilterState
 from utils.logger import get_logger
 
 if TYPE_CHECKING:
     from dsp.base_filter import BaseFilter
 
 _STOP_SENTINEL = object()
-
-
-def _is_released(flt: Any) -> bool:
-    state = getattr(flt, "state", None)
-    return getattr(state, "name", None) == "RELEASED"
 
 
 class PrepareExecutor:
@@ -77,52 +73,26 @@ class PrepareExecutor:
 
         self._set_worker_count(self._target_workers)
 
-    def submit_retire(self, flt: Any, rt: Any = None) -> concurrent.futures.Future[Any]:
+    def submit_retire(self, flt: BaseFilter, rt: Any = None) -> concurrent.futures.Future[Any]:
         """Submit a retired runtime destruction task to _retire_pool off the audio thread."""
-        filter_id = getattr(flt, "filter_id", flt.__class__.__name__ if hasattr(flt, "__class__") else str(flt))
+        filter_id = flt.filter_id
         with self._reg_lock:
-            if hasattr(flt, "_drain_graveyard"):
-                self._registered_filters.add(flt)
+            self._registered_filters.add(flt)
 
-        def _destroy() -> None:
-            if hasattr(flt, "_free_runtime"):
-                flt._free_runtime(rt)
-            elif callable(flt):
-                flt()
-            elif hasattr(flt, "close"):
-                flt.close()
-
-        future = self._retire_pool.submit(_destroy)
+        future = self._retire_pool.submit(flt._free_runtime, rt)
         with self._retire_lock:
             self._retire_futures.add(future)
         future.add_done_callback(lambda f: self._retire_done(f, filter_id))
         return future
 
-    def _retire_done(self, future_or_id: Any, filter_id: str = "") -> None:
-        if isinstance(future_or_id, str):
-            filter_id = future_or_id
-            self._logger.error(
-                "Failed to destroy retired DSP runtime for %s",
-                filter_id,
-                exc_info=True,
-            )
-            return
+    def _retire_done(self, future: concurrent.futures.Future[Any], filter_id: str = "") -> None:
         with self._retire_lock:
-            self._retire_futures.discard(future_or_id)
-        self._on_done(future_or_id, filter_id)
+            self._retire_futures.discard(future)
+        self._on_done(future, filter_id)
 
-    def _on_done(self, future_or_id: Any, filter_id: str = "") -> None:
-        if isinstance(future_or_id, str):
-            filter_id = future_or_id
-            self._logger.error(
-                "Failed to destroy retired DSP runtime for %s",
-                filter_id,
-                exc_info=True,
-            )
-            return
+    def _on_done(self, future: concurrent.futures.Future[Any], filter_id: str = "") -> None:
         try:
-            if hasattr(future_or_id, "result"):
-                future_or_id.result()
+            future.result()
         except Exception:
             self._logger.error(
                 "Failed to destroy retired DSP runtime for %s",
@@ -164,7 +134,7 @@ class PrepareExecutor:
 
     def submit_spare_replenish(self, flt: BaseFilter) -> None:
         """Submit background task to replenish spare runtime without altering lifecycle state."""
-        if _is_released(flt):
+        if flt.state == FilterState.RELEASED:
             return
         with self._reg_lock:
             self._registered_filters.add(flt)
@@ -179,9 +149,7 @@ class PrepareExecutor:
             for flt in filters:
                 try:
                     flt._drain_graveyard()
-                    spare_mgr = getattr(flt, "_spare_mgr", None)
-                    if self._running and spare_mgr is not None and getattr(spare_mgr, "_needs_replenish", False):
-                        spare_mgr._needs_replenish = False
+                    if self._running and flt.consume_spare_replenish_request():
                         self.submit_spare_replenish(flt)
                 except Exception:
                     self._logger.error(
@@ -262,7 +230,7 @@ class PrepareExecutor:
 
             try:
                 if gen == "spare":
-                    if flt is not None and not _is_released(flt):
+                    if flt is not None and flt.state != FilterState.RELEASED:
                         try:
                             flt._replenish_spare()
                         except Exception as e:
@@ -273,7 +241,7 @@ class PrepareExecutor:
                     continue
 
                 # Discard stale generations or released filters immediately
-                if _is_released(flt) or gen != flt._cfg_gen:
+                if flt.state == FilterState.RELEASED or gen != flt._cfg_gen:
                     continue
                 flt._run_prepare(gen)
             except Exception as e:

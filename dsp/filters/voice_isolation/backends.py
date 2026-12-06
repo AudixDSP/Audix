@@ -207,7 +207,6 @@ class TSEIsolationBackend:
         if ref.size == 0:
             raise ValueError("reference_16k audio must be non-empty.")
         self._reference_16k = ref
-        self._sample_rate = int(sample_rate)
         self._frame_samples = int(frame_samples)
         self._frame_16k = self._frame_samples // _DECIM_RATIO
         if chunk_samples_16k < self._frame_16k or chunk_samples_16k % self._frame_16k != 0:
@@ -268,7 +267,6 @@ class TSEIsolationBackend:
         # Pre-allocated buffers (zero steady-state allocations on Tier-2)
         self._dec_buf = np.zeros(self._frame_16k, dtype=np.float32)
         self._out_16k = np.zeros(self._frame_16k, dtype=np.float32)
-        self._similarity: float = 1.0
 
         # Non-stateful chunk accumulator
         self._in_acc = np.zeros(max(self._chunk_samples_16k, self._frame_16k * 4), dtype=np.float32)
@@ -334,10 +332,6 @@ class TSEIsolationBackend:
             + self._decimator.group_delay_samples
             + self._interpolator.group_delay_samples
         )
-
-    @property
-    def similarity_score(self) -> float:
-        return self._similarity
 
     def _tse_worker_loop(self) -> None:
         """Dedicated background worker consuming 128-sample hops and OLA-synthesizing to ``_out_ring``."""

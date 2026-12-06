@@ -111,10 +111,11 @@ class _WinApi:
     """Encapsulates Windows API DLL bindings and function signatures."""
 
     def __init__(self) -> None:
-        WinDLL = getattr(ctypes, "WinDLL", ctypes.CDLL)
-        kernel32 = WinDLL("kernel32", use_last_error=True)
-        winmm = WinDLL("winmm", use_last_error=True)
-        avrt = WinDLL("avrt", use_last_error=True)
+        if sys.platform != "win32":
+            raise RuntimeError("_WinApi is only supported on Windows")
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        winmm = ctypes.WinDLL("winmm", use_last_error=True)
+        avrt = ctypes.WinDLL("avrt", use_last_error=True)
 
         self.GetCurrentProcess = kernel32.GetCurrentProcess
         self.GetCurrentProcess.restype = ctypes.c_void_p
@@ -237,12 +238,11 @@ def _load_default_perf_cfg() -> dict[str, Any]:
 
 
 def _extract_perf_dict(config: Any) -> dict[str, Any] | None:
-    if config is None:
-        return None
     if isinstance(config, dict):
         return config
-    perf = config.get("performance")
-    return dict(perf) if isinstance(perf, dict) else None
+    if config is not None and isinstance(perf := config.get("performance"), dict):
+        return dict(perf)
+    return None
 
 
 _DEFAULT_PERF_CFG: dict[str, Any] = _load_default_perf_cfg()
@@ -386,8 +386,7 @@ def apply_process_settings(perf_cfg: Any | None = None) -> SchedulingReport:
                 report.power_throttling = "applied"
                 report.details["power_throttling_opt_out"] = True
             else:
-                get_err = getattr(ctypes, "get_last_error", lambda: 0)
-                err = get_err()
+                err = ctypes.get_last_error()
                 # Unsupported OS versions or virtualization layers fail gracefully
                 _logger.debug("SetProcessInformation(ProcessPowerThrottling) failed quietly: error %s", err)
                 report.power_throttling = f"failed: error {err}"
@@ -412,8 +411,7 @@ def apply_process_settings(perf_cfg: Any | None = None) -> SchedulingReport:
                 report.process_priority = f"applied ({pri_name})"
                 report.details["process_priority_class"] = pri_const
             else:
-                get_err = getattr(ctypes, "get_last_error", lambda: 0)
-                err = get_err()
+                err = ctypes.get_last_error()
                 report.process_priority = f"failed: error {err}"
                 _warn_once("process_priority", "SetPriorityClass(%s) failed with error %s", pri_name, err)
         except Exception as exc:

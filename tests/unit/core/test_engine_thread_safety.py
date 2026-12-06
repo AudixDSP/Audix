@@ -40,6 +40,8 @@ class TestEngineEncapsulationAndThreadSafety(unittest.TestCase):
 
         # Wrap background_audio to strictly forbid private attribute access
         class StrictBackgroundAudio:
+            routing_matrix = None
+
             def __init__(self):
                 self.is_bus_targeted_called = False
 
@@ -255,6 +257,49 @@ class TestEngineEncapsulationAndThreadSafety(unittest.TestCase):
             self.assertEqual(engine._callback_errors, before + 1)
             # Must fill silence on error
             self.assertTrue(np.all(outdata == 0.0))
+        finally:
+            engine.stop()
+
+    def test_small_output_block_decoupled_with_zero_drops(self):
+        """AudioEngine must chunk 480-sample frames into smaller output_block (e.g. 128) without dropping."""
+        small_cfg = dict(self.stream_config)
+        small_cfg["input_block"] = 128
+        small_cfg["output_block"] = 128
+        engine = AudioEngine(
+            small_cfg,
+            self.config,
+            device_manager=self.mock_dm,
+            bus_id="bus_1",
+        )
+        try:
+            chunk = np.full((128, 1), 0.1, dtype=np.float32)
+            for _ in range(8):
+                engine._process_frame_stream(chunk, 128, mono=True)
+            self.assertEqual(engine._dropped_frames, 0)
+            self.assertGreater(engine.output_queue.size, 0)
+            slot, length = engine.output_queue.reserve_read()
+            self.assertEqual(length, 128)
+            engine.output_queue.commit_read()
+        finally:
+            engine.stop()
+
+    def test_update_audio_setting_does_not_mutate_out_target(self):
+        """update_audio_setting publishes immutable _OutputSettings without mutating _out_target."""
+        engine = AudioEngine(
+            self.stream_config,
+            self.config,
+            device_manager=self.mock_dm,
+            bus_id="bus_1",
+        )
+        try:
+            engine._out_target = 3
+            engine.update_audio_setting("audio.output_prefill_min_frames", 5)
+            # UI thread must not mutate _out_target directly
+            self.assertEqual(engine._out_target, 3)
+            # Next output_callback applies the new snapshot on Tier-1
+            outdata = np.zeros((480, 1), dtype=np.float32)
+            engine.output_callback(outdata, 480, None, 0)
+            self.assertEqual(engine._out_target, 5)
         finally:
             engine.stop()
 

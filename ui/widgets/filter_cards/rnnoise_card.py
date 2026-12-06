@@ -48,7 +48,7 @@ class RNNoiseCard(BaseFilterCard):
         vad_row.addWidget(self._vad_toggle)
         self._body_layout.addLayout(vad_row)
 
-        initial_thresh = float(self._get("vad_threshold"))
+        initial_thresh = float(self._get("rnnoise.vad_threshold"))
         self._vad_threshold = ParamSlider(
             "VAD Threshold",
             0.0,
@@ -72,22 +72,22 @@ class RNNoiseCard(BaseFilterCard):
         self._load_rnnoise_initial()
 
     def _on_vad_toggle(self, enabled: bool) -> None:
-        self._set("vad_gate_enabled", enabled)
+        self._set("rnnoise.vad_gate_enabled", enabled)
 
     def _on_vad_threshold(self, value: float) -> None:
-        self._set("vad_threshold", value)
+        self._set("rnnoise.vad_threshold", value)
 
     def _on_config_changed(self, path: str, value: Any) -> None:
         super()._on_config_changed(path, value)
-        if path == self._path("vad_gate_enabled"):
+        if path == self._path("rnnoise.vad_gate_enabled"):
             self._vad_toggle.set_checked_no_signal(bool(value))
-        elif path == self._path("vad_threshold"):
+        elif path == self._path("rnnoise.vad_threshold"):
             self._vad_threshold.set_value(float(value))
 
     def _refresh_extra(self) -> None:
-        vad_enabled = bool(self._get("vad_gate_enabled"))
+        vad_enabled = bool(self._get("rnnoise.vad_gate_enabled"))
         self._vad_toggle.set_checked_no_signal(vad_enabled)
-        vad_thresh = float(self._get("vad_threshold"))
+        vad_thresh = float(self._get("rnnoise.vad_threshold"))
         self._vad_threshold.set_value(vad_thresh)
 
     def _load_rnnoise_initial(self) -> None:

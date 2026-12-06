@@ -7,7 +7,6 @@ import os
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
 from utils.logger import get_logger
 
@@ -87,8 +86,6 @@ def get_exe_file_description(exe_path: str) -> str | None:
     """Query the Windows FileDescription metadata string from an executable via ctypes."""
     if sys.platform != "win32":
         return None
-    if not isinstance(exe_path, (str, Path)) or hasattr(exe_path, "_mock_name"):
-        return None
     clean_path = str(exe_path)
     if not clean_path or not os.path.isfile(clean_path):
         return None
@@ -154,27 +151,6 @@ class AudioProcessInfo:
     root_pid: int  # topmost ancestor PID sharing the executable name
     exe_path: str  # absolute executable path
 
-    @property
-    def name(self) -> str:
-        return self.process_name
-
-    @property
-    def pid(self) -> int:
-        return self.root_pid
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "process_name": self.process_name,
-            "name": self.process_name,
-            "display_name": self.display_name,
-            "root_pid": self.root_pid,
-            "pid": self.root_pid,
-            "exe_path": self.exe_path,
-        }
-
-    def __getitem__(self, item: str) -> Any:
-        return self.to_dict()[item]
-
 
 def enumerate_audio_processes() -> list[AudioProcessInfo]:
     """Enumerate running processes that have active WASAPI audio sessions.
@@ -224,12 +200,12 @@ def enumerate_audio_processes() -> list[AudioProcessInfo]:
                 exe_path = ""
                 with contextlib.suppress(psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, OSError):
                     raw_exe = psutil.Process(root_pid).exe()
-                    if isinstance(raw_exe, (str, Path)) and not hasattr(raw_exe, "_mock_name"):
+                    if isinstance(raw_exe, (str, Path)):
                         exe_path = str(raw_exe)
                 if not exe_path:
                     with contextlib.suppress(psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, OSError, AttributeError):
                         raw_exe = proc.exe()
-                        if isinstance(raw_exe, (str, Path)) and not hasattr(raw_exe, "_mock_name"):
+                        if isinstance(raw_exe, (str, Path)):
                             exe_path = str(raw_exe)
 
                 display_name = ""

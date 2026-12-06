@@ -39,6 +39,11 @@ class TestMediaMonitor(unittest.TestCase):
         self.config_mgr.get.side_effect = lambda section, key, default=None: self.mock_config.get(section, {}).get(key, default)
         self.device_mgr = MagicMock()
         self.device_mgr.default_output_device_index.return_value = 1
+        self.device_mgr.query_devices_safe.return_value = {
+            "name": "Headphones",
+            "max_output_channels": 2,
+            "default_samplerate": 48000.0,
+        }
 
         self.monitor = MediaMonitor(
             device_manager=self.device_mgr,

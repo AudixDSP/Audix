@@ -341,7 +341,7 @@ class TestLoopbackReferenceLifecycle(unittest.TestCase):
 
     @patch.object(AudioDeviceManager, "create_loopback_stream")
     def test_device_index_change_retries_after_failure(self, mock_create):
-        """3. Changing device.loopback_device_index after a failure triggers exactly one more attempt."""
+        """3. Changing bus saved_output_name after a failure triggers exactly one more attempt."""
         call_count = 0
 
         def failing_create(*args, **kwargs):
@@ -360,7 +360,7 @@ class TestLoopbackReferenceLifecycle(unittest.TestCase):
             self.assertTrue(self._wait_until(lambda: call_count == 1))
             self.assertTrue(self._wait_until(lambda: engine.loopback_controller._failed))
 
-            self.config.set("device.loopback_device_index", 2)
+            self.config.set("buses.bus_1.device.saved_output_name", "New Output Device")
             self.assertTrue(self._wait_until(lambda: call_count == 2))
             self.assertTrue(self._wait_until(lambda: engine.loopback_controller._failed))
             self.assertEqual(call_count, 2)

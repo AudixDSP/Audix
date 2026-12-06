@@ -58,24 +58,21 @@ class ConfigRouter:
 
         Delegates directly to pipeline.get_filter(filter_id).apply_settings(settings)
         across engine pipelines, triggers loopback reference synchronization when
-        filter_id == "webrtc_aec", and handles "vad_gate" via pipeline.apply_vad_gate_config.
+        filter_id == "webrtc_aec", and forwards RNNoise VAD gate settings via
+        pipeline.apply_vad_gate_config.
         """
-        if filter_id == "vad_gate":
-            for pipeline in self._engine.pipelines:
-                pipeline.apply_vad_gate_config(settings)
-            return
+        is_rnnoise = filter_id.partition(":")[0] == "rnnoise"
+        has_vad = "vad_gate_enabled" in settings or "vad_threshold" in settings
 
         for pipeline in self._engine.pipelines:
+            if is_rnnoise and has_vad:
+                pipeline.apply_vad_gate_config(settings)
             flt = pipeline.get_filter(filter_id)
             if flt is not None:
                 flt.apply_settings(settings)
 
         if filter_id == "webrtc_aec":
             self._engine.sync_loopback_reference_state()
-
-    def apply_filter_node(self, filter_id: str, settings: dict[str, Any]) -> None:
-        """Public entry point for routing filter configuration."""
-        self._apply_filter_node(filter_id, settings)
 
     def route_change(self, path: str, value: Any) -> None:
         """Route a configuration change notification from ConfigManager."""
@@ -118,10 +115,8 @@ class ConfigRouter:
                     if isinstance(dsp_dict, dict):
                         if "chain" in dsp_dict and isinstance(dsp_dict["chain"], list):
                             self._engine.set_chain_order(dsp_dict["chain"])
-                        if "vad_gate_enabled" in dsp_dict or "vad_threshold" in dsp_dict:
-                            self._apply_filter_node("vad_gate", dsp_dict)
                         for k, v in dsp_dict.items():
-                            if k in ("chain", "vad_gate_enabled", "vad_threshold"):
+                            if k == "chain":
                                 continue
                             if k == "instances" and isinstance(v, dict):
                                 for inst_id, inst_cfg in v.items():
@@ -133,10 +128,6 @@ class ConfigRouter:
             global_engine = value.get("engine")
             if isinstance(global_engine, dict) and "mic_muted" in global_engine:
                 self._engine.mic_muted = bool(global_engine["mic_muted"])
-
-            dev_conf = value.get("device")
-            if isinstance(dev_conf, dict) and "loopback_device_index" in dev_conf:
-                self._engine.loopback_device_index = dev_conf["loopback_device_index"]
 
             st_conf = value.get("sidetone")
             if isinstance(st_conf, dict) and "source_bus" in st_conf:
@@ -157,10 +148,8 @@ class ConfigRouter:
                 if isinstance(value, dict):
                     if "chain" in value and isinstance(value["chain"], list):
                         self._engine.set_chain_order(value["chain"])
-                    if "vad_gate_enabled" in value or "vad_threshold" in value:
-                        self._apply_filter_node("vad_gate", value)
                     for k, v in value.items():
-                        if k in ("chain", "vad_gate_enabled", "vad_threshold"):
+                        if k == "chain":
                             continue
                         if k == "instances" and isinstance(v, dict):
                             for inst_id, inst_cfg in v.items():
@@ -171,18 +160,7 @@ class ConfigRouter:
                 self._engine.sync_loopback_reference_state()
             elif sub.startswith("dsp."):
                 rel = sub[len("dsp.") :]
-                if rel == "chain":
-                    if isinstance(value, list):
-                        self._engine.set_chain_order(value)
-                    self._engine.sync_loopback_reference_state()
-                elif rel in ("vad_gate_enabled", "vad_threshold", "vad_gate"):
-                    if rel == "vad_gate_enabled":
-                        self._apply_filter_node("vad_gate", {"enabled": value})
-                    elif rel == "vad_threshold":
-                        self._apply_filter_node("vad_gate", {"threshold": value})
-                    elif isinstance(value, dict):
-                        self._apply_filter_node("vad_gate", value)
-                elif rel.startswith("instances."):
+                if rel.startswith("instances."):
                     sub_inst = rel[len("instances.") :]
                     target_key, _, param = sub_inst.partition(".")
                     if param:
@@ -239,8 +217,6 @@ class ConfigRouter:
                 PrepareExecutor.configure(int(value))
         elif path == "engine.mic_muted":
             self._engine.mic_muted = bool(value)
-        elif path == "device.loopback_device_index":
-            self._engine.loopback_device_index = value
         elif path == "sidetone.source_bus":
             self._engine.sidetone_source_bus = str(value) if value is not None else None
         elif path.startswith("audio."):

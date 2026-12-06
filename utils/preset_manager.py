@@ -78,7 +78,7 @@ _PRESET_DELTAS: dict[str, dict[str, Any]] = {
         "delta": {
             "dsp": {
                 "chain": ["highpass", "webrtc_aec", "transient_removal", "noise_gate", "rnnoise", "deesser", "agc", "limiter"],
-                "vad_threshold": 0.35,
+                "rnnoise": {"vad_threshold": 0.35},
                 "highpass": {"cutoff_hz": 90.0},
                 "transient_removal": {"threshold_ratio": 2.5},
                 "noise_gate": {"threshold_db": -36.0},
@@ -136,12 +136,6 @@ def _get_default_presets() -> dict[str, dict[str, Any]]:
     return _build_default_presets()
 
 
-def __getattr__(name: str) -> Any:
-    if name == "DEFAULT_PRESETS":
-        return _get_default_presets()
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-
-
 _WINDOWS_RESERVED_NAMES = frozenset(
     {
         "CON",
@@ -165,8 +159,6 @@ def sanitize_preset_name(name: str) -> str:
 
 class PresetManager:
     """Manages reading, writing, and lifecycle of dynamic preset profile JSON files."""
-
-    extract_bus_preset = staticmethod(extract_bus_preset)
 
     def __init__(self, presets_dir: Path) -> None:
         self._logger = get_logger(__name__)
@@ -232,15 +224,9 @@ class PresetManager:
         temp_path = self._dir / f"{clean_name}.tmp"
 
         dsp_data = settings.get("dsp")
-        if dsp_data is None and "buses" in settings:
-            active_bus = settings.get("active_bus", "bus_1")
-            bus_data = settings.get("buses", {}).get(active_bus, {})
-            dsp_data = bus_data.get("dsp", {})
-            engine_in = bus_data.get("engine", {})
-        else:
-            if dsp_data is None:
-                dsp_data = {}
-            engine_in = settings.get("engine", {})
+        if dsp_data is None:
+            dsp_data = {}
+        engine_in = settings.get("engine", {})
 
         engine_fallback = _get_default_bus_template().get("engine", {})
         engine_payload = {**engine_fallback, **copy.deepcopy(engine_in)} if isinstance(engine_in, dict) else copy.deepcopy(engine_fallback)

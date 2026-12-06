@@ -138,9 +138,8 @@ class TestAppAudio(unittest.TestCase):
             ):
                 procs = enumerate_audio_processes()
                 self.assertEqual(len(procs), 2)
-                # Check properties and dict-like compatibility
+                # Check properties
                 self.assertEqual(procs[0].process_name, "discord.exe")
-                self.assertEqual(procs[0]["name"], "discord.exe")
                 self.assertEqual(procs[0].display_name, "Discord")
                 self.assertEqual(procs[1].process_name, "spotify.exe")
                 self.assertEqual(procs[1].display_name, "Spotify Premium")
@@ -167,7 +166,9 @@ class TestAppAudio(unittest.TestCase):
         mock_capture._backend = mock_backend
 
         with patch.dict("sys.modules", {"proctap": MagicMock(ProcessAudioCapture=MagicMock(return_value=mock_capture))}):
-            started = ch.start_capture()
+            ch._desired_capturing = True
+            ch._desired_pid = 5555
+            started = ch._do_start_capture(5555)
             self.assertTrue(started)
             self.assertEqual(ch.status, "capturing")
             mock_capture.start.assert_called_once()
@@ -183,8 +184,10 @@ class TestAppAudio(unittest.TestCase):
             # Ramped to 0.8: 0.5 * 0.8 = 0.4
             np.testing.assert_allclose(mix_out, 0.4, atol=1e-4)
 
-            ch.stop_capture()
+            ch._desired_capturing = False
+            ch._do_stop_capture()
             self.assertFalse(ch.is_capturing)
+        ch.close()
 
     def test_app_capture_channel_refuses_system_loopback(self) -> None:
         """Verify channel terminates and enters error state if proctap falls back to system loopback."""
@@ -198,10 +201,13 @@ class TestAppAudio(unittest.TestCase):
         mock_capture._backend = mock_backend
 
         with patch.dict("sys.modules", {"proctap": MagicMock(ProcessAudioCapture=MagicMock(return_value=mock_capture))}):
-            started = ch.start_capture()
+            ch._desired_capturing = True
+            ch._desired_pid = 8888
+            started = ch._do_start_capture(8888)
             self.assertFalse(started)
             self.assertEqual(ch.status, "error")
             self.assertIn("unavailable", ch.status_message)
+        ch.close()
 
     def test_multi_app_source_underrun_isolation(self) -> None:
         """Verify one channel's underrun does not corrupt or zero out another channel's audio."""
@@ -255,8 +261,8 @@ class TestAppAudio(unittest.TestCase):
             ),
         ]
 
-        with patch.object(AppCaptureChannel, "start_capture", return_value=True):
-            src._handle_reconcile(running)
+        with patch.object(AppCaptureChannel, "_do_start_capture", return_value=True):
+            src.reconcile(running)
 
             # Spotify was enabled -> started capturing
             spotify_ch = src._channels["spotify_exe"]
@@ -270,7 +276,7 @@ class TestAppAudio(unittest.TestCase):
             self.assertEqual(discord_ch.root_pid, 5000)
 
             # Process terminates in next reconciliation
-            src._handle_reconcile([running[1]])  # only Discord running
+            src.reconcile([running[1]])  # only Discord running
             self.assertEqual(spotify_ch.status, "not_running")
             self.assertIsNone(spotify_ch.root_pid)
             # Stays armed (enabled=True)
@@ -333,7 +339,7 @@ class TestAppAudio(unittest.TestCase):
         ch.close()
 
     def test_generation_based_reset_isolation(self) -> None:
-        """Verify _reset_buffers increments generation without touching ring buffer/accumulator from caller thread."""
+        """Verify reset() increments generation without touching ring buffer/accumulator from caller thread."""
         ch = AppCaptureChannel("gen.exe", root_pid=1234, enabled=True)
         ch._capture = MagicMock()
         initial_gen = ch._generation
@@ -342,7 +348,7 @@ class TestAppAudio(unittest.TestCase):
         ch._accumulator.push(np.ones((100, 2), dtype=np.float32))
 
         # Reset buffers from lifecycle thread
-        ch._reset_buffers()
+        ch.reset()
         self.assertEqual(ch._generation, initial_gen + 1)
         # Buffer still holds data from perspective of caller (not wiped on caller thread)
         self.assertGreater(ch._accumulator.length, 0)

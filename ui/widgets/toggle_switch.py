@@ -84,9 +84,6 @@ class ToggleSwitch(QAbstractButton):
         self._animate(self.isChecked())
         self.toggled_signal.emit(self.isChecked())
 
-    def animate(self, checked: bool) -> None:
-        self._animate(checked)
-
     def set_checked_animated(self, checked: bool) -> None:
         """Update checked state and run transition animation."""
         super().setChecked(checked)

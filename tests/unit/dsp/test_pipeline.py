@@ -31,7 +31,7 @@ class OrderTrackerFilter(BaseFilter):
 
     def __init__(self, filter_id: str, tracker: list[str]) -> None:
         super().__init__(480, 1)
-        self.filter_id = filter_id
+        self.filter_key = filter_id
         self.tracker = tracker
 
     def process(self, frame: np.ndarray, far_end_ref=None) -> tuple[np.ndarray, float | None]:

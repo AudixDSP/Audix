@@ -73,7 +73,7 @@ class TestConfigMultiBusAndSchema(unittest.TestCase):
         bad_cfg = self.temp_dir / "bad_config.json"
         bad_cfg.write_text(json.dumps({"audio": {"target_rate": 44100}}), encoding="utf-8")
         with self.assertRaises(ValueError):
-            ConfigManager.load(path=bad_cfg)
+            ConfigManager.load(config_path=bad_cfg)
 
     def test_set_rejects_invalid_values_per_validation_rules(self) -> None:
         invalid_cases = [
@@ -126,7 +126,7 @@ class TestConfigPersistenceDebounce(unittest.TestCase):
         shutil.rmtree(self.temp_dir, ignore_errors=True)
 
     def test_rapid_set_coalesces_into_single_write(self) -> None:
-        cfg = ConfigManager.load(path=self.config_path, preset_mgr=self.preset_mgr)
+        cfg = ConfigManager.load(config_path=self.config_path, preset_mgr=self.preset_mgr)
         cfg.close()
 
         cfg = ConfigManager(

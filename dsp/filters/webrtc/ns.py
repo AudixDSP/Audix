@@ -15,10 +15,6 @@ _LEVEL_MAP = {
     "moderate": WapNoiseSuppressionLevel.Moderate,
     "high": WapNoiseSuppressionLevel.High,
     "very_high": WapNoiseSuppressionLevel.VeryHigh,
-    0: WapNoiseSuppressionLevel.Low,
-    1: WapNoiseSuppressionLevel.Moderate,
-    2: WapNoiseSuppressionLevel.High,
-    3: WapNoiseSuppressionLevel.VeryHigh,
 }
 
 
@@ -46,7 +42,7 @@ class WebRTCNoiseSuppressionFilter(WebRTCAPMFilter):
             settings=settings,
         )
         lvl = settings["level"]
-        self._level = _LEVEL_MAP[str(lvl).lower() if isinstance(lvl, str) else lvl]
+        self._level = _LEVEL_MAP[str(lvl).lower()]
         self._analyze_linear_aec = bool(settings["analyze_linear_aec"])
 
         if self.enabled:
@@ -65,7 +61,7 @@ class WebRTCNoiseSuppressionFilter(WebRTCAPMFilter):
         needs_reprepare = False
         if "level" in params:
             lvl = params["level"]
-            new_level = _LEVEL_MAP.get(str(lvl).lower() if isinstance(lvl, str) else lvl, self._level)
+            new_level = _LEVEL_MAP.get(str(lvl).lower(), self._level)
             if new_level != self._level:
                 self._level = new_level
                 needs_reprepare = True

@@ -6,11 +6,6 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-try:
-    import sounddevice as sd
-except ImportError as exc:
-    raise RuntimeError("sounddevice module missing. Please install requirements/base.txt.") from exc
-
 from core.output_monitor import AudioOutputMonitor
 
 if TYPE_CHECKING:
@@ -51,9 +46,6 @@ class SidetoneMonitor(AudioOutputMonitor):
             if bool(self._config.get("sidetone", "enabled")):
                 self.enable(self._config.get("sidetone", "device_index"))
 
-    def _get_sd(self) -> Any:
-        return sd
-
     def _on_config_changed(self, path: str, value: Any) -> None:
         if path == "sidetone.enabled":
             if bool(value):
@@ -84,11 +76,10 @@ class SidetoneMonitor(AudioOutputMonitor):
         stream = self._stream
         if stream is None:
             return False
-        if getattr(stream, "closed", None) is True:
+        if stream.closed is True:
             return False
         try:
-            active = getattr(stream, "active", True)
-            return active is not False
+            return stream.active is not False
         except Exception as exc:
             self._logger.warning("Sidetone stream health check failed (%s); treating as inactive", exc)
             return False

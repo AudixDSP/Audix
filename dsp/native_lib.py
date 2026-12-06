@@ -12,7 +12,6 @@ from utils.paths import bundled_root
 _LIBRARY_TABLE: dict[str, str] = {
     "rnnoise": "rnnoise.dll",
     "df": "df.dll",
-    "deepfilter": "df.dll",
     "webrtc_audio_processing": "webrtc_audio_processing.dll",
 }
 

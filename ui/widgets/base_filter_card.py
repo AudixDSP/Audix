@@ -128,8 +128,7 @@ class CardHeaderWidget(QAbstractButton):
         event = e
         if event is None:
             return
-        parent_w = self.parentWidget()
-        card = self._card if isinstance(self._card, BaseFilterCard) else (parent_w if isinstance(parent_w, BaseFilterCard) else None)
+        card = self._card
         if card is None:
             super().keyPressEvent(event)
             return
@@ -222,7 +221,6 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
         self._is_expanded = initially_expanded
         self._anim_group: QParallelAnimationGroup | None = None
         self._chain_index: int = -1
-        self._chain_total: int = 0
         self._rack: DSPRackProtocol | None = None
 
         self.setObjectName("FilterCard")
@@ -268,7 +266,7 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
         header_layout.addStretch()
 
         # Compact icon buttons (Move Up, Move Down, Remove) on the right
-        short_title = title.split(" — ")[0].split(" – ")[0].split(" (")[0].strip()
+        short_title = self.short_title
         self._up_btn = QPushButton(self._header)
         self._up_btn.setObjectName("CardHeaderActionBtn")
         self._up_btn.setIcon(get_icon("fa5s.arrow-up", color=get_theme_color("text_secondary")))
@@ -408,7 +406,6 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
     def set_chain_position(self, index: int, total: int) -> None:
         """Update chain position index badge and enable/disable Up/Down buttons."""
         self._chain_index = index
-        self._chain_total = total
         self._index_badge.setText(f"#{index + 1}")
         self._up_btn.setEnabled(index > 0)
         self._down_btn.setEnabled(index < total - 1)
@@ -444,12 +441,9 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
     def update_theme(self, theme_mode: str | None = None) -> None:
         """Refresh icons for the active theme."""
         color = get_theme_color("text_secondary", theme_mode=theme_mode)
-        if self._up_btn is not None:
-            self._up_btn.setIcon(get_icon("fa5s.arrow-up", color=color, theme_mode=theme_mode))
-        if self._down_btn is not None:
-            self._down_btn.setIcon(get_icon("fa5s.arrow-down", color=color, theme_mode=theme_mode))
-        if self._remove_btn is not None:
-            self._remove_btn.setIcon(qta.icon("fa5s.trash-alt", color="#e94560"))
+        self._up_btn.setIcon(get_icon("fa5s.arrow-up", color=color, theme_mode=theme_mode))
+        self._down_btn.setIcon(get_icon("fa5s.arrow-down", color=color, theme_mode=theme_mode))
+        self._remove_btn.setIcon(qta.icon("fa5s.trash-alt", color="#e94560"))
 
     def sync_tab_order(self, root_layout: QLayout | None = None) -> None:
         """Configure navigation container for child sliders and sync card Tab order."""
@@ -495,13 +489,6 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
             else:
                 self.focus_next_card()
                 return True
-        elif current_widget == self._toggle:
-            if self._is_expanded and options:
-                options[0].setFocus(Qt.FocusReason.TabFocusReason)
-                return True
-            else:
-                self.focus_next_card()
-                return True
         return False
 
     def navigate_option_up(self, current_widget: QWidget) -> bool:
@@ -515,9 +502,6 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
             else:
                 self._header.setFocus(Qt.FocusReason.TabFocusReason)
                 return True
-        elif current_widget == self._toggle:
-            self._header.setFocus(Qt.FocusReason.TabFocusReason)
-            return True
         return False
 
     def toggle_filter(self) -> None:
@@ -543,17 +527,7 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
         rack = find_typed_ancestor(self, DSPRackProtocol)
         if rack is not None:
             return rack.get_ordered_cards()
-        parent = self.parentWidget()
-        if parent is None or (p_layout := parent.layout()) is None:
-            return []
-        cards: list[BaseFilterCard] = []
-        for i in range(p_layout.count()):
-            item = p_layout.itemAt(i)
-            w = item.widget() if item else None
-            if isinstance(w, BaseFilterCard) and not w.isHidden():
-                cards.append(w)
-        cards.sort(key=lambda c: c.chain_index)
-        return cards
+        return []
 
     def focus_next_card(self) -> None:
         """Move keyboard focus to the next card header in the rack."""
@@ -595,7 +569,7 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
             return
         self._is_expanded = expanded
         self._update_header_accessibility()
-        announce("Expanded" if self._is_expanded else "Collapsed", self._header)
+        announce("Expanded" if self._is_expanded else "Collapsed")
 
         target_angle = 90.0 if self._is_expanded else 0.0
 
@@ -676,8 +650,7 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
         """Synchronize parent and scroll area container geometries dynamically
         during accordion animation to prevent layout compression and jumps."""
         self.updateGeometry()
-        if self._main_layout is not None:
-            self._main_layout.activate()
+        self._main_layout.activate()
 
         parent = self.parentWidget()
         if parent is not None and (p_layout := parent.layout()) is not None:

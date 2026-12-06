@@ -31,10 +31,9 @@ from ui.theme import get_colors, get_current_theme, get_icon, is_focus_indicator
 
 
 class NavigationItem:
-    def __init__(self, icon_name: str, title: str, tooltip: str, page_index: int | None = None) -> None:
+    def __init__(self, icon_name: str, title: str, page_index: int) -> None:
         self.icon_name = icon_name
         self.title = title
-        self.tooltip = tooltip
         self.page_index = page_index
 
 
@@ -173,9 +172,9 @@ class Sidebar(QWidget):
         self._primary_nav.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
 
         self._primary_items = [
-            NavigationItem("fa5s.wave-square", "DSP Core", "Audio DSP Core & Filters", page_index=0),
-            NavigationItem("fa5s.sliders-h", "Auxiliary Inputs", "Media Player & App Audio Inputs", page_index=1),
-            NavigationItem("fa5s.th", "Routing Matrix", "Per-Source × Per-Bus Audio Routing Matrix", page_index=2),
+            NavigationItem("fa5s.wave-square", "DSP Core", page_index=0),
+            NavigationItem("fa5s.sliders-h", "Auxiliary Inputs", page_index=1),
+            NavigationItem("fa5s.th", "Routing Matrix", page_index=2),
         ]
 
         for item_data in self._primary_items:
@@ -207,7 +206,7 @@ class Sidebar(QWidget):
         self._bottom_nav.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
 
         self._bottom_items = [
-            NavigationItem("fa5s.cog", "Settings", "Audio Engine & Application Settings", page_index=3),
+            NavigationItem("fa5s.cog", "Settings", page_index=3),
         ]
 
         for item_data in self._bottom_items:
@@ -347,17 +346,15 @@ class Sidebar(QWidget):
         row = self._primary_nav.row(item)
         if 0 <= row < len(self._primary_items):
             page_idx = self._primary_items[row].page_index
-            if page_idx is not None:
-                self.select_page(page_idx)
-                self.page_changed.emit(page_idx)
+            self.select_page(page_idx)
+            self.page_changed.emit(page_idx)
 
     def _on_bottom_item_activated(self, item: QListWidgetItem) -> None:
         row = self._bottom_nav.row(item)
         if 0 <= row < len(self._bottom_items):
             page_idx = self._bottom_items[row].page_index
-            if page_idx is not None:
-                self.select_page(page_idx)
-                self.page_changed.emit(page_idx)
+            self.select_page(page_idx)
+            self.page_changed.emit(page_idx)
 
     def select_page(self, page_index: int) -> None:
         """Set active page index programmatically."""

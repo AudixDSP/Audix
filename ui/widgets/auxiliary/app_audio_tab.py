@@ -15,7 +15,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from core.auxiliary import AudioProcessInfo, BackgroundAudioController
+from core.auxiliary import BackgroundAudioController
 from ui.accessibility import FocusContainerMixin, sync_tab_order
 from ui.config_bridge import ConfigBridge
 from ui.theme import get_icon
@@ -143,12 +143,7 @@ class AppAudioTab(QWidget, FocusContainerMixin):
 
     def _on_sessions_changed(self, changeset: Any) -> None:
         """Triggered when running audio application sessions change."""
-        if hasattr(changeset, "current"):
-            current_apps = list(changeset.current.values())
-        elif isinstance(changeset, list):
-            current_apps = changeset
-        else:
-            current_apps = []
+        current_apps = list(changeset.current.values())
         self._on_processes_updated(current_apps)
 
     def _set_unsupported_state(self) -> None:
@@ -172,11 +167,8 @@ class AppAudioTab(QWidget, FocusContainerMixin):
         self._controller.set_app_volume(app_id, volume)
         self._update_status_summary()
 
-    def _on_processes_updated(self, procs: Any) -> None:
+    def _on_processes_updated(self, procs: list[Any]) -> None:
         """Handle worker callback with fresh process enumeration list."""
-        if not isinstance(procs, list):
-            return
-
         self._known_processes = procs
         # Reconcile controller channels off audio thread
         # UI slot only updates the presentation table;
@@ -190,18 +182,9 @@ class AppAudioTab(QWidget, FocusContainerMixin):
 
         # Only display currently running audio apps
         for p in self._known_processes:
-            if isinstance(p, AudioProcessInfo):
-                pname = p.process_name.lower().strip()
-                dname = p.display_name
-                exe_path = p.exe_path
-            elif isinstance(p, dict):
-                pname = str(p.get("process_name") or p.get("name") or "").lower().strip()
-                dname = str(p.get("display_name") or "")
-                exe_path = str(p.get("exe_path") or "")
-            else:
-                pname = str(getattr(p, "process_name", "")).lower().strip()
-                dname = str(getattr(p, "display_name", ""))
-                exe_path = str(getattr(p, "exe_path", ""))
+            pname = p.process_name.lower().strip()
+            dname = p.display_name
+            exe_path = p.exe_path
 
             if not pname:
                 continue

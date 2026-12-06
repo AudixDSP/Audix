@@ -85,7 +85,6 @@ class _RouteTap:
     gain_ramp: GainRamp
     frame: np.ndarray
     mono_scratch: np.ndarray
-    ramp_scratch: np.ndarray
     target_volume: float
     ducking: bool
     is_microphone: bool = False
@@ -113,7 +112,7 @@ def _read_config_section(config: Any, section: str) -> dict[str, Any]:
         return {}
     try:
         raw = config.get(section)
-    except (KeyError, AttributeError, TypeError):
+    except KeyError:
         return {}
     return raw if isinstance(raw, dict) else {}
 
@@ -180,12 +179,12 @@ class AudioRoutingMatrix:
         self._volume_min = float(
             volume_min
             if volume_min is not None
-            else rm_cfg.get("volume_min", bg_cfg.get("volume_min", 0.0))
+            else rm_cfg.get("volume_min", 0.0)
         )
         self._volume_max = float(
             volume_max
             if volume_max is not None
-            else rm_cfg.get("volume_max", bg_cfg.get("volume_max", 2.0))
+            else rm_cfg.get("volume_max", 2.0)
         )
         if self._volume_max < self._volume_min:
             self._volume_max = self._volume_min
@@ -195,7 +194,7 @@ class AudioRoutingMatrix:
             float(
                 volume_step
                 if volume_step is not None
-                else rm_cfg.get("volume_step", bg_cfg.get("volume_step", 0.01))
+                else rm_cfg.get("volume_step", 0.01)
             ),
         )
 
@@ -252,7 +251,7 @@ class AudioRoutingMatrix:
         self._self_mic_cells: dict[str, RouteCell] = {}
 
         self._config_subscribed = False
-        if self._config is not None and hasattr(self._config, "subscribe"):
+        if self._config is not None:
             self._config.subscribe(self._on_config_changed)
             self._config_subscribed = True
 
@@ -289,6 +288,11 @@ class AudioRoutingMatrix:
         return self._default_cell
 
     @property
+    def is_config_synced(self) -> bool:
+        """Whether this routing matrix is subscribed to live config updates."""
+        return self._config_subscribed
+
+    @property
     def default_mic_self_cell(self) -> RouteCell:
         return self._default_mic_self_cell
 
@@ -315,7 +319,7 @@ class AudioRoutingMatrix:
 
     def close(self) -> None:
         """Unsubscribe from ConfigManager and clear listeners."""
-        if self._config_subscribed and self._config is not None and hasattr(self._config, "unsubscribe"):
+        if self._config_subscribed and self._config is not None:
             self._config_subscribed = False
             self._config.unsubscribe(self._on_config_changed)
         with self._lock:
@@ -529,6 +533,10 @@ class AudioRoutingMatrix:
     # Crosspoint Cell Operations (Session-Only In-Memory)
     # ------------------------------------------------------------------
 
+    def _is_microphone_source_locked(self, source_id: str) -> bool:
+        src = self._sources.get(source_id)
+        return src is not None and src.kind == SourceKind.MICROPHONE
+
     def _is_self_mic_pair_locked(self, source_id: str, dest_id: str) -> bool:
         src = self._sources.get(source_id)
         return src is not None and src.kind == SourceKind.MICROPHONE and src.bus_id is not None and src.bus_id == dest_id
@@ -536,6 +544,12 @@ class AudioRoutingMatrix:
     def _default_cell_for_locked(self, source_id: str, dest_id: str) -> RouteCell:
         if self._is_self_mic_pair_locked(source_id, dest_id):
             return self._default_mic_self_cell
+        if self._is_microphone_source_locked(source_id):
+            return RouteCell(
+                enabled=self._default_cell.enabled,
+                volume=self._default_cell.volume,
+                ducking=False,
+            )
         return self._default_cell
 
     def _get_cell_locked(self, source_id: str, dest_id: str) -> RouteCell:
@@ -562,11 +576,12 @@ class AudioRoutingMatrix:
         with self._lock:
             current = self._get_cell_locked(source_id, dest_id)
             is_self_mic = self._is_self_mic_pair_locked(source_id, dest_id)
+            is_mic = self._is_microphone_source_locked(source_id)
             next_enabled = current.enabled if enabled is None else bool(enabled)
             next_volume = current.volume if volume is None else self._clamp_volume(volume)
             next_ducking = (
                 False
-                if is_self_mic or dest_id == MONITOR_DEST_ID
+                if is_mic or dest_id == MONITOR_DEST_ID
                 else (current.ducking if ducking is None else bool(ducking))
             )
 
@@ -677,12 +692,14 @@ class AudioRoutingMatrix:
                 continue
 
             entry = self._ensure_ring_locked(src.source_id)
+            is_mic = src.kind == SourceKind.MICROPHONE
+            tap_ducking = cell.ducking and dest_id != MONITOR_DEST_ID and not is_mic
             tap = existing_taps.get(src.source_id)
             if tap is not None and tap.ring is entry.ring:
                 # Preserve reader cursor & GainRamp state for glitch-free volume/ducking edits
                 tap.target_volume = cell.volume
-                tap.ducking = cell.ducking and dest_id != MONITOR_DEST_ID
-                tap.is_microphone = src.kind == SourceKind.MICROPHONE
+                tap.ducking = tap_ducking
+                tap.is_microphone = is_mic
             else:
                 tap = _RouteTap(
                     source_id=src.source_id,
@@ -691,10 +708,9 @@ class AudioRoutingMatrix:
                     gain_ramp=GainRamp(self._frame_samples, initial_gain=0.0),
                     frame=np.zeros((self._frame_samples, self._channels), dtype=np.float32),
                     mono_scratch=np.empty((self._frame_samples,), dtype=np.float32),
-                    ramp_scratch=np.empty((self._frame_samples,), dtype=np.float32),
                     target_volume=cell.volume,
-                    ducking=cell.ducking and dest_id != MONITOR_DEST_ID,
-                    is_microphone=src.kind == SourceKind.MICROPHONE,
+                    ducking=tap_ducking,
+                    is_microphone=is_mic,
                 )
             taps.append(tap)
 
@@ -773,7 +789,7 @@ class AudioRoutingMatrix:
         adj = max(-_DRIFT_MAX_ADJ, min(_DRIFT_MAX_ADJ, _DRIFT_KP * err))
         tap.step = 1.0 + adj
 
-        tap.reader.read(ring, tap.read_pos, tap.step, tap.frame)
+        tap.reader.read(ring, tap.read_pos, tap.step, tap.frame, n=n)
         tap.read_pos += tap.step * n
         return True
 
@@ -863,9 +879,17 @@ class AudioRoutingMatrix:
 
                 for tap in plan.taps:
                     if tap.frame_ready and tap.is_microphone:
+                        vol = tap.target_volume
+                        if vol <= 0.0:
+                            continue
                         src = tap.frame[:n]
                         if src.shape[1] > 1:
                             np.mean(src, axis=1, out=tap.mono_scratch[:n])
+                            if vol != 1.0:
+                                np.multiply(tap.mono_scratch[:n], vol, out=tap.mono_scratch[:n])
+                            np.add(sc, tap.mono_scratch[:n], out=sc)
+                        elif vol != 1.0:
+                            np.multiply(src[:, 0], vol, out=tap.mono_scratch[:n])
                             np.add(sc, tap.mono_scratch[:n], out=sc)
                         else:
                             np.add(sc, src[:, 0], out=sc)
