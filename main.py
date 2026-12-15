@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import ctypes
 import sys
+
+ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Audix.AudioDSP.App")
 
 from utils.logger import setup_logging
 
@@ -78,10 +81,11 @@ def main() -> None:
 
     # --- GUI mode ----------------------------------------------------------
     from PyQt6.QtCore import Qt
-    from PyQt6.QtGui import QFont
+    from PyQt6.QtGui import QFont, QIcon
     from PyQt6.QtWidgets import QApplication
 
     from ui.qt_logging import install_qt_message_handler
+    from utils.paths import app_icon_ico_path
 
     install_qt_message_handler()
     from ui.main_window import AudixMainWindow
@@ -93,6 +97,7 @@ def main() -> None:
     app_name = str(config.get("application", "name"))
     app.setApplicationName(app_name)
     app.setApplicationDisplayName(f"{app_name} \u2014 Real-Time Audio DSP")
+    app.setWindowIcon(QIcon(str(app_icon_ico_path())))
     app.setFont(QFont("Segoe UI", 10))
     app.setQuitOnLastWindowClosed(False)
 

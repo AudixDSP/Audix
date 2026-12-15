@@ -12,11 +12,12 @@ from __future__ import annotations
 import contextlib
 from typing import Any
 
-from PyQt6.QtCore import QSize
+from PyQt6.QtCore import QSize, Qt
 from PyQt6.QtGui import QCloseEvent, QGuiApplication, QHideEvent, QShowEvent
 from PyQt6.QtWidgets import (
     QApplication,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QMainWindow,
@@ -37,7 +38,7 @@ from ui.engine_controller import EngineController
 from ui.hotkey_manager import HotkeyManager
 from ui.protocols import Themable
 from ui.system_watch_bridge import SystemWatchBridge
-from ui.theme import THEME_AUTO, apply_theme, get_icon, get_theme_color
+from ui.theme import THEME_AUTO, apply_theme, get_icon, get_theme_color, render_svg_pixmap
 from ui.tray_manager import TrayManager
 from ui.vst3_bridge import VST3Bridge
 from ui.widgets.animated_stack import AnimatedStackedWidget
@@ -48,6 +49,7 @@ from ui.widgets.dsp_rack import DSPRack
 from ui.widgets.routing_matrix import RoutingMatrixPanel
 from ui.widgets.settings import SettingsPanel
 from ui.widgets.sidebar import Sidebar
+from utils.paths import app_logo_svg_path
 
 
 class AudixMainWindow(QMainWindow):
@@ -91,6 +93,7 @@ class AudixMainWindow(QMainWindow):
 
         app_name = str(self._config.get("application", "name"))
         self.setWindowTitle(f"{app_name} \u2014 Real-Time Audio DSP")
+        self.setWindowIcon(QApplication.windowIcon())
         self.setMinimumSize(QSize(860, 560))
         self.resize(1280, 800)
 
@@ -110,13 +113,31 @@ class AudixMainWindow(QMainWindow):
         header_bar.setObjectName("TopBar")
         header_bar.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         header_lay = QHBoxLayout(header_bar)
-        header_lay.setContentsMargins(20, 8, 20, 8)
+        header_lay.setContentsMargins(18, 4, 20, 4)
         header_lay.setSpacing(14)
 
-        # 1. Left: AUDIX Logo
-        app_title = QLabel(app_name.upper())
+        # 1. Left: AUDIX Logo ([A] logo + "UDIX" unified wordmark)
+        brand_widget = QWidget()
+        brand_widget.setObjectName("AppBrand")
+        brand_widget.setToolTip(app_name)
+        brand_widget.setAccessibleName(app_name)
+        brand_box = QGridLayout(brand_widget)
+        brand_box.setContentsMargins(0, 0, 0, 0)
+        brand_box.setSpacing(0)
+
+        app_logo = QLabel()
+        app_logo.setObjectName("AppLogo")
+        app_logo.setFixedSize(64, 64)
+        app_logo.setPixmap(render_svg_pixmap(app_logo_svg_path(), size=64, dpr=self.devicePixelRatioF()))
+        app_logo.setAccessibleName("")
+        brand_box.addWidget(app_logo, 0, 0, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+
+        title_text = app_name.upper().removeprefix("A")
+        app_title = QLabel(title_text)
         app_title.setObjectName("AppTitle")
-        header_lay.addWidget(app_title)
+        app_title.setAccessibleName(app_name)
+        brand_box.addWidget(app_title, 0, 0, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        header_lay.addWidget(brand_widget)
 
         header_lay.addSpacing(16)
 

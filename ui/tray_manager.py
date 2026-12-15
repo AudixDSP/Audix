@@ -3,56 +3,37 @@
 from __future__ import annotations
 
 from PyQt6 import sip
-from PyQt6.QtCore import QObject, QRectF, Qt, pyqtSignal
-from PyQt6.QtGui import QAction, QBrush, QColor, QIcon, QPainter, QPen, QPixmap
+from PyQt6.QtCore import QObject, Qt, pyqtSignal
+from PyQt6.QtGui import QAction, QColor, QIcon, QPainter, QPen
 from PyQt6.QtWidgets import QMenu, QSystemTrayIcon
 
-from ui.theme import DARK_COLORS, get_icon, get_theme_color
+from ui.theme import get_icon, get_theme_color, render_svg_pixmap
 from utils.logger import get_logger
+from utils.paths import app_logo_svg_path
 
 _logger = get_logger(__name__)
 
 
 def create_tray_icon(is_muted: bool = False, size: int = 64) -> QIcon:
-    """Generate a crisp, scalable tray icon with Audix branding and mute indicator."""
-    pixmap = QPixmap(size, size)
-    pixmap.fill(Qt.GlobalColor.transparent)
+    """Generate a crisp, scalable tray icon from the Audix SVG logo with a mute badge."""
+    pixmap = render_svg_pixmap(app_logo_svg_path(), size=size)
 
-    painter = QPainter(pixmap)
-    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    if is_muted:
+        painter = QPainter(pixmap)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 
-    # Background rounded badge
-    accent_hex = DARK_COLORS["accent"]
-    bg_color = QColor("#21262d") if not is_muted else QColor("#3c1e24")
-    border_color = QColor(accent_hex) if not is_muted else QColor("#ff4d4f")
-    painter.setBrush(QBrush(bg_color))
-    painter.setPen(QPen(border_color, 3.0))
-    painter.drawRoundedRect(QRectF(3, 3, size - 6, size - 6), size * 0.25, size * 0.25)
+        # Diagonal mute slash centered on the SVG audio wave bars (center ~0.53, 0.59)
+        x1, y1 = size * 0.455, size * 0.655
+        x2, y2 = size * 0.605, size * 0.515
 
-    if not is_muted:
-        # Stylized waveform bars
-        bar_color = QColor(accent_hex)
-        painter.setBrush(QBrush(bar_color))
-        painter.setPen(Qt.PenStyle.NoPen)
-        w = size * 0.1
-        h_factors = [0.35, 0.65, 0.85, 0.55, 0.35]
-        spacing = size * 0.14
-        start_x = size * 0.22
-        mid_y = size * 0.5
+        # Dark halo underneath so the red slash stays crisp over the white wave bars
+        painter.setPen(QPen(QColor("#111114"), max(3.0, size * 0.09), Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        painter.drawLine(int(round(x1)), int(round(y1)), int(round(x2)), int(round(y2)))
 
-        for i, factor in enumerate(h_factors):
-            bar_h = size * 0.6 * factor
-            x = start_x + i * spacing
-            y = mid_y - bar_h / 2
-            painter.drawRoundedRect(QRectF(x, y, w, bar_h), w / 2, w / 2)
-    else:
-        # Draw Muted microphone / cross indicator
-        painter.setPen(QPen(QColor("#ff4d4f"), 4.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-        offset = size * 0.28
-        painter.drawLine(int(offset), int(offset), int(size - offset), int(size - offset))
-        painter.drawLine(int(size - offset), int(offset), int(offset), int(size - offset))
+        painter.setPen(QPen(QColor("#ff4d4f"), max(1.8, size * 0.05), Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        painter.drawLine(int(round(x1)), int(round(y1)), int(round(x2)), int(round(y2)))
+        painter.end()
 
-    painter.end()
     return QIcon(pixmap)
 
 

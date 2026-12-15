@@ -117,3 +117,18 @@ def atomic_replace(source: Path, destination: Path, max_attempts: int = 4, retry
 def bundled_models_dir() -> Path:
     """Return the bundled DSP model assets directory."""
     return bundled_root() / "assets" / "models"
+
+
+def bundled_icons_dir() -> Path:
+    """Return the read-only bundled application icons directory (side-effect free)."""
+    return bundled_root() / "assets" / "icons"
+
+
+def app_logo_svg_path() -> Path:
+    """Return the path to the primary vector application logo SVG."""
+    return bundled_icons_dir() / "audix_logo.svg"
+
+
+def app_icon_ico_path() -> Path:
+    """Return the path to the multi-resolution Windows application ICO."""
+    return bundled_icons_dir() / "app_icon.ico"

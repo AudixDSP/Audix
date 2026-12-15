@@ -29,10 +29,13 @@ QStackedWidget {
 }
 
 #AppTitle {
-    font-size: 22px;
+    font-size: 24px;
     font-weight: 800;
-    color: @accent@;
+    color: @text_primary@;
     letter-spacing: 4px;
+    padding-left: 53px;
+    padding-top: 16px;
+    background: transparent;
 }
 
 #DeviceLabel {

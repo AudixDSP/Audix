@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from ui.theme.icons import get_icon, get_theme_color
+from ui.theme.icons import get_icon, get_theme_color, render_svg_pixmap
 from ui.theme.palettes import (
     DARK_COLORS,
     LIGHT_COLORS,
@@ -28,5 +28,6 @@ __all__ = [
     "get_current_theme",
     "get_icon",
     "get_theme_color",
+    "render_svg_pixmap",
     "resolve_theme",
 ]
