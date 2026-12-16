@@ -194,6 +194,36 @@ To guarantee glitch-free real-time operation, system implementation must meet th
   * `utils/paths.py`: OS-specific application directory resolution (`%APPDATA%`, `~/Library`, `$XDG_CONFIG_HOME`).
   This architecture ensures future POSIX/macOS ports can supply alternative platform backends without modifying core DSP filters or the Tier-2 audio processing loop.
 
+### 5.2 Performance & Adaptive Buffering Configuration Keys
+
+Audix exposes low-level configuration for real-time Windows scheduling, worker concurrency, persistence coalescing, and adaptive jitter buffering under the `performance.*` and `audio.*` namespaces in `config-default.json`:
+
+#### `performance.*` Configuration Keys
+
+| Key | Default | Allowed Range | Effect |
+| --- | --- | --- | --- |
+| `performance.prepare_workers` | `2` | `1` – `4` | Number of worker threads in `PrepareExecutor` for parallel background filter asset and native library loading. |
+| `performance.timer_resolution_ms` | `1` | `0` – `15` | Requests Windows multimedia timer period (`timeBeginPeriod`) in milliseconds (1 ms enables sub-ms sleep precision; 0 disables). |
+| `performance.disable_power_throttling` | `true` | `boolean` | Disables Windows EcoQoS / power throttling on process and real-time threads to prevent frequency scaling during background execution. |
+| `performance.process_priority` | `"above_normal"` | `"normal"`, `"above_normal"`, `"high"` | Sets Windows process priority class via `SetPriorityClass` (`REALTIME` is strictly forbidden). |
+| `performance.mmcss_enabled` | `true` | `boolean` | Enables Multimedia Class Scheduler Service (MMCSS) thread characteristic registration on Tier-2 audio threads. |
+| `performance.mmcss_task` | `"Pro Audio"` | non-empty `string` | MMCSS task category name passed to `AvSetMmThreadCharacteristicsW`. |
+| `performance.mmcss_priority` | `"high"` | `"normal"`, `"high"`, `"critical"` | MMCSS thread priority level passed to `AvSetMmThreadPriority`. |
+| `performance.gil_switch_interval_ms` | `1.0` | `0.1` – `10.0` | CPython thread switch interval in milliseconds via `sys.setswitchinterval`, reducing GIL handover latency. |
+| `performance.persist_debounce_ms` | `400` | `0` – `5000` | Trailing debounce delay in milliseconds for coalescing configuration persistence writes to disk. |
+| `performance.persist_max_delay_ms` | `2000` | `persist_debounce_ms` – `30000` | Maximum deadline in milliseconds before pending configuration writes are forced to disk under continuous updates. |
+
+#### `audio.*` Adaptive Buffering & Resilience Keys
+
+| Key | Default | Allowed Range | Effect |
+| --- | --- | --- | --- |
+| `audio.adaptive_buffering` | `true` | `boolean` | Enables adaptive output jitter buffering that dynamically adjusts prefill targets upon underrun. |
+| `audio.input_backlog_max_frames` | `8` | `2` – `32` | Maximum input boundary queue backlog in frames (~10 ms each) before shedding stale frames down to half capacity. |
+| `audio.output_prefill_min_frames` | `2` | `>= 1` | Minimum prefill threshold in frames before the output callback starts emitting audio (nominal low latency target). |
+| `audio.output_prefill_max_frames` | `8` | `output_prefill_min_frames` – `32` | Maximum ceiling in frames for the adaptive output prefill target during repeated underruns. |
+| `audio.output_trim_headroom_frames` | `4` | `1` – `16` | Allowable queue headroom beyond target prefill before the output callback trims stale frames to prevent latency drift. |
+| `audio.adapt_down_after_s` | `30` | `5` – `600` | Duration in seconds of consecutive clean callbacks required before stepping output prefill down by 1 frame. |
+
 ---
 
 ## 6. Configuration Architecture
@@ -213,6 +243,13 @@ To guarantee glitch-free real-time operation, system implementation must meet th
   Copy-On-Write publication and reset flow described in §4.1–§4.2 as a 
   Factory Reset, but restores the selected profile's values instead of 
   bundled defaults.
+
+### 6.1 Thread-Safe Factory Reset (`ConfigManager.factory_reset()`)
+
+The `ConfigManager.factory_reset()` API in `utils/config.py` performs a complete, non-blocking system reset:
+1. **In-Memory Restore:** Instantly restores all settings in memory back to `config-default.json` defaults under `self._lock`.
+2. **Asynchronous File Unlink:** Places a `("reset", None)` command onto the persistence queue. The dedicated `config-persist` background thread removes `config.json` and any transient `config.tmp` files without blocking audio callbacks or UI event loops.
+3. **Synchronous Observer Notification:** Emits the empty path `""` to notify all registered subscribers (such as `AudioEngine` instances and `DSPPipeline` filters) across all buses so live audio parameters update immediately without latency (only `factory_reset()` emits `""`).
   
 ---
 
