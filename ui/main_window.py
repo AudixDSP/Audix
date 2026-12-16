@@ -17,7 +17,6 @@ from PyQt6.QtGui import QCloseEvent, QGuiApplication, QHideEvent, QShowEvent
 from PyQt6.QtWidgets import (
     QApplication,
     QFrame,
-    QGridLayout,
     QHBoxLayout,
     QLabel,
     QMainWindow,
@@ -121,22 +120,22 @@ class AudixMainWindow(QMainWindow):
         brand_widget.setObjectName("AppBrand")
         brand_widget.setToolTip(app_name)
         brand_widget.setAccessibleName(app_name)
-        brand_box = QGridLayout(brand_widget)
-        brand_box.setContentsMargins(0, 0, 0, 0)
-        brand_box.setSpacing(0)
+        brand_box = QHBoxLayout(brand_widget)
+        brand_box.setContentsMargins(8, 4, 12, 4)
+        brand_box.setSpacing(8)
 
         app_logo = QLabel()
         app_logo.setObjectName("AppLogo")
-        app_logo.setFixedSize(64, 64)
-        app_logo.setPixmap(render_svg_pixmap(app_logo_svg_path(), size=64, dpr=self.devicePixelRatioF()))
+        app_logo.setFixedSize(40, 40)
+        app_logo.setPixmap(render_svg_pixmap(app_logo_svg_path(), size=40, dpr=self.devicePixelRatioF()))
         app_logo.setAccessibleName("")
-        brand_box.addWidget(app_logo, 0, 0, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        brand_box.addWidget(app_logo, alignment=Qt.AlignmentFlag.AlignVCenter)
 
         title_text = app_name.upper().removeprefix("A")
         app_title = QLabel(title_text)
         app_title.setObjectName("AppTitle")
         app_title.setAccessibleName(app_name)
-        brand_box.addWidget(app_title, 0, 0, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        brand_box.addWidget(app_title, alignment=Qt.AlignmentFlag.AlignVCenter)
         header_lay.addWidget(brand_widget)
 
         header_lay.addSpacing(16)
