@@ -1,5 +1,8 @@
 #ifndef AppVersion
-  #define AppVersion "1.0.0"
+  #define AppVersion "0.0.0"
+#endif
+#ifndef AppFileVersion
+  #define AppFileVersion "0.0.0.0"
 #endif
 
 [Setup]
@@ -7,6 +10,7 @@ AppId={{B3D8BE4D-5664-4C13-8B18-1A6A8E91BDF5}
 AppName=Audix
 AppVersion={#AppVersion}
 AppVerName=Audix {#AppVersion}
+VersionInfoVersion={#AppFileVersion}
 AppPublisher=AudixDSP
 AppPublisherURL=https://github.com/AudixDSP/Audix
 AppSupportURL=https://github.com/AudixDSP/Audix/issues
@@ -44,8 +48,14 @@ Name: "{autodesktop}\Audix"; Filename: "{app}\Audix.exe"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\Audix.exe"; Description: "{cm:LaunchProgram,Audix}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\Audix.exe"; Flags: nowait skipifnotsilent; Check: ShouldRelaunchAfterSilentUpdate
 
 [Code]
+function ShouldRelaunchAfterSilentUpdate: Boolean;
+begin
+  Result := WizardSilent and (Pos('/RELAUNCH', Uppercase(GetCmdTail)) > 0);
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   UserDataDir: string;

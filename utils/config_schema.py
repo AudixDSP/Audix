@@ -81,6 +81,11 @@ VALIDATION_RULES: tuple[ValidationRule, ...] = (
         error_msg="ui.theme must be one of 'auto', 'dark', 'light'.",
     ),
     ValidationRule(
+        path=("ui", "check_for_updates"),
+        expected_type=bool,
+        error_msg="ui.check_for_updates must be a boolean.",
+    ),
+    ValidationRule(
         path=("audio", "adaptive_buffering"),
         expected_type=bool,
         error_msg="audio.adaptive_buffering must be a boolean.",

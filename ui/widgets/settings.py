@@ -9,7 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from PyQt6.QtCore import QSize, Qt, QUrl
+from PyQt6.QtCore import QSize, Qt, QUrl, pyqtSignal
 from PyQt6.QtGui import QCloseEvent, QCursor, QDesktopServices
 from PyQt6.QtWidgets import (
     QCheckBox,
@@ -41,6 +41,8 @@ from ui.config_bridge import ConfigBridge
 from ui.hotkey_manager import is_valid_hotkey
 from ui.theme import THEME_AUTO, THEME_DARK, THEME_LIGHT, get_icon, get_theme_color
 from ui.widgets.model_download_helper import ModelDownloadWorker
+from ui.widgets.update_dialog import UpdateCheckWorker, UpdateDialog
+from utils.constants import DEV_FALLBACK_VERSION, get_app_version
 from utils.paths import ensure_dir
 
 
@@ -75,6 +77,8 @@ _RESTART_REQUIRED_PATHS: frozenset[str] = frozenset(
 class SettingsPanel(QWidget):
     """Modern categorized Settings widget with tabbed navigation and dynamic bindings."""
 
+    update_install_requested = pyqtSignal()
+
     def __init__(
         self,
         bridge: ConfigBridge,
@@ -87,6 +91,7 @@ class SettingsPanel(QWidget):
         self._resource_mgr = ResourceManager(config=self._bridge)
         self._model_rows: dict[str, _ModelRowWidgets] = {}
         self._storage_rows: dict[ResourceCategory, _StorageRowWidgets] = {}
+        self._update_worker: UpdateCheckWorker | None = None
 
         self.setAccessibleName("Settings")
 
@@ -368,6 +373,40 @@ class SettingsPanel(QWidget):
 
         storage_lay.addRow("Storage Folders:", btn_box)
         layout.addWidget(storage_group)
+
+        # Updates Group
+        updates_group = QGroupBox("Application Updates")
+        updates_lay = QVBoxLayout(updates_group)
+        updates_lay.setContentsMargins(14, 14, 14, 14)
+        updates_lay.setSpacing(10)
+
+        self._check_updates_cb = QCheckBox("Automatically check for updates on launch")
+        self._check_updates_cb.setAccessibleName("Check for Updates Automatically")
+        self._check_updates_cb.toggled.connect(self._on_check_updates_toggled)
+        updates_lay.addWidget(self._check_updates_cb)
+
+        update_row = QHBoxLayout()
+        update_row.setSpacing(10)
+
+        current_ver = get_app_version()
+        ver_display = f"v{current_ver}" if current_ver != DEV_FALLBACK_VERSION else "Dev (untagged)"
+        version_lbl = QLabel(f"Current Version: {ver_display}")
+        version_lbl.setObjectName("SettingsHintText")
+        version_lbl.setAccessibleName(f"Current Version {ver_display}")
+        update_row.addWidget(version_lbl)
+        update_row.addStretch()
+
+        self._check_updates_btn = QPushButton(" Check for Updates")
+        self._check_updates_btn.setObjectName("SettingsButton")
+        self._check_updates_btn.setIcon(get_icon("fa5s.sync-alt"))
+        self._check_updates_btn.setIconSize(QSize(13, 13))
+        self._check_updates_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self._check_updates_btn.setAccessibleName("Check for Updates")
+        self._check_updates_btn.clicked.connect(self._on_check_updates_clicked)
+        update_row.addWidget(self._check_updates_btn)
+
+        updates_lay.addLayout(update_row)
+        layout.addWidget(updates_group)
 
         layout.addStretch()
         return tab
@@ -700,11 +739,17 @@ class SettingsPanel(QWidget):
         folder = ensure_dir(self._resource_mgr.category_dir(category))
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
 
-    def closeEvent(self, a0: QCloseEvent | None) -> None:  # noqa: N802
+    def cleanup(self) -> None:
+        """Cancel and wait on any background download or update workers before shutdown."""
         for row in self._model_rows.values():
             if row.worker is not None and row.worker.isRunning():
                 row.worker.cancel()
                 row.worker.wait(1500)
+        if self._update_worker is not None and self._update_worker.isRunning():
+            self._update_worker.wait(1500)
+
+    def closeEvent(self, a0: QCloseEvent | None) -> None:  # noqa: N802
+        self.cleanup()
         super().closeEvent(a0)
 
     # ── Population & Data Binding ─────────────────────────────────────
@@ -731,6 +776,8 @@ class SettingsPanel(QWidget):
             self._notif_tray_cb.setChecked(bool(value))
         elif path == "ui.notifications.mic_mute_toggle":
             self._notif_mic_cb.setChecked(bool(value))
+        elif path == "ui.check_for_updates":
+            self._check_updates_cb.setChecked(bool(value))
         elif path == "ui.mute_hotkey":
             self._hotkey_edit.setText(str(value))
 
@@ -748,6 +795,7 @@ class SettingsPanel(QWidget):
             self._sync_control("ui.start_minimized_to_tray", self._bridge.get("ui", "start_minimized_to_tray"))
             self._sync_control("ui.notifications.tray_minimize", self._bridge.get("ui", "notifications", "tray_minimize"))
             self._sync_control("ui.notifications.mic_mute_toggle", self._bridge.get("ui", "notifications", "mic_mute_toggle"))
+            self._sync_control("ui.check_for_updates", self._bridge.get("ui", "check_for_updates"))
             self._sync_control("ui.mute_hotkey", self._bridge.get("ui", "mute_hotkey"))
         finally:
             self._is_loading = False
@@ -841,6 +889,45 @@ class SettingsPanel(QWidget):
         orig = bool(self._bridge.get("ui", "notifications", "mic_mute_toggle"))
         self._mark_dirty("ui.notifications.mic_mute_toggle", bool(checked), orig)
 
+    def _on_check_updates_toggled(self, checked: bool) -> None:
+        orig = bool(self._bridge.get("ui", "check_for_updates"))
+        self._mark_dirty("ui.check_for_updates", bool(checked), orig)
+
+    def _on_check_updates_clicked(self) -> None:
+        if self._update_worker is not None and self._update_worker.isRunning():
+            return
+        self._check_updates_btn.setEnabled(False)
+        self._check_updates_btn.setText(" Checking...")
+        announce("Checking for updates")
+
+        worker = UpdateCheckWorker(parent=self)
+        self._update_worker = worker
+        worker.update_available.connect(self._on_manual_update_available)
+        worker.up_to_date.connect(self._on_manual_up_to_date)
+        worker.check_failed.connect(self._on_manual_update_failed)
+        worker.start()
+
+    def _reset_check_updates_btn(self) -> None:
+        self._check_updates_btn.setEnabled(True)
+        self._check_updates_btn.setText(" Check for Updates")
+        self._update_worker = None
+
+    def _on_manual_update_available(self, release: Any) -> None:
+        self._reset_check_updates_btn()
+        dialog = UpdateDialog(release, parent=self)
+        dialog.install_launched.connect(self.update_install_requested.emit)
+        dialog.exec()
+
+    def _on_manual_up_to_date(self, version: str) -> None:
+        self._reset_check_updates_btn()
+        announce(f"Audix v{version} is up to date")
+        QMessageBox.information(self, "Up to Date", f"Audix v{version} is already the latest version.")
+
+    def _on_manual_update_failed(self, error_msg: str) -> None:
+        self._reset_check_updates_btn()
+        announce("Update check failed")
+        QMessageBox.warning(self, "Update Check Failed", f"Could not check for updates:\n\n{error_msg}")
+
     def _on_hotkey_changed(self, text: str) -> None:
         orig = str(self._bridge.get("ui", "mute_hotkey")).strip().lower()
         clean = text.strip().lower()
@@ -905,6 +992,7 @@ class SettingsPanel(QWidget):
         self._discard_btn.setIcon(get_icon("fa5s.times", theme_mode=theme_mode))
         self._open_config_btn.setIcon(get_icon("fa5s.folder-open", theme_mode=theme_mode))
         self._open_presets_btn.setIcon(get_icon("fa5s.sliders-h", theme_mode=theme_mode))
+        self._check_updates_btn.setIcon(get_icon("fa5s.sync-alt", theme_mode=theme_mode))
         for model_row in self._model_rows.values():
             is_downloading = model_row.worker is not None and model_row.worker.isRunning()
             model_row.download_btn.setIcon(

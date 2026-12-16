@@ -1,6 +1,8 @@
 # -*- mode: python ; coding: utf-8 -*-
 """PyInstaller specification for Audix Windows x64 onedir build."""
 
+import os
+
 from PyInstaller.utils.hooks import (
     collect_data_files,
     collect_dynamic_libs,
@@ -14,6 +16,8 @@ datas = [
     ("assets/icons/app_icon.ico", "assets/icons"),
     ("assets/icons/audix_logo.svg", "assets/icons"),
 ]
+if os.path.isfile("build/VERSION"):
+    datas.append(("build/VERSION", "."))
 
 binaries = [
     ("bin/win_x64/rnnoise.dll", "bin/win_x64"),

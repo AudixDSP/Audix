@@ -10,7 +10,13 @@ import sys
 from pathlib import Path
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
+
+from utils.constants import get_app_version  # noqa: E402
+
 BIN_DIR = ROOT_DIR / "bin" / "win_x64"
+BUILD_VERSION_PATH = ROOT_DIR / "build" / "VERSION"
 SPEC_PATH = ROOT_DIR / "audix.spec"
 ISS_PATH = ROOT_DIR / "installer" / "audix.iss"
 DIST_DIR = ROOT_DIR / "dist" / "Audix"
@@ -28,6 +34,15 @@ REQUIRED_WIN_DLLS: tuple[str, ...] = (
 
 def _find_missing_win_dlls(bin_dir: Path) -> list[str]:
     return [dll for dll in REQUIRED_WIN_DLLS if not (bin_dir / dll).is_file()]
+
+
+def _to_windows_file_version(version: str) -> str:
+    """Convert ``X.Y.Z`` (with optional ``-suffix``) to 4-part Windows ``X.Y.Z.0``."""
+    base = version.strip().lstrip("vV").split("-", 1)[0]
+    parts = base.split(".")
+    if len(parts) == 3 and all(p.isdigit() for p in parts):
+        return f"{int(parts[0])}.{int(parts[1])}.{int(parts[2])}.0"
+    return "0.0.0.0"
 
 
 def _directory_size_mb(directory: Path) -> float:
@@ -67,7 +82,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--version",
         type=str,
         default=None,
-        help="Application version passed to Inno Setup via /DAppVersion=<version>.",
+        help="Application version passed to Inno Setup via /DAppVersion=<version> (defaults to latest Git tag).",
     )
     return parser.parse_args(argv)
 
@@ -108,6 +123,10 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 1
 
+    version = (args.version or get_app_version()).strip() or get_app_version()
+    BUILD_VERSION_PATH.parent.mkdir(parents=True, exist_ok=True)
+    BUILD_VERSION_PATH.write_text(f"{version}\n", encoding="utf-8")
+
     result = subprocess.run(
         [sys.executable, "-m", "PyInstaller", "--noconfirm", "audix.spec"],
         cwd=ROOT_DIR,
@@ -122,14 +141,17 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     size_mb = _directory_size_mb(DIST_DIR)
-    print(f"Build succeeded: {EXE_PATH} (bundle size: {size_mb:.2f} MB)")
+    print(f"Build succeeded: {EXE_PATH} (version: {version}, bundle size: {size_mb:.2f} MB)")
 
     if args.installer:
         assert iscc_path is not None
-        iscc_cmd = [str(iscc_path)]
-        if args.version:
-            iscc_cmd.append(f"/DAppVersion={args.version}")
-        iscc_cmd.append(str(ISS_PATH))
+        file_version = _to_windows_file_version(version)
+        iscc_cmd = [
+            str(iscc_path),
+            f"/DAppVersion={version}",
+            f"/DAppFileVersion={file_version}",
+            str(ISS_PATH),
+        ]
 
         iscc_result = subprocess.run(iscc_cmd, cwd=ROOT_DIR, check=False)
         if iscc_result.returncode != 0:

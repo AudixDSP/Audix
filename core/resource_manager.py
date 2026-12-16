@@ -134,24 +134,58 @@ def _active_log_paths(logs_dir: Path) -> set[Path]:
     return active
 
 
-def _parse_expected_sha256(checksums_text: str, archive_name: str) -> str:
+def parse_sha256_sums(checksums_text: str, filename: str) -> str:
+    """Extract the expected SHA-256 hex digest for ``filename`` from ``SHA256SUMS.txt``."""
     for line in checksums_text.splitlines():
         parts = line.strip().split(maxsplit=1)
         if len(parts) != 2:
             continue
-        digest, filename = parts[0], parts[1].lstrip("*").strip()
-        if Path(filename).name == archive_name:
-            return digest.lower()
-    raise ValueError(f"Checksum for {archive_name!r} not found in SHA256SUMS.txt")
+        digest, entry_name = parts[0], parts[1].lstrip("*").strip()
+        if Path(entry_name).name == filename:
+            normalized = digest.lower()
+            if len(normalized) != 64 or any(c not in "0123456789abcdef" for c in normalized):
+                raise ValueError(f"Invalid SHA-256 digest for {filename!r} in SHA256SUMS.txt")
+            return normalized
+    raise ValueError(f"Checksum for {filename!r} not found in SHA256SUMS.txt")
 
 
-def _verify_sha256(file_path: Path, expected_digest: str) -> None:
+def verify_file_sha256(file_path: Path, expected_digest: str) -> None:
+    """Verify ``file_path`` matches ``expected_digest``, raising ``ValueError`` on mismatch."""
     with file_path.open("rb") as fh:
         actual_digest = hashlib.file_digest(fh, "sha256").hexdigest().lower()
-    if actual_digest != expected_digest:
+    if actual_digest != expected_digest.lower():
         raise ValueError(
-            f"SHA-256 mismatch for {file_path.name}: expected {expected_digest}, got {actual_digest}"
+            f"SHA-256 mismatch for {file_path.name}: expected {expected_digest.lower()}, got {actual_digest}"
         )
+
+
+def stream_download(
+    url: str,
+    dest: Path,
+    *,
+    user_agent: str = _USER_AGENT,
+    timeout: float = 120.0,
+    progress_cb: Callable[[int, int], None] | None = None,
+    cancel_event: threading.Event | None = None,
+) -> None:
+    """Stream-download ``url`` to ``dest`` with progress reporting and cancellation support."""
+    req = urllib.request.Request(url, headers={"User-Agent": user_agent})
+    with urllib.request.urlopen(req, timeout=timeout) as response, dest.open("wb") as out_fh:
+        raw_len = response.headers.get("Content-Length") if response.headers else None
+        total_bytes = int(raw_len) if raw_len and raw_len.isdigit() else 0
+        downloaded = 0
+        if progress_cb is not None:
+            progress_cb(0, total_bytes)
+        while True:
+            if cancel_event is not None and cancel_event.is_set():
+                raise DownloadCancelledError("Download cancelled.")
+            chunk = response.read(_DOWNLOAD_CHUNK_BYTES)
+            if not chunk:
+                break
+            out_fh.write(chunk)
+            downloaded += len(chunk)
+            if progress_cb is not None:
+                progress_cb(downloaded, total_bytes)
 
 
 class ResourceManager:
@@ -280,19 +314,19 @@ class ResourceManager:
             archive_path = tmp_path / archive_name
             stage_dir = tmp_path / "stage"
 
-            self._download_stream(checksums_url, checksums_path, cancel_event=cancel_event)
-            self._download_stream(
+            stream_download(checksums_url, checksums_path, cancel_event=cancel_event)
+            stream_download(
                 url,
                 archive_path,
                 progress_cb=progress_cb,
                 cancel_event=cancel_event,
             )
 
-            expected_sha256 = _parse_expected_sha256(
+            expected_sha256 = parse_sha256_sums(
                 checksums_path.read_text(encoding="utf-8"),
                 archive_name,
             )
-            _verify_sha256(archive_path, expected_sha256)
+            verify_file_sha256(archive_path, expected_sha256)
 
             if cancel_event is not None and cancel_event.is_set():
                 raise DownloadCancelledError(f"Download cancelled for {pack_id}.")
@@ -315,32 +349,6 @@ class ResourceManager:
                 atomic_replace(staged_file, final_dest)
 
         return target_dir
-
-    def _download_stream(
-        self,
-        url: str,
-        dest: Path,
-        *,
-        progress_cb: Callable[[int, int], None] | None = None,
-        cancel_event: threading.Event | None = None,
-    ) -> None:
-        req = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT})
-        with urllib.request.urlopen(req, timeout=120) as response, dest.open("wb") as out_fh:
-            raw_len = response.headers.get("Content-Length") if response.headers else None
-            total_bytes = int(raw_len) if raw_len and raw_len.isdigit() else 0
-            downloaded = 0
-            if progress_cb is not None:
-                progress_cb(0, total_bytes)
-            while True:
-                if cancel_event is not None and cancel_event.is_set():
-                    raise DownloadCancelledError("Download cancelled.")
-                chunk = response.read(_DOWNLOAD_CHUNK_BYTES)
-                if not chunk:
-                    break
-                out_fh.write(chunk)
-                downloaded += len(chunk)
-                if progress_cb is not None:
-                    progress_cb(downloaded, total_bytes)
 
     def find_buses_using_resource(self, category: ResourceCategory, name: str) -> list[str]:
         """Return display names of buses currently referencing the given resource."""

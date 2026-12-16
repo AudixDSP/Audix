@@ -14,7 +14,7 @@ import ctypes
 import sys
 from typing import Any
 
-from PyQt6.QtCore import QSize, Qt
+from PyQt6.QtCore import QSize, Qt, QTimer
 from PyQt6.QtGui import QCloseEvent, QGuiApplication, QHideEvent, QShowEvent
 from PyQt6.QtWidgets import (
     QApplication,
@@ -50,7 +50,11 @@ from ui.widgets.dsp_rack import DSPRack
 from ui.widgets.routing_matrix import RoutingMatrixPanel
 from ui.widgets.settings import SettingsPanel
 from ui.widgets.sidebar import Sidebar
+from ui.widgets.update_dialog import UpdateCheckWorker, UpdateDialog
+from utils.logger import get_logger
 from utils.paths import app_logo_svg_path
+
+_logger = get_logger(__name__)
 
 
 class AudixMainWindow(QMainWindow):
@@ -75,6 +79,7 @@ class AudixMainWindow(QMainWindow):
         self._has_shown_tray_hint = False
         self._has_shown_once = False
         self._cleaned_up = False
+        self._update_check_worker: UpdateCheckWorker | None = None
 
         # Persistent VST3 Rack & Plugin Managers (with Qt main thread runner for JUCE compatibility)
         self._vst3_bridge = VST3Bridge(parent=self)
@@ -245,6 +250,7 @@ class AudixMainWindow(QMainWindow):
         # Page 3: Settings Panel
         self._settings_panel = SettingsPanel(self._bridge)
         self._settings_panel.setAccessibleName("Settings")
+        self._settings_panel.update_install_requested.connect(self.quit_application)
         self._stack.addWidget(self._settings_panel)
 
         content.addWidget(self._stack, stretch=1)
@@ -276,6 +282,38 @@ class AudixMainWindow(QMainWindow):
         app = QGuiApplication.instance()
         if isinstance(app, QGuiApplication) and (hints := app.styleHints()) is not None:
             hints.colorSchemeChanged.connect(self._on_system_color_scheme_changed)
+
+        if bool(self._bridge.get("ui", "check_for_updates")):
+            QTimer.singleShot(1500, self._start_startup_update_check)
+
+    # ── Automatic Startup Update Check ────────────────────────────────
+
+    def _start_startup_update_check(self) -> None:
+        if self._is_quitting or self._cleaned_up:
+            return
+        if self._update_check_worker is not None and self._update_check_worker.isRunning():
+            return
+        worker = UpdateCheckWorker(parent=self)
+        self._update_check_worker = worker
+        worker.update_available.connect(self._on_startup_update_available)
+        worker.up_to_date.connect(lambda _ver: self._clear_startup_update_worker())
+        worker.check_failed.connect(self._on_startup_update_failed)
+        worker.start()
+
+    def _clear_startup_update_worker(self) -> None:
+        self._update_check_worker = None
+
+    def _on_startup_update_available(self, release: Any) -> None:
+        self._update_check_worker = None
+        if self._is_quitting or self._cleaned_up:
+            return
+        dialog = UpdateDialog(release, parent=self if self.isVisible() else None)
+        dialog.install_launched.connect(self.quit_application)
+        dialog.exec()
+
+    def _on_startup_update_failed(self, error_msg: str) -> None:
+        self._update_check_worker = None
+        _logger.debug("Automatic startup update check skipped/failed: %s", error_msg)
 
     # ── VST3 Manager Resolution ───────────────────────────────────────
 
@@ -638,6 +676,9 @@ class AudixMainWindow(QMainWindow):
         self._rack.cleanup()
         self._auxiliary_panel.cleanup()
         self._routing_matrix_panel.cleanup()
+        self._settings_panel.cleanup()
+        if self._update_check_worker is not None and self._update_check_worker.isRunning():
+            self._update_check_worker.wait(1500)
         app = QGuiApplication.instance()
         if isinstance(app, QGuiApplication) and (hints := app.styleHints()) is not None:
             with contextlib.suppress(TypeError, RuntimeError):
