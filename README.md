@@ -185,6 +185,9 @@ pip install -r requirements/base.txt
 
 # Or for development and testing
 pip install -r requirements/dev.txt
+
+# Download prebuilt native DSP libraries and AI models
+python scripts/fetch_deps.py
 ```
 
 ### Running the Application

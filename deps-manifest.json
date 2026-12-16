@@ -1,0 +1,35 @@
+{
+  "rnnoise": {
+    "url": "https://github.com/AudixDSP/rnnoise-builder/releases/download/v1.0.0/rnnoise-windows-x64.zip",
+    "checksums_url": "https://github.com/AudixDSP/rnnoise-builder/releases/download/v1.0.0/SHA256SUMS.txt",
+    "files": {
+      "lib/rnnoise.dll": "bin/win_x64/rnnoise.dll"
+    }
+  },
+  "deepfilter": {
+    "url": "https://github.com/AudixDSP/deepfilter-builder/releases/download/v1.0.0/deepfilter-windows-x64.zip",
+    "checksums_url": "https://github.com/AudixDSP/deepfilter-builder/releases/download/v1.0.0/SHA256SUMS.txt",
+    "files": {
+      "lib/df.dll": "bin/win_x64/df.dll",
+      "models/DeepFilterNet3.tar.gz": "assets/models/deepfilter/DeepFilterNet3.tar.gz",
+      "models/DeepFilterNet3-LL.tar.gz": "assets/models/deepfilter/DeepFilterNet3-LL.tar.gz"
+    }
+  },
+  "webrtc_apm": {
+    "url": "https://github.com/AudixDSP/webrtc-apm-builder/releases/download/v1.0.0/webrtc-apm-windows-x64.zip",
+    "checksums_url": "https://github.com/AudixDSP/webrtc-apm-builder/releases/download/v1.0.0/SHA256SUMS.txt",
+    "files": {
+      "lib/webrtc_audio_processing.dll": "bin/win_x64/webrtc_audio_processing.dll"
+    }
+  },
+  "voice_isolation": {
+    "url": "https://github.com/AudixDSP/voice-isolation-builder/releases/download/v1.0.0/voice-isolation-models.zip",
+    "checksums_url": "https://github.com/AudixDSP/voice-isolation-builder/releases/download/v1.0.0/SHA256SUMS.txt",
+    "files": {
+      "chunk_int8.onnx": "assets/models/voice_isolation/chunk_int8.onnx",
+      "chunk_fp16.onnx": "assets/models/voice_isolation/chunk_fp16.onnx",
+      "enroll/enroll.onnx": "assets/models/voice_isolation/enroll/enroll.onnx",
+      "enroll/enroll_fp16.onnx": "assets/models/voice_isolation/enroll/enroll_fp16.onnx"
+    }
+  }
+}
