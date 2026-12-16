@@ -27,6 +27,8 @@ from PyQt6.QtWidgets import QApplication
 
 from ui.config_bridge import ConfigBridge
 from ui.engine_controller import EngineController
+from ui.hotkey_manager import is_valid_hotkey, parse_hotkey
+from ui.single_instance import SingleInstanceGuard
 from ui.theme import DARK_COLORS, LIGHT_COLORS, THEME_DARK, get_theme_color, resolve_theme
 from ui.vst3_bridge import VST3Bridge
 from ui.widgets.dsp_rack import DSPRack
@@ -153,6 +155,52 @@ class TestParamSliderAndTheme(unittest.TestCase):
         self.assertEqual(DARK_COLORS.keys(), LIGHT_COLORS.keys())
         self.assertEqual(get_theme_color("accent", THEME_DARK), DARK_COLORS["accent"])
         self.assertEqual(resolve_theme(THEME_DARK), THEME_DARK)
+
+
+class TestHotkeyParsing(unittest.TestCase):
+    """Pure hotkey parsing and syntax validation tests."""
+
+    def test_valid_hotkeys(self) -> None:
+        self.assertIsNotNone(parse_hotkey("ctrl+shift+alt+m"))
+        self.assertIsNotNone(parse_hotkey("win+f9"))
+        self.assertTrue(is_valid_hotkey("ctrl+alt+1"))
+        self.assertTrue(is_valid_hotkey(""))
+        self.assertTrue(is_valid_hotkey("   "))
+
+    def test_invalid_hotkeys(self) -> None:
+        self.assertIsNone(parse_hotkey(""))
+        self.assertIsNone(parse_hotkey("ctrl+shift"))
+        self.assertIsNone(parse_hotkey("ctrl+unknown_key"))
+        self.assertFalse(is_valid_hotkey("ctrl+shift"))
+        self.assertFalse(is_valid_hotkey("ctrl+notakey"))
+
+
+class TestSingleInstanceGuard(unittest.TestCase):
+    """Pure IPC tests for SingleInstanceGuard local socket activation."""
+
+    def test_second_instance_activates_primary_and_fails_rebind(self) -> None:
+        import uuid
+
+        app = QCoreApplication.instance() or QCoreApplication(sys.argv[:1])
+        server_name = f"Audix.Test.{uuid.uuid4().hex}"
+        primary = SingleInstanceGuard(server_name=server_name)
+        secondary = SingleInstanceGuard(server_name=server_name)
+        activations: list[bool] = []
+        primary.activation_requested.connect(lambda: activations.append(True))
+
+        try:
+            self.assertFalse(secondary.try_activate_existing(timeout_ms=150))
+            self.assertTrue(primary.start_listening())
+
+            self.assertTrue(secondary.try_activate_existing(timeout_ms=500))
+            for _ in range(20):
+                app.processEvents()
+                if activations:
+                    break
+            self.assertEqual(len(activations), 1)
+        finally:
+            secondary.close()
+            primary.close()
 
 
 class TestDSPRackMultiInstance(unittest.TestCase):

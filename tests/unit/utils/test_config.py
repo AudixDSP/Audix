@@ -375,3 +375,57 @@ class TestVoiceprintConfig(unittest.TestCase):
         self.config.set(f"buses.{bus_2_id}.dsp.voice_isolation_tse.enabled", True)
         self.assertFalse(self.config.get("buses.bus_1.dsp.voice_isolation_tse.enabled"))
         self.assertTrue(self.config.get(f"buses.{bus_2_id}.dsp.voice_isolation_tse.enabled"))
+
+
+class TestSettingsSchemaValidation(unittest.TestCase):
+    """Schema validation rules for application settings exposed in config-default.json."""
+
+    def setUp(self) -> None:
+        default_file = bundled_root() / "config-default.json"
+        with default_file.open("r", encoding="utf-8") as f:
+            self.defaults = json.load(f)
+
+    def test_valid_settings_boundaries(self) -> None:
+        import copy
+
+        valid_cases = [
+            (("device", "failover_poll_ms"), 200),
+            (("device", "failover_poll_ms"), 5000),
+            (("audio", "resampler_converter"), "sinc_best"),
+            (("audio", "resampler_converter"), "linear"),
+            (("audio", "stream_latency"), "high"),
+            (("audio", "worker_poll_timeout_ms"), 10),
+            (("audio", "worker_poll_timeout_ms"), 500),
+            (("persistence", "shutdown_timeout_ms"), 500),
+            (("persistence", "shutdown_timeout_ms"), 5000),
+            (("ui", "theme"), "auto"),
+            (("ui", "theme"), "dark"),
+            (("ui", "theme"), "light"),
+        ]
+        for (section, key), val in valid_cases:
+            with self.subTest(section=section, key=key, val=val):
+                settings = copy.deepcopy(self.defaults)
+                settings[section][key] = val
+                validate_settings(settings)
+
+    def test_invalid_settings_rejected(self) -> None:
+        import copy
+
+        invalid_cases = [
+            (("device", "failover_poll_ms"), 199),
+            (("device", "failover_poll_ms"), 5001),
+            (("device", "failover_poll_ms"), True),
+            (("audio", "resampler_converter"), "invalid_algo"),
+            (("audio", "stream_latency"), "ultra"),
+            (("audio", "worker_poll_timeout_ms"), 9),
+            (("audio", "worker_poll_timeout_ms"), 501),
+            (("persistence", "shutdown_timeout_ms"), 499),
+            (("persistence", "shutdown_timeout_ms"), 5001),
+            (("ui", "theme"), "midnight"),
+        ]
+        for (section, key), val in invalid_cases:
+            with self.subTest(section=section, key=key, val=val):
+                settings = copy.deepcopy(self.defaults)
+                settings[section][key] = val
+                with self.assertRaises(ValueError):
+                    validate_settings(settings)

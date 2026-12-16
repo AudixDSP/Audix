@@ -24,13 +24,11 @@ from PyQt6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QScrollArea,
-    QSpinBox,
     QTabWidget,
     QVBoxLayout,
     QWidget,
 )
 
-from core.device_manager import AudioDeviceManager
 from core.resource_manager import (
     MODEL_PACK_LABELS,
     ResourceCategory,
@@ -38,8 +36,9 @@ from core.resource_manager import (
     ResourceManager,
     format_bytes,
 )
-from ui.accessibility import announce, block_wheel_scroll, install_combo_navigation_filter
+from ui.accessibility import announce, install_combo_navigation_filter
 from ui.config_bridge import ConfigBridge
+from ui.hotkey_manager import is_valid_hotkey
 from ui.theme import THEME_AUTO, THEME_DARK, THEME_LIGHT, get_icon, get_theme_color
 from ui.widgets.model_download_helper import ModelDownloadWorker
 from utils.paths import ensure_dir
@@ -65,20 +64,24 @@ class _StorageRowWidgets:
     open_btn: QPushButton
 
 
+_RESTART_REQUIRED_PATHS: frozenset[str] = frozenset(
+    {
+        "audio.resampler_converter",
+        "audio.stream_latency",
+    }
+)
+
+
 class SettingsPanel(QWidget):
     """Modern categorized Settings widget with tabbed navigation and dynamic bindings."""
 
     def __init__(
         self,
         bridge: ConfigBridge,
-        device_manager: AudioDeviceManager | None = None,
         parent: QWidget | None = None,
-        watch_bridge: Any | None = None,
     ) -> None:
         super().__init__(parent)
         self._bridge = bridge
-        self._dm = device_manager
-        self._watch_bridge = watch_bridge or bridge.watch_bridge
         self._is_loading = False
         self._pending_changes: dict[str, Any] = {}
         self._resource_mgr = ResourceManager(config=self._bridge)
@@ -91,8 +94,6 @@ class SettingsPanel(QWidget):
         self._load_from_config()
         self._refresh_resources_tab()
         self._bridge.config_changed.connect(self._on_config_changed)
-        if self._watch_bridge is not None:
-            self._watch_bridge.devices_changed.connect(self.refresh_devices)
 
     def _setup_ui(self) -> None:
         outer_layout = QVBoxLayout(self)
@@ -220,43 +221,19 @@ class SettingsPanel(QWidget):
         layout.setContentsMargins(16, 16, 16, 16)
         layout.setSpacing(14)
 
-        # Hardware & Driver Group
-        driver_group = QGroupBox("Driver and Endpoint Configuration")
-        driver_lay = QFormLayout(driver_group)
-        driver_lay.setContentsMargins(14, 14, 14, 14)
-        driver_lay.setSpacing(10)
-
-        self._host_api_combo = QComboBox()
-        self._host_api_combo.setAccessibleName("Host Audio API")
-        install_combo_navigation_filter(self._host_api_combo)
-        self._populate_host_apis()
-        self._host_api_combo.currentIndexChanged.connect(self._on_host_api_changed)
-        driver_lay.addRow("Host Audio API:", self._host_api_combo)
-
-        self._failover_poll_spin = QSpinBox()
-        self._failover_poll_spin.setRange(200, 5000)
-        self._failover_poll_spin.setSingleStep(100)
-        self._failover_poll_spin.setSuffix(" ms")
-        self._failover_poll_spin.setAccessibleName("Failover Poll Interval")
-        block_wheel_scroll(self._failover_poll_spin)
-        self._failover_poll_spin.valueChanged.connect(self._on_failover_poll_changed)
-        driver_lay.addRow("Failover Poll Interval:", self._failover_poll_spin)
-
-        layout.addWidget(driver_group)
-
-        # DSP Buffer & Latency Tuning Group
-        buffer_group = QGroupBox("DSP Buffer and Latency Tuning")
+        # Engine & Latency Tuning Group
+        buffer_group = QGroupBox("Audio Engine Tuning")
         buffer_lay = QFormLayout(buffer_group)
         buffer_lay.setContentsMargins(14, 14, 14, 14)
         buffer_lay.setSpacing(10)
 
-        self._queue_capacity_combo = QComboBox()
-        self._queue_capacity_combo.setAccessibleName("Queue Buffer Capacity")
-        install_combo_navigation_filter(self._queue_capacity_combo)
-        for cap in (16, 32, 64, 128, 256):
-            self._queue_capacity_combo.addItem(f"{cap} frames ({cap * 10} ms)", cap)
-        self._queue_capacity_combo.currentIndexChanged.connect(self._on_queue_capacity_changed)
-        buffer_lay.addRow("Queue Buffer Depth:", self._queue_capacity_combo)
+        self._stream_latency_combo = QComboBox()
+        self._stream_latency_combo.setAccessibleName("Stream Latency Mode")
+        install_combo_navigation_filter(self._stream_latency_combo)
+        self._stream_latency_combo.addItem("Low Latency (Interactive, default)", "low")
+        self._stream_latency_combo.addItem("High Latency (Safe / High Buffer)", "high")
+        self._stream_latency_combo.currentIndexChanged.connect(self._on_stream_latency_changed)
+        buffer_lay.addRow("Hardware Latency Target:", self._stream_latency_combo)
 
         self._resampler_combo = QComboBox()
         self._resampler_combo.setAccessibleName("Resampling Quality Mode")
@@ -269,23 +246,6 @@ class SettingsPanel(QWidget):
         self._resampler_combo.currentIndexChanged.connect(self._on_resampler_changed)
         buffer_lay.addRow("Resampling Algorithm:", self._resampler_combo)
 
-        self._stream_latency_combo = QComboBox()
-        self._stream_latency_combo.setAccessibleName("Stream Latency Mode")
-        install_combo_navigation_filter(self._stream_latency_combo)
-        self._stream_latency_combo.addItem("Low Latency (Interactive, default)", "low")
-        self._stream_latency_combo.addItem("High Latency (Safe / High Buffer)", "high")
-        self._stream_latency_combo.currentIndexChanged.connect(self._on_stream_latency_changed)
-        buffer_lay.addRow("Hardware Latency Target:", self._stream_latency_combo)
-
-        self._worker_timeout_spin = QSpinBox()
-        self._worker_timeout_spin.setRange(10, 500)
-        self._worker_timeout_spin.setSingleStep(10)
-        self._worker_timeout_spin.setSuffix(" ms")
-        self._worker_timeout_spin.setAccessibleName("Worker Poll Timeout")
-        block_wheel_scroll(self._worker_timeout_spin)
-        self._worker_timeout_spin.valueChanged.connect(self._on_worker_timeout_changed)
-        buffer_lay.addRow("Worker Poll Timeout:", self._worker_timeout_spin)
-
         layout.addWidget(buffer_group)
 
         # Engine Architecture Info Box
@@ -295,12 +255,16 @@ class SettingsPanel(QWidget):
         info_layout.setContentsMargins(10, 8, 10, 8)
         info_layout.setSpacing(8)
 
-        bolt_icon = QLabel()
-        bolt_icon.setPixmap(get_icon("fa5s.bolt", color=get_theme_color("accent")).pixmap(QSize(14, 14)))
-        info_layout.addWidget(bolt_icon)
+        self._bolt_icon = QLabel()
+        self._bolt_icon.setPixmap(get_icon("fa5s.bolt", color=get_theme_color("accent")).pixmap(QSize(14, 14)))
+        info_layout.addWidget(self._bolt_icon)
 
-        info_text = QLabel("<b>DSP Pipeline:</b> 48 kHz · 32-bit Float · 10 ms fixed frames.")
+        info_text = QLabel(
+            "<b>DSP Pipeline:</b> 48 kHz · 32-bit Float · 10 ms fixed frames.<br>"
+            "Changes to hardware latency target or resampling algorithm apply after restarting the audio engine."
+        )
         info_text.setObjectName("SettingsInfoText")
+        info_text.setWordWrap(True)
         info_layout.addWidget(info_text, stretch=1)
         layout.addWidget(info_frame)
 
@@ -323,8 +287,8 @@ class SettingsPanel(QWidget):
         self._theme_combo = QComboBox()
         self._theme_combo.setAccessibleName("Theme Mode")
         install_combo_navigation_filter(self._theme_combo)
-        self._theme_combo.addItem("Auto (Sync with OS)", THEME_AUTO)
-        self._theme_combo.addItem("Dark Mode (Default)", THEME_DARK)
+        self._theme_combo.addItem("Auto (Sync with OS, Default)", THEME_AUTO)
+        self._theme_combo.addItem("Dark Mode", THEME_DARK)
         self._theme_combo.addItem("Light Mode", THEME_LIGHT)
         self._theme_combo.currentIndexChanged.connect(self._on_theme_changed)
         theme_lay.addRow("Theme Mode:", self._theme_combo)
@@ -378,20 +342,11 @@ class SettingsPanel(QWidget):
 
         layout.addWidget(notif_group)
 
-        # Persistence & Storage Group
-        storage_group = QGroupBox("Persistence and Storage Locations")
+        # Storage Locations Group
+        storage_group = QGroupBox("Storage Locations")
         storage_lay = QFormLayout(storage_group)
         storage_lay.setContentsMargins(14, 14, 14, 14)
         storage_lay.setSpacing(10)
-
-        self._shutdown_timeout_spin = QSpinBox()
-        self._shutdown_timeout_spin.setRange(500, 5000)
-        self._shutdown_timeout_spin.setSingleStep(250)
-        self._shutdown_timeout_spin.setSuffix(" ms")
-        self._shutdown_timeout_spin.setAccessibleName("Shutdown Timeout")
-        block_wheel_scroll(self._shutdown_timeout_spin)
-        self._shutdown_timeout_spin.valueChanged.connect(self._on_shutdown_timeout_changed)
-        storage_lay.addRow("Shutdown Flush Timeout:", self._shutdown_timeout_spin)
 
         # Quick Explorer Shortcuts
         btn_box = QHBoxLayout()
@@ -754,93 +709,48 @@ class SettingsPanel(QWidget):
 
     # ── Population & Data Binding ─────────────────────────────────────
 
-    def refresh_devices(self, _changeset: Any = None) -> None:
-        """Refresh driver host APIs on hotplug without discarding unsaved user edits."""
-        current_selection = str(
-            self._pending_changes.get("device.host_api_name")
-            or self._host_api_combo.currentData()
-            or self._bridge.get("device", "host_api_name")
-        )
-        self._populate_host_apis()
-        self._host_api_combo.blockSignals(True)
-        try:
-            self._select_host_api(current_selection)
-        finally:
-            self._host_api_combo.blockSignals(False)
+    @staticmethod
+    def _select_combo_data(combo: QComboBox, value: Any) -> None:
+        idx = combo.findData(value)
+        if idx >= 0 and combo.currentIndex() != idx:
+            combo.setCurrentIndex(idx)
 
-    def _select_host_api(self, api_name: str) -> None:
-        """Select host API by exact data match, then case-insensitive substring fallback."""
-        idx = self._host_api_combo.findData(api_name)
-        if idx >= 0:
-            self._host_api_combo.setCurrentIndex(idx)
-            return
-        needle = api_name.lower()
-        for i in range(self._host_api_combo.count()):
-            if needle in self._host_api_combo.itemText(i).lower():
-                self._host_api_combo.setCurrentIndex(i)
-                return
-
-    def _populate_host_apis(self) -> None:
-        self._host_api_combo.blockSignals(True)
-        try:
-            self._host_api_combo.clear()
-            if self._dm is not None:
-                host_apis = self._dm.list_host_apis()
-                for api in host_apis:
-                    self._host_api_combo.addItem(api["name"], api["name"])
-        finally:
-            self._host_api_combo.blockSignals(False)
+    def _sync_control(self, path: str, value: Any) -> None:
+        """Apply a persisted config value to the corresponding Settings control."""
+        if path == "audio.resampler_converter":
+            self._select_combo_data(self._resampler_combo, str(value))
+        elif path == "audio.stream_latency":
+            self._select_combo_data(self._stream_latency_combo, str(value))
+        elif path == "ui.theme":
+            self._select_combo_data(self._theme_combo, str(value).lower())
+        elif path == "ui.close_to_tray":
+            self._close_to_tray_cb.setChecked(bool(value))
+        elif path == "ui.start_minimized_to_tray":
+            self._start_minimized_cb.setChecked(bool(value))
+        elif path == "ui.notifications.tray_minimize":
+            self._notif_tray_cb.setChecked(bool(value))
+        elif path == "ui.notifications.mic_mute_toggle":
+            self._notif_mic_cb.setChecked(bool(value))
+        elif path == "ui.mute_hotkey":
+            self._hotkey_edit.setText(str(value))
 
     def _load_from_config(self) -> None:
         """Load current settings into the dialog controls without triggering write signals."""
         self._is_loading = True
-        self._pending_changes.clear()
-        self._update_dirty_ui()
+        try:
+            self._pending_changes.clear()
+            self._update_dirty_ui()
 
-        # Host API
-        self._select_host_api(str(self._bridge.get("device", "host_api_name")))
-
-        # Device failover poll
-        self._failover_poll_spin.setValue(int(self._bridge.get("device", "failover_poll_ms")))
-
-        # Queue capacity
-        queue_cap = int(self._bridge.get("audio", "queue_capacity"))
-        idx = self._queue_capacity_combo.findData(queue_cap)
-        if idx >= 0:
-            self._queue_capacity_combo.setCurrentIndex(idx)
-
-        # Resampler converter
-        resampler = str(self._bridge.get("audio", "resampler_converter"))
-        idx = self._resampler_combo.findData(resampler)
-        if idx >= 0:
-            self._resampler_combo.setCurrentIndex(idx)
-
-        # Stream latency
-        latency = str(self._bridge.get("audio", "stream_latency"))
-        idx = self._stream_latency_combo.findData(latency)
-        if idx >= 0:
-            self._stream_latency_combo.setCurrentIndex(idx)
-
-        # Worker timeout
-        self._worker_timeout_spin.setValue(int(self._bridge.get("audio", "worker_poll_timeout_ms")))
-
-        # Theme
-        theme = str(self._bridge.get("ui", "theme")).lower()
-        idx = self._theme_combo.findData(theme)
-        if idx >= 0:
-            self._theme_combo.setCurrentIndex(idx)
-
-        # Behavior & Notifications
-        self._close_to_tray_cb.setChecked(bool(self._bridge.get("ui", "close_to_tray")))
-        self._start_minimized_cb.setChecked(bool(self._bridge.get("ui", "start_minimized_to_tray")))
-        self._notif_tray_cb.setChecked(bool(self._bridge.get("ui", "notifications", "tray_minimize")))
-        self._notif_mic_cb.setChecked(bool(self._bridge.get("ui", "notifications", "mic_mute_toggle")))
-        self._shutdown_timeout_spin.setValue(int(self._bridge.get("persistence", "shutdown_timeout_ms")))
-
-        # Hotkeys
-        self._hotkey_edit.setText(str(self._bridge.get("ui", "mute_hotkey")))
-
-        self._is_loading = False
+            self._sync_control("audio.resampler_converter", self._bridge.get("audio", "resampler_converter"))
+            self._sync_control("audio.stream_latency", self._bridge.get("audio", "stream_latency"))
+            self._sync_control("ui.theme", self._bridge.get("ui", "theme"))
+            self._sync_control("ui.close_to_tray", self._bridge.get("ui", "close_to_tray"))
+            self._sync_control("ui.start_minimized_to_tray", self._bridge.get("ui", "start_minimized_to_tray"))
+            self._sync_control("ui.notifications.tray_minimize", self._bridge.get("ui", "notifications", "tray_minimize"))
+            self._sync_control("ui.notifications.mic_mute_toggle", self._bridge.get("ui", "notifications", "mic_mute_toggle"))
+            self._sync_control("ui.mute_hotkey", self._bridge.get("ui", "mute_hotkey"))
+        finally:
+            self._is_loading = False
 
     # ── Change Tracking & Save / Discard ──────────────────────────────
 
@@ -861,9 +771,20 @@ class SettingsPanel(QWidget):
         self._discard_btn.setEnabled(has_changes)
 
     def _on_save_clicked(self) -> None:
-        """Apply all pending changes to the live config bridge and persist."""
+        """Validate and apply all pending changes to the live config bridge."""
         if not self._pending_changes:
             return
+        if "ui.mute_hotkey" in self._pending_changes:
+            candidate = str(self._pending_changes["ui.mute_hotkey"])
+            if not is_valid_hotkey(candidate):
+                QMessageBox.warning(
+                    self,
+                    "Invalid Shortcut",
+                    f"'{candidate}' is not a valid hotkey combination.\n\n"
+                    "Use modifier+key syntax such as 'ctrl+shift+alt+m', or leave empty to disable.",
+                )
+                return
+
         changes_to_apply = dict(self._pending_changes)
         self._pending_changes.clear()
         self._update_dirty_ui()
@@ -871,7 +792,10 @@ class SettingsPanel(QWidget):
         for path, val in changes_to_apply.items():
             self._bridge.set(path, val)
 
-        announce("Settings saved successfully")
+        if any(path in _RESTART_REQUIRED_PATHS for path in changes_to_apply):
+            announce("Settings saved. Restart the audio engine for buffer or driver changes to take effect.")
+        else:
+            announce("Settings saved successfully")
 
     def _on_discard_clicked(self) -> None:
         """Revert all uncommitted controls back to persisted config values."""
@@ -882,26 +806,6 @@ class SettingsPanel(QWidget):
         announce("Settings changes discarded")
 
     # ── Signal Handlers ───────────────────────────────────────────────
-
-    def _on_host_api_changed(self) -> None:
-        orig = str(self._bridge.get("device", "host_api_name"))
-        selected = self._host_api_combo.currentText()
-        # If the selected item represents the original configured API (e.g. "Windows WASAPI" matches "WASAPI"),
-        # consider them equivalent to avoid false dirty state.
-        if selected.lower() == orig.lower() or (bool(orig) and orig.lower() in selected.lower()):
-            self._mark_dirty("device.host_api_name", orig, orig)
-        else:
-            self._mark_dirty("device.host_api_name", selected, orig)
-
-    def _on_failover_poll_changed(self, val: int) -> None:
-        orig = int(self._bridge.get("device", "failover_poll_ms"))
-        self._mark_dirty("device.failover_poll_ms", int(val), orig)
-
-    def _on_queue_capacity_changed(self) -> None:
-        orig = int(self._bridge.get("audio", "queue_capacity"))
-        val = self._queue_capacity_combo.currentData()
-        if val is not None:
-            self._mark_dirty("audio.queue_capacity", int(val), orig)
 
     def _on_resampler_changed(self) -> None:
         orig = str(self._bridge.get("audio", "resampler_converter"))
@@ -914,10 +818,6 @@ class SettingsPanel(QWidget):
         val = self._stream_latency_combo.currentData()
         if val is not None:
             self._mark_dirty("audio.stream_latency", str(val), orig)
-
-    def _on_worker_timeout_changed(self, val: int) -> None:
-        orig = int(self._bridge.get("audio", "worker_poll_timeout_ms"))
-        self._mark_dirty("audio.worker_poll_timeout_ms", int(val), orig)
 
     def _on_theme_changed(self) -> None:
         orig = str(self._bridge.get("ui", "theme")).lower()
@@ -941,10 +841,6 @@ class SettingsPanel(QWidget):
         orig = bool(self._bridge.get("ui", "notifications", "mic_mute_toggle"))
         self._mark_dirty("ui.notifications.mic_mute_toggle", bool(checked), orig)
 
-    def _on_shutdown_timeout_changed(self, val: int) -> None:
-        orig = int(self._bridge.get("persistence", "shutdown_timeout_ms"))
-        self._mark_dirty("persistence.shutdown_timeout_ms", int(val), orig)
-
     def _on_hotkey_changed(self, text: str) -> None:
         orig = str(self._bridge.get("ui", "mute_hotkey")).strip().lower()
         clean = text.strip().lower()
@@ -954,7 +850,10 @@ class SettingsPanel(QWidget):
         reply = QMessageBox.question(
             self,
             "Restore Defaults",
-            "Are you sure you want to restore all application settings back to factory defaults?",
+            "Are you sure you want to restore all settings to factory defaults?\n\n"
+            "This will reset all buses, selected audio devices, DSP filter chains, "
+            "routing, and application settings. Saved presets, downloaded AI models, "
+            "IR profiles, and voiceprints will remain on disk.",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )
@@ -975,35 +874,22 @@ class SettingsPanel(QWidget):
 
     def _on_config_changed(self, path: str, value: Any) -> None:
         if path == "":
-            self._pending_changes.clear()
             self._load_from_config()
             return
-        # If external config change occurred for a key not in pending changes, sync control
         if path not in self._pending_changes:
-            if path == "ui.theme":
-                mode = str(value).lower()
-                idx = self._theme_combo.findData(mode)
-                if idx >= 0 and self._theme_combo.currentIndex() != idx:
-                    self._is_loading = True
-                    self._theme_combo.setCurrentIndex(idx)
-                    self._is_loading = False
-            elif path == "ui.notifications.tray_minimize":
-                self._is_loading = True
-                self._notif_tray_cb.setChecked(bool(value))
-                self._is_loading = False
-            elif path == "ui.notifications.mic_mute_toggle":
-                self._is_loading = True
-                self._notif_mic_cb.setChecked(bool(value))
-                self._is_loading = False
-            elif path == "ui.mute_hotkey":
-                self._is_loading = True
-                self._hotkey_edit.setText(str(value))
+            self._is_loading = True
+            try:
+                self._sync_control(path, value)
+            finally:
                 self._is_loading = False
 
     def update_theme(self, theme_mode: str | None = None) -> None:
         """Update icons and child elements on theme switch."""
         self._header_icon_lbl.setPixmap(
             get_icon("fa5s.cog", color=get_theme_color("accent_secondary", theme_mode=theme_mode)).pixmap(QSize(22, 22))
+        )
+        self._bolt_icon.setPixmap(
+            get_icon("fa5s.bolt", color=get_theme_color("accent", theme_mode=theme_mode)).pixmap(QSize(14, 14))
         )
         tab_icons = [
             "fa5s.wave-square",

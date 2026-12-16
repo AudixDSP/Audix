@@ -10,6 +10,8 @@ to respect the COW lock-free contract described in ARCHITECTURE.md §4.2.
 from __future__ import annotations
 
 import contextlib
+import ctypes
+import sys
 from typing import Any
 
 from PyQt6.QtCore import QSize, Qt
@@ -71,6 +73,7 @@ class AudixMainWindow(QMainWindow):
         # Lifecycle & state flags
         self._is_quitting = False
         self._has_shown_tray_hint = False
+        self._has_shown_once = False
         self._cleaned_up = False
 
         # Persistent VST3 Rack & Plugin Managers (with Qt main thread runner for JUCE compatibility)
@@ -240,7 +243,7 @@ class AudixMainWindow(QMainWindow):
         self._stack.addWidget(self._routing_matrix_panel)
 
         # Page 3: Settings Panel
-        self._settings_panel = SettingsPanel(self._bridge, self._dm, watch_bridge=self._watch_bridge)
+        self._settings_panel = SettingsPanel(self._bridge)
         self._settings_panel.setAccessibleName("Settings")
         self._stack.addWidget(self._settings_panel)
 
@@ -476,19 +479,28 @@ class AudixMainWindow(QMainWindow):
 
     # ── Window Visibility & System Tray Handling ──────────────────────
 
+    def bring_to_front(self) -> None:
+        """Restore, show, and focus the main window (including from tray or minimized)."""
+        if self.isMinimized():
+            self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)
+        if self.isMaximized() or not self._has_shown_once:
+            self._has_shown_once = True
+            self.showMaximized()
+        else:
+            self.showNormal()
+        self.raise_()
+        self.activateWindow()
+        if sys.platform == "win32":
+            ctypes.windll.user32.SetForegroundWindow(int(self.winId()))
+        self._tray_manager.update_window_state(True)
+
     def toggle_window_visibility(self) -> None:
         """Toggle between showing and hiding the main application window."""
         if self.isVisible() and not self.isMinimized():
             self.hide()
             self._tray_manager.update_window_state(False)
         else:
-            if self.isMaximized():
-                self.showMaximized()
-            else:
-                self.showNormal()
-            self.activateWindow()
-            self.raise_()
-            self._tray_manager.update_window_state(True)
+            self.bring_to_front()
 
     def start_in_tray(self) -> None:
         """Initialize the application in background/tray mode without opening the main window."""
@@ -497,6 +509,7 @@ class AudixMainWindow(QMainWindow):
 
     def showEvent(self, a0: QShowEvent | None) -> None:  # noqa: N802
         super().showEvent(a0)
+        self._has_shown_once = True
         self._tray_manager.update_window_state(True)
 
     def hideEvent(self, a0: QHideEvent | None) -> None:  # noqa: N802

@@ -199,13 +199,6 @@ class AudioDeviceManager:
         """Lock-free accessor for UI thread and real-time callers."""
         return self._cached_catalog
 
-    def list_host_apis(self) -> list[dict[str, Any]]:
-        """Return host APIs from the cached catalog without blocking on audio locks."""
-        cat = self._cached_catalog
-        if not cat.host_apis:
-            cat = self.refresh_device_catalog()
-        return [dict(a) for a in cat.host_apis]
-
     def default_host_api_index(self) -> int | None:
         """Return the configured default host API index from cached catalog."""
         return self._cached_catalog.default_host_api_index
