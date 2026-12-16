@@ -12,7 +12,7 @@ ignore = ["E501", "B024", "B027", "B008", "B905", "W293"]
 [tool.basedpyright]
 pythonVersion = "3.13"
 typeCheckingMode = "standard"
-exclude = [".venv"]
+exclude = [".venv", ".venv-test", ".venv-build"]
 reportUnreachable = "warning"
 reportMissingTypeArgument = "warning"
 

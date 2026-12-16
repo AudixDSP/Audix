@@ -83,21 +83,43 @@ def _extract_mapped_files(archive_path: Path, files: dict[str, str], root_dir: P
                     dst_fh.write(chunk)
 
 
-def _find_missing_files(manifest: dict[str, dict[str, object]], root_dir: Path) -> list[Path]:
+_NATIVE_LIB_SUFFIXES = (".dll", ".so", ".dylib")
+
+
+def _filter_files(files: dict[str, str], *, libs_only: bool) -> dict[str, str]:
+    if not libs_only:
+        return files
+    return {src: dst for src, dst in files.items() if dst.lower().endswith(_NATIVE_LIB_SUFFIXES)}
+
+
+def _find_missing_files(
+    manifest: dict[str, dict[str, object]],
+    root_dir: Path,
+    *,
+    libs_only: bool = False,
+) -> list[Path]:
     missing: list[Path] = []
     for entry in manifest.values():
-        for dst_rel in _entry_files(entry).values():
+        files = _filter_files(_entry_files(entry), libs_only=libs_only)
+        for dst_rel in files.values():
             target = root_dir / dst_rel
             if not target.is_file():
                 missing.append(target)
     return missing
 
 
-def fetch_dependencies(manifest_path: Path, root_dir: Path, *, check_only: bool, force: bool) -> int:
+def fetch_dependencies(
+    manifest_path: Path,
+    root_dir: Path,
+    *,
+    check_only: bool,
+    force: bool,
+    libs_only: bool = False,
+) -> int:
     manifest = _load_manifest(manifest_path)
 
     if check_only:
-        missing = _find_missing_files(manifest, root_dir)
+        missing = _find_missing_files(manifest, root_dir, libs_only=libs_only)
         if missing:
             for path in missing:
                 print(f"MISSING: {path.relative_to(root_dir)}")
@@ -106,7 +128,10 @@ def fetch_dependencies(manifest_path: Path, root_dir: Path, *, check_only: bool,
         return 0
 
     for name, entry in manifest.items():
-        files = _entry_files(entry)
+        files = _filter_files(_entry_files(entry), libs_only=libs_only)
+        if not files:
+            print(f"[skip] {name}: no matching files requested")
+            continue
         missing_for_entry = [dst for dst in files.values() if not (root_dir / dst).is_file()]
         if not force and not missing_for_entry:
             print(f"[skip] {name}: all {len(files)} file(s) already present")
@@ -151,12 +176,18 @@ def main() -> int:
         action="store_true",
         help="Re-download and overwrite all dependency files.",
     )
+    parser.add_argument(
+        "--libs-only",
+        action="store_true",
+        help="Fetch and verify only prebuilt native libraries, skipping AI model files.",
+    )
     args = parser.parse_args()
     return fetch_dependencies(
         MANIFEST_PATH,
         ROOT_DIR,
         check_only=bool(args.check),
         force=bool(args.force),
+        libs_only=bool(args.libs_only),
     )
 
 
