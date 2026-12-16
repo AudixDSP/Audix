@@ -2,25 +2,15 @@
 
 from __future__ import annotations
 
-import importlib.util
-import sys
 import tempfile
 import time
-import types
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 import numpy as np
 
-# Allow running this pure unittest + numpy suite in environments without numba
-# (dsp/filters/__init__.py eagerly imports numba-backed sibling filters).
-if importlib.util.find_spec("numba") is None and "dsp.filters" not in sys.modules:
-    _filters_pkg = types.ModuleType("dsp.filters")
-    _filters_pkg.__path__ = [str(Path(__file__).resolve().parents[3] / "dsp" / "filters")]
-    sys.modules["dsp.filters"] = _filters_pkg
-
-from dsp.filters.voice_isolation import (  # noqa: E402
+from dsp.filters.voice_isolation import (
     VoiceIsolationTSEFilter,
     VoiceprintStore,
     discover_voice_isolation_models,
@@ -28,9 +18,9 @@ from dsp.filters.voice_isolation import (  # noqa: E402
     prepare_reference_audio,
     resolve_voice_isolation_model_path,
 )
-from dsp.filters.voice_isolation.backends import TSEIsolationBackend  # noqa: E402
-from dsp.types import FilterState  # noqa: E402
-from utils.constants import CANONICAL_FRAME_SAMPLES, CANONICAL_SAMPLE_RATE  # noqa: E402
+from dsp.filters.voice_isolation.backends import TSEIsolationBackend
+from dsp.types import FilterState
+from utils.constants import CANONICAL_FRAME_SAMPLES, CANONICAL_SAMPLE_RATE
 
 
 class _FakeOrtInput:

@@ -7,9 +7,8 @@ from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
-from numba import njit
 
-from dsp.numba_filter import NumbaFilter
+from dsp.native_kernel_filter import NativeKernelFilter
 
 
 @dataclass(frozen=True)
@@ -43,22 +42,7 @@ def _create_highpass_params(cutoff_hz: float, q: float, sample_rate: int) -> Hig
     )
 
 
-@njit(cache=True, nogil=True)
-def _highpass_frame(matrix, output, z1, z2, b0, b1, b2, a1, a2):
-    rows = matrix.shape[0]
-    channels = matrix.shape[1]
-    for index in range(rows):
-        for channel in range(channels):
-            sample = matrix[index, channel]
-            if not math.isfinite(sample):
-                sample = 0.0
-            output_sample = b0 * sample + z1[channel]
-            z1[channel] = b1 * sample - a1 * output_sample + z2[channel]
-            z2[channel] = b2 * sample - a2 * output_sample
-            output[index, channel] = output_sample
-
-
-class HighPassFilter(NumbaFilter):
+class HighPassFilter(NativeKernelFilter):
     filter_key: str = "highpass"
 
     def _create_params(self, settings: dict[str, Any]) -> HighPassParams:
@@ -71,37 +55,27 @@ class HighPassFilter(NumbaFilter):
     def _allocate_state(self) -> None:
         self._z1 = np.zeros(self.channels, dtype=np.float32)
         self._z2 = np.zeros(self.channels, dtype=np.float32)
+        self._z1_ptr = self._z1.ctypes.data_as(self._FLOAT_PTR)
+        self._z2_ptr = self._z2.ctypes.data_as(self._FLOAT_PTR)
 
     def _reset_state(self) -> None:
         self._z1.fill(0.0)
         self._z2.fill(0.0)
 
-    def _compile_kernel(self) -> None:
-        scratch_in, scratch_out, scratch_z1, scratch_z2 = self._alloc_compile_scratch(0.0, 0.0)
-        _highpass_frame(
-            scratch_in,
-            scratch_out,
-            scratch_z1,
-            scratch_z2,
-            np.float32(self._params.b0),
-            np.float32(self._params.b1),
-            np.float32(self._params.b2),
-            np.float32(self._params.a1),
-            np.float32(self._params.a2),
-        )
-
     def _process_active(self, rt: Any, frame: np.ndarray, far_end_ref: np.ndarray | None = None) -> tuple[np.ndarray, float | None]:
         params = self._params
         matrix, mono = self._matrix(frame)
-        _highpass_frame(
-            matrix,
-            self._output,
-            self._z1,
-            self._z2,
-            np.float32(params.b0),
-            np.float32(params.b1),
-            np.float32(params.b2),
-            np.float32(params.a1),
-            np.float32(params.a2),
+        rt.highpass_process(
+            matrix.ctypes.data_as(self._FLOAT_PTR),
+            self._output_ptr,
+            self._z1_ptr,
+            self._z2_ptr,
+            self.frame_samples,
+            self.channels,
+            params.b0,
+            params.b1,
+            params.b2,
+            params.a1,
+            params.a2,
         )
         return self._result(mono), None

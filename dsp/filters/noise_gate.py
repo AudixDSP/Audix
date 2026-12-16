@@ -7,9 +7,8 @@ from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
-from numba import njit
 
-from dsp.numba_filter import NumbaFilter
+from dsp.native_kernel_filter import NativeKernelFilter
 
 
 @dataclass(frozen=True)
@@ -56,33 +55,7 @@ def _create_noise_gate_params(settings: dict[str, Any], sample_rate: int) -> Noi
     )
 
 
-@njit(cache=True, nogil=True)
-def _noise_gate_frame(matrix, output, gain, hold, rms_squared, threshold, floor_gain, attack, release, hold_samples, rms_coeff):
-    rows = matrix.shape[0]
-    channels = matrix.shape[1]
-    for index in range(rows):
-        for channel in range(channels):
-            sample = matrix[index, channel]
-            if not math.isfinite(sample):
-                sample = 0.0
-            rms_squared[channel] = rms_coeff * rms_squared[channel] + (1.0 - rms_coeff) * (sample * sample)
-            rms = math.sqrt(max(0.0, rms_squared[channel]))
-            if rms >= threshold:
-                hold[channel] = hold_samples
-                target = 1.0
-                coefficient = attack
-            elif hold[channel] > 0:
-                hold[channel] -= 1
-                target = 1.0
-                coefficient = attack
-            else:
-                target = floor_gain
-                coefficient = release
-            gain[channel] = target + coefficient * (gain[channel] - target)
-            output[index, channel] = sample * gain[channel]
-
-
-class SmartNoiseGate(NumbaFilter):
+class SmartNoiseGate(NativeKernelFilter):
     filter_key: str = "noise_gate"
 
     def _create_params(self, settings: dict[str, Any]) -> NoiseGateParams:
@@ -92,44 +65,31 @@ class SmartNoiseGate(NumbaFilter):
         self._gain = np.zeros(self.channels, dtype=np.float32)
         self._hold = np.zeros(self.channels, dtype=np.int32)
         self._rms_squared = np.zeros(self.channels, dtype=np.float32)
+        self._gain_ptr = self._gain.ctypes.data_as(self._FLOAT_PTR)
+        self._hold_ptr = self._hold.ctypes.data_as(self._INT32_PTR)
+        self._rms_ptr = self._rms_squared.ctypes.data_as(self._FLOAT_PTR)
 
     def _reset_state(self) -> None:
         self._rms_squared.fill(0.0)
         self._gain.fill(self._params.floor_gain)
         self._hold.fill(0)
 
-    def _compile_kernel(self) -> None:
-        scratch_in, scratch_out, scratch_gain, scratch_hold, scratch_rms = self._alloc_compile_scratch(
-            self._params.floor_gain, (0, np.int32), 0.0
-        )
-        _noise_gate_frame(
-            scratch_in,
-            scratch_out,
-            scratch_gain,
-            scratch_hold,
-            scratch_rms,
-            np.float32(self._params.threshold),
-            np.float32(self._params.floor_gain),
-            np.float32(self._params.attack),
-            np.float32(self._params.release),
-            np.int32(self._params.hold_samples),
-            np.float32(self._params.rms_coeff),
-        )
-
     def _process_active(self, rt: Any, frame: np.ndarray, far_end_ref: np.ndarray | None = None) -> tuple[np.ndarray, float | None]:
         params = self._params
         matrix, mono = self._matrix(frame)
-        _noise_gate_frame(
-            matrix,
-            self._output,
-            self._gain,
-            self._hold,
-            self._rms_squared,
-            np.float32(params.threshold),
-            np.float32(params.floor_gain),
-            np.float32(params.attack),
-            np.float32(params.release),
-            np.int32(params.hold_samples),
-            np.float32(params.rms_coeff),
+        rt.noise_gate_process(
+            matrix.ctypes.data_as(self._FLOAT_PTR),
+            self._output_ptr,
+            self._gain_ptr,
+            self._hold_ptr,
+            self._rms_ptr,
+            self.frame_samples,
+            self.channels,
+            params.threshold,
+            params.floor_gain,
+            params.attack,
+            params.release,
+            params.hold_samples,
+            params.rms_coeff,
         )
         return self._result(mono), None

@@ -15,6 +15,7 @@ _LIBRARY_TABLE: dict[str, str] = {
     "rnnoise": "rnnoise.dll",
     "df": "df.dll",
     "webrtc_audio_processing": "webrtc_audio_processing.dll",
+    "audix_dsp": "audix_dsp.dll",
 }
 
 

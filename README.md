@@ -53,7 +53,8 @@ Audix System Topology
 │   ├── base_filter.py     # Base Contracts & Unified Lifecycle for DSP Nodes
 │   ├── pipeline.py        # Sequential Filter Execution & Dynamic Chain Order
 │   ├── native_lib.py      # Modular C/C++ Shared Library Discovery & Loader
-│   ├── numba_filter.py    # JIT-Compiled Real-Time Signal Filter Foundation
+│   ├── audix_dsp_bindings.py # Ctypes ABI Bindings for Native C99 DSP Kernels
+│   ├── native_kernel_filter.py # Native C99 Real-Time Signal Filter Foundation
 │   ├── spare_runtime.py   # Multi-Generation Runtime Swapper & Graveyard
 │   └── filters/           # Audio Nodes (RNNoise, DeepFilterNet, VST3, IRC, AEC, etc.)
 ├── ui/                    # Presentation Layer (PyQt6)
@@ -148,7 +149,7 @@ Audix provides low-level configuration for real-time Windows scheduling, worker 
 
 | Key | Default | Allowed Range | Effect |
 | --- | --- | --- | --- |
-| `performance.prepare_workers` | `2` | `1` – `4` | Number of worker threads in `PrepareExecutor` for parallel background filter asset loading and JIT compilation. |
+| `performance.prepare_workers` | `2` | `1` – `4` | Number of worker threads in `PrepareExecutor` for parallel background filter asset and native library loading. |
 | `performance.timer_resolution_ms` | `1` | `0` – `15` | Requests Windows multimedia timer period (`timeBeginPeriod`) in milliseconds (1 ms enables sub-ms sleep precision; 0 disables). |
 | `performance.disable_power_throttling` | `true` | `boolean` | Disables Windows EcoQoS / power throttling on process and real-time threads to prevent frequency scaling during background execution. |
 | `performance.process_priority` | `"above_normal"` | `"normal"`, `"above_normal"`, `"high"` | Sets Windows process priority class via `SetPriorityClass` (`REALTIME` is strictly forbidden). |

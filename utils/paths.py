@@ -69,11 +69,6 @@ def user_vst3_dir() -> Path:
     return app_data_dir() / "vst3"
 
 
-def numba_cache_dir() -> Path:
-    """Return the user-writable Numba JIT cache directory (side-effect free)."""
-    return app_data_dir() / "numba_cache"
-
-
 def user_logs_dir() -> Path:
     """Return the user-writable application logs directory (side-effect free)."""
     return app_data_dir() / "logs"

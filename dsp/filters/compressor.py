@@ -7,9 +7,8 @@ from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
-from numba import njit
 
-from dsp.numba_filter import NumbaFilter
+from dsp.native_kernel_filter import NativeKernelFilter
 
 
 @dataclass(frozen=True)
@@ -63,33 +62,7 @@ def _create_compressor_params(settings: dict[str, Any], sample_rate: int) -> Com
     )
 
 
-@njit(cache=True, nogil=True)
-def _compressor_frame(matrix, output, rms_squared, gain, threshold, attack, release, compression_slope, knee_half, makeup_gain, rms_response, knee_width):
-    rows = matrix.shape[0]
-    channels = matrix.shape[1]
-    for index in range(rows):
-        for channel in range(channels):
-            sample = matrix[index, channel]
-            if not math.isfinite(sample):
-                sample = 0.0
-            rms_squared[channel] = rms_response * rms_squared[channel] + (1.0 - rms_response) * sample * sample
-            level = math.sqrt(max(0.0, rms_squared[channel]))
-            level_db = 20.0 * math.log10(max(level, 1e-12))
-            over_db = level_db - threshold
-            if over_db <= -knee_half:
-                reduction_db = 0.0
-            elif over_db >= knee_half:
-                reduction_db = over_db * compression_slope
-            else:
-                knee_position = over_db + knee_half
-                reduction_db = (knee_position * knee_position / (2.0 * knee_width)) * compression_slope
-            desired = makeup_gain * (10.0 ** (-reduction_db / 20.0))
-            coefficient = attack if desired < gain[channel] else release
-            gain[channel] = desired + coefficient * (gain[channel] - desired)
-            output[index, channel] = sample * gain[channel]
-
-
-class Compressor(NumbaFilter):
+class Compressor(NativeKernelFilter):
     filter_key: str = "compressor"
 
     def _create_params(self, settings: dict[str, Any]) -> CompressorParams:
@@ -98,43 +71,30 @@ class Compressor(NumbaFilter):
     def _allocate_state(self) -> None:
         self._rms_squared = np.zeros(self.channels, dtype=np.float32)
         self._gain = np.ones(self.channels, dtype=np.float32)
+        self._rms_ptr = self._rms_squared.ctypes.data_as(self._FLOAT_PTR)
+        self._gain_ptr = self._gain.ctypes.data_as(self._FLOAT_PTR)
 
     def _reset_state(self) -> None:
         self._rms_squared.fill(0.0)
         self._gain.fill(1.0)
 
-    def _compile_kernel(self) -> None:
-        scratch_in, scratch_out, scratch_rms, scratch_gain = self._alloc_compile_scratch(0.0, 1.0)
-        _compressor_frame(
-            scratch_in,
-            scratch_out,
-            scratch_rms,
-            scratch_gain,
-            np.float32(self._params.threshold_db),
-            np.float32(self._params.attack),
-            np.float32(self._params.release),
-            np.float32(self._params.compression_slope),
-            np.float32(self._params.knee_half),
-            np.float32(self._params.makeup_gain),
-            np.float32(self._params.rms_response),
-            np.float32(self._params.knee_width_db),
-        )
-
     def _process_active(self, rt: Any, frame: np.ndarray, far_end_ref: np.ndarray | None = None) -> tuple[np.ndarray, float | None]:
         params = self._params
         matrix, mono = self._matrix(frame)
-        _compressor_frame(
-            matrix,
-            self._output,
-            self._rms_squared,
-            self._gain,
-            np.float32(params.threshold_db),
-            np.float32(params.attack),
-            np.float32(params.release),
-            np.float32(params.compression_slope),
-            np.float32(params.knee_half),
-            np.float32(params.makeup_gain),
-            np.float32(params.rms_response),
-            np.float32(params.knee_width_db),
+        rt.compressor_process(
+            matrix.ctypes.data_as(self._FLOAT_PTR),
+            self._output_ptr,
+            self._rms_ptr,
+            self._gain_ptr,
+            self.frame_samples,
+            self.channels,
+            params.threshold_db,
+            params.attack,
+            params.release,
+            params.compression_slope,
+            params.knee_half,
+            params.makeup_gain,
+            params.rms_response,
+            params.knee_width_db,
         )
         return self._result(mono), None
