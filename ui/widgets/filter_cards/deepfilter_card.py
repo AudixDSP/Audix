@@ -18,6 +18,7 @@ from PyQt6.QtWidgets import QWidget
 from dsp.filters.deepfilter import discover_models
 from ui.config_bridge import ConfigBridge
 from ui.widgets.base_filter_card import BaseFilterCard
+from ui.widgets.model_download_helper import InlineModelDownloadControls
 
 
 class DeepFilterCard(BaseFilterCard):
@@ -50,11 +51,22 @@ class DeepFilterCard(BaseFilterCard):
         self._updating_controls = False
 
         # ── Model Selection Row ───────────────────────────────────────────────
+        self._download_ctrl = InlineModelDownloadControls(
+            "deepfilter",
+            accessible_label="Download",
+            parent=self._body,
+        )
+        self.exclude_from_arrow_nav(self._download_ctrl.button)
+        self._download_ctrl.models_downloaded.connect(self._on_models_downloaded)
+        self._download_ctrl.layout_changed.connect(self._on_download_layout_changed)
+
         self._model_combo = self._add_combo_row(
             "Model:",
             accessible_name="DeepFilterNet Model",
             label_width=52,
+            extra_widgets=(self._download_ctrl.button,),
         )
+        self._body_layout.addWidget(self._download_ctrl.progress_bar)
 
         # ── Parameter Sliders ─────────────────────────────────────────────────
         self._add_slider(
@@ -109,16 +121,30 @@ class DeepFilterCard(BaseFilterCard):
         model_name = str(self._get("deepfilter.model_name") or "")
         self._sync_combo_to_model(model_name, force_repopulate=force_repopulate)
 
+    def cleanup(self) -> None:
+        """Stop any active model download before releasing the card."""
+        self._download_ctrl.cleanup()
+        super().cleanup()
+
+    def _on_download_layout_changed(self) -> None:
+        if self._is_expanded:
+            self._sync_parent_container()
+
+    def _on_models_downloaded(self) -> None:
+        self._refresh_extra(force_repopulate=True)
+
     def _sync_combo_to_model(self, model_name: str, *, force_repopulate: bool = False) -> None:
         """Update combo selection to match an externally-changed model name."""
         if self._updating_controls:
             return
         self._updating_controls = True
         try:
+            models = discover_models()
+            self._download_ctrl.set_download_available(not models)
             self._sync_optional_combo(
                 self._model_combo,
                 "deepfilter.model_name",
-                discover_models,
+                lambda: models,
                 model_name,
                 force_repopulate=force_repopulate,
             )

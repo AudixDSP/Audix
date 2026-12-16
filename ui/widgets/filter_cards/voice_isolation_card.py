@@ -29,6 +29,7 @@ from ui.accessibility import announce, populate_optional_combo
 from ui.config_bridge import ConfigBridge
 from ui.widgets.base_dialog import BaseModalDialog
 from ui.widgets.base_filter_card import BaseFilterCard
+from ui.widgets.model_download_helper import InlineModelDownloadControls
 from utils.constants import CANONICAL_SAMPLE_RATE
 from utils.logger import get_logger
 
@@ -338,11 +339,22 @@ class VoiceIsolationTSECard(BaseFilterCard):
         self._updating_controls = False
 
         # ── Model Selection Row ───────────────────────────────────────────────
+        self._download_ctrl = InlineModelDownloadControls(
+            "voice_isolation",
+            accessible_label="Download",
+            parent=self._body,
+        )
+        self.exclude_from_arrow_nav(self._download_ctrl.button)
+        self._download_ctrl.models_downloaded.connect(self._on_models_downloaded)
+        self._download_ctrl.layout_changed.connect(self._on_download_layout_changed)
+
         self._model_combo = self._add_combo_row(
             "Model:",
             accessible_name="Model",
             label_width=56,
+            extra_widgets=(self._download_ctrl.button,),
         )
+        self._body_layout.addWidget(self._download_ctrl.progress_bar)
 
         # ── Profile Selection + Record / Delete Row ───────────────────────────
         self._record_btn = QPushButton("Record", self._body)
@@ -378,10 +390,19 @@ class VoiceIsolationTSECard(BaseFilterCard):
         self._refresh_extra(force_repopulate=True)
 
     def cleanup(self) -> None:
-        """Disconnect voiceprint profile updates before releasing the card."""
+        """Disconnect voiceprint profile updates and stop any active model download."""
+        self._download_ctrl.cleanup()
         with contextlib.suppress(TypeError, RuntimeError):
             self._bridge.voiceprint_profiles_changed.disconnect(self._on_voiceprint_profiles_changed)
         super().cleanup()
+
+    def _on_download_layout_changed(self) -> None:
+        if self._is_expanded:
+            self._sync_parent_container()
+
+    def _on_models_downloaded(self) -> None:
+        model_name = str(self._get("voice_isolation_tse.model_name") or "")
+        self._sync_combo_to_model(model_name, force_repopulate=True)
 
     def _resolve_bus_input_device(self) -> str | None:
         """Resolve this bus's saved input device name if configured."""
@@ -480,10 +501,12 @@ class VoiceIsolationTSECard(BaseFilterCard):
             return
         self._updating_controls = True
         try:
+            models = discover_voice_isolation_models()
+            self._download_ctrl.set_download_available(not models)
             self._sync_optional_combo(
                 self._model_combo,
                 "voice_isolation_tse.model_name",
-                discover_voice_isolation_models,
+                lambda: models,
                 model_name,
                 force_repopulate=force_repopulate,
             )

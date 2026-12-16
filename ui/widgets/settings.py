@@ -6,10 +6,11 @@ distinct tabs with QtAwesome vector icons and live configuration bindings.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any
 
 from PyQt6.QtCore import QSize, Qt, QUrl
-from PyQt6.QtGui import QDesktopServices
+from PyQt6.QtGui import QCloseEvent, QCursor, QDesktopServices
 from PyQt6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -20,6 +21,7 @@ from PyQt6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMessageBox,
+    QProgressBar,
     QPushButton,
     QScrollArea,
     QSpinBox,
@@ -29,9 +31,38 @@ from PyQt6.QtWidgets import (
 )
 
 from core.device_manager import AudioDeviceManager
+from core.resource_manager import (
+    MODEL_PACK_LABELS,
+    ResourceCategory,
+    ResourceInUseError,
+    ResourceManager,
+    format_bytes,
+)
 from ui.accessibility import announce, block_wheel_scroll, install_combo_navigation_filter
 from ui.config_bridge import ConfigBridge
 from ui.theme import THEME_AUTO, THEME_DARK, THEME_LIGHT, get_icon, get_theme_color
+from ui.widgets.model_download_helper import ModelDownloadWorker
+from utils.paths import ensure_dir
+
+
+@dataclass
+class _ModelRowWidgets:
+    pack_id: str
+    display_name: str
+    status_label: QLabel
+    progress_bar: QProgressBar
+    download_btn: QPushButton
+    delete_btn: QPushButton
+    worker: ModelDownloadWorker | None = None
+
+
+@dataclass
+class _StorageRowWidgets:
+    category: ResourceCategory
+    display_name: str
+    size_label: QLabel
+    delete_btn: QPushButton
+    open_btn: QPushButton
 
 
 class SettingsPanel(QWidget):
@@ -50,11 +81,15 @@ class SettingsPanel(QWidget):
         self._watch_bridge = watch_bridge or bridge.watch_bridge
         self._is_loading = False
         self._pending_changes: dict[str, Any] = {}
+        self._resource_mgr = ResourceManager(config=self._bridge)
+        self._model_rows: dict[str, _ModelRowWidgets] = {}
+        self._storage_rows: dict[ResourceCategory, _StorageRowWidgets] = {}
 
         self.setAccessibleName("Settings")
 
         self._setup_ui()
         self._load_from_config()
+        self._refresh_resources_tab()
         self._bridge.config_changed.connect(self._on_config_changed)
         if self._watch_bridge is not None:
             self._watch_bridge.devices_changed.connect(self.refresh_devices)
@@ -127,6 +162,14 @@ class SettingsPanel(QWidget):
             get_icon("fa5s.keyboard"),
             "Shortcuts",
         )
+
+        # 5. Resources Tab
+        self._resources_tab_index = self._tabs.addTab(
+            self._create_resources_tab(),
+            get_icon("fa5s.hdd"),
+            "Resources",
+        )
+        self._tabs.currentChanged.connect(self._on_tab_changed)
 
         main_layout.addWidget(self._tabs)
 
@@ -414,6 +457,301 @@ class SettingsPanel(QWidget):
         layout.addStretch()
         return tab
 
+    # ── Tab 5: Resources ──────────────────────────────────────────────
+
+    def _create_resources_tab(self) -> QWidget:
+        tab = QWidget()
+        layout = QVBoxLayout(tab)
+        layout.setContentsMargins(16, 16, 16, 16)
+        layout.setSpacing(14)
+
+        # AI Models Group
+        models_group = QGroupBox("AI Models")
+        models_lay = QVBoxLayout(models_group)
+        models_lay.setContentsMargins(14, 14, 14, 14)
+        models_lay.setSpacing(10)
+
+        for pack_id, display_name in MODEL_PACK_LABELS.items():
+            row_widget = QWidget()
+            row_col = QVBoxLayout(row_widget)
+            row_col.setContentsMargins(0, 0, 0, 0)
+            row_col.setSpacing(4)
+
+            top_row = QHBoxLayout()
+            top_row.setSpacing(10)
+
+            name_lbl = QLabel(display_name)
+            name_lbl.setObjectName("CardFieldLabel")
+            name_lbl.setMinimumWidth(180)
+            top_row.addWidget(name_lbl)
+
+            status_lbl = QLabel("Not Downloaded")
+            status_lbl.setObjectName("SettingsHintText")
+            status_lbl.setAccessibleName(f"{display_name} Status")
+            top_row.addWidget(status_lbl, stretch=1)
+
+            dl_btn = QPushButton(" Download")
+            dl_btn.setObjectName("SettingsButton")
+            dl_btn.setIcon(get_icon("fa5s.download"))
+            dl_btn.setIconSize(QSize(12, 12))
+            dl_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+            dl_btn.setAccessibleName(f"Download {display_name}")
+            dl_btn.clicked.connect(lambda _checked=False, pid=pack_id: self._on_model_download_clicked(pid))
+            top_row.addWidget(dl_btn)
+
+            del_btn = QPushButton(" Delete")
+            del_btn.setObjectName("SettingsButton")
+            del_btn.setIcon(get_icon("fa5s.trash-alt"))
+            del_btn.setIconSize(QSize(12, 12))
+            del_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+            del_btn.setAccessibleName(f"Delete {display_name}")
+            del_btn.clicked.connect(lambda _checked=False, pid=pack_id: self._on_model_delete_clicked(pid))
+            top_row.addWidget(del_btn)
+
+            row_col.addLayout(top_row)
+
+            progress = QProgressBar()
+            progress.setRange(0, 100)
+            progress.setValue(0)
+            progress.setFixedHeight(12)
+            progress.setAccessibleName(f"{display_name} Download Progress")
+            progress.setVisible(False)
+            row_col.addWidget(progress)
+
+            models_lay.addWidget(row_widget)
+            self._model_rows[pack_id] = _ModelRowWidgets(
+                pack_id=pack_id,
+                display_name=display_name,
+                status_label=status_lbl,
+                progress_bar=progress,
+                download_btn=dl_btn,
+                delete_btn=del_btn,
+            )
+
+        layout.addWidget(models_group)
+
+        # User Storage Group
+        storage_group = QGroupBox("User Storage")
+        storage_lay = QVBoxLayout(storage_group)
+        storage_lay.setContentsMargins(14, 14, 14, 14)
+        storage_lay.setSpacing(10)
+
+        storage_specs: tuple[tuple[ResourceCategory, str], ...] = (
+            ("vst3", "VST3 Plugins"),
+            ("ir_profiles", "IR Profiles"),
+            ("voiceprints", "Voiceprints"),
+            ("logs", "Logs"),
+        )
+        for category, display_name in storage_specs:
+            row = QHBoxLayout()
+            row.setSpacing(10)
+
+            cat_lbl = QLabel(display_name)
+            cat_lbl.setObjectName("CardFieldLabel")
+            cat_lbl.setMinimumWidth(130)
+            row.addWidget(cat_lbl)
+
+            size_lbl = QLabel("0 B")
+            size_lbl.setObjectName("SettingsHintText")
+            size_lbl.setAccessibleName(f"{display_name} Size")
+            row.addWidget(size_lbl, stretch=1)
+
+            del_btn = QPushButton(" Delete")
+            del_btn.setObjectName("SettingsButton")
+            del_btn.setIcon(get_icon("fa5s.trash-alt"))
+            del_btn.setIconSize(QSize(12, 12))
+            del_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+            del_btn.setAccessibleName(f"Delete {display_name}")
+            del_btn.clicked.connect(
+                lambda _checked=False, c=category: self._on_storage_delete_clicked(c)  # pyright: ignore[reportArgumentType]
+            )
+            row.addWidget(del_btn)
+
+            open_btn = QPushButton(" Open Folder")
+            open_btn.setObjectName("SettingsButton")
+            open_btn.setIcon(get_icon("fa5s.folder-open"))
+            open_btn.setIconSize(QSize(12, 12))
+            open_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+            open_btn.setAccessibleName(f"Open {display_name} Folder")
+            open_btn.clicked.connect(
+                lambda _checked=False, c=category: self._on_open_storage_folder(c)  # pyright: ignore[reportArgumentType]
+            )
+            row.addWidget(open_btn)
+
+            storage_lay.addLayout(row)
+            self._storage_rows[category] = _StorageRowWidgets(
+                category=category,
+                display_name=display_name,
+                size_label=size_lbl,
+                delete_btn=del_btn,
+                open_btn=open_btn,
+            )
+
+        layout.addWidget(storage_group)
+        layout.addStretch()
+        return tab
+
+    def _on_tab_changed(self, index: int) -> None:
+        if index == self._resources_tab_index:
+            self._refresh_resources_tab()
+
+    def _refresh_resources_tab(self) -> None:
+        for pack in self._resource_mgr.list_model_packs():
+            row = self._model_rows.get(pack.pack_id)
+            if row is None:
+                continue
+            is_downloading = row.worker is not None and row.worker.isRunning()
+            if pack.installed:
+                row.status_label.setText(f"Installed ({format_bytes(pack.size_bytes)})")
+            else:
+                row.status_label.setText("Not Downloaded")
+            row.delete_btn.setEnabled(pack.installed and not is_downloading)
+            if not is_downloading:
+                row.download_btn.setText(" Re-download" if pack.installed else " Download")
+                row.download_btn.setIcon(get_icon("fa5s.download"))
+                row.download_btn.setAccessibleName(f"Download {row.display_name}")
+                row.download_btn.setEnabled(True)
+
+        for category, row in self._storage_rows.items():
+            items = self._resource_mgr.list_resources(category)
+            total_bytes = sum(item.size_bytes for item in items)
+            has_deletable = any(item.deletable for item in items)
+            if category == "logs":
+                deletable_bytes = sum(item.size_bytes for item in items if item.deletable)
+                row.size_label.setText(
+                    f"{format_bytes(total_bytes)} ({format_bytes(deletable_bytes)} clearable)"
+                )
+            else:
+                row.size_label.setText(f"{format_bytes(total_bytes)} ({len(items)} items)")
+            row.delete_btn.setEnabled(has_deletable)
+
+    def _on_model_download_clicked(self, pack_id: str) -> None:
+        row = self._model_rows.get(pack_id)
+        if row is None:
+            return
+        if row.worker is not None and row.worker.isRunning():
+            row.download_btn.setEnabled(False)
+            row.worker.cancel()
+            announce(f"Cancelling {row.display_name} download")
+            return
+
+        worker = ModelDownloadWorker(pack_id, resource_manager=self._resource_mgr, parent=self)
+        row.worker = worker
+        worker.progress.connect(lambda done, total, pid=pack_id: self._on_model_download_progress(pid, done, total))
+        worker.succeeded.connect(self._on_model_download_succeeded)
+        worker.cancelled.connect(self._on_model_download_cancelled)
+        worker.failed.connect(self._on_model_download_failed)
+
+        row.progress_bar.setRange(0, 0)
+        row.progress_bar.setVisible(True)
+        row.download_btn.setText(" Cancel")
+        row.download_btn.setIcon(get_icon("fa5s.times"))
+        row.download_btn.setAccessibleName(f"Cancel {row.display_name} Download")
+        row.delete_btn.setEnabled(False)
+        announce(f"Downloading {row.display_name}")
+        worker.start()
+
+    def _on_model_download_progress(self, pack_id: str, downloaded: int, total: int) -> None:
+        row = self._model_rows.get(pack_id)
+        if row is None:
+            return
+        if total > 0:
+            row.progress_bar.setRange(0, 100)
+            row.progress_bar.setValue(min(100, int((downloaded * 100) / total)))
+        else:
+            row.progress_bar.setRange(0, 0)
+
+    def _on_model_download_succeeded(self, pack_id: str) -> None:
+        row = self._model_rows.get(pack_id)
+        if row is not None:
+            row.progress_bar.setVisible(False)
+            row.progress_bar.setRange(0, 100)
+            row.progress_bar.setValue(0)
+            row.worker = None
+            announce(f"{row.display_name} downloaded successfully")
+        self._refresh_resources_tab()
+
+    def _on_model_download_cancelled(self, pack_id: str) -> None:
+        row = self._model_rows.get(pack_id)
+        if row is not None:
+            row.progress_bar.setVisible(False)
+            row.progress_bar.setRange(0, 100)
+            row.progress_bar.setValue(0)
+            row.worker = None
+            announce(f"{row.display_name} download cancelled")
+        self._refresh_resources_tab()
+
+    def _on_model_download_failed(self, pack_id: str, error_msg: str) -> None:
+        row = self._model_rows.get(pack_id)
+        title = row.display_name if row is not None else pack_id
+        if row is not None:
+            row.progress_bar.setVisible(False)
+            row.progress_bar.setRange(0, 100)
+            row.progress_bar.setValue(0)
+            row.worker = None
+        self._refresh_resources_tab()
+        announce(f"{title} download failed")
+        QMessageBox.warning(self, "Download Failed", f"Failed to download {title}:\n{error_msg}")
+
+    def _on_model_delete_clicked(self, pack_id: str) -> None:
+        row = self._model_rows.get(pack_id)
+        display_name = row.display_name if row is not None else pack_id
+        reply = QMessageBox.question(
+            self,
+            "Delete Model Pack",
+            f"Are you sure you want to delete {display_name} from user storage?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            self._resource_mgr.delete_resource("models", pack_id)
+        except ResourceInUseError as exc:
+            QMessageBox.warning(self, "Resource In Use", str(exc))
+            return
+        except Exception as exc:
+            QMessageBox.warning(self, "Delete Failed", f"Could not delete {display_name}:\n{exc}")
+            return
+        self._refresh_resources_tab()
+        announce(f"Deleted {display_name}")
+
+    def _on_storage_delete_clicked(self, category: ResourceCategory) -> None:
+        row = self._storage_rows[category]
+        extra = " (active log files will be preserved)" if category == "logs" else ""
+        reply = QMessageBox.question(
+            self,
+            f"Delete {row.display_name}",
+            f"Are you sure you want to clear {row.display_name}{extra}?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            deleted_count, freed_bytes = self._resource_mgr.clear_category(category)
+        except ResourceInUseError as exc:
+            QMessageBox.warning(self, "Resource In Use", str(exc))
+            return
+        except Exception as exc:
+            QMessageBox.warning(self, "Delete Failed", f"Could not clear {row.display_name}:\n{exc}")
+            return
+        if category == "voiceprints" and deleted_count > 0:
+            self._bridge.notify_voiceprint_profiles_changed()
+        self._refresh_resources_tab()
+        announce(f"Cleared {deleted_count} items ({format_bytes(freed_bytes)}) from {row.display_name}")
+
+    def _on_open_storage_folder(self, category: ResourceCategory) -> None:
+        folder = ensure_dir(self._resource_mgr.category_dir(category))
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
+
+    def closeEvent(self, a0: QCloseEvent | None) -> None:  # noqa: N802
+        for row in self._model_rows.values():
+            if row.worker is not None and row.worker.isRunning():
+                row.worker.cancel()
+                row.worker.wait(1500)
+        super().closeEvent(a0)
+
     # ── Population & Data Binding ─────────────────────────────────────
 
     def refresh_devices(self, _changeset: Any = None) -> None:
@@ -672,6 +1010,7 @@ class SettingsPanel(QWidget):
             "fa5s.palette",
             "fa5s.desktop",
             "fa5s.keyboard",
+            "fa5s.hdd",
         ]
         for idx, icon_name in enumerate(tab_icons):
             if idx < self._tabs.count():
@@ -680,5 +1019,14 @@ class SettingsPanel(QWidget):
         self._discard_btn.setIcon(get_icon("fa5s.times", theme_mode=theme_mode))
         self._open_config_btn.setIcon(get_icon("fa5s.folder-open", theme_mode=theme_mode))
         self._open_presets_btn.setIcon(get_icon("fa5s.sliders-h", theme_mode=theme_mode))
+        for model_row in self._model_rows.values():
+            is_downloading = model_row.worker is not None and model_row.worker.isRunning()
+            model_row.download_btn.setIcon(
+                get_icon("fa5s.times" if is_downloading else "fa5s.download", theme_mode=theme_mode)
+            )
+            model_row.delete_btn.setIcon(get_icon("fa5s.trash-alt", theme_mode=theme_mode))
+        for storage_row in self._storage_rows.values():
+            storage_row.delete_btn.setIcon(get_icon("fa5s.trash-alt", theme_mode=theme_mode))
+            storage_row.open_btn.setIcon(get_icon("fa5s.folder-open", theme_mode=theme_mode))
         muted_col = get_theme_color("text_muted", theme_mode=theme_mode)
         self._hint_info_ic.setPixmap(get_icon("fa5s.info-circle", color=muted_col).pixmap(QSize(14, 14)))
