@@ -84,6 +84,11 @@ def user_voiceprints_dir() -> Path:
     return app_data_dir() / "voiceprints"
 
 
+def user_models_dir() -> Path:
+    """Return the user-writable DSP models directory (side-effect free)."""
+    return app_data_dir() / "models"
+
+
 def bundled_ir_dir() -> Path:
     """Return the read-only bundled IR profiles directory (side-effect free)."""
     return bundled_root() / "assets" / "ir_profiles"

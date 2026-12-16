@@ -210,7 +210,7 @@ class TestPropertyInvariants:
         frame=arrays(
             dtype=np.float32,
             shape=(480,),
-            elements=st.floats(min_value=-20.0, max_value=20.0, allow_nan=False, allow_infinity=False),
+            elements=st.floats(min_value=-20.0, max_value=20.0, width=32, allow_nan=False, allow_infinity=False),
         ),
         threshold=st.floats(min_value=0.2, max_value=0.8),
     )

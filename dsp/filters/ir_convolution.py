@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import threading
 from pathlib import Path
 from typing import Any
@@ -11,7 +12,7 @@ import numpy as np
 
 from dsp.base_filter import PreallocatedFrameFilter
 from dsp.filters._pedalboard import get_pedalboard
-from utils.paths import bundled_ir_dir, bundled_root, user_ir_dir
+from utils.paths import bundled_ir_dir, bundled_root, ensure_dir, user_ir_dir
 
 MAX_IR_DURATION_SECONDS: float = 10.0
 
@@ -75,6 +76,35 @@ def validate_ir_file(
     """
     valid, err_msg, _, _ = _inspect_ir_file(path_or_name, max_duration_sec=max_duration_sec)
     return valid, err_msg
+
+
+def import_ir(source_path: str | Path, overwrite: bool = False) -> Path:
+    """Validate and import an IR audio file into the user IR profiles directory."""
+    src = Path(source_path)
+    if not src.is_file():
+        raise FileNotFoundError(f"Source IR file not found: {src}")
+
+    valid, err = validate_ir_file(src)
+    if not valid:
+        raise ValueError(err or f"Invalid IR file: {src.name}")
+
+    dest_dir = ensure_dir(user_ir_dir()).resolve()
+    resolved_src = src.resolve()
+
+    try:
+        resolved_src.relative_to(dest_dir)
+        return resolved_src
+    except ValueError:
+        pass
+
+    dest_path = dest_dir / src.name
+    if dest_path.exists():
+        if not overwrite:
+            raise FileExistsError(f"IR file already exists in user IR directory: {dest_path.name}")
+        dest_path.unlink()
+
+    shutil.copy2(resolved_src, dest_path)
+    return dest_path
 
 
 def resolve_ir_path(path_or_name: str | Path | None) -> Path | None:

@@ -13,28 +13,30 @@ import numpy as np
 from dsp.base_filter import SpareRuntimeFilter
 from dsp.native_lib import MonoNativePlanarRuntime, load_native_library
 from utils.logger import get_logger
-from utils.paths import bundled_models_dir
+from utils.paths import bundled_models_dir, user_models_dir
 
 
 def discover_models() -> list[str]:
-    """Return display names of DeepFilterNet models present in assets/models/deepfilter/."""
-    models_dir = bundled_models_dir() / "deepfilter"
-    if not models_dir.is_dir():
-        return []
-    found: list[str] = []
-    for p in sorted(models_dir.iterdir()):
-        if p.suffix == ".gz" and p.stem.endswith(".tar"):
-            stem = p.name[: -len(".tar.gz")]
-            if stem.lower().startswith("deepfilternet"):
-                found.append(stem)
-    return found
+    """Return sorted, deduplicated display names of DeepFilterNet models."""
+    found: set[str] = set()
+    for models_dir in (user_models_dir() / "deepfilter", bundled_models_dir() / "deepfilter"):
+        if not models_dir.is_dir():
+            continue
+        for p in models_dir.iterdir():
+            if p.suffix == ".gz" and p.stem.endswith(".tar"):
+                stem = p.name[: -len(".tar.gz")]
+                if stem.lower().startswith("deepfilternet"):
+                    found.add(stem)
+    return sorted(found)
 
 
 def resolve_model_path(model_name: str) -> Path | None:
     """Return the absolute path to the model archive, or None if not found."""
-    models_dir = bundled_models_dir() / "deepfilter"
-    candidate = models_dir / f"{model_name}.tar.gz"
-    return candidate if candidate.is_file() else None
+    for models_dir in (user_models_dir() / "deepfilter", bundled_models_dir() / "deepfilter"):
+        candidate = models_dir / f"{model_name}.tar.gz"
+        if candidate.is_file():
+            return candidate
+    return None
 
 
 @dataclass(frozen=True)

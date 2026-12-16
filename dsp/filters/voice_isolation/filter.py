@@ -12,24 +12,28 @@ from dsp.base_filter import PreallocatedFrameFilter
 from dsp.filters.voice_isolation.backends import TSEIsolationBackend
 from dsp.filters.voice_isolation.enrollment import VoiceprintProfile, VoiceprintStore
 from utils.constants import CANONICAL_FRAME_SAMPLES, CANONICAL_SAMPLE_RATE
-from utils.paths import bundled_models_dir
+from utils.paths import bundled_models_dir, user_models_dir
 
 _DEFAULT_TSE_MODEL = "chunk_int8.onnx"
 
 
-def discover_voice_isolation_models() -> list[str]:
-    """Return sorted stems of ONNX models in ``assets/models/voice_isolation/``.
+def _voice_isolation_model_dirs() -> tuple[Path, Path]:
+    return (user_models_dir() / "voice_isolation", bundled_models_dir() / "voice_isolation")
 
-    Side-effect free when the directory does not exist.
+
+def discover_voice_isolation_models() -> list[str]:
+    """Return sorted, deduplicated stems of ONNX models across user and bundled directories.
+
+    Side-effect free when the directories do not exist.
     """
-    model_dir = bundled_models_dir() / "voice_isolation"
-    if not model_dir.is_dir():
-        return []
-    return sorted(
-        entry.stem
-        for entry in model_dir.iterdir()
-        if entry.is_file() and entry.suffix.lower() == ".onnx"
-    )
+    found: set[str] = set()
+    for model_dir in _voice_isolation_model_dirs():
+        if not model_dir.is_dir():
+            continue
+        for entry in model_dir.iterdir():
+            if entry.is_file() and entry.suffix.lower() == ".onnx":
+                found.add(entry.stem)
+    return sorted(found)
 
 
 def resolve_voice_isolation_model_path(
@@ -41,23 +45,30 @@ def resolve_voice_isolation_model_path(
     if override:
         return Path(override)
 
-    model_dir = bundled_models_dir() / "voice_isolation"
+    search_dirs = _voice_isolation_model_dirs()
     name = model_name.strip()
     if name:
         filename = name if name.lower().endswith(".onnx") else f"{name}.onnx"
-        candidate = model_dir / filename
-        if candidate.is_file():
-            return candidate
-        raise FileNotFoundError(f"Voice Isolation ONNX model '{name}' not found at {candidate}.")
+        for model_dir in search_dirs:
+            candidate = model_dir / filename
+            if candidate.is_file():
+                return candidate
+        raise FileNotFoundError(
+            f"Voice Isolation ONNX model '{name}' not found in {search_dirs[0]} or {search_dirs[1]}."
+        )
 
     default_stem = Path(_DEFAULT_TSE_MODEL).stem
     discovered = discover_voice_isolation_models()
     if discovered:
-        if default_stem in discovered:
-            return model_dir / f"{default_stem}.onnx"
-        return model_dir / f"{discovered[0]}.onnx"
+        target_stem = default_stem if default_stem in discovered else discovered[0]
+        for model_dir in search_dirs:
+            candidate = model_dir / f"{target_stem}.onnx"
+            if candidate.is_file():
+                return candidate
 
-    raise FileNotFoundError(f"No Voice Isolation ONNX models found in {model_dir}.")
+    raise FileNotFoundError(
+        f"No Voice Isolation ONNX models found in {search_dirs[0]} or {search_dirs[1]}."
+    )
 
 
 class VoiceIsolationTSEFilter(PreallocatedFrameFilter):

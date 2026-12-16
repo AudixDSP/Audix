@@ -23,7 +23,7 @@ from PyQt6.QtWidgets import (
 )
 
 from core.device_manager import AudioDeviceManager
-from dsp.filters.ir_convolution import validate_ir_file
+from dsp.filters.ir_convolution import import_ir
 from dsp.filters.vst3 import (
     VST3Manager,
     import_vst3,
@@ -433,14 +433,15 @@ class DSPRack(QScrollArea):
                 self._add_ir_filter_file(files[0])
 
     def _add_ir_filter_file(self, file_path: str) -> None:
-        """Process chosen IR file: validate, create instance config, and append to active chain."""
+        """Process chosen IR file: validate, import into user IR dir, and append to active chain."""
         p = Path(file_path)
         if not p.is_file():
             return
 
-        valid, err = validate_ir_file(p)
-        if not valid:
-            QMessageBox.critical(self.window(), "Invalid IR File", f"Cannot load IR file:\n{err}")
+        try:
+            imported = import_ir(p, overwrite=True)
+        except Exception as exc:
+            QMessageBox.critical(self.window(), "Invalid IR File", f"Cannot load IR file:\n{exc}")
             return
 
         inst_id = make_instance_id("ir_convolution")
@@ -449,7 +450,7 @@ class DSPRack(QScrollArea):
         instances = dict(self._bridge.get(self._dsp_prefix, "instances"))
         instances[inst_id] = {
             "type": "ir_convolution",
-            "ir_file": str(p.resolve()),
+            "ir_file": imported.name,
             "enabled": False,
             "mix": 0.25,
             "gain_db": 0.0,
@@ -464,7 +465,7 @@ class DSPRack(QScrollArea):
         card = self._cards_by_id.get(inst_id)
         if card is not None:
             card.header_widget.setFocus(Qt.FocusReason.ShortcutFocusReason)
-        announce(f"Added IR filter {p.stem}")
+        announce(f"Added IR filter {imported.stem}")
 
     def _browse_vst3_file(self) -> None:
         """Open dialog allowing user to select a .vst3 file or a folder to scan."""

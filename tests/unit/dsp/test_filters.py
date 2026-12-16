@@ -20,7 +20,7 @@ import tempfile
 import unittest
 import weakref
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import numpy as np
 import pytest
@@ -489,6 +489,88 @@ class TestNativeFilterBindings(unittest.TestCase):
         self.assertIsInstance(models, list)
         non_existent = resolve_model_path("non_existent_model_xyz")
         self.assertIsNone(non_existent)
+
+    def test_user_models_dir_under_app_data_dir(self) -> None:
+        from utils.paths import app_data_dir, user_models_dir
+
+        self.assertEqual(user_models_dir(), app_data_dir() / "models")
+
+    def test_deepfilter_model_discovery_and_resolution(self) -> None:
+        from dsp.filters.deepfilter import discover_models, resolve_model_path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            user_models = Path(tmp) / "user_models"
+            bundled_models = Path(tmp) / "bundled_models"
+            user_df = user_models / "deepfilter"
+            bundled_df = bundled_models / "deepfilter"
+            user_df.mkdir(parents=True)
+            bundled_df.mkdir(parents=True)
+
+            (bundled_df / "DeepFilterNet3.tar.gz").write_bytes(b"bundled")
+            (bundled_df / "DeepFilterNet3-LL.tar.gz").write_bytes(b"bundled-ll")
+            (user_df / "DeepFilterNet3.tar.gz").write_bytes(b"user-override")
+            (user_df / "DeepFilterNet4-Custom.tar.gz").write_bytes(b"user-custom")
+
+            with (
+                patch("dsp.filters.deepfilter.user_models_dir", return_value=user_models),
+                patch("dsp.filters.deepfilter.bundled_models_dir", return_value=bundled_models),
+            ):
+                self.assertEqual(
+                    discover_models(),
+                    ["DeepFilterNet3", "DeepFilterNet3-LL", "DeepFilterNet4-Custom"],
+                )
+                self.assertEqual(
+                    resolve_model_path("DeepFilterNet3"),
+                    user_df / "DeepFilterNet3.tar.gz",
+                )
+                self.assertEqual(
+                    resolve_model_path("DeepFilterNet3-LL"),
+                    bundled_df / "DeepFilterNet3-LL.tar.gz",
+                )
+                self.assertIsNone(resolve_model_path("DeepFilterNet-Missing"))
+
+    def test_import_ir_validates_copies_and_skips_in_place(self) -> None:
+        from pedalboard.io import AudioFile
+
+        from dsp.filters.ir_convolution import import_ir
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            user_ir = root / "user_ir"
+            external_dir = root / "external"
+            external_dir.mkdir(parents=True)
+
+            ir_src = external_dir / "room.wav"
+            dirac = np.zeros((1, 480), dtype=np.float32)
+            dirac[0, 0] = 1.0
+            with AudioFile(str(ir_src), "w", samplerate=48000, num_channels=1) as f:
+                f.write(dirac)
+
+            bad_ir = external_dir / "silent.wav"
+            with AudioFile(str(bad_ir), "w", samplerate=48000, num_channels=1) as f:
+                f.write(np.zeros((1, 480), dtype=np.float32))
+
+            with patch("dsp.filters.ir_convolution.user_ir_dir", return_value=user_ir):
+                imported = import_ir(ir_src)
+                self.assertEqual(imported, (user_ir / "room.wav").resolve())
+                self.assertTrue(imported.is_file())
+
+                # Importing a file already inside user_ir_dir() returns it in-place
+                self.assertEqual(import_ir(imported), imported)
+
+                # Duplicate external import without overwrite raises FileExistsError
+                with self.assertRaises(FileExistsError):
+                    import_ir(ir_src, overwrite=False)
+
+                # Overwrite succeeds
+                overwritten = import_ir(ir_src, overwrite=True)
+                self.assertEqual(overwritten, imported)
+
+                with self.assertRaises(FileNotFoundError):
+                    import_ir(external_dir / "missing.wav")
+
+                with self.assertRaises(ValueError):
+                    import_ir(bad_ir)
 
     def test_webrtc_apm_structures_and_runtime(self) -> None:
         from dsp.filters.webrtc import (

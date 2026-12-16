@@ -363,13 +363,17 @@ class TestVoiceprintFilter(unittest.TestCase):
     def test_model_discovery_resolution_and_rebuild_on_model_name_change(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             models_root = Path(tmp) / "models"
+            user_models_root = Path(tmp) / "user_models"
             vi_dir = models_root / "voice_isolation"
+            user_vi_dir = user_models_root / "voice_isolation"
             enroll_dir = vi_dir / "enroll"
             vi_dir.mkdir(parents=True)
+            user_vi_dir.mkdir(parents=True)
             enroll_dir.mkdir(parents=True)
 
             # Empty directories -> resolve raises FileNotFoundError cleanly
             with (
+                patch("dsp.filters.voice_isolation.filter.user_models_dir", return_value=user_models_root),
                 patch("dsp.filters.voice_isolation.filter.bundled_models_dir", return_value=models_root),
                 self.assertRaises(FileNotFoundError),
             ):
@@ -377,16 +381,21 @@ class TestVoiceprintFilter(unittest.TestCase):
 
             (vi_dir / "chunk_int8.onnx").write_bytes(b"stub")
             (vi_dir / "chunk_fp16.onnx").write_bytes(b"stub")
+            (user_vi_dir / "chunk_fp16.onnx").write_bytes(b"user-override")
+            (user_vi_dir / "chunk_custom.onnx").write_bytes(b"user-custom")
             (enroll_dir / "enroll.onnx").write_bytes(b"stub")
 
-            with patch("dsp.filters.voice_isolation.filter.bundled_models_dir", return_value=models_root):
+            with (
+                patch("dsp.filters.voice_isolation.filter.user_models_dir", return_value=user_models_root),
+                patch("dsp.filters.voice_isolation.filter.bundled_models_dir", return_value=models_root),
+            ):
                 self.assertEqual(
                     discover_voice_isolation_models(),
-                    ["chunk_fp16", "chunk_int8"],
+                    ["chunk_custom", "chunk_fp16", "chunk_int8"],
                 )
                 self.assertEqual(
                     resolve_voice_isolation_model_path("chunk_fp16"),
-                    vi_dir / "chunk_fp16.onnx",
+                    user_vi_dir / "chunk_fp16.onnx",
                 )
                 self.assertEqual(
                     resolve_voice_isolation_model_path(),
