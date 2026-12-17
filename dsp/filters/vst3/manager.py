@@ -8,6 +8,7 @@ import shutil
 import threading
 import weakref
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -187,6 +188,89 @@ def import_vst3(source_path: str | Path, overwrite: bool = False) -> Path:
         shutil.copy2(src, dest_path)
 
     return dest_path
+
+
+@dataclass(frozen=True, slots=True)
+class VST3LibraryEntry:
+    """Metadata for a VST3 plugin in the user or bundled VST3 library."""
+
+    name: str
+    path: Path
+    is_bundled: bool
+
+
+def _iter_vst3_items(root: Path) -> list[Path]:
+    if not root.is_dir():
+        return []
+    items: list[Path] = []
+    stack = [root]
+    while stack:
+        current = stack.pop()
+        try:
+            entries = list(current.iterdir())
+        except (OSError, PermissionError):
+            continue
+        for entry in entries:
+            if entry.suffix.lower() == ".vst3":
+                items.append(entry.resolve())
+            elif entry.is_dir():
+                stack.append(entry)
+    return items
+
+
+def _ensure_user_vst3_path(path: Path) -> Path:
+    resolved = path.resolve()
+    user_dir = user_vst3_dir().resolve()
+    try:
+        resolved.relative_to(user_dir)
+    except ValueError as exc:
+        raise PermissionError(f"Only user-imported VST3 plugins can be modified: {path}") from exc
+    if not resolved.exists() or resolved.suffix.lower() != ".vst3":
+        raise FileNotFoundError(f"VST3 plugin not found: {path}")
+    return resolved
+
+
+def list_vst3_library() -> list[VST3LibraryEntry]:
+    """List VST3 plugins from the user directory first, followed by bundled plugins."""
+    entries: list[VST3LibraryEntry] = []
+    seen: set[Path] = set()
+    for directory, is_bundled in ((user_vst3_dir(), False), (bundled_vst3_dir(), True)):
+        found = _iter_vst3_items(directory)
+        found.sort(key=lambda p: (p.stem.lower(), p.name.lower()))
+        for item in found:
+            if item not in seen:
+                seen.add(item)
+                entries.append(VST3LibraryEntry(name=item.stem, path=item, is_bundled=is_bundled))
+    return entries
+
+
+def rename_user_vst3(path: Path, new_name: str) -> Path:
+    """Rename a user VST3 file or bundle while preserving the .vst3 suffix."""
+    if not is_user_vst3(path):
+        raise PermissionError(f"Only user-imported VST3 plugins can be renamed: {path}")
+    resolved = _ensure_user_vst3_path(path)
+    raw = new_name.strip()
+    if raw.lower().endswith(".vst3"):
+        raw = raw[:-5]
+    clean = sanitize_vst3_name(raw)
+    dest = resolved.with_name(f"{clean}.vst3")
+    if dest == resolved:
+        return resolved
+    if dest.exists():
+        raise FileExistsError(f"A VST3 plugin named '{dest.name}' already exists.")
+    resolved.rename(dest)
+    return dest
+
+
+def delete_user_vst3(path: Path) -> None:
+    """Delete a user-imported VST3 file or bundle directory."""
+    if not is_user_vst3(path):
+        raise PermissionError(f"Only user-imported VST3 plugins can be deleted: {path}")
+    resolved = _ensure_user_vst3_path(path)
+    if resolved.is_dir():
+        shutil.rmtree(resolved)
+    else:
+        resolved.unlink()
 
 
 # --- VST3 Manager Service ---
@@ -665,12 +749,16 @@ class VST3Manager:
 
 
 __all__ = [
+    "VST3LibraryEntry",
     "VST3Manager",
+    "delete_user_vst3",
     "get_vst3_search_paths",
     "import_vst3",
     "is_bundled_vst3",
     "is_user_vst3",
+    "list_vst3_library",
     "release_plugin",
+    "rename_user_vst3",
     "resolve_vst3_path",
     "sanitize_vst3_name",
     "validate_vst3_path",

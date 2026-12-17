@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import threading
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +17,79 @@ from dsp.filters._pedalboard import get_pedalboard
 from utils.paths import bundled_ir_dir, bundled_root, ensure_dir, user_ir_dir
 
 MAX_IR_DURATION_SECONDS: float = 10.0
+_IR_AUDIO_EXTENSIONS: frozenset[str] = frozenset({".wav", ".flac", ".aiff", ".aif", ".mp3"})
+
+
+@dataclass(frozen=True, slots=True)
+class IRLibraryEntry:
+    """Metadata for an impulse response file in the user or bundled IR library."""
+
+    name: str
+    path: Path
+    is_bundled: bool
+
+
+def sanitize_ir_name(name: str) -> str:
+    """Strip illegal characters and normalize name for IR filesystem storage."""
+    clean = re.sub(r'[\\/*?:"<>|]', "", name)
+    clean = re.sub(r"\s+", " ", clean).strip()
+    return clean if clean else "Untitled IR"
+
+
+def _ensure_user_ir_path(path: Path) -> Path:
+    resolved = path.resolve()
+    user_dir = user_ir_dir().resolve()
+    try:
+        resolved.relative_to(user_dir)
+    except ValueError as exc:
+        raise PermissionError(f"Only user IR files can be modified: {path}") from exc
+    if not resolved.is_file():
+        raise FileNotFoundError(f"IR file not found: {path}")
+    return resolved
+
+
+def list_ir_library() -> list[IRLibraryEntry]:
+    """List IR audio files from the user directory first, followed by bundled profiles."""
+    entries: list[IRLibraryEntry] = []
+    seen: set[Path] = set()
+    for directory, is_bundled in ((user_ir_dir(), False), (bundled_ir_dir(), True)):
+        if not directory.is_dir():
+            continue
+        found: list[Path] = []
+        try:
+            for item in directory.iterdir():
+                if item.is_file() and item.suffix.lower() in _IR_AUDIO_EXTENSIONS:
+                    found.append(item.resolve())
+        except (OSError, PermissionError):
+            continue
+        found.sort(key=lambda p: (p.stem.lower(), p.name.lower()))
+        for item in found:
+            if item not in seen:
+                seen.add(item)
+                entries.append(IRLibraryEntry(name=item.stem, path=item, is_bundled=is_bundled))
+    return entries
+
+
+def rename_user_ir(path: Path, new_name: str) -> Path:
+    """Rename a user IR file while preserving its extension and rejecting collisions."""
+    resolved = _ensure_user_ir_path(path)
+    raw = new_name.strip()
+    if raw.lower().endswith(resolved.suffix.lower()):
+        raw = raw[: -len(resolved.suffix)]
+    clean = sanitize_ir_name(raw)
+    dest = resolved.with_name(f"{clean}{resolved.suffix}")
+    if dest == resolved:
+        return resolved
+    if dest.exists():
+        raise FileExistsError(f"An IR file named '{dest.name}' already exists.")
+    resolved.rename(dest)
+    return dest
+
+
+def delete_user_ir(path: Path) -> None:
+    """Delete a user-imported IR file from the user IR directory."""
+    resolved = _ensure_user_ir_path(path)
+    resolved.unlink()
 
 _WET_GAIN_CACHE: dict[tuple[str, float, int, int], float] = {}
 _WET_GAIN_LOCK = threading.Lock()

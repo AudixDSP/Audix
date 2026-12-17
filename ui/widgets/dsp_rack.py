@@ -4,18 +4,15 @@ from __future__ import annotations
 
 import contextlib
 from collections.abc import Callable
-from pathlib import Path
 from typing import Any
 
 from PyQt6.QtCore import QPoint, QSize, Qt, pyqtSignal
 from PyQt6.QtGui import QCursor
 from PyQt6.QtWidgets import (
-    QFileDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
     QMenu,
-    QMessageBox,
     QPushButton,
     QScrollArea,
     QVBoxLayout,
@@ -23,14 +20,18 @@ from PyQt6.QtWidgets import (
 )
 
 from core.device_manager import AudioDeviceManager
-from dsp.filters.ir_convolution import import_ir
+from dsp.filters.ir_convolution import (
+    delete_user_ir,
+    import_ir,
+    list_ir_library,
+    rename_user_ir,
+)
 from dsp.filters.vst3 import (
     VST3Manager,
+    delete_user_vst3,
     import_vst3,
-    is_bundled_vst3,
-    is_user_vst3,
-    resolve_vst3_path,
-    validate_vst3_path,
+    list_vst3_library,
+    rename_user_vst3,
 )
 from dsp.registry import (
     CANONICAL_FILTER_SPECS,
@@ -47,12 +48,10 @@ from ui.accessibility import announce, safe_remove_widget, sync_tab_order
 from ui.config_bridge import ConfigBridge
 from ui.protocols import Themable
 from ui.theme import get_icon, get_theme_color
+from ui.widgets.asset_library_dialog import AssetLibraryConfig, AssetLibraryDialog
 from ui.widgets.base_filter_card import BaseFilterCard
 from ui.widgets.device_panel import DeviceSettingsPanel
 from ui.widgets.filter_cards.registry import get_card_class
-from utils.logger import get_logger
-
-_logger = get_logger(__name__)
 
 FILTER_DISPLAY_NAMES: dict[str, str] = {
     "highpass": "High-Pass Filter",
@@ -400,10 +399,10 @@ class DSPRack(QScrollArea):
                 sub_menu.addSeparator()
                 vst_act = sub_menu.addAction(get_icon("fa5s.plug"), "VST3 Plugin...")
                 if vst_act is not None:
-                    vst_act.triggered.connect(self._browse_vst3_file)
+                    vst_act.triggered.connect(self._open_vst3_library)
                 ir_act = sub_menu.addAction(get_icon("fa5s.wave-square"), "IR Filter...")
                 if ir_act is not None:
-                    ir_act.triggered.connect(self._browse_ir_file)
+                    ir_act.triggered.connect(self._open_ir_library)
 
         menu.addSeparator()
         add_all_action = menu.addAction("Add All Standard Filters")
@@ -416,48 +415,36 @@ class DSPRack(QScrollArea):
 
         menu.exec(self._add_btn.mapToGlobal(QPoint(0, self._add_btn.height() + 4)))
 
-    def _browse_ir_file(self) -> None:
-        """Open file dialog for selecting an impulse response file (.wav)."""
-        dialog = QFileDialog(self.window(), "Select Impulse Response (IR) File")
-        dialog.setNameFilters(
-            [
-                "Audio Files (*.wav *.flac *.aiff *.aif *.mp3)",
-                "WAV Files (*.wav)",
-                "All Files (*.*)",
-            ]
+    def _open_ir_library(self) -> None:
+        """Open the IR library dialog and add the selected IR profile to the chain."""
+        cfg = AssetLibraryConfig(
+            title="Impulse Response (IR) Library",
+            icon_name="fa5s.wave-square",
+            accessible_name="IR Library Dialog",
+            list_accessible_name="Available IR Files",
+            import_dialog_title="Import Impulse Response (IR) File",
+            import_file_filter="Audio Files (*.wav *.flac *.aiff *.aif *.mp3);;WAV Files (*.wav);;All Files (*.*)",
+            item_noun="IR File",
+            list_entries=list_ir_library,
+            import_asset=lambda p: import_ir(p, overwrite=True),
+            rename_asset=rename_user_ir,
+            delete_asset=delete_user_ir,
         )
-        dialog.setFileMode(QFileDialog.FileMode.ExistingFile)
-        if dialog.exec() == QFileDialog.DialogCode.Accepted:
-            files = dialog.selectedFiles()
-            if files and files[0]:
-                self._add_ir_filter_file(files[0])
-
-    def _add_ir_filter_file(self, file_path: str) -> None:
-        """Process chosen IR file: validate, import into user IR dir, and append to active chain."""
-        p = Path(file_path)
-        if not p.is_file():
-            return
-
-        try:
-            imported = import_ir(p, overwrite=True)
-        except Exception as exc:
-            QMessageBox.critical(self.window(), "Invalid IR File", f"Cannot load IR file:\n{exc}")
+        chosen = AssetLibraryDialog.choose_asset(cfg, parent=self.window())
+        if chosen is None:
             return
 
         inst_id = make_instance_id("ir_convolution")
-
-        # 1. Write instance config first (§3.5)
         instances = dict(self._bridge.get(self._dsp_prefix, "instances"))
         instances[inst_id] = {
             "type": "ir_convolution",
-            "ir_file": imported.name,
+            "ir_file": chosen.name,
             "enabled": False,
             "mix": 0.25,
             "gain_db": 0.0,
         }
         self._bridge.set(f"{self._dsp_prefix}.instances", instances)
 
-        # 2. Append id to chain
         chain = list(self._get_chain())
         chain.append(inst_id)
         self._bridge.set(f"{self._dsp_prefix}.chain", chain)
@@ -465,93 +452,38 @@ class DSPRack(QScrollArea):
         card = self._cards_by_id.get(inst_id)
         if card is not None:
             card.header_widget.setFocus(Qt.FocusReason.ShortcutFocusReason)
-        announce(f"Added IR filter {imported.stem}")
+        announce(f"Added IR filter {chosen.stem}")
 
-    def _browse_vst3_file(self) -> None:
-        """Open dialog allowing user to select a .vst3 file or a folder to scan."""
-        dialog = QFileDialog(self.window(), "Select VST3 Plugin or Folder")
-        dialog.setOption(QFileDialog.Option.DontUseNativeDialog, True)
-        dialog.setNameFilters(["VST3 Plugins (*.vst3)", "All Files (*.*)"])
-        dialog.setFileMode(QFileDialog.FileMode.ExistingFile)
-
-        folder_btn = QPushButton("Scan Current Folder", dialog)
-        folder_btn.setObjectName("SettingsButton")
-        folder_btn.setIcon(get_icon("fa5s.folder-open"))
-        selected_folder: list[str] = []
-
-        def on_folder_selected() -> None:
-            selected_folder.append(dialog.directory().absolutePath())
-            dialog.accept()
-
-        folder_btn.clicked.connect(on_folder_selected)
-
-        lay = dialog.layout()
-        if lay is not None:
-            lay.addWidget(folder_btn)
-
-        if dialog.exec() == QFileDialog.DialogCode.Accepted:
-            if selected_folder:
-                chosen_path = selected_folder[0]
-            else:
-                files = dialog.selectedFiles()
-                chosen_path = files[0] if files else ""
-
-            if chosen_path:
-                self._handle_vst3_path(chosen_path)
-
-    def _handle_vst3_path(self, chosen_path: str) -> None:
-        """Process chosen path: if folder, scan and load all .vst3 plugins; if file, load it directly."""
-        p = Path(chosen_path)
-        if not p.exists():
-            return
-
-        if p.is_dir() and p.suffix.lower() != ".vst3":
-            found = list(p.glob("**/*.vst3"))
-            if not found:
-                QMessageBox.information(
-                    self.window(),
-                    "No Plugins Found",
-                    f"No .vst3 plugins were found in folder:\n{p}",
-                )
-                return
-            for vst_item in found:
-                self._load_vst3_path(str(vst_item))
-        else:
-            self._load_vst3_path(str(p))
-
-    def _load_vst3_path(self, source_path: str) -> None:
-        """Import (if necessary), validate, create instance config, and append VST3 plugin to chain."""
-        path = source_path
-        if not is_user_vst3(source_path) and not is_bundled_vst3(source_path):
-            try:
-                imported = import_vst3(source_path, overwrite=True)
-                path = str(imported)
-            except Exception as exc:
-                _logger.warning("Failed importing VST3 plugin into user directory, using original path: %s", exc)
-
-        valid, err = validate_vst3_path(path)
-        if not valid:
-            QMessageBox.critical(self.window(), "Plugin Load Error", f"Cannot load VST3 plugin:\n{err}")
-            return
-
-        resolved = resolve_vst3_path(path)
-        if resolved is None:
+    def _open_vst3_library(self) -> None:
+        """Open the VST3 library dialog and add the selected plugin to the chain."""
+        cfg = AssetLibraryConfig(
+            title="VST3 Plugin Library",
+            icon_name="fa5s.plug",
+            accessible_name="VST3 Library Dialog",
+            list_accessible_name="Available VST3 Plugins",
+            import_dialog_title="Import VST3 Plugin",
+            import_file_filter="VST3 Plugins (*.vst3);;All Files (*.*)",
+            item_noun="VST3 Plugin",
+            list_entries=list_vst3_library,
+            import_asset=lambda p: import_vst3(p, overwrite=True),
+            rename_asset=rename_user_vst3,
+            delete_asset=delete_user_vst3,
+        )
+        chosen = AssetLibraryDialog.choose_asset(cfg, parent=self.window())
+        if chosen is None:
             return
 
         inst_id = make_instance_id("vst3")
-
-        # 1. Write instance config first (§3.5)
         instances = dict(self._bridge.get(self._dsp_prefix, "instances"))
         instances[inst_id] = {
             "type": "vst3",
-            "path": str(resolved),
+            "path": str(chosen),
             "enabled": False,
             "dry_wet": 1.0,
             "parameters": {},
         }
         self._bridge.set(f"{self._dsp_prefix}.instances", instances)
 
-        # 2. Append id to chain
         chain = list(self._get_chain())
         chain.append(inst_id)
         self._bridge.set(f"{self._dsp_prefix}.chain", chain)
@@ -559,7 +491,7 @@ class DSPRack(QScrollArea):
         card = self._cards_by_id.get(inst_id)
         if card is not None:
             card.header_widget.setFocus(Qt.FocusReason.ShortcutFocusReason)
-        announce(f"Loaded {resolved.stem}")
+        announce(f"Loaded {chosen.stem}")
 
     def _add_filter(self, filter_id: str) -> None:
         """Append static filter to end of chain, focus it, and announce."""

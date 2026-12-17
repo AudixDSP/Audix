@@ -654,3 +654,82 @@ class TestNativeFilterBindings(unittest.TestCase):
             self.assertNotEqual(rnnoise._reset_gen, rnnoise._reset_seen)
         finally:
             rnnoise.release()
+
+
+def test_ir_library_helpers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import dsp.filters.ir_convolution as ir_mod
+
+    user_dir = tmp_path / "user_ir"
+    bundled_dir = tmp_path / "bundled_ir"
+    user_dir.mkdir()
+    bundled_dir.mkdir()
+
+    (user_dir / "Room.wav").write_bytes(b"RIFF")
+    (user_dir / "notes.txt").write_text("ignore")
+    (bundled_dir / "Studio.wav").write_bytes(b"RIFF")
+
+    monkeypatch.setattr(ir_mod, "user_ir_dir", lambda: user_dir)
+    monkeypatch.setattr(ir_mod, "bundled_ir_dir", lambda: bundled_dir)
+
+    entries = ir_mod.list_ir_library()
+    assert [(e.name, e.is_bundled) for e in entries] == [("Room", False), ("Studio", True)]
+
+    renamed = ir_mod.rename_user_ir(user_dir / "Room.wav", "Warm Room")
+    assert renamed.name == "Warm Room.wav"
+    assert renamed.is_file()
+
+    (user_dir / "Existing.wav").write_bytes(b"RIFF")
+    with pytest.raises(FileExistsError):
+        ir_mod.rename_user_ir(renamed, "Existing")
+
+    with pytest.raises(PermissionError):
+        ir_mod.rename_user_ir(bundled_dir / "Studio.wav", "Hacked")
+    with pytest.raises(PermissionError):
+        ir_mod.delete_user_ir(bundled_dir / "Studio.wav")
+
+    ir_mod.delete_user_ir(renamed)
+    assert not renamed.exists()
+
+
+def test_vst3_library_helpers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import dsp.filters.vst3.manager as vst_mod
+
+    user_dir = tmp_path / "user_vst3"
+    bundled_dir = tmp_path / "bundled_vst3"
+    user_dir.mkdir()
+    bundled_dir.mkdir()
+
+    user_file = user_dir / "Gate.vst3"
+    user_file.write_bytes(b"vst3")
+    user_bundle = user_dir / "Comp.vst3"
+    (user_bundle / "Contents" / "x86_64-win").mkdir(parents=True)
+    (user_bundle / "Contents" / "x86_64-win" / "Comp.vst3").write_bytes(b"bin")
+    bundled_file = bundled_dir / "StockEQ.vst3"
+    bundled_file.write_bytes(b"vst3")
+
+    monkeypatch.setattr(vst_mod, "user_vst3_dir", lambda: user_dir)
+    monkeypatch.setattr(vst_mod, "bundled_vst3_dir", lambda: bundled_dir)
+
+    entries = vst_mod.list_vst3_library()
+    assert [(e.name, e.is_bundled) for e in entries] == [
+        ("Comp", False),
+        ("Gate", False),
+        ("StockEQ", True),
+    ]
+
+    renamed = vst_mod.rename_user_vst3(user_file, "Noise Gate")
+    assert renamed.name == "Noise Gate.vst3"
+    assert renamed.is_file()
+
+    with pytest.raises(FileExistsError):
+        vst_mod.rename_user_vst3(renamed, "Comp")
+
+    with pytest.raises(PermissionError):
+        vst_mod.rename_user_vst3(bundled_file, "Renamed")
+    with pytest.raises(PermissionError):
+        vst_mod.delete_user_vst3(bundled_file)
+
+    vst_mod.delete_user_vst3(renamed)
+    vst_mod.delete_user_vst3(user_bundle)
+    assert not renamed.exists()
+    assert not user_bundle.exists()
