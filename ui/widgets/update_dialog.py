@@ -128,7 +128,7 @@ class UpdateDialog(BaseModalDialog):
         self._progress_bar.setVisible(False)
         self.body_layout.addWidget(self._progress_bar)
 
-        self._install_btn = QPushButton(" Download & Install", self)
+        self._install_btn = QPushButton(" Download && Install", self)
         self._install_btn.setObjectName("SettingsPrimaryButton")
         self._install_btn.setIcon(get_icon("fa5s.download", color="#ffffff"))
         self._install_btn.setIconSize(QSize(13, 13))

@@ -162,17 +162,19 @@ class AudixMainWindow(QMainWindow):
         status_box = QHBoxLayout()
         status_box.setSpacing(10)
 
-        # Engine controls container (Fixed width 150px to prevent layout shift)
+        # Engine controls container (Minimum width 150px to prevent layout shift and text clipping)
         self._engine_btn_stack = QStackedWidget()
-        self._engine_btn_stack.setFixedSize(150, 34)
+        self._engine_btn_stack.setMinimumWidth(150)
+        self._engine_btn_stack.setFixedHeight(34)
         self._engine_btn_stack.setContentsMargins(0, 0, 0, 0)
 
-        # Page 0: Stopped State (Single Start Engine button: 150px)
+        # Page 0: Stopped State (Single Start Engine button)
         self._start_btn = QPushButton(" Start Engine")
         self._start_btn.setObjectName("StartButton")
         self._start_btn.setIcon(get_icon("fa5s.play", color="#ffffff"))
         self._start_btn.setIconSize(QSize(13, 13))
-        self._start_btn.setFixedSize(150, 34)
+        self._start_btn.setMinimumWidth(150)
+        self._start_btn.setFixedHeight(34)
         self._start_btn.clicked.connect(self._on_start_click)
         self._engine_btn_stack.addWidget(self._start_btn)
 

@@ -235,6 +235,7 @@ QPushButton#HamburgerButton:hover {
     border: none;
     color: @text_primary@;
     font-size: 13px;
+    outline: none;
 }
 
 #SidebarNavList::item {
@@ -243,14 +244,16 @@ QPushButton#HamburgerButton:hover {
     margin: 2px 0;
 }
 
-#SidebarNavList::item:selected {
-    background-color: @bg_selected@;
+#SidebarNavList::item:selected,
+#SidebarNavList::item:selected:active,
+#SidebarNavList::item:selected:!active {
+    background-color: transparent;
     color: @accent@;
     font-weight: 600;
 }
 
 #SidebarNavList::item:hover:!selected {
-    background-color: @bg_hover_subtle@;
+    background-color: transparent;
 }
 
 /* ── DSP Core ─────────────────────────────────────────────────────────── */
@@ -285,7 +288,7 @@ QPushButton#HamburgerButton:hover {
 
 #VST3Card[active="true"] {
     border-left: 3px solid @accent@;
-    border-color: rgba(233, 69, 96, 0.45);
+    border-color: @vst3_active_border@;
 }
 
 #CardHeader {
@@ -466,7 +469,7 @@ QLabel#ParamValueReadout:hover, QLineEdit#ParamValueReadout:hover {
 
 QLabel#ParamValueReadout:disabled, QLineEdit#ParamValueReadout:disabled {
     background-color: @bg_darkest@;
-    color: @border_hover@;
+    color: @text_secondary@;
     border-color: @border_disabled@;
 }
 
@@ -566,13 +569,30 @@ QGroupBox::title {
     color: @text_secondary@;
 }
 
-QLineEdit {
+QLineEdit, QPlainTextEdit, QTextEdit {
     background-color: @bg_input@;
     color: @text_primary@;
     border: 1px solid @border@;
     border-radius: 6px;
     padding: 6px 10px;
+}
+
+QLineEdit {
     min-height: 24px;
+}
+
+QProgressBar {
+    background-color: @bg_input@;
+    color: @text_primary@;
+    border: 1px solid @border@;
+    border-radius: 6px;
+    text-align: center;
+    font-size: 11px;
+}
+
+QProgressBar::chunk {
+    background-color: @accent@;
+    border-radius: 5px;
 }
 
 QCheckBox {
@@ -593,8 +613,8 @@ QCheckBox::indicator:hover {
 }
 
 QCheckBox::indicator:checked {
-    background-color: @accent@;
-    border-color: @accent@;
+    background-color: #ffffff;
+    border: 4px solid @accent@;
 }
 
 /* ── QTabWidget & QTabBar ─────────────────────────────────────────────── */
@@ -604,6 +624,11 @@ QTabWidget::pane {
     border-radius: 8px;
     background-color: @bg_dark@;
     top: -1px;
+}
+
+QTabWidget > QStackedWidget,
+QTabWidget > QStackedWidget > QWidget {
+    background-color: transparent;
 }
 
 QTabBar::tab {
@@ -758,7 +783,7 @@ QSpinBox::up-button:hover, QSpinBox::down-button:hover {
 
 #SettingsInfoFrame {
     background-color: @info_frame_bg@;
-    border: 1px solid rgba(233, 69, 96, 0.25);
+    border: 1px solid @info_frame_border@;
     border-radius: 6px;
     padding: 8px;
 }
@@ -781,6 +806,7 @@ QListWidget {
     border: 1px solid @border@;
     border-radius: 6px;
     padding: 4px;
+    outline: none;
 }
 
 QListWidget::item {
@@ -789,7 +815,9 @@ QListWidget::item {
     margin: 1px 0;
 }
 
-QListWidget::item:selected {
+QListWidget::item:selected,
+QListWidget::item:selected:active,
+QListWidget::item:selected:!active {
     background-color: @bg_selected@;
     color: @accent@;
     font-weight: 600;

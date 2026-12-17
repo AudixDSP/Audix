@@ -15,7 +15,7 @@ from PyQt6.QtCore import (
     pyqtProperty,  # pyright: ignore[reportAttributeAccessIssue]
     pyqtSignal,
 )
-from PyQt6.QtGui import QBrush, QColor, QCursor, QKeyEvent, QPainter
+from PyQt6.QtGui import QBrush, QColor, QCursor, QKeyEvent, QPainter, QPen
 from PyQt6.QtWidgets import (
     QHBoxLayout,
     QLabel,
@@ -24,6 +24,7 @@ from PyQt6.QtWidgets import (
     QPushButton,
     QStyle,
     QStyledItemDelegate,
+    QStyleOptionViewItem,
     QVBoxLayout,
     QWidget,
 )
@@ -53,6 +54,7 @@ class NavItemDelegate(QStyledItemDelegate):
 
         rect = option.rect.toRectF()
         is_hover = bool(option.state & QStyle.StateFlag.State_MouseOver)
+        has_focus = bool(option.state & QStyle.StateFlag.State_HasFocus)
 
         is_active = False
         if self._sidebar is not None:
@@ -79,8 +81,20 @@ class NavItemDelegate(QStyledItemDelegate):
             painter.setBrush(QBrush(hover_bg))
             painter.drawRoundedRect(inner_rect, 6.0, 6.0)
 
-        # Draw icon & text using standard style
-        super().paint(painter, option, index)
+        if has_focus:
+            focus_pen = QPen(accent_color, 1.5)
+            painter.setPen(focus_pen)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRoundedRect(inner_rect.adjusted(0.75, 0.75, -0.75, -0.75), 6.0, 6.0)
+
+        # Strip native focus/hover/selected-fill states so Qt's Windows 11 style
+        # cannot paint a solid highlight rectangle over the item text.
+        clean_option = QStyleOptionViewItem(option)
+        clean_option.state &= ~(
+            QStyle.StateFlag.State_HasFocus
+            | QStyle.StateFlag.State_MouseOver
+        )
+        super().paint(painter, clean_option, index)
 
         painter.restore()
 
@@ -177,6 +191,7 @@ class Sidebar(QWidget):
             lambda item: self._on_nav_item_activated(self._bottom_nav, self._bottom_items, item),
         )
         layout.addWidget(self._bottom_nav)
+        self.select_page(0)
 
     def _create_nav_list(
         self,
@@ -196,14 +211,13 @@ class Sidebar(QWidget):
         for item_data in items:
             item = QListWidgetItem(
                 get_icon(item_data.icon_name),
-                f"   {item_data.title}",
+                f" {item_data.title}",
             )
             item.setSizeHint(QSize(0, 42))
             item.setData(Qt.ItemDataRole.AccessibleTextRole, item_data.title)
             nav_list.addItem(item)
 
         self._fit_nav_list_height(nav_list)
-        nav_list.setCurrentRow(0)
         nav_list.itemClicked.connect(on_activated)
         nav_list.itemActivated.connect(on_activated)
         return nav_list
@@ -290,7 +304,7 @@ class Sidebar(QWidget):
                     item.setText("")
                     item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
                 else:
-                    item.setText(f"   {item_data.title}")
+                    item.setText(f" {item_data.title}")
                     item.setTextAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
                 item.setData(Qt.ItemDataRole.AccessibleTextRole, item_data.title)
 
@@ -321,11 +335,15 @@ class Sidebar(QWidget):
         """Set active page index programmatically."""
         self._active_page = page_index
         if page_index in (0, 1, 2):
+            self._bottom_nav.clearSelection()
+            self._bottom_nav.setCurrentRow(-1)
             for i, item_data in enumerate(self._primary_items):
                 if item_data.page_index == page_index:
                     self._primary_nav.setCurrentRow(i)
                     break
         elif page_index == 3:
+            self._primary_nav.clearSelection()
+            self._primary_nav.setCurrentRow(-1)
             self._bottom_nav.setCurrentRow(0)
         if (vp := self._primary_nav.viewport()) is not None:
             vp.update()
