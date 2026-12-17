@@ -19,6 +19,33 @@ _crash_file_handle: Any = None
 _crash_file_path: Path | None = None
 
 
+_LOG_MAX_BYTES = 5 * 1024 * 1024
+_LOG_BACKUP_COUNT = 7
+_CRASH_MAX_BYTES = 1 * 1024 * 1024
+_CRASH_BACKUP_COUNT = 5
+
+
+def _rotate_crash_log_if_needed(
+    crash_file_path: Path,
+    max_bytes: int = _CRASH_MAX_BYTES,
+    backup_count: int = _CRASH_BACKUP_COUNT,
+) -> None:
+    """Rotate ``crash.log`` into ``crash.log.1..N`` before opening it for faulthandler."""
+    try:
+        if not crash_file_path.exists() or crash_file_path.stat().st_size < max_bytes:
+            return
+        oldest = crash_file_path.with_name(f"{crash_file_path.name}.{backup_count}")
+        if oldest.exists():
+            oldest.unlink()
+        for idx in range(backup_count - 1, 0, -1):
+            src = crash_file_path.with_name(f"{crash_file_path.name}.{idx}")
+            if src.exists():
+                src.replace(crash_file_path.with_name(f"{crash_file_path.name}.{idx + 1}"))
+        crash_file_path.replace(crash_file_path.with_name(f"{crash_file_path.name}.1"))
+    except OSError:
+        pass
+
+
 def _close_crash_file() -> None:
     global _crash_file_handle, _crash_file_path
     if _crash_file_handle is not None:
@@ -128,8 +155,8 @@ def setup_logging(
         try:
             rfh = RotatingFileHandler(
                 str(log_file),
-                maxBytes=5 * 1024 * 1024,
-                backupCount=3,
+                maxBytes=_LOG_MAX_BYTES,
+                backupCount=_LOG_BACKUP_COUNT,
                 encoding="utf-8",
             )
             rfh.setLevel(level)
@@ -150,6 +177,7 @@ def setup_logging(
         if _crash_file_handle is not None and _crash_file_path != crash_file_path:
             _close_crash_file()
         if _crash_file_handle is None:
+            _rotate_crash_log_if_needed(crash_file_path)
             _crash_file_handle = open(str(crash_file_path), "a", encoding="utf-8")  # noqa: SIM115
             _crash_file_path = crash_file_path
         faulthandler.enable(file=_crash_file_handle, all_threads=True)

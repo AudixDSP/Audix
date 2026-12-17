@@ -116,6 +116,20 @@ class TestLogging(unittest.TestCase):
                 if isinstance(h, logging.StreamHandler):
                     self.assertEqual(h.level, logging.DEBUG)
 
+    def test_crash_log_rotation_and_pruning(self) -> None:
+        """Verify oversized crash.log rotates into .1..N and prunes older backups."""
+        crash_file = self.temp_dir / "crash.log"
+        crash_file.write_text("active crash", encoding="utf-8")
+        (self.temp_dir / "crash.log.1").write_text("old-1", encoding="utf-8")
+        (self.temp_dir / "crash.log.2").write_text("old-2", encoding="utf-8")
+
+        logger_mod._rotate_crash_log_if_needed(crash_file, max_bytes=5, backup_count=2)
+
+        self.assertFalse(crash_file.exists())
+        self.assertEqual((self.temp_dir / "crash.log.1").read_text(encoding="utf-8"), "active crash")
+        self.assertEqual((self.temp_dir / "crash.log.2").read_text(encoding="utf-8"), "old-1")
+        self.assertFalse((self.temp_dir / "crash.log.3").exists())
+
 
 if __name__ == "__main__":
     unittest.main()
