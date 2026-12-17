@@ -260,8 +260,9 @@ class TestVST3ManagerCore(unittest.TestCase):
 
     def test_parameter_snapshot_and_persistence(self) -> None:
         mock_param = MagicMock()
-        mock_param.value = 0.75
+        mock_param.raw_value = 0.5
         mock_plugin = MagicMock()
+        mock_plugin.gain = 0.75
         mock_plugin.parameters = {"gain": mock_param}
 
         inst_id = "vst3:item-1"

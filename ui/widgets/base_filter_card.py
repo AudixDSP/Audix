@@ -254,10 +254,12 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
         title_label.setObjectName("FilterTitle")
         title_col.addWidget(title_label)
 
+        self._title_col = title_col
+        self._desc_label: QLabel | None = None
         if description:
-            desc_label = QLabel(description)
-            desc_label.setObjectName("FilterDescription")
-            title_col.addWidget(desc_label)
+            self._desc_label = QLabel(description)
+            self._desc_label.setObjectName("FilterDescription")
+            title_col.addWidget(self._desc_label)
 
         header_layout.addLayout(title_col)
         header_layout.addStretch()
@@ -338,6 +340,17 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
         self._toggle.toggled_signal.connect(self._on_toggle)
         bridge.config_changed.connect(self._on_config_changed)
         self.set_focus_root_layout(self._body_layout)
+
+    def set_description(self, text: str) -> None:
+        """Update the card header subtitle text."""
+        if self._desc_label is None:
+            if not text:
+                return
+            self._desc_label = QLabel(text)
+            self._desc_label.setObjectName("FilterDescription")
+            self._title_col.addWidget(self._desc_label)
+        else:
+            self._desc_label.setText(text)
 
     def _update_active_style(self, enabled: bool) -> None:
         """Sync dynamic QSS 'active' property and repolish widget."""
@@ -703,7 +716,7 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
         label_text: str,
         *,
         accessible_name: str,
-        label_width: int = 56,
+        label_width: int | None = 56,
         items: Sequence[tuple[str, Any]] = (),
         extra_widgets: Sequence[QWidget] = (),
     ) -> QComboBox:
@@ -714,7 +727,8 @@ class BaseFilterCard(QFrame, FocusContainerMixin):
 
         lbl = QLabel(label_text, self._body)
         lbl.setObjectName("CardFieldLabel")
-        lbl.setFixedWidth(label_width)
+        if label_width is not None:
+            lbl.setFixedWidth(label_width)
         row.addWidget(lbl)
 
         combo = QComboBox(self._body)

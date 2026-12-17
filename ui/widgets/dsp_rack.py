@@ -648,6 +648,10 @@ class DSPRack(QScrollArea):
             if card_id in instances:
                 del instances[card_id]
                 self._bridge.set(f"{self._dsp_prefix}.instances", instances)
+            if get_filter_type(card_id) == "vst3":
+                mgr = self._resolve_vst3_manager()
+                if mgr is not None:
+                    mgr.release_instance(card_id)
         else:
             spec = get_filter_spec(card_id)
             if spec:

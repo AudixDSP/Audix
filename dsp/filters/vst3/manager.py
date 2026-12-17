@@ -233,13 +233,13 @@ class VST3Manager:
         params = getattr(plugin, "parameters", None)
         if isinstance(params, dict):
             for name, p_obj in params.items():
-                val = getattr(p_obj, "raw_value", None)
-                if not isinstance(val, (int, float, bool, str)):
-                    val = getattr(p_obj, "value", None)
-                if isinstance(val, (int, float)):
-                    params_map[name] = float(val)
-                elif isinstance(val, (bool, str)):
+                val = getattr(plugin, name, None)
+                if not isinstance(val, (bool, int, float, str)):
+                    val = getattr(p_obj, "raw_value", None)
+                if isinstance(val, (bool, str)):
                     params_map[name] = val
+                elif isinstance(val, (int, float)):
+                    params_map[name] = float(val)
         return params_map
 
     def instantiate_plugin(
@@ -602,6 +602,19 @@ class VST3Manager:
             close_event = threading.Event()
             self._active_gui_id = instance_id
             self._active_gui_event = close_event
+
+        if self._config is not None:
+            try:
+                saved_params = self._config.get(f"buses.{self._bus_id}.dsp.instances.{instance_id}.parameters")
+            except (KeyError, TypeError):
+                saved_params = None
+            if isinstance(saved_params, dict):
+                for p_name, p_val in saved_params.items():
+                    try:
+                        if hasattr(canonical, p_name):
+                            setattr(canonical, p_name, p_val)
+                    except Exception as exc:
+                        self._logger.debug("Failed syncing parameter '%s' before editor on %s: %s", p_name, instance_id, exc)
 
         try:
             canonical.show_editor(close_event)
