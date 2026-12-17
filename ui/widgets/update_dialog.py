@@ -182,7 +182,7 @@ class UpdateDialog(BaseModalDialog):
                 f"Downloading installer: {format_bytes(downloaded)} / {format_bytes(total)} ({pct}%)"
             )
             if pct >= 100:
-                self._status_lbl.setText("Verifying SHA-256 signature...")
+                self._status_lbl.setText("Verifying checksum...")
         else:
             self._progress_bar.setRange(0, 0)
             self._status_lbl.setText(f"Downloading installer: {format_bytes(downloaded)}")

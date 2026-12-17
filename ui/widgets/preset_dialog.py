@@ -173,7 +173,7 @@ class PresetManagerDialog(BaseModalDialog):
             reply = QMessageBox.question(
                 self,
                 "Overwrite Preset",
-                f"Are you sure you want to overwrite preset '{name}' with current settings?",
+                f"Overwrite preset '{name}' with current settings?",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.Yes,
             )

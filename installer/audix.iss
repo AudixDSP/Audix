@@ -66,9 +66,7 @@ begin
     if DirExists(UserDataDir) then
     begin
       if MsgBox(
-        'Do you want to remove your Audix settings, presets, voiceprints, and downloaded AI models in:' + #13#10 +
-        UserDataDir + #13#10#13#10 +
-        'Click No to keep your data for future installations.',
+        'Do you also want to remove your Audix settings and saved data?',
         mbConfirmation,
         MB_YESNO or MB_DEFBUTTON2
       ) = IDYES then

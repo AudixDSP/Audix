@@ -248,9 +248,9 @@ class SettingsPanel(QWidget):
         self._theme_combo = QComboBox()
         self._theme_combo.setAccessibleName("Theme Mode")
         install_combo_navigation_filter(self._theme_combo)
-        self._theme_combo.addItem("Auto (Sync with OS, Default)", THEME_AUTO)
-        self._theme_combo.addItem("Dark Mode", THEME_DARK)
-        self._theme_combo.addItem("Light Mode", THEME_LIGHT)
+        self._theme_combo.addItem("System (Auto)", THEME_AUTO)
+        self._theme_combo.addItem("Dark", THEME_DARK)
+        self._theme_combo.addItem("Light", THEME_LIGHT)
         self._theme_combo.currentIndexChanged.connect(self._on_theme_changed)
         theme_lay.addRow("Theme Mode:", self._theme_combo)
 
@@ -262,13 +262,12 @@ class SettingsPanel(QWidget):
         tray_lay.setContentsMargins(14, 14, 14, 14)
         tray_lay.setSpacing(10)
 
-        self._close_to_tray_cb = QCheckBox("Minimize to system tray when closing window (X)")
+        self._close_to_tray_cb = QCheckBox("Minimize to system tray on close")
         self._close_to_tray_cb.setAccessibleName("Close to System Tray")
         self._close_to_tray_cb.toggled.connect(self._on_close_to_tray_toggled)
         tray_lay.addWidget(self._close_to_tray_cb)
 
-        app_name = str(self._bridge.get("application", "name"))
-        self._start_minimized_cb = QCheckBox(f"Start {app_name} minimized to system tray on launch")
+        self._start_minimized_cb = QCheckBox("Start minimized to system tray")
         self._start_minimized_cb.setAccessibleName("Start Minimized")
         self._start_minimized_cb.toggled.connect(self._on_start_minimized_toggled)
         tray_lay.addWidget(self._start_minimized_cb)
@@ -281,12 +280,12 @@ class SettingsPanel(QWidget):
         notif_lay.setContentsMargins(14, 14, 14, 14)
         notif_lay.setSpacing(10)
 
-        self._notif_tray_cb = QCheckBox("Show balloon notification when minimizing to system tray")
+        self._notif_tray_cb = QCheckBox("Notify when minimized to tray")
         self._notif_tray_cb.setAccessibleName("Tray Minimize Notification")
         self._notif_tray_cb.toggled.connect(self._on_notif_tray_toggled)
         notif_lay.addWidget(self._notif_tray_cb)
 
-        self._notif_mic_cb = QCheckBox("Show balloon notification when toggling microphone mute")
+        self._notif_mic_cb = QCheckBox("Notify when toggling mic mute")
         self._notif_mic_cb.setAccessibleName("Microphone Mute Notification")
         self._notif_mic_cb.toggled.connect(self._on_notif_mic_toggled)
         notif_lay.addWidget(self._notif_mic_cb)
@@ -299,7 +298,7 @@ class SettingsPanel(QWidget):
         updates_lay.setContentsMargins(14, 14, 14, 14)
         updates_lay.setSpacing(10)
 
-        self._check_updates_cb = QCheckBox("Automatically check for updates on launch")
+        self._check_updates_cb = QCheckBox("Check for updates automatically")
         self._check_updates_cb.setAccessibleName("Check for Updates Automatically")
         self._check_updates_cb.toggled.connect(self._on_check_updates_toggled)
         updates_lay.addWidget(self._check_updates_cb)
@@ -347,19 +346,19 @@ class SettingsPanel(QWidget):
         self._stream_latency_combo = QComboBox()
         self._stream_latency_combo.setAccessibleName("Stream Latency Mode")
         install_combo_navigation_filter(self._stream_latency_combo)
-        self._stream_latency_combo.addItem("Low Latency (Interactive, default)", "low")
-        self._stream_latency_combo.addItem("High Latency (Safe / High Buffer)", "high")
+        self._stream_latency_combo.addItem("Low Latency (Default)", "low")
+        self._stream_latency_combo.addItem("High Latency (Safe)", "high")
         self._stream_latency_combo.currentIndexChanged.connect(self._on_stream_latency_changed)
         buffer_lay.addRow("Hardware Latency Target:", self._stream_latency_combo)
 
         self._resampler_combo = QComboBox()
         self._resampler_combo.setAccessibleName("Resampling Quality Mode")
         install_combo_navigation_filter(self._resampler_combo)
-        self._resampler_combo.addItem("Sinc Fastest (Balanced, recommended)", "sinc_fastest")
-        self._resampler_combo.addItem("Sinc Medium (High quality)", "sinc_medium")
-        self._resampler_combo.addItem("Sinc Best (Mastering quality, higher CPU)", "sinc_best")
-        self._resampler_combo.addItem("Linear Interpolation (Ultra-low CPU)", "linear")
-        self._resampler_combo.addItem("Zero Order Hold (Minimal)", "zero_order_hold")
+        self._resampler_combo.addItem("Sinc Fastest (Recommended)", "sinc_fastest")
+        self._resampler_combo.addItem("Sinc Medium (High Quality)", "sinc_medium")
+        self._resampler_combo.addItem("Sinc Best (Highest Quality)", "sinc_best")
+        self._resampler_combo.addItem("Linear (Low CPU)", "linear")
+        self._resampler_combo.addItem("Zero-Order Hold (Minimal)", "zero_order_hold")
         self._resampler_combo.currentIndexChanged.connect(self._on_resampler_changed)
         buffer_lay.addRow("Resampling Algorithm:", self._resampler_combo)
 
@@ -377,8 +376,8 @@ class SettingsPanel(QWidget):
         info_layout.addWidget(self._bolt_icon)
 
         info_text = QLabel(
-            "<b>DSP Pipeline:</b> 48 kHz · 32-bit Float · 10 ms fixed frames.<br>"
-            "Changes to hardware latency target or resampling algorithm apply after restarting the audio engine."
+            "<b>DSP Pipeline:</b> 48 kHz · 32-bit float · 10 ms frames.<br>"
+            "Latency and resampler changes apply after restarting the audio engine."
         )
         info_text.setObjectName("SettingsInfoText")
         info_text.setWordWrap(True)
@@ -417,7 +416,7 @@ class SettingsPanel(QWidget):
         self._hint_info_ic.setPixmap(get_icon("fa5s.info-circle", color=get_theme_color("text_muted")).pixmap(QSize(14, 14)))
         hint_lay.addWidget(self._hint_info_ic)
 
-        hint_text = QLabel("Global hotkeys work across all applications and fullscreen games.")
+        hint_text = QLabel("Works across all apps and fullscreen games. Click Clear to disable.")
         hint_text.setObjectName("SettingsHintText")
         hint_text.setWordWrap(True)
         hint_lay.addWidget(hint_text, stretch=1)
@@ -683,7 +682,7 @@ class SettingsPanel(QWidget):
         reply = QMessageBox.question(
             self,
             "Delete Model Pack",
-            f"Are you sure you want to delete {display_name} from user storage?",
+            f"Delete {display_name}?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )
@@ -706,7 +705,7 @@ class SettingsPanel(QWidget):
         reply = QMessageBox.question(
             self,
             f"Delete {row.display_name}",
-            f"Are you sure you want to clear {row.display_name}{extra}?",
+            f"Clear all {row.display_name}{extra}?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )
@@ -814,8 +813,7 @@ class SettingsPanel(QWidget):
                 QMessageBox.warning(
                     self,
                     "Invalid Shortcut",
-                    f"'{candidate}' is not a valid hotkey combination.\n\n"
-                    "Use modifier+key syntax such as 'ctrl+shift+alt+m', or leave empty to disable.",
+                    f"'{candidate}' is not a valid shortcut.\nRecord a valid key combination, or clear to disable.",
                 )
                 return
 
@@ -923,10 +921,8 @@ class SettingsPanel(QWidget):
         reply = QMessageBox.question(
             self,
             "Restore Defaults",
-            "Are you sure you want to restore all settings to factory defaults?\n\n"
-            "This will reset all buses, selected audio devices, DSP filter chains, "
-            "routing, and application settings. Saved presets, downloaded AI models, "
-            "IR profiles, and voiceprints will remain on disk.",
+            "Reset all buses, audio devices, filter chains, routing, and settings to defaults?\n\n"
+            "Saved presets, AI models, IR profiles, and voiceprints will not be deleted.",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )

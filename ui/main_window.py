@@ -415,7 +415,7 @@ class AudixMainWindow(QMainWindow):
             QMessageBox.warning(
                 self,
                 "Device Selection Required",
-                "Please ensure valid audio input and output devices are selected in the DSP Core settings.",
+                "Select valid input and output audio devices before starting the engine.",
             )
 
     def _on_restart_click(self) -> None:
