@@ -40,7 +40,7 @@ from ui.hotkey_manager import HotkeyManager
 from ui.protocols import Themable
 from ui.system_watch_bridge import SystemWatchBridge
 from ui.theme import THEME_AUTO, apply_theme, get_icon, get_theme_color, render_svg_pixmap
-from ui.tray_manager import TrayManager
+from ui.tray_manager import TrayManager, create_app_icon
 from ui.vst3_bridge import VST3Bridge
 from ui.widgets.animated_stack import AnimatedStackedWidget
 from ui.widgets.auxiliary import AuxiliaryInputsPanel
@@ -266,9 +266,9 @@ class AudixMainWindow(QMainWindow):
         self._tray_manager.quit_requested.connect(self.quit_application)
         self._tray_manager.show()
 
-        # Update initial mute state in tray
+        # Update initial mute state in tray and taskbar/window icon
         initial_muted = bool(self._bridge.get("engine", "mic_muted"))
-        self._tray_manager.update_mute_state(initial_muted)
+        self._apply_mute_icon_state(initial_muted)
 
         # Global hotkey manager
         self._hotkey_manager = HotkeyManager(self)
@@ -507,7 +507,7 @@ class AudixMainWindow(QMainWindow):
             self.update_theme(self._theme_mode)
             self._hotkey_manager.register_hotkey(str(self._bridge.get("ui", "mute_hotkey")))
             muted = bool(self._bridge.get("engine", "mic_muted"))
-            self._tray_manager.update_mute_state(muted)
+            self._apply_mute_icon_state(muted)
         elif path == "ui.theme":
             self._theme_mode = str(value)
             apply_theme(self._theme_mode)
@@ -515,7 +515,16 @@ class AudixMainWindow(QMainWindow):
         elif path == "ui.mute_hotkey":
             self._hotkey_manager.register_hotkey(str(value))
         elif path == "engine.mic_muted":
-            self._tray_manager.update_mute_state(bool(value))
+            self._apply_mute_icon_state(bool(value))
+
+    def _apply_mute_icon_state(self, muted: bool) -> None:
+        """Synchronize tray icon, window icon, and application taskbar icon with mic mute state."""
+        self._tray_manager.update_mute_state(muted)
+        icon = create_app_icon(is_muted=muted)
+        self.setWindowIcon(icon)
+        app = QApplication.instance()
+        if isinstance(app, QApplication):
+            app.setWindowIcon(icon)
 
     # ── Window Visibility & System Tray Handling ──────────────────────
 

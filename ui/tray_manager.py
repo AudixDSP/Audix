@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from PyQt6 import sip
-from PyQt6.QtCore import QObject, Qt, pyqtSignal
+from PyQt6.QtCore import QObject, QPointF, Qt, pyqtSignal
 from PyQt6.QtGui import QAction, QColor, QIcon, QPainter, QPen
 from PyQt6.QtWidgets import QMenu, QSystemTrayIcon
 
@@ -14,27 +14,38 @@ from utils.paths import app_logo_svg_path
 _logger = get_logger(__name__)
 
 
-def create_tray_icon(is_muted: bool = False, size: int = 64) -> QIcon:
-    """Generate a crisp, scalable tray icon from the Audix SVG logo with a mute badge."""
-    pixmap = render_svg_pixmap(app_logo_svg_path(), size=size)
+_APP_ICON_SIZES = (16, 24, 32, 48, 64, 128)
 
-    if is_muted:
-        painter = QPainter(pixmap)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 
-        # Diagonal mute slash centered on the SVG audio wave bars (center ~0.53, 0.59)
-        x1, y1 = size * 0.455, size * 0.655
-        x2, y2 = size * 0.605, size * 0.515
+def create_app_icon(is_muted: bool = False) -> QIcon:
+    """Generate a multi-size Audix QIcon from the SVG logo, with an optional monochrome mute slash."""
+    svg_path = app_logo_svg_path()
+    icon = QIcon()
 
-        # Dark halo underneath so the red slash stays crisp over the white wave bars
-        painter.setPen(QPen(QColor("#111114"), max(3.0, size * 0.09), Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-        painter.drawLine(int(round(x1)), int(round(y1)), int(round(x2)), int(round(y2)))
+    for size in _APP_ICON_SIZES:
+        pixmap = render_svg_pixmap(svg_path, size=size)
+        if is_muted:
+            painter = QPainter(pixmap)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 
-        painter.setPen(QPen(QColor("#ff4d4f"), max(1.8, size * 0.05), Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-        painter.drawLine(int(round(x1)), int(round(y1)), int(round(x2)), int(round(y2)))
-        painter.end()
+            # Diagonal mute slash centered across the 5 SVG waveform bars without colliding with the white A legs
+            p1 = QPointF(size * 0.435, size * 0.735)
+            p2 = QPointF(size * 0.615, size * 0.560)
 
-    return QIcon(pixmap)
+            painter.setPen(
+                QPen(QColor("#141720"), max(2.6, size * 0.088), Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
+            )
+            painter.drawLine(p1, p2)
+
+            painter.setPen(
+                QPen(QColor("#F0F4FA"), max(1.4, size * 0.046), Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
+            )
+            painter.drawLine(p1, p2)
+            painter.end()
+
+        icon.addPixmap(pixmap)
+
+    return icon
 
 
 class TrayManager(QObject):
@@ -57,7 +68,7 @@ class TrayManager(QObject):
         self._settings_action: QAction | None = None
 
         self._tray_icon = QSystemTrayIcon(self)
-        self._tray_icon.setIcon(create_tray_icon(is_muted=False))
+        self._tray_icon.setIcon(create_app_icon(is_muted=False))
         self._tray_icon.setToolTip(f"{self._app_name} \u2014 Real-Time Audio DSP")
 
         self._menu = QMenu()
@@ -153,7 +164,7 @@ class TrayManager(QObject):
 
         try:
             if not sip.isdeleted(self._tray_icon):
-                self._tray_icon.setIcon(create_tray_icon(is_muted=is_muted))
+                self._tray_icon.setIcon(create_app_icon(is_muted=is_muted))
                 self._tray_icon.setToolTip(f"{self._app_name} — Mic Muted" if is_muted else f"{self._app_name} — Real-Time Audio DSP")
         except RuntimeError as exc:
             # Qt boundary: underlying C++ QSystemTrayIcon deleted during shutdown
