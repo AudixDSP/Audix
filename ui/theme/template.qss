@@ -58,6 +58,7 @@ QComboBox {
     border-radius: 6px;
     padding: 6px 12px;
     min-height: 28px;
+    outline: none;
 }
 
 QComboBox:hover { border-color: @accent@; }
@@ -94,6 +95,7 @@ QPushButton {
     padding: 6px 14px;
     font-size: 13px;
     font-weight: 500;
+    outline: none;
 }
 
 QPushButton:hover {
@@ -108,9 +110,9 @@ QPushButton:pressed {
 QPushButton#StartButton {
     background-color: @bg_start_btn@;
     color: #ffffff;
-    border: none;
+    border: 2px solid transparent;
     border-radius: 8px;
-    padding: 8px 16px;
+    padding: 6px 14px;
     font-weight: 700;
     font-size: 13px;
 }
@@ -122,9 +124,9 @@ QPushButton#StartButton:hover {
 QPushButton#StopButton {
     background-color: @bg_stop_btn@;
     color: #ffffff;
-    border: none;
+    border: 2px solid transparent;
     border-radius: 8px;
-    padding: 8px 14px;
+    padding: 6px 12px;
     font-weight: 700;
     font-size: 13px;
 }
@@ -233,13 +235,14 @@ QPushButton#HamburgerButton:hover {
 #SidebarNavList {
     background-color: transparent;
     border: none;
+    padding: 0px;
     color: @text_primary@;
     font-size: 13px;
     outline: none;
 }
 
 #SidebarNavList::item {
-    padding: 8px 8px;
+    padding: 8px 10px 8px 14px;
     border-radius: 6px;
     margin: 2px 0;
 }
@@ -293,6 +296,7 @@ QPushButton#HamburgerButton:hover {
 
 #CardHeader {
     background-color: transparent;
+    border: 1px solid transparent;
     border-radius: 6px;
 }
 
@@ -379,7 +383,7 @@ QHeaderView::section {
 /* ── App Audio Table & Rows ────────────────────────────────────────────── */
 
 #AppAudioTable::item {
-    padding: 0px;
+    padding: 2px 4px;
     border-bottom: 1px solid @bg_hover_subtle@;
 }
 
@@ -598,6 +602,7 @@ QProgressBar::chunk {
 QCheckBox {
     color: @text_primary@;
     spacing: 8px;
+    outline: none;
 }
 
 QCheckBox::indicator {
@@ -642,6 +647,7 @@ QTabBar::tab {
     margin-right: 4px;
     font-weight: 600;
     font-size: 12px;
+    outline: none;
 }
 
 QTabBar::tab:selected {
@@ -830,4 +836,45 @@ QListWidget::item:hover:!selected {
 QScrollArea {
     background-color: transparent;
     border: none;
+}
+
+/* ── Tab Navigation Bar & Content Pane ─────────────────────────────────── */
+
+#TabNavBar {
+    background-color: transparent;
+    border: none;
+    padding: 0px;
+    outline: none;
+}
+
+#TabNavBar::item {
+    background-color: transparent;
+    padding: 0px 8px;
+    margin: 0px;
+}
+
+#TabContentPane {
+    background-color: @bg_dark@;
+    border: 1px solid @border@;
+    border-radius: 8px;
+}
+
+/* ── Focus States ─────────────────────────────────────────────────────── */
+
+QPushButton:focus,
+QPushButton#RestartButton:focus,
+QPushButton#SettingsButton:focus,
+QPushButton#HamburgerButton:focus,
+QComboBox:focus,
+QLineEdit:focus,
+QSpinBox:focus,
+QDoubleSpinBox:focus,
+#CardHeader:focus {
+    border-color: @accent@;
+}
+
+QPushButton#StartButton:focus,
+QPushButton#StopButton:focus,
+QPushButton#SettingsPrimaryButton:focus {
+    border-color: @text_primary@;
 }

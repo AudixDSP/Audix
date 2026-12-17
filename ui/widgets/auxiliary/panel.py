@@ -4,18 +4,13 @@ from __future__ import annotations
 
 from typing import Any
 
-from PyQt6.QtCore import QRectF, QSize, Qt, QTimer
-from PyQt6.QtGui import QBrush, QColor, QHideEvent, QKeyEvent, QPainter, QPen, QShowEvent
+from PyQt6.QtCore import QTimer
+from PyQt6.QtGui import QHideEvent, QShowEvent
 from PyQt6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
-    QListView,
-    QListWidget,
-    QListWidgetItem,
     QStackedWidget,
-    QStyle,
-    QStyledItemDelegate,
     QVBoxLayout,
     QWidget,
 )
@@ -23,73 +18,10 @@ from PyQt6.QtWidgets import (
 from core.auxiliary import BackgroundAudioController
 from ui.accessibility import FocusContainerMixin, sync_tab_order
 from ui.config_bridge import ConfigBridge
-from ui.theme import get_icon, get_theme_color
 from ui.widgets.auxiliary.app_audio_tab import AppAudioTab
 from ui.widgets.auxiliary.media_tab import MediaPlayerTab
 from ui.widgets.auxiliary.shared_footer import AuxiliaryFooter
-
-
-class TabItemDelegate(QStyledItemDelegate):
-    """Custom delegate rendering tab items with active indicator and hover."""
-
-    def __init__(self, panel: AuxiliaryInputsPanel | None = None) -> None:
-        super().__init__(panel)
-        self._panel = panel
-
-    def paint(self, painter: QPainter | None, option, index) -> None:  # noqa: N802
-        if painter is None:
-            return
-        painter.save()
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-
-        rect = option.rect.toRectF()
-        is_hover = bool(option.state & QStyle.StateFlag.State_MouseOver)
-        is_active = self._panel is not None and index.row() == self._panel.active_tab_index
-
-        # Dynamic theme colors
-        accent = QColor(get_theme_color("accent"))
-        bg_dark = QColor(get_theme_color("bg_dark"))
-        bg_darkest = QColor(get_theme_color("bg_darkest"))
-        bg_hover = QColor(get_theme_color("bg_hover"))
-        border = QColor(get_theme_color("border"))
-
-        inner_rect = rect.adjusted(2.0, 1.0, -2.0, -1.0)
-        bg = bg_dark if is_active else (bg_hover if is_hover else bg_darkest)
-
-        painter.setPen(QPen(border, 1))
-        painter.setBrush(QBrush(bg))
-        painter.drawRoundedRect(inner_rect, 6.0, 6.0)
-
-        if is_active:
-            # Top accent bar matching Audix accent
-            top_bar = QRectF(inner_rect.left() + 4.0, inner_rect.top(), inner_rect.width() - 8.0, 2.5)
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QBrush(accent))
-            painter.drawRoundedRect(top_bar, 1.0, 1.0)
-
-        super().paint(painter, option, index)
-
-        painter.restore()
-
-
-class AuxiliaryTabNavList(QListWidget):
-    """Accessible horizontal tab list that activates on Enter, Return, or Space."""
-
-    def focusInEvent(self, e) -> None:  # noqa: N802
-        super().focusInEvent(e)
-        if self.currentRow() < 0 and self.count() > 0:
-            self.setCurrentRow(0)
-
-    def keyPressEvent(self, e: QKeyEvent | None) -> None:  # noqa: N802
-        if e is None:
-            return
-        if e.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
-            item = self.currentItem()
-            if item is not None:
-                self.itemActivated.emit(item)
-            e.accept()
-            return
-        super().keyPressEvent(e)
+from ui.widgets.tab_nav_bar import TabNavBar
 
 
 class AuxiliaryInputsPanel(QWidget, FocusContainerMixin):
@@ -112,7 +44,6 @@ class AuxiliaryInputsPanel(QWidget, FocusContainerMixin):
         self._bridge = bridge
         self._controller = controller
         self._watch_bridge = watch_bridge or bridge.watch_bridge
-        self._active_tab_index = 0
 
         self.setAccessibleName("Auxiliary Inputs")
         self.setAccessibleDescription("")
@@ -129,7 +60,7 @@ class AuxiliaryInputsPanel(QWidget, FocusContainerMixin):
     @property
     def active_tab_index(self) -> int:
         """Currently active tab index."""
-        return self._active_tab_index
+        return self._tab_nav.active_index
 
     def _setup_ui(self) -> None:
         main_layout = QVBoxLayout(self)
@@ -155,37 +86,16 @@ class AuxiliaryInputsPanel(QWidget, FocusContainerMixin):
         main_layout.addLayout(header_row)
 
         # ── 2. Two-Tab Section (Media Player & App Audio) ──────────────
-        self._tab_nav = AuxiliaryTabNavList()
-        self._tab_nav.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self._tab_nav.setIconSize(QSize(14, 14))
-        self._tab_nav.setAccessibleName("Auxiliary Tabs")
-        self._tab_nav.setViewMode(QListView.ViewMode.ListMode)
-        self._tab_nav.setFlow(QListView.Flow.LeftToRight)
-        self._tab_nav.setMovement(QListView.Movement.Static)
-        self._tab_nav.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self._tab_nav.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self._tab_nav.setFixedHeight(40)
-        self._tab_nav.setItemDelegate(TabItemDelegate(self))
-
-        self._tab_items = [
-            ("fa5s.music", "Media Player"),
-            ("fa5s.desktop", "App Audio"),
-        ]
-
-        for icon_name, title in self._tab_items:
-            item = QListWidgetItem(get_icon(icon_name), f"   {title}")
-            item.setSizeHint(QSize(130, 36))
-            item.setData(Qt.ItemDataRole.AccessibleTextRole, title)
-            self._tab_nav.addItem(item)
-
-        self._tab_nav.setCurrentRow(0)
-        self._tab_nav.itemClicked.connect(self._on_tab_item_activated)
-        self._tab_nav.itemActivated.connect(self._on_tab_item_activated)
+        self._tab_nav = TabNavBar(accessible_name="Auxiliary Tabs", parent=self)
+        self._tab_nav.add_tab("fa5s.music", "Media Player")
+        self._tab_nav.add_tab("fa5s.desktop", "App Audio")
+        self._tab_nav.set_active_index(0)
+        self._tab_nav.tab_activated.connect(self._on_tab_activated)
         main_layout.addWidget(self._tab_nav)
 
         # Content Pane with QStackedWidget
         self._content_pane = QFrame()
-        self._content_pane.setObjectName("AuxiliaryContentPane")
+        self._content_pane.setObjectName("TabContentPane")
         pane_layout = QVBoxLayout(self._content_pane)
         pane_layout.setContentsMargins(0, 0, 0, 0)
         pane_layout.setSpacing(0)
@@ -200,7 +110,6 @@ class AuxiliaryInputsPanel(QWidget, FocusContainerMixin):
 
         pane_layout.addWidget(self._stack)
         main_layout.addWidget(self._content_pane, stretch=1)
-        self._update_pane_style()
 
         # ── 3. Shared Section (Always Visible Below Tabs) ─────────────
         self._footer = AuxiliaryFooter(self._bridge, parent=self)
@@ -208,33 +117,17 @@ class AuxiliaryInputsPanel(QWidget, FocusContainerMixin):
 
         self._sync_panel_focus()
 
-    def _update_pane_style(self, theme_mode: str | None = None) -> None:
-        border = get_theme_color("border", theme_mode=theme_mode)
-        bg_dark = get_theme_color("bg_dark", theme_mode=theme_mode)
-        self._content_pane.setStyleSheet(f"""
-            QFrame#AuxiliaryContentPane {{
-                background-color: {bg_dark};
-                border: 1px solid {border};
-                border-radius: 8px;
-            }}
-        """)
-
     def _sync_panel_focus(self) -> None:
         """Chain Tab order across tab navigation list, active tab page, and shared footer."""
-        active_page = self._media_tab if self._active_tab_index == 0 else self._app_tab
+        active_page = self._media_tab if self._tab_nav.active_index == 0 else self._app_tab
         sync_tab_order(
             self._tab_nav,
             active_page,
             self._footer,
         )
 
-    def _on_tab_item_activated(self, item: QListWidgetItem) -> None:
-        row = self._tab_nav.row(item)
+    def _on_tab_activated(self, row: int) -> None:
         if row in (0, 1):
-            self._active_tab_index = row
-            self._tab_nav.setCurrentRow(row)
-            if (vp := self._tab_nav.viewport()) is not None:
-                vp.update()
             self._stack.setCurrentIndex(row)
             self._sync_panel_focus()
 
@@ -270,13 +163,7 @@ class AuxiliaryInputsPanel(QWidget, FocusContainerMixin):
         self._app_tab.on_tick()
 
     def update_theme(self, theme_mode: str | None = None) -> None:
-        """Propagate theme updates across tabs, icons, pane, and footer."""
-        for i, (icon_name, _) in enumerate(self._tab_items):
-            item = self._tab_nav.item(i)
-            if item is not None:
-                item.setIcon(get_icon(icon_name, theme_mode=theme_mode))
-        self._update_pane_style(theme_mode)
-        if (vp := self._tab_nav.viewport()) is not None:
-            vp.update()
+        """Propagate theme updates across tabs, icons, and footer."""
+        self._tab_nav.update_theme(theme_mode)
         self._media_tab.update_theme(theme_mode)
         self._app_tab.update_theme(theme_mode)

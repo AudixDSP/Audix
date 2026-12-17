@@ -817,7 +817,7 @@ class RoutingMatrixPanel(QWidget, FocusContainerMixin):
                 src_box.setProperty("activeRow", False)
                 src_box.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
                 src_vbox = QVBoxLayout(src_box)
-                src_vbox.setContentsMargins(6, 4, 8, 4)
+                src_vbox.setContentsMargins(10, 4, 8, 4)
                 src_vbox.setSpacing(1)
                 name_lbl = QLabel(src.display_name)
                 name_lbl.setObjectName("RoutingSourceName")

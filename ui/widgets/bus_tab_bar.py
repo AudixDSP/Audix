@@ -163,6 +163,7 @@ class BusTabItem(QFrame):
         accent = get_theme_color("accent", theme_mode=theme_mode)
         running_col = get_theme_color("toggle_on", theme_mode=theme_mode)
         border = accent if self._is_active else get_theme_color("border", theme_mode=theme_mode)
+        focus_border = get_theme_color("text_primary", theme_mode=theme_mode) if self._is_active else accent
         bg = get_theme_color("bg_card", theme_mode=theme_mode) if self._is_active else get_theme_color("bg_dark", theme_mode=theme_mode)
         text_col = get_theme_color("text_primary", theme_mode=theme_mode) if self._is_active else get_theme_color("text_secondary", theme_mode=theme_mode)
         weight = "600" if self._is_active else "normal"
@@ -176,6 +177,9 @@ class BusTabItem(QFrame):
             }}
             QFrame#BusTabItem:hover {{
                 border-color: {accent if self._is_active else get_theme_color("border_hover", theme_mode=theme_mode)};
+            }}
+            QFrame#BusTabItem:focus {{
+                border-color: {focus_border};
             }}
             QLabel#BusTabTitle {{
                 color: {text_col};
@@ -242,6 +246,7 @@ class AddBusTabItem(QFrame):
         super().keyPressEvent(event)
 
     def update_style(self, theme_mode: str | None = None) -> None:
+        accent = get_theme_color("accent", theme_mode=theme_mode)
         border = get_theme_color("border", theme_mode=theme_mode)
         border_hover = get_theme_color("border_hover", theme_mode=theme_mode)
         bg = get_theme_color("bg_dark", theme_mode=theme_mode)
@@ -256,6 +261,9 @@ class AddBusTabItem(QFrame):
             }}
             QFrame#AddBusTabItem:hover {{
                 border-color: {border_hover};
+            }}
+            QFrame#AddBusTabItem:focus {{
+                border-color: {accent};
             }}
             QLabel#AddBusTabTitle {{
                 color: {text_col};

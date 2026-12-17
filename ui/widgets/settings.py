@@ -24,7 +24,7 @@ from PyQt6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QScrollArea,
-    QTabWidget,
+    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -41,6 +41,7 @@ from ui.config_bridge import ConfigBridge
 from ui.hotkey_manager import is_valid_hotkey
 from ui.theme import THEME_AUTO, THEME_DARK, THEME_LIGHT, get_icon, get_theme_color
 from ui.widgets.model_download_helper import ModelDownloadWorker
+from ui.widgets.tab_nav_bar import TabNavBar
 from ui.widgets.update_dialog import UpdateCheckWorker, UpdateDialog
 from utils.constants import DEV_FALLBACK_VERSION, get_app_version
 from utils.paths import ensure_dir
@@ -136,48 +137,35 @@ class SettingsPanel(QWidget):
 
         main_layout.addLayout(header_row)
 
-        # ── Categorized Tab Widget ────────────────────────────────────
-        self._tabs = QTabWidget()
-        self._tabs.setIconSize(QSize(16, 16))
-        self._tabs.setAccessibleName("Settings Categories")
+        # ── Categorized Tab Navigation & Content Pane ─────────────────
+        self._tab_nav = TabNavBar(accessible_name="Settings Categories", parent=self)
+        self._content_pane = QFrame()
+        self._content_pane.setObjectName("TabContentPane")
+        pane_layout = QVBoxLayout(self._content_pane)
+        pane_layout.setContentsMargins(0, 0, 0, 0)
+        pane_layout.setSpacing(0)
 
-        # 1. Audio Engine Tab
-        self._tabs.addTab(
-            self._create_audio_tab(),
-            get_icon("fa5s.wave-square"),
-            "Audio Engine",
-        )
+        self._stack = QStackedWidget()
+        pane_layout.addWidget(self._stack)
 
-        # 2. Appearance Tab
-        self._tabs.addTab(
-            self._create_appearance_tab(),
-            get_icon("fa5s.palette"),
-            "Appearance",
-        )
+        tab_specs = [
+            ("fa5s.wave-square", "Audio Engine", self._create_audio_tab()),
+            ("fa5s.palette", "Appearance", self._create_appearance_tab()),
+            ("fa5s.desktop", "System Behavior", self._create_behavior_tab()),
+            ("fa5s.keyboard", "Shortcuts", self._create_shortcuts_tab()),
+            ("fa5s.hdd", "Resources", self._create_resources_tab()),
+        ]
+        for icon_name, title, page in tab_specs:
+            self._tab_nav.add_tab(icon_name, title)
+            self._stack.addWidget(page)
 
-        # 3. System Behavior Tab
-        self._tabs.addTab(
-            self._create_behavior_tab(),
-            get_icon("fa5s.desktop"),
-            "System Behavior",
-        )
+        self._resources_tab_index = len(tab_specs) - 1
+        self._tab_nav.set_active_index(0)
+        self._stack.setCurrentIndex(0)
+        self._tab_nav.tab_activated.connect(self._on_tab_changed)
 
-        # 4. Global Shortcuts Tab
-        self._tabs.addTab(
-            self._create_shortcuts_tab(),
-            get_icon("fa5s.keyboard"),
-            "Shortcuts",
-        )
-
-        # 5. Resources Tab
-        self._resources_tab_index = self._tabs.addTab(
-            self._create_resources_tab(),
-            get_icon("fa5s.hdd"),
-            "Resources",
-        )
-        self._tabs.currentChanged.connect(self._on_tab_changed)
-
-        main_layout.addWidget(self._tabs)
+        main_layout.addWidget(self._tab_nav)
+        main_layout.addWidget(self._content_pane)
 
         # ── Bottom Action Toolbar ─────────────────────────────────────
         btn_row = QHBoxLayout()
@@ -586,6 +574,7 @@ class SettingsPanel(QWidget):
         return tab
 
     def _on_tab_changed(self, index: int) -> None:
+        self._stack.setCurrentIndex(index)
         if index == self._resources_tab_index:
             self._refresh_resources_tab()
 
@@ -978,16 +967,7 @@ class SettingsPanel(QWidget):
         self._bolt_icon.setPixmap(
             get_icon("fa5s.bolt", color=get_theme_color("accent", theme_mode=theme_mode)).pixmap(QSize(14, 14))
         )
-        tab_icons = [
-            "fa5s.wave-square",
-            "fa5s.palette",
-            "fa5s.desktop",
-            "fa5s.keyboard",
-            "fa5s.hdd",
-        ]
-        for idx, icon_name in enumerate(tab_icons):
-            if idx < self._tabs.count():
-                self._tabs.setTabIcon(idx, get_icon(icon_name, theme_mode=theme_mode))
+        self._tab_nav.update_theme(theme_mode)
         self._reset_btn.setIcon(get_icon("fa5s.undo-alt", theme_mode=theme_mode))
         self._discard_btn.setIcon(get_icon("fa5s.times", theme_mode=theme_mode))
         self._open_config_btn.setIcon(get_icon("fa5s.folder-open", theme_mode=theme_mode))
