@@ -1,7 +1,7 @@
 """Categorized Settings panel and dialog for the Audix application.
 
-Organizes audio engine, appearance, system behavior, and global shortcuts into
-distinct tabs with QtAwesome vector icons and live configuration bindings.
+Organizes general settings, audio engine, global shortcuts, and storage into
+four balanced tabs with QtAwesome vector icons and live configuration bindings.
 """
 
 from __future__ import annotations
@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from PyQt6.QtCore import QSize, Qt, QUrl, pyqtSignal
-from PyQt6.QtGui import QCloseEvent, QCursor, QDesktopServices
+from PyQt6.QtGui import QCloseEvent, QCursor, QDesktopServices, QKeyEvent
 from PyQt6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -19,7 +19,6 @@ from PyQt6.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
     QLabel,
-    QLineEdit,
     QMessageBox,
     QProgressBar,
     QPushButton,
@@ -40,21 +39,47 @@ from ui.accessibility import announce, install_combo_navigation_filter
 from ui.config_bridge import ConfigBridge
 from ui.hotkey_manager import is_valid_hotkey
 from ui.theme import THEME_AUTO, THEME_DARK, THEME_LIGHT, get_icon, get_theme_color
+from ui.widgets.hotkey_recorder import HotkeyRecorder
 from ui.widgets.model_download_helper import ModelDownloadWorker
 from ui.widgets.tab_nav_bar import TabNavBar
 from ui.widgets.update_dialog import UpdateCheckWorker, UpdateDialog
 from utils.constants import DEV_FALLBACK_VERSION, get_app_version
-from utils.paths import ensure_dir
+
+
+class _StorageItemRow(QFrame):
+    """Focusable list row supporting Up/Down arrow navigation across sibling rows."""
+
+    def __init__(self, siblings: list[_StorageItemRow], parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._siblings = siblings
+        self.setObjectName("StorageItemRow")
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+
+    def keyPressEvent(self, a0: QKeyEvent | None) -> None:  # noqa: N802
+        if a0 is not None and a0.key() in (Qt.Key.Key_Up, Qt.Key.Key_Down) and len(self._siblings) > 1:
+            try:
+                idx = self._siblings.index(self)
+            except ValueError:
+                super().keyPressEvent(a0)
+                return
+            if a0.key() == Qt.Key.Key_Up and idx > 0:
+                self._siblings[idx - 1].setFocus(Qt.FocusReason.TabFocusReason)
+            elif a0.key() == Qt.Key.Key_Down and idx < len(self._siblings) - 1:
+                self._siblings[idx + 1].setFocus(Qt.FocusReason.TabFocusReason)
+            a0.accept()
+            return
+        super().keyPressEvent(a0)
 
 
 @dataclass
 class _ModelRowWidgets:
     pack_id: str
     display_name: str
+    row_widget: _StorageItemRow
     status_label: QLabel
     progress_bar: QProgressBar
-    download_btn: QPushButton
-    delete_btn: QPushButton
+    action_btn: QPushButton
+    is_installed: bool = False
     worker: ModelDownloadWorker | None = None
 
 
@@ -62,9 +87,9 @@ class _ModelRowWidgets:
 class _StorageRowWidgets:
     category: ResourceCategory
     display_name: str
+    row_widget: _StorageItemRow
     size_label: QLabel
     delete_btn: QPushButton
-    open_btn: QPushButton
 
 
 _RESTART_REQUIRED_PATHS: frozenset[str] = frozenset(
@@ -90,6 +115,7 @@ class SettingsPanel(QWidget):
         self._is_loading = False
         self._pending_changes: dict[str, Any] = {}
         self._resource_mgr = ResourceManager(config=self._bridge)
+        self._storage_nav_rows: list[_StorageItemRow] = []
         self._model_rows: dict[str, _ModelRowWidgets] = {}
         self._storage_rows: dict[ResourceCategory, _StorageRowWidgets] = {}
         self._update_worker: UpdateCheckWorker | None = None
@@ -98,7 +124,7 @@ class SettingsPanel(QWidget):
 
         self._setup_ui()
         self._load_from_config()
-        self._refresh_resources_tab()
+        self._refresh_storage_tab()
         self._bridge.config_changed.connect(self._on_config_changed)
 
     def _setup_ui(self) -> None:
@@ -149,17 +175,16 @@ class SettingsPanel(QWidget):
         pane_layout.addWidget(self._stack)
 
         tab_specs = [
-            ("fa5s.wave-square", "Audio Engine", self._create_audio_tab()),
-            ("fa5s.palette", "Appearance", self._create_appearance_tab()),
-            ("fa5s.desktop", "System Behavior", self._create_behavior_tab()),
+            ("fa5s.sliders-h", "General", self._create_general_tab()),
+            ("fa5s.wave-square", "Audio", self._create_audio_tab()),
             ("fa5s.keyboard", "Shortcuts", self._create_shortcuts_tab()),
-            ("fa5s.hdd", "Resources", self._create_resources_tab()),
+            ("fa5s.hdd", "Storage", self._create_storage_tab()),
         ]
         for icon_name, title, page in tab_specs:
             self._tab_nav.add_tab(icon_name, title)
             self._stack.addWidget(page)
 
-        self._resources_tab_index = len(tab_specs) - 1
+        self._storage_tab_index = len(tab_specs) - 1
         self._tab_nav.set_active_index(0)
         self._stack.setCurrentIndex(0)
         self._tab_nav.tab_activated.connect(self._on_tab_changed)
@@ -206,7 +231,106 @@ class SettingsPanel(QWidget):
         scroll.setWidget(container)
         outer_layout.addWidget(scroll)
 
-    # ── Tab 1: Audio Engine & DSP ─────────────────────────────────────
+    # ── Tab 1: General ────────────────────────────────────────────────
+
+    def _create_general_tab(self) -> QWidget:
+        tab = QWidget()
+        layout = QVBoxLayout(tab)
+        layout.setContentsMargins(16, 16, 16, 16)
+        layout.setSpacing(14)
+
+        # Appearance Group
+        theme_group = QGroupBox("Appearance")
+        theme_lay = QFormLayout(theme_group)
+        theme_lay.setContentsMargins(14, 14, 14, 14)
+        theme_lay.setSpacing(10)
+
+        self._theme_combo = QComboBox()
+        self._theme_combo.setAccessibleName("Theme Mode")
+        install_combo_navigation_filter(self._theme_combo)
+        self._theme_combo.addItem("Auto (Sync with OS, Default)", THEME_AUTO)
+        self._theme_combo.addItem("Dark Mode", THEME_DARK)
+        self._theme_combo.addItem("Light Mode", THEME_LIGHT)
+        self._theme_combo.currentIndexChanged.connect(self._on_theme_changed)
+        theme_lay.addRow("Theme Mode:", self._theme_combo)
+
+        layout.addWidget(theme_group)
+
+        # Window & Tray Group
+        tray_group = QGroupBox("Window & Tray")
+        tray_lay = QVBoxLayout(tray_group)
+        tray_lay.setContentsMargins(14, 14, 14, 14)
+        tray_lay.setSpacing(10)
+
+        self._close_to_tray_cb = QCheckBox("Minimize to system tray when closing window (X)")
+        self._close_to_tray_cb.setAccessibleName("Close to System Tray")
+        self._close_to_tray_cb.toggled.connect(self._on_close_to_tray_toggled)
+        tray_lay.addWidget(self._close_to_tray_cb)
+
+        app_name = str(self._bridge.get("application", "name"))
+        self._start_minimized_cb = QCheckBox(f"Start {app_name} minimized to system tray on launch")
+        self._start_minimized_cb.setAccessibleName("Start Minimized")
+        self._start_minimized_cb.toggled.connect(self._on_start_minimized_toggled)
+        tray_lay.addWidget(self._start_minimized_cb)
+
+        layout.addWidget(tray_group)
+
+        # Notifications Group
+        notif_group = QGroupBox("Notifications")
+        notif_lay = QVBoxLayout(notif_group)
+        notif_lay.setContentsMargins(14, 14, 14, 14)
+        notif_lay.setSpacing(10)
+
+        self._notif_tray_cb = QCheckBox("Show balloon notification when minimizing to system tray")
+        self._notif_tray_cb.setAccessibleName("Tray Minimize Notification")
+        self._notif_tray_cb.toggled.connect(self._on_notif_tray_toggled)
+        notif_lay.addWidget(self._notif_tray_cb)
+
+        self._notif_mic_cb = QCheckBox("Show balloon notification when toggling microphone mute")
+        self._notif_mic_cb.setAccessibleName("Microphone Mute Notification")
+        self._notif_mic_cb.toggled.connect(self._on_notif_mic_toggled)
+        notif_lay.addWidget(self._notif_mic_cb)
+
+        layout.addWidget(notif_group)
+
+        # Updates Group
+        updates_group = QGroupBox("Updates")
+        updates_lay = QVBoxLayout(updates_group)
+        updates_lay.setContentsMargins(14, 14, 14, 14)
+        updates_lay.setSpacing(10)
+
+        self._check_updates_cb = QCheckBox("Automatically check for updates on launch")
+        self._check_updates_cb.setAccessibleName("Check for Updates Automatically")
+        self._check_updates_cb.toggled.connect(self._on_check_updates_toggled)
+        updates_lay.addWidget(self._check_updates_cb)
+
+        update_row = QHBoxLayout()
+        update_row.setSpacing(10)
+
+        current_ver = get_app_version()
+        ver_display = f"v{current_ver}" if current_ver != DEV_FALLBACK_VERSION else "Dev (untagged)"
+        version_lbl = QLabel(f"Current Version: {ver_display}")
+        version_lbl.setObjectName("SettingsHintText")
+        version_lbl.setAccessibleName(f"Current Version {ver_display}")
+        update_row.addWidget(version_lbl)
+        update_row.addStretch()
+
+        self._check_updates_btn = QPushButton(" Check for Updates")
+        self._check_updates_btn.setObjectName("SettingsButton")
+        self._check_updates_btn.setIcon(get_icon("fa5s.sync-alt"))
+        self._check_updates_btn.setIconSize(QSize(13, 13))
+        self._check_updates_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self._check_updates_btn.setAccessibleName("Check for Updates")
+        self._check_updates_btn.clicked.connect(self._on_check_updates_clicked)
+        update_row.addWidget(self._check_updates_btn)
+
+        updates_lay.addLayout(update_row)
+        layout.addWidget(updates_group)
+
+        layout.addStretch()
+        return tab
+
+    # ── Tab 2: Audio ──────────────────────────────────────────────────
 
     def _create_audio_tab(self) -> QWidget:
         tab = QWidget()
@@ -214,8 +338,8 @@ class SettingsPanel(QWidget):
         layout.setContentsMargins(16, 16, 16, 16)
         layout.setSpacing(14)
 
-        # Engine & Latency Tuning Group
-        buffer_group = QGroupBox("Audio Engine Tuning")
+        # Audio Engine Group
+        buffer_group = QGroupBox("Audio Engine")
         buffer_lay = QFormLayout(buffer_group)
         buffer_lay.setContentsMargins(14, 14, 14, 14)
         buffer_lay.setSpacing(10)
@@ -264,142 +388,7 @@ class SettingsPanel(QWidget):
         layout.addStretch()
         return tab
 
-    # ── Tab 2: Appearance ─────────────────────────────────────────────
-
-    def _create_appearance_tab(self) -> QWidget:
-        tab = QWidget()
-        layout = QVBoxLayout(tab)
-        layout.setContentsMargins(16, 16, 16, 16)
-        layout.setSpacing(14)
-
-        theme_group = QGroupBox("Theme and Color Scheme")
-        theme_lay = QFormLayout(theme_group)
-        theme_lay.setContentsMargins(14, 14, 14, 14)
-        theme_lay.setSpacing(10)
-
-        self._theme_combo = QComboBox()
-        self._theme_combo.setAccessibleName("Theme Mode")
-        install_combo_navigation_filter(self._theme_combo)
-        self._theme_combo.addItem("Auto (Sync with OS, Default)", THEME_AUTO)
-        self._theme_combo.addItem("Dark Mode", THEME_DARK)
-        self._theme_combo.addItem("Light Mode", THEME_LIGHT)
-        self._theme_combo.currentIndexChanged.connect(self._on_theme_changed)
-        theme_lay.addRow("Theme Mode:", self._theme_combo)
-
-        layout.addWidget(theme_group)
-        layout.addStretch()
-        return tab
-
-    # ── Tab 3: System Behavior ────────────────────────────────────────
-
-    def _create_behavior_tab(self) -> QWidget:
-        tab = QWidget()
-        layout = QVBoxLayout(tab)
-        layout.setContentsMargins(16, 16, 16, 16)
-        layout.setSpacing(14)
-
-        # Window & Tray Behavior Group
-        tray_group = QGroupBox("Window and Tray Management")
-        tray_lay = QVBoxLayout(tray_group)
-        tray_lay.setContentsMargins(14, 14, 14, 14)
-        tray_lay.setSpacing(10)
-
-        self._close_to_tray_cb = QCheckBox("Minimize to system tray when closing window (X)")
-        self._close_to_tray_cb.setAccessibleName("Close to System Tray")
-        self._close_to_tray_cb.toggled.connect(self._on_close_to_tray_toggled)
-        tray_lay.addWidget(self._close_to_tray_cb)
-
-        app_name = str(self._bridge.get("application", "name"))
-        self._start_minimized_cb = QCheckBox(f"Start {app_name} minimized to system tray on launch")
-        self._start_minimized_cb.setAccessibleName("Start Minimized")
-        self._start_minimized_cb.toggled.connect(self._on_start_minimized_toggled)
-        tray_lay.addWidget(self._start_minimized_cb)
-
-        layout.addWidget(tray_group)
-
-        # System Notifications Group
-        notif_group = QGroupBox("System Notifications")
-        notif_lay = QVBoxLayout(notif_group)
-        notif_lay.setContentsMargins(14, 14, 14, 14)
-        notif_lay.setSpacing(10)
-
-        self._notif_tray_cb = QCheckBox("Show balloon notification when minimizing to system tray")
-        self._notif_tray_cb.setAccessibleName("Tray Minimize Notification")
-        self._notif_tray_cb.toggled.connect(self._on_notif_tray_toggled)
-        notif_lay.addWidget(self._notif_tray_cb)
-
-        self._notif_mic_cb = QCheckBox("Show balloon notification when toggling microphone mute")
-        self._notif_mic_cb.setAccessibleName("Microphone Mute Notification")
-        self._notif_mic_cb.toggled.connect(self._on_notif_mic_toggled)
-        notif_lay.addWidget(self._notif_mic_cb)
-
-        layout.addWidget(notif_group)
-
-        # Storage Locations Group
-        storage_group = QGroupBox("Storage Locations")
-        storage_lay = QFormLayout(storage_group)
-        storage_lay.setContentsMargins(14, 14, 14, 14)
-        storage_lay.setSpacing(10)
-
-        # Quick Explorer Shortcuts
-        btn_box = QHBoxLayout()
-        btn_box.setSpacing(8)
-
-        self._open_config_btn = QPushButton(" Open Config Folder")
-        self._open_config_btn.setObjectName("SettingsButton")
-        self._open_config_btn.setIcon(get_icon("fa5s.folder-open"))
-        self._open_config_btn.setAccessibleName("Open Config Folder")
-        self._open_config_btn.clicked.connect(self._on_open_config_dir)
-        btn_box.addWidget(self._open_config_btn)
-
-        self._open_presets_btn = QPushButton(" Open Presets Folder")
-        self._open_presets_btn.setObjectName("SettingsButton")
-        self._open_presets_btn.setIcon(get_icon("fa5s.sliders-h"))
-        self._open_presets_btn.setAccessibleName("Open Presets Folder")
-        self._open_presets_btn.clicked.connect(self._on_open_presets_dir)
-        btn_box.addWidget(self._open_presets_btn)
-
-        storage_lay.addRow("Storage Folders:", btn_box)
-        layout.addWidget(storage_group)
-
-        # Updates Group
-        updates_group = QGroupBox("Application Updates")
-        updates_lay = QVBoxLayout(updates_group)
-        updates_lay.setContentsMargins(14, 14, 14, 14)
-        updates_lay.setSpacing(10)
-
-        self._check_updates_cb = QCheckBox("Automatically check for updates on launch")
-        self._check_updates_cb.setAccessibleName("Check for Updates Automatically")
-        self._check_updates_cb.toggled.connect(self._on_check_updates_toggled)
-        updates_lay.addWidget(self._check_updates_cb)
-
-        update_row = QHBoxLayout()
-        update_row.setSpacing(10)
-
-        current_ver = get_app_version()
-        ver_display = f"v{current_ver}" if current_ver != DEV_FALLBACK_VERSION else "Dev (untagged)"
-        version_lbl = QLabel(f"Current Version: {ver_display}")
-        version_lbl.setObjectName("SettingsHintText")
-        version_lbl.setAccessibleName(f"Current Version {ver_display}")
-        update_row.addWidget(version_lbl)
-        update_row.addStretch()
-
-        self._check_updates_btn = QPushButton(" Check for Updates")
-        self._check_updates_btn.setObjectName("SettingsButton")
-        self._check_updates_btn.setIcon(get_icon("fa5s.sync-alt"))
-        self._check_updates_btn.setIconSize(QSize(13, 13))
-        self._check_updates_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        self._check_updates_btn.setAccessibleName("Check for Updates")
-        self._check_updates_btn.clicked.connect(self._on_check_updates_clicked)
-        update_row.addWidget(self._check_updates_btn)
-
-        updates_lay.addLayout(update_row)
-        layout.addWidget(updates_group)
-
-        layout.addStretch()
-        return tab
-
-    # ── Tab 4: Global Shortcuts ───────────────────────────────────────
+    # ── Tab 3: Shortcuts ──────────────────────────────────────────────
 
     def _create_shortcuts_tab(self) -> QWidget:
         tab = QWidget()
@@ -412,11 +401,9 @@ class SettingsPanel(QWidget):
         hk_lay.setContentsMargins(14, 14, 14, 14)
         hk_lay.setSpacing(10)
 
-        self._hotkey_edit = QLineEdit()
-        self._hotkey_edit.setPlaceholderText("e.g. ctrl+shift+alt+m")
-        self._hotkey_edit.setAccessibleName("Microphone Mute Hotkey")
-        self._hotkey_edit.textChanged.connect(self._on_hotkey_changed)
-        hk_lay.addRow("Toggle Mic Mute:", self._hotkey_edit)
+        self._hotkey_recorder = HotkeyRecorder(label_prefix="Toggle Mic Mute Shortcut", parent=self)
+        self._hotkey_recorder.hotkey_changed.connect(self._on_hotkey_changed)
+        hk_lay.addRow("Toggle Mic Mute:", self._hotkey_recorder)
 
         layout.addWidget(hk_group)
 
@@ -439,9 +426,9 @@ class SettingsPanel(QWidget):
         layout.addStretch()
         return tab
 
-    # ── Tab 5: Resources ──────────────────────────────────────────────
+    # ── Tab 4: Storage ────────────────────────────────────────────────
 
-    def _create_resources_tab(self) -> QWidget:
+    def _create_storage_tab(self) -> QWidget:
         tab = QWidget()
         layout = QVBoxLayout(tab)
         layout.setContentsMargins(16, 16, 16, 16)
@@ -454,9 +441,10 @@ class SettingsPanel(QWidget):
         models_lay.setSpacing(10)
 
         for pack_id, display_name in MODEL_PACK_LABELS.items():
-            row_widget = QWidget()
+            row_widget = _StorageItemRow(self._storage_nav_rows, parent=models_group)
+            self._storage_nav_rows.append(row_widget)
             row_col = QVBoxLayout(row_widget)
-            row_col.setContentsMargins(0, 0, 0, 0)
+            row_col.setContentsMargins(8, 6, 8, 6)
             row_col.setSpacing(4)
 
             top_row = QHBoxLayout()
@@ -469,26 +457,16 @@ class SettingsPanel(QWidget):
 
             status_lbl = QLabel("Not Downloaded")
             status_lbl.setObjectName("SettingsHintText")
-            status_lbl.setAccessibleName(f"{display_name} Status")
             top_row.addWidget(status_lbl, stretch=1)
 
-            dl_btn = QPushButton(" Download")
-            dl_btn.setObjectName("SettingsButton")
-            dl_btn.setIcon(get_icon("fa5s.download"))
-            dl_btn.setIconSize(QSize(12, 12))
-            dl_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-            dl_btn.setAccessibleName(f"Download {display_name}")
-            dl_btn.clicked.connect(lambda _checked=False, pid=pack_id: self._on_model_download_clicked(pid))
-            top_row.addWidget(dl_btn)
-
-            del_btn = QPushButton(" Delete")
-            del_btn.setObjectName("SettingsButton")
-            del_btn.setIcon(get_icon("fa5s.trash-alt"))
-            del_btn.setIconSize(QSize(12, 12))
-            del_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-            del_btn.setAccessibleName(f"Delete {display_name}")
-            del_btn.clicked.connect(lambda _checked=False, pid=pack_id: self._on_model_delete_clicked(pid))
-            top_row.addWidget(del_btn)
+            action_btn = QPushButton(" Download")
+            action_btn.setObjectName("SettingsButton")
+            action_btn.setIcon(get_icon("fa5s.download"))
+            action_btn.setIconSize(QSize(12, 12))
+            action_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+            action_btn.setAccessibleName(f"Download {display_name}")
+            action_btn.clicked.connect(lambda _checked=False, pid=pack_id: self._on_model_action_clicked(pid))
+            top_row.addWidget(action_btn)
 
             row_col.addLayout(top_row)
 
@@ -504,16 +482,16 @@ class SettingsPanel(QWidget):
             self._model_rows[pack_id] = _ModelRowWidgets(
                 pack_id=pack_id,
                 display_name=display_name,
+                row_widget=row_widget,
                 status_label=status_lbl,
                 progress_bar=progress,
-                download_btn=dl_btn,
-                delete_btn=del_btn,
+                action_btn=action_btn,
             )
 
         layout.addWidget(models_group)
 
-        # User Storage Group
-        storage_group = QGroupBox("User Storage")
+        # User Data Group
+        storage_group = QGroupBox("User Data")
         storage_lay = QVBoxLayout(storage_group)
         storage_lay.setContentsMargins(14, 14, 14, 14)
         storage_lay.setSpacing(10)
@@ -525,7 +503,10 @@ class SettingsPanel(QWidget):
             ("logs", "Logs"),
         )
         for category, display_name in storage_specs:
-            row = QHBoxLayout()
+            row_widget = _StorageItemRow(self._storage_nav_rows, parent=storage_group)
+            self._storage_nav_rows.append(row_widget)
+            row = QHBoxLayout(row_widget)
+            row.setContentsMargins(8, 6, 8, 6)
             row.setSpacing(10)
 
             cat_lbl = QLabel(display_name)
@@ -535,39 +516,42 @@ class SettingsPanel(QWidget):
 
             size_lbl = QLabel("0 B")
             size_lbl.setObjectName("SettingsHintText")
-            size_lbl.setAccessibleName(f"{display_name} Size")
             row.addWidget(size_lbl, stretch=1)
 
-            del_btn = QPushButton(" Delete")
+            del_btn = QPushButton(" Clear")
             del_btn.setObjectName("SettingsButton")
             del_btn.setIcon(get_icon("fa5s.trash-alt"))
             del_btn.setIconSize(QSize(12, 12))
             del_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-            del_btn.setAccessibleName(f"Delete {display_name}")
+            del_btn.setAccessibleName(f"Clear {display_name}")
             del_btn.clicked.connect(
                 lambda _checked=False, c=category: self._on_storage_delete_clicked(c)  # pyright: ignore[reportArgumentType]
             )
             row.addWidget(del_btn)
 
-            open_btn = QPushButton(" Open Folder")
-            open_btn.setObjectName("SettingsButton")
-            open_btn.setIcon(get_icon("fa5s.folder-open"))
-            open_btn.setIconSize(QSize(12, 12))
-            open_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-            open_btn.setAccessibleName(f"Open {display_name} Folder")
-            open_btn.clicked.connect(
-                lambda _checked=False, c=category: self._on_open_storage_folder(c)  # pyright: ignore[reportArgumentType]
-            )
-            row.addWidget(open_btn)
-
-            storage_lay.addLayout(row)
+            storage_lay.addWidget(row_widget)
             self._storage_rows[category] = _StorageRowWidgets(
                 category=category,
                 display_name=display_name,
+                row_widget=row_widget,
                 size_label=size_lbl,
                 delete_btn=del_btn,
-                open_btn=open_btn,
             )
+
+        open_row = QHBoxLayout()
+        open_row.setContentsMargins(0, 4, 0, 0)
+        open_row.addStretch()
+
+        self._open_data_btn = QPushButton(" Open Data Folder")
+        self._open_data_btn.setObjectName("SettingsButton")
+        self._open_data_btn.setIcon(get_icon("fa5s.folder-open"))
+        self._open_data_btn.setIconSize(QSize(12, 12))
+        self._open_data_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self._open_data_btn.setAccessibleName("Open Data Folder")
+        self._open_data_btn.clicked.connect(self._on_open_data_dir)
+        open_row.addWidget(self._open_data_btn)
+
+        storage_lay.addLayout(open_row)
 
         layout.addWidget(storage_group)
         layout.addStretch()
@@ -575,25 +559,36 @@ class SettingsPanel(QWidget):
 
     def _on_tab_changed(self, index: int) -> None:
         self._stack.setCurrentIndex(index)
-        if index == self._resources_tab_index:
-            self._refresh_resources_tab()
+        if index == self._storage_tab_index:
+            self._refresh_storage_tab()
 
-    def _refresh_resources_tab(self) -> None:
+    def _refresh_storage_tab(self) -> None:
         for pack in self._resource_mgr.list_model_packs():
             row = self._model_rows.get(pack.pack_id)
             if row is None:
                 continue
+            row.is_installed = pack.installed
             is_downloading = row.worker is not None and row.worker.isRunning()
-            if pack.installed:
-                row.status_label.setText(f"Installed ({format_bytes(pack.size_bytes)})")
+            status_text = f"Installed ({format_bytes(pack.size_bytes)})" if pack.installed else "Not Downloaded"
+            row.status_label.setText(status_text)
+
+            if is_downloading:
+                row.action_btn.setText(" Cancel")
+                row.action_btn.setIcon(get_icon("fa5s.times"))
+                row.action_btn.setAccessibleName(f"Cancel {row.display_name} Download")
+                row.row_widget.setAccessibleName(f"{row.display_name} — Downloading")
+            elif pack.installed:
+                row.action_btn.setText(" Delete")
+                row.action_btn.setIcon(get_icon("fa5s.trash-alt"))
+                row.action_btn.setAccessibleName(f"Delete {row.display_name}")
+                row.action_btn.setEnabled(True)
+                row.row_widget.setAccessibleName(f"{row.display_name} — {status_text}")
             else:
-                row.status_label.setText("Not Downloaded")
-            row.delete_btn.setEnabled(pack.installed and not is_downloading)
-            if not is_downloading:
-                row.download_btn.setText(" Re-download" if pack.installed else " Download")
-                row.download_btn.setIcon(get_icon("fa5s.download"))
-                row.download_btn.setAccessibleName(f"Download {row.display_name}")
-                row.download_btn.setEnabled(True)
+                row.action_btn.setText(" Download")
+                row.action_btn.setIcon(get_icon("fa5s.download"))
+                row.action_btn.setAccessibleName(f"Download {row.display_name}")
+                row.action_btn.setEnabled(True)
+                row.row_widget.setAccessibleName(f"{row.display_name} — {status_text}")
 
         for category, row in self._storage_rows.items():
             items = self._resource_mgr.list_resources(category)
@@ -601,21 +596,24 @@ class SettingsPanel(QWidget):
             has_deletable = any(item.deletable for item in items)
             if category == "logs":
                 deletable_bytes = sum(item.size_bytes for item in items if item.deletable)
-                row.size_label.setText(
-                    f"{format_bytes(total_bytes)} ({format_bytes(deletable_bytes)} clearable)"
-                )
+                summary = f"{format_bytes(total_bytes)} ({format_bytes(deletable_bytes)} clearable)"
             else:
-                row.size_label.setText(f"{format_bytes(total_bytes)} ({len(items)} items)")
+                summary = f"{format_bytes(total_bytes)} ({len(items)} items)"
+            row.size_label.setText(summary)
             row.delete_btn.setEnabled(has_deletable)
+            row.row_widget.setAccessibleName(f"{row.display_name} — {summary}")
 
-    def _on_model_download_clicked(self, pack_id: str) -> None:
+    def _on_model_action_clicked(self, pack_id: str) -> None:
         row = self._model_rows.get(pack_id)
         if row is None:
             return
         if row.worker is not None and row.worker.isRunning():
-            row.download_btn.setEnabled(False)
+            row.action_btn.setEnabled(False)
             row.worker.cancel()
             announce(f"Cancelling {row.display_name} download")
+            return
+        if row.is_installed:
+            self._on_model_delete_clicked(pack_id)
             return
 
         worker = ModelDownloadWorker(pack_id, resource_manager=self._resource_mgr, parent=self)
@@ -627,10 +625,10 @@ class SettingsPanel(QWidget):
 
         row.progress_bar.setRange(0, 0)
         row.progress_bar.setVisible(True)
-        row.download_btn.setText(" Cancel")
-        row.download_btn.setIcon(get_icon("fa5s.times"))
-        row.download_btn.setAccessibleName(f"Cancel {row.display_name} Download")
-        row.delete_btn.setEnabled(False)
+        row.action_btn.setText(" Cancel")
+        row.action_btn.setIcon(get_icon("fa5s.times"))
+        row.action_btn.setAccessibleName(f"Cancel {row.display_name} Download")
+        row.row_widget.setAccessibleName(f"{row.display_name} — Downloading")
         announce(f"Downloading {row.display_name}")
         worker.start()
 
@@ -639,10 +637,13 @@ class SettingsPanel(QWidget):
         if row is None:
             return
         if total > 0:
+            pct = min(100, int((downloaded * 100) / total))
             row.progress_bar.setRange(0, 100)
-            row.progress_bar.setValue(min(100, int((downloaded * 100) / total)))
+            row.progress_bar.setValue(pct)
+            row.row_widget.setAccessibleName(f"{row.display_name} — Downloading {pct}%")
         else:
             row.progress_bar.setRange(0, 0)
+            row.row_widget.setAccessibleName(f"{row.display_name} — Downloading")
 
     def _on_model_download_succeeded(self, pack_id: str) -> None:
         row = self._model_rows.get(pack_id)
@@ -652,7 +653,7 @@ class SettingsPanel(QWidget):
             row.progress_bar.setValue(0)
             row.worker = None
             announce(f"{row.display_name} downloaded successfully")
-        self._refresh_resources_tab()
+        self._refresh_storage_tab()
 
     def _on_model_download_cancelled(self, pack_id: str) -> None:
         row = self._model_rows.get(pack_id)
@@ -662,7 +663,7 @@ class SettingsPanel(QWidget):
             row.progress_bar.setValue(0)
             row.worker = None
             announce(f"{row.display_name} download cancelled")
-        self._refresh_resources_tab()
+        self._refresh_storage_tab()
 
     def _on_model_download_failed(self, pack_id: str, error_msg: str) -> None:
         row = self._model_rows.get(pack_id)
@@ -672,7 +673,7 @@ class SettingsPanel(QWidget):
             row.progress_bar.setRange(0, 100)
             row.progress_bar.setValue(0)
             row.worker = None
-        self._refresh_resources_tab()
+        self._refresh_storage_tab()
         announce(f"{title} download failed")
         QMessageBox.warning(self, "Download Failed", f"Failed to download {title}:\n{error_msg}")
 
@@ -696,7 +697,7 @@ class SettingsPanel(QWidget):
         except Exception as exc:
             QMessageBox.warning(self, "Delete Failed", f"Could not delete {display_name}:\n{exc}")
             return
-        self._refresh_resources_tab()
+        self._refresh_storage_tab()
         announce(f"Deleted {display_name}")
 
     def _on_storage_delete_clicked(self, category: ResourceCategory) -> None:
@@ -721,12 +722,8 @@ class SettingsPanel(QWidget):
             return
         if category == "voiceprints" and deleted_count > 0:
             self._bridge.notify_voiceprint_profiles_changed()
-        self._refresh_resources_tab()
+        self._refresh_storage_tab()
         announce(f"Cleared {deleted_count} items ({format_bytes(freed_bytes)}) from {row.display_name}")
-
-    def _on_open_storage_folder(self, category: ResourceCategory) -> None:
-        folder = ensure_dir(self._resource_mgr.category_dir(category))
-        QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
 
     def cleanup(self) -> None:
         """Cancel and wait on any background download or update workers before shutdown."""
@@ -768,7 +765,7 @@ class SettingsPanel(QWidget):
         elif path == "ui.check_for_updates":
             self._check_updates_cb.setChecked(bool(value))
         elif path == "ui.mute_hotkey":
-            self._hotkey_edit.setText(str(value))
+            self._hotkey_recorder.set_hotkey(str(value))
 
     def _load_from_config(self) -> None:
         """Load current settings into the dialog controls without triggering write signals."""
@@ -938,15 +935,10 @@ class SettingsPanel(QWidget):
             self._bridge.factory_reset()
             announce("Settings restored to factory defaults")
 
-    def _on_open_config_dir(self) -> None:
-        cfg_path = self._bridge.config_path.parent
-        cfg_path.mkdir(parents=True, exist_ok=True)
-        QDesktopServices.openUrl(QUrl.fromLocalFile(str(cfg_path)))
-
-    def _on_open_presets_dir(self) -> None:
-        presets_path = self._bridge.config_path.parent / "presets"
-        presets_path.mkdir(parents=True, exist_ok=True)
-        QDesktopServices.openUrl(QUrl.fromLocalFile(str(presets_path)))
+    def _on_open_data_dir(self) -> None:
+        data_dir = self._bridge.config_path.parent
+        data_dir.mkdir(parents=True, exist_ok=True)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(data_dir)))
 
     def _on_config_changed(self, path: str, value: Any) -> None:
         if path == "":
@@ -968,19 +960,21 @@ class SettingsPanel(QWidget):
             get_icon("fa5s.bolt", color=get_theme_color("accent", theme_mode=theme_mode)).pixmap(QSize(14, 14))
         )
         self._tab_nav.update_theme(theme_mode)
+        self._hotkey_recorder.update_theme(theme_mode)
         self._reset_btn.setIcon(get_icon("fa5s.undo-alt", theme_mode=theme_mode))
         self._discard_btn.setIcon(get_icon("fa5s.times", theme_mode=theme_mode))
-        self._open_config_btn.setIcon(get_icon("fa5s.folder-open", theme_mode=theme_mode))
-        self._open_presets_btn.setIcon(get_icon("fa5s.sliders-h", theme_mode=theme_mode))
+        self._open_data_btn.setIcon(get_icon("fa5s.folder-open", theme_mode=theme_mode))
         self._check_updates_btn.setIcon(get_icon("fa5s.sync-alt", theme_mode=theme_mode))
         for model_row in self._model_rows.values():
             is_downloading = model_row.worker is not None and model_row.worker.isRunning()
-            model_row.download_btn.setIcon(
-                get_icon("fa5s.times" if is_downloading else "fa5s.download", theme_mode=theme_mode)
-            )
-            model_row.delete_btn.setIcon(get_icon("fa5s.trash-alt", theme_mode=theme_mode))
+            if is_downloading:
+                icon_name = "fa5s.times"
+            elif model_row.is_installed:
+                icon_name = "fa5s.trash-alt"
+            else:
+                icon_name = "fa5s.download"
+            model_row.action_btn.setIcon(get_icon(icon_name, theme_mode=theme_mode))
         for storage_row in self._storage_rows.values():
             storage_row.delete_btn.setIcon(get_icon("fa5s.trash-alt", theme_mode=theme_mode))
-            storage_row.open_btn.setIcon(get_icon("fa5s.folder-open", theme_mode=theme_mode))
         muted_col = get_theme_color("text_muted", theme_mode=theme_mode)
         self._hint_info_ic.setPixmap(get_icon("fa5s.info-circle", color=muted_col).pixmap(QSize(14, 14)))

@@ -304,6 +304,16 @@ QPushButton#HamburgerButton:hover {
     background-color: @card_header_hover@;
 }
 
+#StorageItemRow {
+    background-color: transparent;
+    border: 1px solid transparent;
+    border-radius: 6px;
+}
+
+#StorageItemRow:hover {
+    background-color: @card_header_hover@;
+}
+
 #ChevronIcon {
     color: @text_secondary@;
     font-size: 11px;
@@ -583,6 +593,39 @@ QLineEdit, QPlainTextEdit, QTextEdit {
 
 QLineEdit {
     min-height: 24px;
+}
+
+QPushButton#HotkeyCaptureButton {
+    background-color: @bg_input@;
+    color: @text_primary@;
+    border: 1px solid @border@;
+    border-radius: 6px;
+    padding: 6px 10px;
+    min-height: 24px;
+    text-align: left;
+}
+
+QPushButton#HotkeyCaptureButton:hover {
+    border-color: @text_muted@;
+}
+
+QPushButton#HotkeyCaptureButton[recording="true"] {
+    border-color: @accent@;
+    background-color: @card_header_hover@;
+}
+
+QPushButton#HotkeyClearButton {
+    background-color: @bg_input@;
+    color: @text_secondary@;
+    border: 1px solid @border@;
+    border-radius: 6px;
+    padding: 0px;
+}
+
+QPushButton#HotkeyClearButton:hover {
+    color: @text_primary@;
+    border-color: @text_muted@;
+    background-color: @card_header_hover@;
 }
 
 QProgressBar {
@@ -865,11 +908,14 @@ QPushButton:focus,
 QPushButton#RestartButton:focus,
 QPushButton#SettingsButton:focus,
 QPushButton#HamburgerButton:focus,
+QPushButton#HotkeyCaptureButton:focus,
+QPushButton#HotkeyClearButton:focus,
 QComboBox:focus,
 QLineEdit:focus,
 QSpinBox:focus,
 QDoubleSpinBox:focus,
-#CardHeader:focus {
+#CardHeader:focus,
+#StorageItemRow:focus {
     border-color: @accent@;
 }
 
